@@ -21,7 +21,7 @@ from pathlib import Path
 from agent_bridge.cao import call
 print(call("POST", "/workflows", body={"name": "review_loop", "source": Path("../deploy/box/workflows/review_loop.py").read_text()}))
 PY
-uv run pytest -q                   # 24 kiểm thử; phần đo ranh giới chạy trên hộp thật
+uv run pytest -q                   # 25 kiểm thử; phần đo ranh giới chạy trên hộp thật
 ```
 
 Chạy một workflow (repo phải nằm trong `~/.local/share/chalicelab-agent-bridge/workspaces/<tên>`):

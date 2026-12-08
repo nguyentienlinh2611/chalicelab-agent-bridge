@@ -36,7 +36,7 @@ Gateway MCP (ngoài hộp, cùng máy)                  [Phase 2: xong, chưa n�
 | `deploy/box/seed/` | Cấu hình ban đầu của HOME trong hộp (Codex chỉ đọc, quyền Claude) | đã chép |
 | `deploy/box/workflows/review_loop.py` | Vòng thực thi–review có giới hạn | đã chạy bốn run thật (xem `docs/poc-results.md`) |
 | `src/agent_bridge/cao.py` | Client HTTP tới CAO qua unix socket | chạy |
-| `deploy/tunnel.py` | Hộp riêng cho `tunnel-client` của OpenAI: chỉ ra được `api.openai.com`, Harpoon tắt | chạy, có kiểm thử; đã mang lời gọi từ ChatGPT (08/12) |
+| `deploy/tunnel.py` | Hộp riêng cho `tunnel-client` của OpenAI: chỉ ra được `api.openai.com`, Harpoon tắt. `up` = gateway sau tunnel, `up probe` = máy chủ thử | chạy, có kiểm thử; chế độ `probe` đã mang lời gọi từ ChatGPT (08/12); chế độ gateway **chưa bật lần nào** |
 | `src/agent_bridge/probe.py` | Máy chủ MCP thử cho cổng 5 (một công cụ đọc, một công cụ ghi) | có kiểm thử; ChatGPT đã gọi cả hai công cụ (08/12) |
 | `src/agent_bridge/redact.py` | Che bí mật trong chữ trả về | nối vào gateway, có kiểm thử |
 | `src/agent_bridge/gateway.py` | Mặt công cụ cho ChatGPT: 11 công cụ MCP (stdio), sổ kiểm toán, lệnh duyệt cho người | chạy, có kiểm thử; đã thử với CAO thật (08/12); **chưa nối tunnel** |
@@ -108,8 +108,9 @@ Luật của lớp này:
   `gateway/audit.log` trên máy; ra ngoài là một câu chung.
 - **Sổ kiểm toán** `gateway/audit.log`: một dòng JSON mỗi lời gọi (công cụ, tham số đã che và cắt 200 ký
   tự, đạt hay không, thời gian).
-- **Đường truyền.** Hiện là MCP qua stdio. Ở Phase 3 gateway vẫn chạy ngoài hộp tunnel và `tunnel-client`
-  nối vào nó qua một unix socket (`--mcp.server-url …,unix-socket=…`): binary của bên thứ ba khi đó chỉ nói
+- **Đường truyền.** MCP qua stdio (thử cục bộ), hoặc `gateway serve <socket>`: HTTP không giữ phiên trên
+  một unix socket quyền 600, chỉ nhận Host `gateway`. Sau tunnel, gateway chạy ngoài hộp tunnel và
+  `tunnel-client` nối vào socket đó (`--mcp.server-url …,unix-socket=…`): binary của bên thứ ba chỉ nói
   được MCP với 11 công cụ, không chạm được `cao.sock`. Không có cổng TCP nào nghe, nên không cần Bearer.
 
 Đã biết: `ask_agent` chỉ có Codex (Claude chưa có profile chỉ đọc), và profile reviewer luôn thêm một dòng

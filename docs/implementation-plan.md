@@ -44,9 +44,10 @@ trước có bằng chứng trong `docs/poc-results.md`.
 ## Phase 3: nối ChatGPT.com — chờ Linh duyệt
 
 1. [x] Linh: gói Business, tunnel, khoá chạy (`docs/tunnel-setup.md`); cổng 5 đã đo bằng máy chủ thử.
-2. Thêm cho gateway chế độ nghe HTTP trên một unix socket trong `STATE/tunnel/` (uvicorn `uds=`), đổi
-   `deploy/tunnel.py` từ `--mcp.command` (máy chủ thử) sang `--mcp.server-url …,unix-socket=…`. Cờ này có
-   trong `tunnel-client run --help` v0.0.22 nhưng **chưa đo**.
+2. [x] Gateway nghe MCP (HTTP, không giữ phiên) trên unix socket quyền 600 (`gateway serve`);
+   `deploy/tunnel.py up` chạy gateway ngoài hộp và cho `tunnel-client` nối vào socket đó, `up probe` giữ
+   máy chủ thử. Đo cục bộ: từ trong hộp tunnel gọi được `tools/list` và `list_workspaces` qua socket.
+   **Chưa đo:** `tunnel-client` thật với cờ `unix-socket=` (có trong `run --help` v0.0.22).
 3. Linh duyệt việc đặt gateway sau tunnel (từ lúc đó ChatGPT gọi được 11 công cụ thật).
 4. Chạy câu nghiệm thu ở `docs/acceptance-criteria.md` từ ChatGPT.com, đóng trình duyệt giữa chừng. Linh
    duyệt kế hoạch trên máy bằng `python -m agent_bridge.gateway approve <mã>`.

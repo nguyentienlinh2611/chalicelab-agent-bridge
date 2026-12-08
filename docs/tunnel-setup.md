@@ -90,9 +90,18 @@ chức của tunnel, hoặc thêm một dòng `org-...` vào tệp (đường n�
 ## Bước 5: chạy `tunnel-client` (agent làm; Linh duyệt ngày 08/12)
 
 ```bash
-python3 deploy/tunnel.py up      # tiền cảnh; nhật ký ở ~/.local/share/chalicelab-agent-bridge/tunnel/tunnel-client.log
-python3 deploy/tunnel.py down
+python3 deploy/tunnel.py up probe   # máy chủ thử hai công cụ (cổng 5 đã đo bằng chế độ này)
+python3 deploy/tunnel.py up         # gateway 11 công cụ sau tunnel (Phase 3; cần Linh duyệt, cần hộp CAO đang chạy)
+python3 deploy/tunnel.py down       # nhật ký ở ~/.local/share/chalicelab-agent-bridge/tunnel/
 ```
+
+Ở chế độ gateway, `tunnel.py` chạy gateway **ngoài** hộp tunnel (`python -m agent_bridge.gateway serve`,
+nghe MCP qua HTTP trên unix socket quyền 600 `tunnel/gateway.sock`, nhật ký `tunnel/gateway.log`) rồi cho
+`tunnel-client` nối vào socket đó bằng `--mcp.server-url "channel=main,url=http://gateway/mcp,unix-socket=…"`.
+Binary của bên thứ ba vì vậy chỉ nói được MCP với 11 công cụ; nó không thấy socket của CAO. Đo cục bộ
+08/12: từ trong hộp tunnel (không khoá, không nối OpenAI) `curl` qua socket gọi được `tools/list` (11 công
+cụ) và `list_workspaces`; Host khác `gateway` bị 421, có `Origin` lạ bị 403. **Chưa đo:** `tunnel-client`
+thật nối qua cờ `unix-socket=` (chỉ biết khi chạy `up`).
 
 **Đã đo 08/12:** `tunnel-client` khởi động trong hộp, chạy được máy chủ thử qua stdio, tới được
 `api.openai.com` qua proxy. Lần chạy đầu bị 401 (khoá tạo nhầm, xem bước 4). Lần hai với khoá mới: lấy
@@ -109,7 +118,7 @@ thái `polling`, `consecutive_failures: 0` sau hơn một vòng long-poll 30 gi�
   đã tải, khớp mã băm, chưa chạy) có `doctor`, `init`, `health`.
 - Cờ đang dùng (đối chiếu với `run --help`): `--http-proxy`, `--control-plane.poll-channel main`,
   `--mcp.oauth-discovery disabled`, `--harpoon.hosts-include-loopback=false`,
-  `--harpoon.hosts-include-private=false`, `--mcp.command "<python> -m agent_bridge.probe"`,
+  `--harpoon.hosts-include-private=false`, `--mcp.command "<python> -m agent_bridge.probe"` (chế độ `probe`),
   `--health.unix-socket`, `--log.file`. Khoá và mã tunnel đi qua biến môi trường `CONTROL_PLANE_API_KEY`,
   `CONTROL_PLANE_TUNNEL_ID` (và `CONTROL_PLANE_ORGANIZATION_ID` nếu tệp có mã `org-...`).
 

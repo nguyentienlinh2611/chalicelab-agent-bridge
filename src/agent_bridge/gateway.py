@@ -1,6 +1,7 @@
 """Gateway MCP: mặt công cụ DUY NHẤT mà ChatGPT.com thấy. Mười một công cụ có kiểu quanh API của CAO.
 
     python -m agent_bridge.gateway             nói MCP trên stdin/stdout
+    python -m agent_bridge.gateway serve SOCK  nói MCP (streamable HTTP) trên một unix socket; không mở cổng TCP
     python -m agent_bridge.gateway pending     (người, trên máy) liệt kê kế hoạch đang chờ duyệt
     python -m agent_bridge.gateway approve ID  (người, trên máy) xem rồi duyệt một kế hoạch
 
@@ -402,5 +403,27 @@ def _human(argv: list[str]) -> int:
     return 0
 
 
+def _serve(path: Path) -> None:
+    """Đường mà tunnel-client nối vào (deploy/tunnel.py): HTTP trên unix socket quyền 600, không có cổng TCP.
+    Không giữ phiên: mỗi yêu cầu tự đủ, trả JSON."""
+    import socket
+
+    import uvicorn
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    path.unlink(missing_ok=True)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    old = os.umask(0o177)  # tự bind để socket sinh ra đã là 600 (uvicorn tự bind thì chmod 666)
+    try:
+        sock.bind(str(path))
+    finally:
+        os.umask(old)
+    app = mcp.streamable_http_app(stateless_http=True, json_response=True,
+                                  transport_security=TransportSecuritySettings(allowed_hosts=["gateway"]))
+    uvicorn.Server(uvicorn.Config(app, log_level="warning")).run(sockets=[sock])
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["serve"]:
+        sys.exit(_serve(Path(sys.argv[2])))
     sys.exit(_human(sys.argv[1:]) if sys.argv[1:2] and sys.argv[1] in ("pending", "approve") else mcp.run())

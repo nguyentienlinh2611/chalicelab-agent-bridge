@@ -1,8 +1,10 @@
 """Gateway: mặt công cụ đúng 11 cái, không có đường duyệt hay chạy lệnh, và đọc repo không chạm tới máy chủ."""
 import asyncio
 import json
+import stat
 import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -72,6 +74,38 @@ def test_tool_surface_over_stdio(tmp_path):
     assert denied.is_error and "unknown workspace" in denied.content[0].text
     line = json.loads((tmp_path / "gateway" / "audit.log").read_text().splitlines()[-1])
     assert line["tool"] == "read_workspace_file" and line["ok"] is False and line["args"]["workspace"] == "poc1"
+
+
+def test_serve_on_unix_socket(tmp_path):
+    """Đường của Phase 3: MCP qua HTTP trên unix socket quyền 600; Host lạ bị từ chối."""
+    import httpx2
+    from mcp.client.streamable_http import streamable_http_client
+
+    sock = tmp_path / "gw.sock"
+    proc = subprocess.Popen([sys.executable, "-m", "agent_bridge.gateway", "serve", str(sock)],
+                            env={"PYTHONPATH": SRC, "BRIDGE_STATE": str(tmp_path)}, stderr=subprocess.DEVNULL)
+
+    async def tools(host):
+        http = httpx2.AsyncClient(transport=httpx2.AsyncHTTPTransport(uds=str(sock)), timeout=10)
+        async with http, Client(streamable_http_client(f"http://{host}/mcp", http_client=http)) as c:
+            return [t.name for t in (await c.list_tools()).tools], await c.call_tool("list_workspaces")
+
+    try:
+        for _ in range(100):
+            if sock.exists():
+                break
+            time.sleep(0.1)
+        assert stat.S_IMODE(sock.stat().st_mode) == 0o600
+        names, listed = asyncio.run(tools("gateway"))
+        assert set(names) == set(TOOLS) and not listed.is_error
+        raw = httpx2.Client(transport=httpx2.HTTPTransport(uds=str(sock)))
+        post = lambda host, **h: raw.post(f"http://{host}/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                                          headers={"Accept": "application/json, text/event-stream", **h}).status_code
+        assert (post("gateway"), post("evil.example"), post("127.0.0.1")) == (200, 421, 421)
+        assert post("gateway", Origin="https://evil.example") == 403  # trình duyệt không gọi được dù tới được socket
+    finally:
+        proc.terminate()
+        proc.wait(10)
 
 
 def test_only_listed_workspaces(state):
