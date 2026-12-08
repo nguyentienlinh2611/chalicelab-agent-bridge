@@ -9,7 +9,9 @@ trước có bằng chứng trong `docs/poc-results.md`.
 - [x] Cài CAO, tmux vào thư mục người dùng; dựng hộp; đo ranh giới.
 - [x] Codex qua CAO bằng phiên ChatGPT sẵn có, chỉ đọc.
 - [x] Claude qua CAO bằng token `setup-token` mới (08/12).
-- [ ] **ChatGPT gọi được công cụ ghi** — chờ Linh lên gói Business và tạo tunnel (`docs/tunnel-setup.md`).
+- [ ] **ChatGPT gọi được công cụ ghi** — đo bằng máy chủ thử `probe.py` sau tunnel, trước khi viết gateway.
+      Linh đã có gói Business (08/12); còn chờ Linh tạo tunnel, khoá chạy và duyệt chạy `tunnel-client`
+      (`docs/tunnel-setup.md`).
 
 ## Phase 1: PoC cục bộ — xong (bốn run)
 
@@ -33,8 +35,8 @@ trước có bằng chứng trong `docs/poc-results.md`.
 
 ## Phase 3: nối ChatGPT.com
 
-1. Linh: gói Business, tạo tunnel, cất `TUNNEL_ID` và khoá chạy (`docs/tunnel-setup.md`).
-2. Chạy `tunnel-client` trỏ vào gateway. Đo cổng 5: một công cụ đọc, một công cụ ghi.
+1. Linh: gói Business, tạo tunnel, cất `CONTROL_PLANE_TUNNEL_ID` và khoá chạy (`docs/tunnel-setup.md`).
+2. Chạy `tunnel-client` trỏ vào gateway (cổng 5 đã đo ở Phase 0 bằng máy chủ thử).
 3. Chạy câu nghiệm thu ở `docs/acceptance-criteria.md` từ ChatGPT.com, đóng trình duyệt giữa chừng.
 
 ## Phase 4: an ninh và độ bền

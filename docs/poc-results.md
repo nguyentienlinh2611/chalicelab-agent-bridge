@@ -12,12 +12,12 @@ Chạy lại phần đo ranh giới: `uv run pytest -q` (13 kiểm thử, 5 cái
 | 2 | Claude Code chạy qua CAO bằng xác thực được hỗ trợ | **Đạt** | Token `claude setup-token` mới (108 ký tự, phạm vi `user:inference`), đọc từ tệp trong hộp có HOME trống. Phiên `claude_executor` tạo qua `POST /sessions`: `idle` → gửi việc → `processing` → `completed` sau 7,3 giây. Dòng lệnh thật: `claude --permission-mode acceptEdits …`, không có cờ bỏ qua quyền. Mô hình mặc định đo được: `claude-sonnet-5-5` (chưa cấu hình mô hình nào) |
 | 3 | Codex chạy qua CAO bằng phiên ChatGPT sẵn có | **Đạt** | Phiên `codex_reviewer` tạo qua `POST /sessions`: `idle` → gửi việc → `processing` → `completed` sau 12,3 giây; câu trả lời cuối đọc qua `GET /terminals/{id}/output?mode=last` |
 | 4 | Hai provider hỗ trợ chế độ chạy cần thiết | **Đạt** | Codex: chỉ đọc qua `codexProfile`. Claude: `permissionMode: acceptEdits` ra đúng cờ `--permission-mode acceptEdits`; sửa tệp và chạy lệnh trong workspace không hỏi quyền |
-| 5 | ChatGPT.com gọi được công cụ MCP đọc và ghi bằng tài khoản của Linh | **Chưa đo: chờ gói Business và tunnel** | Không đo được từ máy này. Theo tài liệu OpenAI: ghi cần Business/Enterprise/Edu |
+| 5 | ChatGPT.com gọi được công cụ MCP đọc và ghi bằng tài khoản của Linh | **Chưa đo: chờ Linh tạo tunnel** | Linh đã có gói Business (08/12). Máy chủ thử `src/agent_bridge/probe.py` (một công cụ đọc, một công cụ ghi) đã chạy được trong Landlock; `tunnel-client` chưa chạy lần nào. Các bước: `docs/tunnel-setup.md` |
 | 6 | Lấy trạng thái và kết quả bằng chương trình đủ tin cậy | **Đạt** | Ba run của Phase 1: trạng thái run và từng bước qua `GET /workflows/runs/{id}`, lời từng bước ở `steps[].result.text`, bản ghi terminal ở `…/steps/{step}/transcript` (đọc được cả sau khi terminal đã đóng), huỷ qua `…/cancel`. Kết quả cấp run thì CAO không ghi sổ: kịch bản tự lưu `~/results/<run>.json` |
 | 7 | Ép được các ranh giới an ninh | **Đạt, có ba điểm còn mở** | Bảng "Ranh giới" bên dưới |
 
-**Kết luận Phase 0:** CAO dùng được làm runtime. Sáu cổng đạt. Cổng 5 chưa đo được vì chờ Linh (gói
-ChatGPT Business và tunnel). Chưa bật quyền viết mã trên repo thật.
+**Kết luận Phase 0:** CAO dùng được làm runtime. Sáu cổng đạt. Cổng 5 chưa đo được vì chờ Linh tạo
+tunnel và khoá chạy (gói Business đã có). Chưa bật quyền viết mã trên repo thật.
 
 ## Ranh giới đã đo (cổng 7)
 
