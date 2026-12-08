@@ -36,7 +36,7 @@ Gateway MCP (ngoài hộp, cùng máy)                                  [Phase 2
 | `deploy/box/seed/` | Cấu hình ban đầu của HOME trong hộp (Codex chỉ đọc, quyền Claude) | đã chép |
 | `deploy/box/workflows/review_loop.py` | Vòng thực thi–review có giới hạn | đã chạy bốn run thật (xem `docs/poc-results.md`) |
 | `src/agent_bridge/cao.py` | Client HTTP tới CAO qua unix socket | chạy |
-| `deploy/tunnel.py` | Hộp riêng cho `tunnel-client` của OpenAI: chỉ ra được `api.openai.com`, Harpoon tắt | chạy, có kiểm thử; chưa poll thành công (thiếu mã tổ chức) |
+| `deploy/tunnel.py` | Hộp riêng cho `tunnel-client` của OpenAI: chỉ ra được `api.openai.com`, Harpoon tắt | chạy, có kiểm thử; đã nối tới OpenAI (08/12) |
 | `src/agent_bridge/probe.py` | Máy chủ MCP thử cho cổng 5 (một công cụ đọc, một công cụ ghi) | có kiểm thử; chưa được ChatGPT gọi |
 | `src/agent_bridge/redact.py` | Che bí mật trong chữ trả về | có, chưa nối (Phase 2) |
 | gateway MCP | Mặt công cụ cho ChatGPT | **chưa viết** (Phase 2) |

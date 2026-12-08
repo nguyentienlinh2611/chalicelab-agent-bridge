@@ -14,8 +14,8 @@ Ranh giới mà hộp ép (hộp riêng, không chung gì với hộp CAO ở bo
     Không có HOME thật, ~/.ssh, ~/.config, tệp bí mật, hay STATE/run (socket của CAO).
   - kênh: chỉ `main`. Harpoon (máy khách HTTP mà tunnel-client có thể mở tới địa chỉ nội bộ) và việc dò
     OAuth đều tắt bằng cờ; nếu cờ có sót thì ranh giới mạng ở trên vẫn chặn.
-Mã tunnel, khoá chạy và mã tổ chức (org-...) được tìm theo mẫu trong tệp SECRET, vào hộp qua biến môi
-trường, không ghi ra đâu.
+Mã tunnel và khoá chạy (và mã tổ chức org-... nếu có) được tìm theo mẫu trong tệp SECRET, vào hộp qua
+biến môi trường, không ghi ra đâu.
 """
 import os, re, signal, subprocess, sys
 from pathlib import Path
@@ -26,7 +26,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 DIR = box.STATE / "tunnel"                                    # vùng ghi duy nhất của hộp này
 BIN = box.STATE / "tunnel-client" / "tunnel-client-runtime"   # v0.0.22 linux-amd64, xem docs/tunnel-setup.md
-SECRET = Path(os.environ.get("BRIDGE_TUNNEL_SECRET", "~/.secret/chatgpt-tunnel")).expanduser()
+SECRET = Path(os.environ.get("BRIDGE_TUNNEL_SECRET", "~/.config/chalicelab/openai-tunnel.env")).expanduser()
 PY = REPO / ".venv/bin/python"
 MCP = f"{PY} -m agent_bridge.probe"  # cổng 5: máy chủ thử. Phase 3 thay bằng gateway.
 box.ALLOW = {("api.openai.com", 443)}  # proxy của tiến trình NÀY; hộp CAO chạy tiến trình khác, danh sách khác
@@ -37,7 +37,7 @@ def secrets():
     tid, key = re.search(r"tunnel_[0-9a-f]{32}\b", t), re.search(r"sk-[A-Za-z0-9_-]{20,}", t)
     if not (tid and key):
         sys.exit(f"{SECRET}: không thấy mã tunnel (tunnel_ + 32 hex) hoặc khoá chạy (sk-...)")
-    org = re.search(r"\borg-[A-Za-z0-9]{10,}", t)  # thiếu thì OpenAI trả 401 tunnel_active_organization_required (đo 08/12)
+    org = re.search(r"\borg-[A-Za-z0-9]{10,}", t)  # tuỳ chọn: lối thoát mà lỗi 401 tunnel_active_organization_required gợi ý; chưa đo
     return {"CONTROL_PLANE_TUNNEL_ID": tid.group(), "CONTROL_PLANE_API_KEY": key.group(),
             **({"CONTROL_PLANE_ORGANIZATION_ID": org.group()} if org else {})}
 

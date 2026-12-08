@@ -12,12 +12,12 @@ Chạy lại phần đo ranh giới: `uv run pytest -q` (13 kiểm thử, 5 cái
 | 2 | Claude Code chạy qua CAO bằng xác thực được hỗ trợ | **Đạt** | Token `claude setup-token` mới (108 ký tự, phạm vi `user:inference`), đọc từ tệp trong hộp có HOME trống. Phiên `claude_executor` tạo qua `POST /sessions`: `idle` → gửi việc → `processing` → `completed` sau 7,3 giây. Dòng lệnh thật: `claude --permission-mode acceptEdits …`, không có cờ bỏ qua quyền. Mô hình mặc định đo được: `claude-sonnet-5-5` (chưa cấu hình mô hình nào) |
 | 3 | Codex chạy qua CAO bằng phiên ChatGPT sẵn có | **Đạt** | Phiên `codex_reviewer` tạo qua `POST /sessions`: `idle` → gửi việc → `processing` → `completed` sau 12,3 giây; câu trả lời cuối đọc qua `GET /terminals/{id}/output?mode=last` |
 | 4 | Hai provider hỗ trợ chế độ chạy cần thiết | **Đạt** | Codex: chỉ đọc qua `codexProfile`. Claude: `permissionMode: acceptEdits` ra đúng cờ `--permission-mode acceptEdits`; sửa tệp và chạy lệnh trong workspace không hỏi quyền |
-| 5 | ChatGPT.com gọi được công cụ MCP đọc và ghi bằng tài khoản của Linh | **Chưa đạt: thiếu mã tổ chức** | Linh có gói Business, đã tạo tunnel và khoá chạy (08/12). `tunnel-client` 0.0.22 chạy trong hộp riêng (`deploy/tunnel.py`), khởi động được máy chủ thử `probe.py` và tới được `api.openai.com`, nhưng mọi lần poll bị `401 tunnel_active_organization_required`: cần thêm `CONTROL_PLANE_ORGANIZATION_ID`. Chưa có lời gọi nào từ ChatGPT. Chi tiết và ranh giới đã đo: `docs/tunnel-setup.md` |
+| 5 | ChatGPT.com gọi được công cụ MCP đọc và ghi bằng tài khoản của Linh | **Đang đo: tunnel đã nối, chờ Linh gọi từ ChatGPT** | Linh có gói Business, đã tạo tunnel và khoá chạy (08/12). `tunnel-client` 0.0.22 chạy trong hộp riêng (`deploy/tunnel.py`) với máy chủ thử `probe.py` phía sau. Lần đầu mọi lần poll bị `401 tunnel_active_organization_required` (khoá tạo nhầm); với khoá tạo lại thì `control-plane` ở trạng thái `polling`, không lỗi. Chưa có lời gọi nào từ ChatGPT. Chi tiết và ranh giới đã đo: `docs/tunnel-setup.md` |
 | 6 | Lấy trạng thái và kết quả bằng chương trình đủ tin cậy | **Đạt** | Ba run của Phase 1: trạng thái run và từng bước qua `GET /workflows/runs/{id}`, lời từng bước ở `steps[].result.text`, bản ghi terminal ở `…/steps/{step}/transcript` (đọc được cả sau khi terminal đã đóng), huỷ qua `…/cancel`. Kết quả cấp run thì CAO không ghi sổ: kịch bản tự lưu `~/results/<run>.json` |
 | 7 | Ép được các ranh giới an ninh | **Đạt, có ba điểm còn mở** | Bảng "Ranh giới" bên dưới |
 
-**Kết luận Phase 0:** CAO dùng được làm runtime. Sáu cổng đạt. Cổng 5 chưa đạt: tunnel đã dựng nhưng
-OpenAI đòi mã tổ chức, chờ Linh bổ sung. Chưa bật quyền viết mã trên repo thật.
+**Kết luận Phase 0:** CAO dùng được làm runtime. Sáu cổng đạt. Cổng 5 đang đo: tunnel đã nối tới
+OpenAI, chờ Linh thêm máy chủ trong ChatGPT và gọi hai công cụ. Chưa bật quyền viết mã trên repo thật.
 
 ## Ranh giới đã đo (cổng 7)
 
