@@ -5,10 +5,11 @@ trong ngoặc kép chép nguyên từ tài liệu chính thức của OpenAI, đ
 Secure MCP Tunnel, hướng dẫn người dùng và README của `openai/tunnel-client`). Chỗ nào tài liệu không
 nói, tôi ghi "chưa kiểm".
 
-## Mục đích lúc này: đo cổng số 5 của Phase 0
+## Mục đích: đo cổng số 5 của Phase 0 (đã đạt 08/12/2026)
 
 Cổng 5: ChatGPT.com, bằng tài khoản Business của Linh, gọi được **một công cụ đọc và một công cụ ghi**
-của một máy chủ MCP nằm trên máy này. Chưa đạt cổng này thì chưa viết gateway (Phase 2).
+của một máy chủ MCP nằm trên máy này. Kết quả và bảng giờ: `docs/poc-results.md`, mục "Cổng 5". Tunnel
+đang tắt; plugin thử trong ChatGPT sẽ báo lỗi cho tới khi tunnel chạy lại.
 
 Phía sau tunnel lúc đo chỉ có máy chủ thử `src/agent_bridge/probe.py`, không có CAO, không có repo nào:
 

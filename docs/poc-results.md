@@ -12,12 +12,46 @@ Chạy lại phần đo ranh giới: `uv run pytest -q` (13 kiểm thử, 5 cái
 | 2 | Claude Code chạy qua CAO bằng xác thực được hỗ trợ | **Đạt** | Token `claude setup-token` mới (108 ký tự, phạm vi `user:inference`), đọc từ tệp trong hộp có HOME trống. Phiên `claude_executor` tạo qua `POST /sessions`: `idle` → gửi việc → `processing` → `completed` sau 7,3 giây. Dòng lệnh thật: `claude --permission-mode acceptEdits …`, không có cờ bỏ qua quyền. Mô hình mặc định đo được: `claude-sonnet-5-5` (chưa cấu hình mô hình nào) |
 | 3 | Codex chạy qua CAO bằng phiên ChatGPT sẵn có | **Đạt** | Phiên `codex_reviewer` tạo qua `POST /sessions`: `idle` → gửi việc → `processing` → `completed` sau 12,3 giây; câu trả lời cuối đọc qua `GET /terminals/{id}/output?mode=last` |
 | 4 | Hai provider hỗ trợ chế độ chạy cần thiết | **Đạt** | Codex: chỉ đọc qua `codexProfile`. Claude: `permissionMode: acceptEdits` ra đúng cờ `--permission-mode acceptEdits`; sửa tệp và chạy lệnh trong workspace không hỏi quyền |
-| 5 | ChatGPT.com gọi được công cụ MCP đọc và ghi bằng tài khoản của Linh | **Đang đo: ChatGPT đã nối và thấy hai công cụ, chưa gọi công cụ nào** | Linh có gói Business, đã tạo tunnel và khoá chạy (08/12). `tunnel-client` 0.0.22 chạy trong hộp riêng (`deploy/tunnel.py`) với máy chủ thử `probe.py` phía sau. Lần đầu mọi lần poll bị `401 tunnel_active_organization_required` (khoá tạo nhầm); với khoá tạo lại thì `control-plane` ở trạng thái `polling`, không lỗi. Lần thêm máy chủ đầu tiên trong ChatGPT bị từ chối ở phía OpenAI (không yêu cầu nào tới máy này): tunnel chỉ gắn với một tổ chức Platform, chưa gắn workspace ChatGPT nào. Sau khi Linh thêm mã workspace vào tunnel (17:24), ChatGPT tạo được plugin: lệnh dò máy chủ và `tools/list` tới nơi, trả về `probe_read`, `probe_write`. Chưa có lời gọi công cụ nào. Chi tiết và ranh giới đã đo: `docs/tunnel-setup.md` |
+| 5 | ChatGPT.com gọi được công cụ MCP đọc và ghi bằng tài khoản của Linh | **Đạt** (08/12) | Tài khoản ChatGPT Business của Linh, plugin tạo qua Connection: Tunnel, No authentication. ChatGPT gọi `probe_read` lúc 17:37:36 và `probe_write` lúc 17:38:05; sổ của máy chủ thử ghi đúng hai lời gọi đó, đúng giờ và đúng ghi chú mà ChatGPT hiển thị. Mục "Cổng 5" bên dưới |
 | 6 | Lấy trạng thái và kết quả bằng chương trình đủ tin cậy | **Đạt** | Ba run của Phase 1: trạng thái run và từng bước qua `GET /workflows/runs/{id}`, lời từng bước ở `steps[].result.text`, bản ghi terminal ở `…/steps/{step}/transcript` (đọc được cả sau khi terminal đã đóng), huỷ qua `…/cancel`. Kết quả cấp run thì CAO không ghi sổ: kịch bản tự lưu `~/results/<run>.json` |
 | 7 | Ép được các ranh giới an ninh | **Đạt, có ba điểm còn mở** | Bảng "Ranh giới" bên dưới |
 
-**Kết luận Phase 0:** CAO dùng được làm runtime. Sáu cổng đạt. Cổng 5 đang đo: ChatGPT đã nối qua
-tunnel và thấy hai công cụ; chờ Linh gọi công cụ đọc và công cụ ghi. Chưa bật quyền viết mã trên repo thật.
+**Kết luận Phase 0:** CAO dùng được làm runtime. Cả bảy cổng đạt (cổng 7 còn ba điểm mở, xem
+`docs/threat-model.md`). Chưa bật quyền viết mã trên repo thật.
+
+## Cổng 5: ChatGPT gọi công cụ qua tunnel (08/12/2026)
+
+Dựng: `tunnel-client-runtime` 0.0.22 trong hộp riêng (`deploy/tunnel.py`), phía sau chỉ có máy chủ thử
+`src/agent_bridge/probe.py` qua stdio. Phía ChatGPT: workspace Business của Linh, thêm máy chủ MCP với
+Connection: Tunnel, No authentication.
+
+| Giờ (VN) | Việc | Kết quả |
+|---|---|---|
+| 17:07 | Chạy lần 1, khoá đầu tiên | Mọi lần poll bị `401 tunnel_active_organization_required`. Linh nói khoá tạo nhầm |
+| 17:09 | Chạy lần 2, khoá tạo lại, cùng mã tunnel | `control-plane` ở trạng thái `polling`, không lỗi |
+| ~17:13 | Linh thêm máy chủ trong ChatGPT | ChatGPT báo máy chủ MCP từ chối quyền truy cập. Không yêu cầu nào tới máy này. Tunnel chỉ có `organization_ids`, không có `workspace_ids` |
+| 17:24 | Linh thêm mã workspace vào tunnel trên Platform, thêm lại máy chủ | Lệnh dò máy chủ và `tools/list` tới nơi; trả về `probe_read`, `probe_write` |
+| 17:37:36 | ChatGPT gọi `probe_read` | Sổ máy chủ thử có dòng `probe_read` đúng giây đó; ChatGPT hiện đúng chuỗi máy chủ trả ("notes written so far: 0") |
+| 17:38:05 | ChatGPT gọi `probe_write`, ghi chú "xin chào từ ChatGPT" | Sổ có dòng `probe_write` với đúng ghi chú; ChatGPT hiện "written (19 characters): xin chào từ ChatGPT" |
+| 17:39 | Tắt tunnel | Không còn tiến trình, không còn gì nghe |
+
+Sổ của máy chủ thử (nguyên văn, giờ là epoch):
+
+```
+{"ts": 1796726256.439, "tool": "probe_read"}
+{"ts": 1796726285.193, "tool": "probe_write", "note": "xin chào từ ChatGPT"}
+```
+
+Số của `tunnel-client` cả phiên: 4 lệnh nhận, 4 xong, 0 hỏng, 0 quá hạn, 4 trả lời được OpenAI nhận; nhật ký
+không có dòng WARN hay ERROR nào.
+
+Điều cổng này chứng minh và chưa chứng minh:
+
+- Chứng minh: tài khoản Business này tạo được plugin MCP tuỳ biến qua tunnel và gọi được cả công cụ đọc
+  lẫn công cụ ghi (công cụ khai `readOnlyHint: false`); đường đi không cần mở cổng vào.
+- Chưa biết: ChatGPT có hỏi người dùng xác nhận trước khi gọi công cụ ghi không (Linh chưa nói); hành vi
+  khi một công cụ trả lời chậm gần hạn 120 giây; xác thực OAuth (lần đo dùng No authentication).
+- Giờ trong câu trả lời của máy chủ thử là UTC vì hộp không có dữ liệu múi giờ. Không phải lỗi.
 
 ## Ranh giới đã đo (cổng 7)
 

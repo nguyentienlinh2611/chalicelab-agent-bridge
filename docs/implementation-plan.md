@@ -3,15 +3,14 @@
 Thay `docs/plan-phase1.md` (kế hoạch cho gateway tự viết vòng lặp, đã bỏ). Mỗi phase chỉ bắt đầu khi phase
 trước có bằng chứng trong `docs/poc-results.md`.
 
-## Phase 0: tương thích — sáu cổng đạt, cổng 5 chờ Linh
+## Phase 0: tương thích — xong, cả bảy cổng đạt (08/12)
 
 - [x] Đọc mã nguồn và tài liệu CAO ở một commit cố định (`docs/cao-integration.md`).
 - [x] Cài CAO, tmux vào thư mục người dùng; dựng hộp; đo ranh giới.
 - [x] Codex qua CAO bằng phiên ChatGPT sẵn có, chỉ đọc.
 - [x] Claude qua CAO bằng token `setup-token` mới (08/12).
-- [ ] **ChatGPT gọi được công cụ ghi** — đo bằng máy chủ thử `probe.py` sau tunnel, trước khi viết gateway.
-      08/12: `tunnel-client` chạy trong hộp riêng và đã nối tới OpenAI; chờ Linh thêm máy chủ trong ChatGPT
-      và gọi hai công cụ (`docs/tunnel-setup.md`, bước 6).
+- [x] **ChatGPT gọi được công cụ đọc và công cụ ghi** qua tunnel, bằng máy chủ thử `probe.py` (08/12;
+      `docs/poc-results.md`, mục "Cổng 5").
 
 ## Phase 1: PoC cục bộ — xong (bốn run)
 
