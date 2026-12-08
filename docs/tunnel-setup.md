@@ -184,6 +184,38 @@ Chỉ làm được trên bản web của ChatGPT.
 > "verify that the tunnel is associated with the target ChatGPT workspace, not only with a Platform
 > organization" "and that the app creator has Tunnels **Read** + **Use**."
 
+### Đã gặp 08/12: ChatGPT báo máy chủ MCP từ chối quyền truy cập
+
+Linh thêm máy chủ qua Tunnel, chọn No authentication, ChatGPT báo: "Server MCP đã từ chối quyền truy cập.
+Hãy kiểm tra cài đặt xác thực của bạn và nếu đang dùng đường hầm, hãy kiểm tra cả quyền truy cập không
+gian làm việc của đường hầm đó."
+
+Số đo phía máy này lúc đó:
+
+- `tunnel-client` đang chạy, `control-plane` ở trạng thái `polling`, không lỗi.
+- Không yêu cầu nào tới nơi: `queue.enqueued: 0`, `dispatcher.completed: 0`, nhật ký không thêm dòng nào,
+  sổ của máy chủ thử trống. Vậy OpenAI từ chối ở phía họ, trước khi xếp lệnh cho tunnel.
+- Thông tin tunnel (tra chỉ-đọc bằng khoá chạy: `tunnel-client admin --json tunnels get <mã tunnel>` của
+  bản đầy đủ, chạy trong cùng hộp) có **một** `organization_ids` và **không có** `workspace_ids`.
+
+Khớp với tài liệu: "A tunnel associated only with a personal Platform organization doesn't automatically
+appear in an Enterprise/Edu workspace." Cách sửa theo tài liệu: "If the Platform organization and ChatGPT
+workspace are already linked, you can add the missing organization or workspace in Platform tunnel
+settings." Trong bảng Tunnels trên Platform, bấm Edit ở dòng tunnel, thêm mã workspace vào ô
+**Workspace IDs** ("Add workspace IDs if this tunnel should be available to ChatGPT workspaces").
+
+Hai điều chưa kiểm:
+
+- Chỗ lấy mã workspace. Bài trợ giúp của OpenAI chỉ nói trang General của Workspace settings quản lý
+  "Workspace and organization identifiers"; mã có dạng UUID theo một bài khác.
+- Lưu có được không. Trên diễn đàn OpenAI (06–08/2026) có người gặp "We couldn't automatically verify the
+  association between these workspaces and organizations" (mã `tunnel_principal_association_unverified`)
+  khi thêm workspace; OpenAI nói đã sửa ngày 11/08/2026. Tài liệu ghi đường còn lại là nhờ OpenAI gắn
+  tay ("contact your OpenAI account team to request a reviewed manual association override").
+
+Người thêm máy chủ trong ChatGPT cũng cần quyền Tunnels Read + Use; "Allow up to 30 minutes for a new
+role assignment to propagate."
+
 ## Giới hạn ảnh hưởng tới thiết kế
 
 | Giới hạn | Giá trị |
