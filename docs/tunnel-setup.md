@@ -27,7 +27,7 @@ Nó không đọc tệp nào khác, không chạy lệnh, không gọi mạng. B
 | 1 | Linh | Xem ChatGPT Business có mục thêm máy chủ MCP qua Tunnel không |
 | 2 | Linh | Tạo tunnel trên Platform, gắn với workspace ChatGPT Business |
 | 3 | Linh | Tạo khoá chạy (Restricted, Tunnels Read + Use) |
-| 4 | Linh | Cất mã tunnel và khoá vào một tệp quyền 600 trên máy này |
+| 4 | Linh | Cất mã tunnel, khoá và mã tổ chức vào một tệp quyền 600 trên máy này |
 | 5 | agent, sau khi Linh duyệt | Chạy `tunnel-client` với máy chủ thử phía sau |
 | 6 | Linh | Thêm máy chủ trong ChatGPT, gọi công cụ đọc rồi công cụ ghi |
 | 7 | agent | Đối chiếu sổ của máy chủ thử, ghi kết quả vào `docs/poc-results.md` |
@@ -67,53 +67,101 @@ Các ô trong hộp thoại tạo tunnel: tài liệu không tả bằng chữ, 
 Khoá này không cần và không được có quyền gọi mô hình. Chi phí của tunnel: tài liệu không nêu,
 **chưa kiểm**; khoá chỉ có quyền Tunnels nên không gọi được mô hình tính tiền.
 
-## Bước 4: cất hai giá trị vào máy
+## Bước 4: cất ba giá trị vào máy
+
+Tệp `~/.secret/chatgpt-tunnel` (Linh chọn chỗ này ngày 08/12; đổi chỗ thì đặt biến
+`BRIDGE_TUNNEL_SECRET`). `deploy/tunnel.py` tìm ba giá trị theo mẫu, nên nhãn đứng trước ghi sao cũng
+được:
+
+```
+tunnel_id: tunnel_...
+api_key: sk-...
+organization_id: org-...
+```
+
+- **Mã tổ chức là bắt buộc**, dù tài liệu chỉ nhắc tới nó ở phần trợ giúp của cờ. Thiếu nó, đo ngày
+  08/12: OpenAI trả `401 tunnel_active_organization_required` ("set --control-plane.organization-id,
+  CONTROL_PLANE_ORGANIZATION_ID ... to the tunnel's organization ID"). Lấy ở trang cài đặt chung của tổ
+  chức trên Platform (mục Organization ID); đường bấm này tôi ghi theo trí nhớ, **chưa kiểm**.
+- Nên đặt quyền `chmod 700 ~/.secret; chmod 600 ~/.secret/chatgpt-tunnel` (lúc đo tệp đang là 664).
+- Đừng dán các giá trị này vào khung chat. Agent chỉ đọc tệp bằng chương trình, không in ra, không
+  `source`.
+
+## Bước 5: chạy `tunnel-client` (agent làm; Linh duyệt ngày 08/12)
 
 ```bash
-install -m 600 /dev/null ~/.config/chalicelab/openai-tunnel.env
+python3 deploy/tunnel.py up      # tiền cảnh; nhật ký ở ~/.local/share/chalicelab-agent-bridge/tunnel/tunnel-client.log
+python3 deploy/tunnel.py down
 ```
 
-Rồi mở tệp bằng trình soạn thảo, ghi hai dòng (tên biến đúng như `tunnel-client` đọc):
+**Đã đo 08/12:** `tunnel-client` khởi động trong hộp, chạy được máy chủ thử qua stdio, tới được
+`api.openai.com` qua proxy. Lần chạy đầu bị từ chối 401 vì thiếu mã tổ chức (xem bước 4), nên **chưa có
+lần poll nào thành công**.
 
-```
-CONTROL_PLANE_TUNNEL_ID=tunnel_...
-CONTROL_PLANE_API_KEY=sk-...
-```
-
-Đừng dán hai giá trị này vào khung chat. Agent chỉ đọc tệp bằng chương trình, không in ra, không
-`source`.
-
-## Bước 5: chạy `tunnel-client` (agent làm, cần Linh duyệt trước)
-
-**Chưa chạy lần nào.** Phần dưới là cách sẽ chạy; cờ lệnh sẽ được đối chiếu với `--help` của chính tệp
-chạy trước khi dùng, và đoạn này được sửa theo kết quả thật.
-
-- Tệp chạy: bản `tunnel-client-runtime` v0.0.22 cho linux-amd64, tải từ trang phát hành của
-  `openai/tunnel-client` trên GitHub. Mã băm SHA-256 của tệp zip
+- Tệp chạy: bản `tunnel-client-runtime` v0.0.22 cho linux-amd64 (`0.0.22 git sha a6b1820… flavor=runtime`),
+  tải từ trang phát hành của `openai/tunnel-client` trên GitHub, đặt ở
+  `~/.local/share/chalicelab-agent-bridge/tunnel-client/`. Mã băm SHA-256 của tệp zip
   `4160aa11731139c9403b71fa90bc4a92f9680b85af13d8d65e57dedc68c94ac5`, khớp tệp `SHA256SUMS.txt` của
   chính bản phát hành (nghĩa là tải về không hỏng, không phải một nguồn kiểm chứng độc lập).
-- Vì sao bản runtime: nó chỉ có lệnh `run`, không có lệnh quản trị và không kèm `cloudflared`. Bản đầy
-  đủ (zip `6705617905a007c3985e97833d809d451777ad6288d64d5fcbc08295db644f60`, cũng đã tải và khớp mã
-  băm) có `doctor`, `init`, `health`; chỉ dùng tới nếu kết nối hỏng cần chẩn đoán.
-- Đường mạng: chỉ gọi **ra** `api.openai.com:443` (`/v1/tunnel/*`). Không mở cổng vào, không đổi tường
-  lửa. Cổng theo dõi `/healthz`, `/readyz` chỉ nghe loopback.
-- Biến môi trường: `CONTROL_PLANE_API_KEY`, `CONTROL_PLANE_TUNNEL_ID` (đọc từ tệp ở bước 4) và
-  `MCP_COMMAND` (lệnh chạy máy chủ thử qua stdio).
-- Giới hạn tệp: cả `tunnel-client` và máy chủ thử chạy trong `deploy/box/landlock.py`. Chỉ đọc `/usr`,
-  `/etc`, `/proc`, repo này, Python của `uv` và tệp chạy; chỉ ghi `/dev` và thư mục
-  `~/.local/share/chalicelab-agent-bridge/tunnel`. Đã đo với máy chủ thử (08/12): hai công cụ chạy
-  được, còn `~/.ssh`, `~/.kube`, `~/.config/chalicelab`, phiên Codex của hộp đều bị chặn, repo không
-  ghi được. Thư mục `run/` (nơi có socket của CAO) cố ý nằm ngoài vùng này.
-- Giới hạn mạng theo tên miền (network namespace + proxy như hộp CAO): **chưa làm** cho lần đo này,
-  để dành cho bản chạy lâu dài ở Phase 3.
-- Chạy như dịch vụ mức người dùng trên Linux: tài liệu không có, **chưa kiểm**. Lần đo này chạy tay và
-  tắt ngay sau khi đo.
+- Vì sao bản runtime: nó chỉ có lệnh `run` (đã xem `--help`), không có lệnh quản trị và không kèm
+  `cloudflared`. Bản đầy đủ (zip `6705617905a007c3985e97833d809d451777ad6288d64d5fcbc08295db644f60`,
+  đã tải, khớp mã băm, chưa chạy) có `doctor`, `init`, `health`.
+- Cờ đang dùng (đối chiếu với `run --help`): `--http-proxy`, `--control-plane.poll-channel main`,
+  `--mcp.oauth-discovery disabled`, `--harpoon.hosts-include-loopback=false`,
+  `--harpoon.hosts-include-private=false`, `--mcp.command "<python> -m agent_bridge.probe"`,
+  `--health.unix-socket`, `--log.file`. Khoá, mã tunnel, mã tổ chức đi qua biến môi trường
+  `CONTROL_PLANE_API_KEY`, `CONTROL_PLANE_TUNNEL_ID`, `CONTROL_PLANE_ORGANIZATION_ID`.
+
+### Harpoon: vì sao tunnel-client phải nằm trong hộp có ranh giới mạng
+
+`tunnel-client` có sẵn một máy chủ MCP nhúng tên Harpoon: "an embedded MCP server that exposes an
+allowlisted, buffered HTTP client with labeled targets". Đích của nó đến từ cấu hình hoặc từ việc dò
+OAuth, và mặc định nó coi địa chỉ loopback và địa chỉ mạng riêng là đích hợp lệ để tự đăng ký
+(`--harpoon.hosts-include-loopback`, `--harpoon.hosts-include-private`, mặc định `true`). Nghĩa là cấu
+hình sai một chỗ thì phía ChatGPT có thể gọi HTTP tới một máy trong mạng LAN qua chính tunnel này.
+
+Ta đóng nó hai lớp:
+
+1. Cờ: chỉ poll kênh `main` ("Once configured, this is an allowlist: omitted channels are disabled"),
+   tắt dò OAuth, tắt hai cờ tự đăng ký, không khai đích nào. Nhật ký lúc chạy: `target_count=0`, kênh
+   đăng ký chỉ có `main`, "OAuth discovery disabled by configuration".
+2. Ranh giới thật, không phụ thuộc cờ: `deploy/tunnel.py` chạy nó trong một hộp bubblewrap riêng.
+
+| Phép đo trong hộp tunnel (08/12, `tests/test_tunnel_box.py`) | Kết quả |
+|---|---|
+| `api.openai.com:443` qua proxy | tới được (401 vì không đưa khoá) |
+| `github.com`, `api.anthropic.com` qua proxy | bị từ chối |
+| `192.168.1.140:6443` (cụm k3s), qua proxy và trực tiếp | không tới được |
+| `api.openai.com` không qua proxy | không tới được (không có mạng ngoài loopback của hộp) |
+| `127.0.0.1:9889` (cao-server) | không tới được |
+| `~/.ssh`, `~/.secret`, `~/.config`, `~/.kube`, `chalicelab-deploy`, `run/` và `home/` của hộp CAO | không tồn tại trong hộp |
+| Ghi vào mã của repo, vào thư mục tệp chạy | không ghi được |
+| Biến môi trường chứa khoá khi chạy `tunnel.py run` | không có |
+
+Máy chủ thử là tiến trình con của `tunnel-client`, nên nó thừa hưởng biến môi trường chứa khoá chạy. Chấp
+nhận được với máy chủ thử (nó không đọc biến đó, không có mạng). Gateway thật sẽ chạy ngoài hộp này và
+nối qua socket, không qua stdio.
+
+### `/readyz` không chứng minh đã nối được OpenAI
+
+Đo 08/12: trong lúc mọi lần poll đều bị 401, `/readyz` vẫn trả `ready` và `/healthz` trả `live`. Muốn
+biết tunnel có thật sự nối được thì đọc nhật ký: không được có dòng `poll failed`.
+
+```bash
+T=~/.local/share/chalicelab-agent-bridge/tunnel
+curl -s --unix-socket $T/health.sock http://x/readyz
+grep -c 'poll failed' $T/tunnel-client.log
+```
+
+Nhật ký có in mã tunnel. Che nó trước khi dán đi đâu.
+
+Chưa làm: chạy như dịch vụ (tài liệu chỉ có mẫu systemd mức hệ thống). Hiện chạy tay, tắt sau khi đo.
 
 > "Keep `tunnel-client run ...` healthy while you create or test the app."
 
 ## Bước 6: thêm máy chủ trong ChatGPT và gọi thử
 
-Làm sau khi agent báo tunnel đã sẵn sàng (`/readyz` trả tốt).
+Làm sau khi agent báo tunnel đã nối được (nhật ký không còn dòng `poll failed`).
 
 1. `chatgpt.com/plugins` → dấu cộng → **Add custom MCP server** → **Connection: Tunnel**.
 2. Chọn tunnel trong danh sách, hoặc dán mã tunnel.

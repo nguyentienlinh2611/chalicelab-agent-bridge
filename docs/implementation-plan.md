@@ -10,8 +10,8 @@ trước có bằng chứng trong `docs/poc-results.md`.
 - [x] Codex qua CAO bằng phiên ChatGPT sẵn có, chỉ đọc.
 - [x] Claude qua CAO bằng token `setup-token` mới (08/12).
 - [ ] **ChatGPT gọi được công cụ ghi** — đo bằng máy chủ thử `probe.py` sau tunnel, trước khi viết gateway.
-      Linh đã có gói Business (08/12); còn chờ Linh tạo tunnel, khoá chạy và duyệt chạy `tunnel-client`
-      (`docs/tunnel-setup.md`).
+      08/12: tunnel đã dựng, `tunnel-client` chạy trong hộp riêng, nhưng OpenAI trả 401 vì thiếu mã tổ chức;
+      chờ Linh thêm dòng `org-...` vào tệp bí mật (`docs/tunnel-setup.md`).
 
 ## Phase 1: PoC cục bộ — xong (bốn run)
 

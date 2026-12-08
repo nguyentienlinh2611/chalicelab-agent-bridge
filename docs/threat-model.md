@@ -26,7 +26,8 @@ là ranh giới của hệ điều hành, không phải lời dặn trong prompt
 | T12 | ChatGPT (hoặc ai chiếm được phiên ChatGPT) chạy lệnh tuỳ ý, đọc tệp ngoài workspace | Gateway chỉ có 11 công cụ có kiểu, danh sách workspace, không có công cụ chạy lệnh | **Chưa có** (Phase 2) |
 | T13 | Lộ bí mật qua chữ trả về ChatGPT | `redact.py` che dạng token trước khi trả; CAO cũng che bản ghi bước | **Chưa nối** (Phase 2) |
 | T14 | Lệch phiên Codex: bản chép `auth.json` trong hộp làm mới token, bản ngoài hỏng (hoặc ngược lại) | Token còn hạn 7,9 ngày lúc chép nên PoC chưa đụng; lâu dài cần `codex login` riêng trong hộp | **Mở** |
-| T15 | Đầu vào từ Internet tới máy | Không mở cổng vào: tunnel gọi ra; `cao-server` chỉ nghe loopback trong hộp | Theo thiết kế; tunnel chưa dựng |
+| T15 | Đầu vào từ Internet tới máy | Không mở cổng vào: tunnel gọi ra; `cao-server` chỉ nghe loopback trong hộp | Theo thiết kế |
+| T16 | `tunnel-client` bị dùng làm bàn đạp vào mạng LAN (tính năng Harpoon của nó là một máy khách HTTP, mặc định nhận địa chỉ loopback và mạng riêng) hoặc đọc tệp của máy | Hộp bubblewrap riêng (`deploy/tunnel.py`): đường ra duy nhất là `api.openai.com:443`, không thấy HOME thật; thêm cờ tắt Harpoon và dò OAuth | Đã đo (`tests/test_tunnel_box.py`) |
 
 ## Rủi ro còn lại, nói thẳng
 
