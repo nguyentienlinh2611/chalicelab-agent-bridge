@@ -1,0 +1,18 @@
+# local state, never committed
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+var/
+*.db
+*.db-wal
+*.db-shm
+config/config.yaml
+config/*.token
+.env
+.env.*
+!.env.example
+dist/
+*.egg-info/
