@@ -169,6 +169,54 @@ Số đo phụ:
   hưởng: `*.oaiusercontent.com`, `ab.chatgpt.com`, `raw.githubusercontent.com`.
 - Codex báo "1 startup issue" ở mỗi phiên; chưa xem là gì.
 
+## Phase 2: gateway, thử cục bộ (08/12/2026)
+
+`src/agent_bridge/gateway.py`, gọi qua một client MCP thật (stdio) tới CAO 2.6.0 đang chạy trong hộp.
+`gateway.json` chỉ có `poc1`. Chưa có gì đi qua tunnel: ChatGPT chưa thấy 11 công cụ này.
+
+| Công cụ | Gọi với | Kết quả đo |
+|---|---|---|
+| `list_workspaces` | | chỉ `poc1` (nhánh `main`, commit `ea4616f`); `boxtest`, `probe` không hiện |
+| `get_workflow_status` | `poc1-semver` | 6 bước đúng thứ tự; verdict của ba bước review: APPROVE, REQUEST_CHANGES, APPROVE |
+| | `poc1-cancel` | `cancelled`, không có kết quả |
+| | run không có | từ chối: `unknown run 'nope'` |
+| `get_workflow_result` | `poc1-semver` | `approved`, 2 trên 5 vòng, commit đầu và cuối, lệnh kiểm thoát 0 |
+| `get_agent_conversation` | `poc1-semver`, `review-1` | 5.215 ký tự màn hình của Codex; bước không có thì từ chối kèm danh sách bước |
+| `get_execution_evidence` | `poc1-semver` | lệnh kiểm thoát 0 ("Ran 11 tests"); verdict kèm commit; mạng trong khoảng giờ đó: cho `api.anthropic.com` 9 lần, `chatgpt.com` 103 lần; chặn `raw.githubusercontent.com` 3 lần và các tên `*.oaiusercontent.com` |
+| `get_git_diff` | commit đầu và cuối của run | 3 tệp, 178 dòng thêm; bản đầy đủ 7.096 ký tự |
+| `read_workspace_file` | `.`, `textutil/semver.py` | danh sách thư mục; nội dung tệp |
+| | `../boxtest/README.md`; workspace `boxtest` | cả hai bị từ chối |
+| `start_workflow` | một yêu cầu thử trên `poc1` | trả sau 0,1 giây: `approval_required` kèm mã; `gateway pending` liệt kê đúng input; gõ sai chữ duyệt thì thoát mã 1, không run nào được tạo. **Tôi không duyệt**; tệp chờ của lần thử đã xoá |
+| `cancel_workflow` | `poc1-semver` (đã xong) | CAO trả 409; gateway giờ từ chối trước khi gọi: `run is not running (state: completed)` |
+| `ask_agent` | một câu hỏi về `textutil/semver.py` | trả mã cuộc hỏi-đáp sau 7,8 giây; Codex đọc tệp và trả lời đúng trong 10 giây |
+| `send_agent_message` | một câu hỏi tiếp | trả lời đúng (`tests/test_semver.py`) trong 10 giây |
+
+Sau khi thử: phiên hỏi-đáp đã đóng, `poc1` không có thay đổi nào, hộp CAO đã tắt.
+
+**Phá luật để thử kiểm thử** (sửa gateway, chạy `tests/test_gateway.py`, khôi phục):
+
+| Phá | Kiểm thử |
+|---|---|
+| bỏ kiểm đường dẫn sau khi giải symlink | đỏ |
+| cho phép `..` trong đường dẫn | đỏ |
+| bỏ kiểm tên ref của git | đỏ |
+| bỏ cờ `write` khi chạy workflow | đỏ |
+| cho nhắn tới terminal không phải của `ask_agent` | đỏ |
+| lấy verdict từ lời của executor | đỏ |
+| chạy `git`/`cat` ngay trên máy, không sandbox | đỏ (2 kiểm thử) |
+| bỏ kiểm symlink ở `_ws` | **xanh**: lớp thứ hai (`O_NOFOLLOW`) vẫn chặn; bỏ cả hai lớp thì đỏ |
+
+Một phát hiện từ việc này: kiểm thử đầu tiên cho "repo có `.git/config` độc" là kiểm thử rỗng. `git diff`
+giữa hai commit không gọi `fsmonitor`, pager hay `diff.external` (đã tắt bằng cờ), nên bỏ sandbox nó vẫn
+xanh. Thay bằng đường có thật: `objects/info/alternates` trỏ vào kho object của một repo khác trên máy cộng
+một ref tới commit của repo đó. Ngoài sandbox `git diff` in ra nội dung repo kia; trong sandbox thì không.
+
+**Chưa đo:** gateway sau tunnel; duyệt thật qua `gateway approve` (mới thử với CAO giả trong kiểm thử, vì
+duyệt là việc của Linh); một run do gateway khởi động chạy trọn; hành vi khi CAO trả lời chậm.
+
+**Đã biết:** profile reviewer thêm dòng `VERDICT: APPROVE` vào cuối cả câu trả lời hỏi-đáp. `ask_agent`
+chỉ có Codex.
+
 ## Đính chính những điều tôi đã báo sai trước đó
 
 1. **"Token Claude đã lấy, test thành công" là sai.** Giá trị lưu chỉ có 72 ký tự và thiếu tiền tố

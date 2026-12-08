@@ -1,35 +1,22 @@
-"""Output redaction — xoá pattern secret trước khi trả về tool caller."""
+"""Che bí mật trong chữ trước khi trả cho ChatGPT. Lớp phòng thủ thứ hai: ranh giới thật là hộp không có bí mật."""
 from __future__ import annotations
 
 import re
 
-# Pattern token / key / cert
 _PATTERNS = [
-    re.compile(r'oat0[12]-[A-Za-z0-9_\-]{20,}'),     # Claude setup-token
-    re.compile(r'sk-ant-[A-Za-z0-9_\-]{20,}'),         # Anthropic API key
-    re.compile(r'sk-[A-Za-z0-9_\-]{30,}'),             # OpenAI API key
-    re.compile(r'-----BEGIN [A-Z ]{5,30}-----'),        # PEM header
-    re.compile(r'eyJ[A-Za-z0-9_\-]{30,}'),             # JWT
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S),  # cả khối, không chỉ dòng đầu
+    re.compile(r"sk-ant-[A-Za-z0-9_\-]{20,}"),          # Anthropic (API key và setup-token sk-ant-oat01-)
+    re.compile(r"oat0[12]-[A-Za-z0-9_\-]{20,}"),        # setup-token bị cắt mất tiền tố
+    re.compile(r"sk-[A-Za-z0-9_\-]{30,}"),              # OpenAI
+    re.compile(r"gh[pousr]_[A-Za-z0-9]{30,}"),          # GitHub
+    re.compile(r"github_pat_[A-Za-z0-9_]{30,}"),
+    re.compile(r"AKIA[0-9A-Z]{16}"),                    # AWS access key id
+    re.compile(r"eyJ[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{10,}"),  # JWT
+    re.compile(r"tunnel_[0-9a-f]{32}"),
 ]
 
-# Đường dẫn tuyệt đối ngoài /workspace (thay bằng /workspace/...)
-_ABS_PATH = re.compile(r'/home/[^/\s]+(/[^\s<>"\']{3,})')
 
-
-def redact(text: str, workspace_root: str = "/workspace") -> str:
+def redact(text: str) -> str:
     for pat in _PATTERNS:
-        text = pat.sub('[REDACTED]', text)
-    # Redact đường dẫn host tuyệt đối ngoài workspace
-    def _replace_path(m: re.Match) -> str:
-        rel = m.group(1)
-        return workspace_root + rel
-    text = _ABS_PATH.sub(_replace_path, text)
+        text = pat.sub("[REDACTED]", text)
     return text
-
-
-def cap(text: str, max_bytes: int = 51200) -> tuple[str, bool]:
-    """Cắt text ở max_bytes, trả về (text_capped, was_capped)."""
-    encoded = text.encode('utf-8', errors='replace')
-    if len(encoded) <= max_bytes:
-        return text, False
-    return encoded[:max_bytes].decode('utf-8', errors='replace') + '\n[...TRUNCATED]', True

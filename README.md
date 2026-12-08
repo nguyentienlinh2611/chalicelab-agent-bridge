@@ -3,8 +3,8 @@
 Lớp mỏng quanh [AWS CLI Agent Orchestrator](https://github.com/awslabs/cli-agent-orchestrator) để ChatGPT.com
 giao việc cho Claude Code (làm) và Codex (soát độc lập) trên máy homelab, trong một hộp cách ly.
 
-Trạng thái 08/12/2026: Phase 0 đạt sáu trên bảy cổng (cổng ChatGPT chờ gói Business và tunnel), Phase 1 đã chạy
-bốn run trên repo thử. Gateway cho ChatGPT chưa viết.
+Trạng thái 08/12/2026: Phase 0 đạt cả bảy cổng (ChatGPT Business đã gọi được công cụ qua tunnel), Phase 1 đã chạy
+bốn run trên repo thử, Phase 2 (gateway 11 công cụ) xong và đã thử cục bộ. Gateway **chưa** nối vào tunnel.
 Đọc theo thứ tự: `docs/poc-results.md` → `docs/architecture.md` → `docs/cao-integration.md` →
 `docs/threat-model.md` → `docs/implementation-plan.md`.
 
@@ -21,7 +21,7 @@ from pathlib import Path
 from agent_bridge.cao import call
 print(call("POST", "/workflows", body={"name": "review_loop", "source": Path("../deploy/box/workflows/review_loop.py").read_text()}))
 PY
-uv run pytest -q                   # 13 kiểm thử; 5 cái đo ranh giới trên hộp thật
+uv run pytest -q                   # 24 kiểm thử; phần đo ranh giới chạy trên hộp thật
 ```
 
 Chạy một workflow (repo phải nằm trong `~/.local/share/chalicelab-agent-bridge/workspaces/<tên>`):
@@ -35,6 +35,22 @@ python3 -m agent_bridge.cao GET /workflows/runs/r1          # trạng thái
 python3 -m agent_bridge.cao POST /workflows/runs/r1/cancel  # huỷ
 cat ~/.local/share/chalicelab-agent-bridge/home/results/r1.json
 ```
+
+## Gateway cho ChatGPT
+
+```bash
+# cho phép một workspace (thiếu tệp này thì gateway từ chối mọi thứ; bỏ "write" thì chỉ đọc)
+cat > ~/.local/share/chalicelab-agent-bridge/gateway.json <<'JSON'
+{"workspaces": {"<tên>": {"write": true, "check_cmd": "python3 -B -m unittest -q", "step_timeout": 900}}}
+JSON
+uv run python -m agent_bridge.gateway              # nói MCP qua stdio (hộp CAO phải đang chạy)
+uv run python -m agent_bridge.gateway pending      # kế hoạch đang chờ người duyệt
+uv run python -m agent_bridge.gateway approve <mã> # in input sẽ chạy, gõ "duyet" để đồng ý
+tail ~/.local/share/chalicelab-agent-bridge/gateway/audit.log   # mỗi lời gọi công cụ một dòng
+```
+
+Sau khi duyệt, bên gọi phải gọi lại `start_workflow` với đúng tham số cũ. Nối với ChatGPT: `docs/tunnel-setup.md`
+(hiện tunnel vẫn trỏ vào máy chủ thử, chưa trỏ vào gateway).
 
 ## Khi có trục trặc
 
@@ -50,4 +66,6 @@ cat ~/.local/share/chalicelab-agent-bridge/home/results/r1.json
 | `Invalid host header` từ CAO | Gọi API với Host khác loopback; dùng `agent_bridge.cao` |
 | Agent treo, trạng thái `waiting_user_answer` | Claude hỏi quyền cho một công cụ chưa cho phép; xem màn hình qua `GET /terminals/{id}/output?mode=full` |
 | Gọi mạng hỏng trong hộp | Xem `~/.local/share/chalicelab-agent-bridge/run/egress.log`: dòng `deny` cho biết đích bị chặn |
+| Công cụ trả `internal error; see the gateway audit log` | Chi tiết cố ý không ra ngoài: xem dòng cuối của `gateway/audit.log` |
+| Công cụ trả `the orchestrator is not reachable on the server` | Hộp CAO chưa chạy (`python3 deploy/box.py up`) |
 | `403 approval_required` sau khi đã duyệt | Input, repo hoặc **bất kỳ profile nào** đã đổi: `plan_id` mới, duyệt lại |

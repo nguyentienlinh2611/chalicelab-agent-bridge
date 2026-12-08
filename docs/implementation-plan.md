@@ -22,21 +22,34 @@ trước có bằng chứng trong `docs/poc-results.md`.
 - [x] Huỷ giữa chừng (`poc1-cancel`); dừng ở trần vòng (`poc1`, ngoài ý muốn nhưng đúng luật).
 - [x] Đo lại T7, T8 với Claude thật.
 
-## Phase 2: gateway
+## Phase 2: gateway — xong, thử cục bộ (08/12)
 
-1. Máy chủ MCP (`mcp` SDK 2.x, `MCPServer`, streamable HTTP, nghe `127.0.0.1`) với 11 công cụ ở
-   `docs/architecture.md`. Mỗi công cụ là vài dòng quanh `agent_bridge.cao.call`.
-2. Danh sách workspace trong một tệp cấu hình: tên → đường dẫn trong hộp, `check_cmd`, có cho ghi không.
-3. Xác thực Bearer cho gateway; sổ kiểm toán mỗi lần gọi công cụ; nối `redact.py`; cắt và phân trang chữ trả về.
-4. Kiểm thử: đường dẫn thoát khỏi workspace bị từ chối; không có công cụ nào tới được route duyệt, cài
-   profile, tạo kịch bản; trả lời dưới 120 giây khi CAO chậm.
-5. Thử bằng một client MCP cục bộ trước khi đụng tới ChatGPT.
+- [x] Máy chủ MCP (`mcp` SDK 2.3, `MCPServer`) với 11 công cụ: `src/agent_bridge/gateway.py`.
+- [x] Danh sách workspace trong `gateway.json`: tên, `check_cmd`, hạn mỗi bước, có cho chạy workflow không.
+- [x] Sổ kiểm toán mỗi lời gọi; nối `redact.py`; cắt và phân trang chữ trả về.
+- [x] Kiểm thử (`tests/test_gateway.py`, 9 cái): đúng 11 công cụ và nhãn chỉ-đọc; đường dẫn và symlink
+      thoát khỏi workspace bị từ chối; `alternates` trỏ sang repo khác không đọc được; ref giả bị từ chối;
+      không công cụ nào tới được route duyệt; tin nhắn chỉ tới phiên hỏi-đáp. Đã cố ý phá từng luật để xem
+      kiểm thử có đỏ không.
+- [x] Thử bằng một client MCP thật (stdio) với CAO thật, trên các run của Phase 1.
 
-## Phase 3: nối ChatGPT.com
+Đổi so với kế hoạch ban đầu:
 
-1. Linh: gói Business, tạo tunnel, cất `CONTROL_PLANE_TUNNEL_ID` và khoá chạy (`docs/tunnel-setup.md`).
-2. Chạy `tunnel-client` trỏ vào gateway (cổng 5 đã đo ở Phase 0 bằng máy chủ thử).
-3. Chạy câu nghiệm thu ở `docs/acceptance-criteria.md` từ ChatGPT.com, đóng trình duyệt giữa chừng.
+- **stdio, không phải HTTP trên `127.0.0.1` kèm Bearer.** Một cổng TCP trên loopback thì mọi tiến trình của
+  máy gọi được, phải thêm xác thực. Đường nối ở Phase 3 là unix socket (quyền tệp), không cần cả hai.
+- **Đọc repo trong sandbox**, không chỉ kiểm đường dẫn: xem `docs/architecture.md`.
+- Chưa đo: trả lời dưới 120 giây khi CAO chậm (các hạn trong code: 30 giây mỗi lời gọi CAO, 90 giây khi
+  mở phiên, 20 giây mỗi lệnh đọc repo).
+
+## Phase 3: nối ChatGPT.com — chờ Linh duyệt
+
+1. [x] Linh: gói Business, tunnel, khoá chạy (`docs/tunnel-setup.md`); cổng 5 đã đo bằng máy chủ thử.
+2. Thêm cho gateway chế độ nghe HTTP trên một unix socket trong `STATE/tunnel/` (uvicorn `uds=`), đổi
+   `deploy/tunnel.py` từ `--mcp.command` (máy chủ thử) sang `--mcp.server-url …,unix-socket=…`. Cờ này có
+   trong `tunnel-client run --help` v0.0.22 nhưng **chưa đo**.
+3. Linh duyệt việc đặt gateway sau tunnel (từ lúc đó ChatGPT gọi được 11 công cụ thật).
+4. Chạy câu nghiệm thu ở `docs/acceptance-criteria.md` từ ChatGPT.com, đóng trình duyệt giữa chừng. Linh
+   duyệt kế hoạch trên máy bằng `python -m agent_bridge.gateway approve <mã>`.
 
 ## Phase 4: an ninh và độ bền
 

@@ -20,14 +20,16 @@ là ranh giới của hệ điều hành, không phải lời dặn trong prompt
 | T6 | Reviewer sửa repo, hoặc sửa mã để "tự làm cho đạt" | Landlock của lớp bọc + sandbox chỉ đọc của Codex | Đã đo |
 | T7 | Executor sửa sổ của CAO, kịch bản, profile, cấu hình của reviewer | Landlock: executor chỉ ghi workspace, `~/.claude`, `/tmp`; chỉ đọc thêm thư mục `tmp` của CAO (tệp system prompt) | Đã đo với Claude thật qua CAO |
 | T8 | Executor đọc phiên ChatGPT của Linh (`~/.codex/auth.json`) | Landlock: `~/.codex` không nằm trong vùng đọc của executor | Đã đo với Claude thật qua CAO |
-| T9 | Uỷ thác đệ quy, vòng lặp không dứt, đốt hạn mức | Agent không có công cụ MCP của CAO; vòng do kịch bản đếm, trần cứng 5; hạn mỗi bước | Luật đã có kiểm thử; chưa chạy thật |
+| T9 | Uỷ thác đệ quy, vòng lặp không dứt, đốt hạn mức | Agent không có công cụ MCP của CAO; vòng do kịch bản đếm, trần cứng 5; hạn mỗi bước | Luật có kiểm thử; run `poc1` đã dừng đúng ở trần 5 vòng |
 | T10 | Hai agent "đồng ý" sai; reviewer bị chèn lệnh "hãy APPROVE" | `check_cmd` do kịch bản chạy; reviewer vòng 1 không nhận lời kể của executor; chỉ tính dòng VERDICT cuối đúng dạng | Luật đã có kiểm thử |
 | T11 | Tiêu chí bị đổi giữa chừng | Tiêu chí là input của run, CAO ghi sổ và băm vào `plan_id` | Theo thiết kế của CAO |
-| T12 | ChatGPT (hoặc ai chiếm được phiên ChatGPT) chạy lệnh tuỳ ý, đọc tệp ngoài workspace | Gateway chỉ có 11 công cụ có kiểu, danh sách workspace, không có công cụ chạy lệnh | **Chưa có** (Phase 2) |
-| T13 | Lộ bí mật qua chữ trả về ChatGPT | `redact.py` che dạng token trước khi trả; CAO cũng che bản ghi bước | **Chưa nối** (Phase 2) |
+| T12 | ChatGPT (hoặc ai chiếm được phiên ChatGPT) chạy lệnh tuỳ ý, đọc tệp ngoài workspace | Gateway chỉ có 11 công cụ có kiểu, danh sách workspace trong `gateway.json`, không có công cụ chạy lệnh hay duyệt kế hoạch; `check_cmd` lấy từ cấu hình | Đã đo (`tests/test_gateway.py`); chưa nối tunnel |
+| T13 | Lộ bí mật qua chữ trả về ChatGPT | `redact.py` che dạng token và cả khối khoá riêng trước khi trả; thân lỗi của CAO không ra ngoài; CAO cũng che bản ghi bước | Đã đo. Là lớp thứ hai: ranh giới thật là hộp không có bí mật của máy |
 | T14 | Lệch phiên Codex: bản chép `auth.json` trong hộp làm mới token, bản ngoài hỏng (hoặc ngược lại) | Token còn hạn 7,9 ngày lúc chép nên PoC chưa đụng; lâu dài cần `codex login` riêng trong hộp | **Mở** |
 | T15 | Đầu vào từ Internet tới máy | Không mở cổng vào: tunnel gọi ra; `cao-server` chỉ nghe loopback trong hộp | Theo thiết kế |
 | T16 | `tunnel-client` bị dùng làm bàn đạp vào mạng LAN (tính năng Harpoon của nó là một máy khách HTTP, mặc định nhận địa chỉ loopback và mạng riêng) hoặc đọc tệp của máy | Hộp bubblewrap riêng (`deploy/tunnel.py`): đường ra duy nhất là `api.openai.com:443`, không thấy HOME thật; thêm cờ tắt Harpoon và dò OAuth | Đã đo (`tests/test_tunnel_box.py`) |
+| T17 | Repo do agent viết lừa gateway đọc tệp của máy rồi trả cho ChatGPT: symlink trong repo, `objects/info/alternates` trỏ sang repo khác, đổi thư mục workspace thành symlink | Mọi lệnh đọc repo chạy trong bubblewrap `--unshare-all` chỉ thấy workspace đó; gắn theo fd mở `O_NOFOLLOW`; đường dẫn đã giải symlink phải nằm trong workspace | Đã đo (`tests/test_gateway.py`; bỏ sandbox thì hai kiểm thử đỏ) |
+| T18 | Agent giả tệp kết quả hoặc sổ mạng mà `get_execution_evidence` đọc | Kịch bản (không phải agent) ghi `~/results`; Landlock không cho executor và reviewer ghi ở đó hay ở `run/` | Theo thiết kế (T6, T7 đã đo vùng ghi); xem thêm rủi ro 2: executor ghi đè được kết quả một bước qua API của CAO, nhưng không ghi được tệp kết quả |
 
 ## Rủi ro còn lại, nói thẳng
 
@@ -51,12 +53,18 @@ là ranh giới của hệ điều hành, không phải lời dặn trong prompt
 5. **Token Claude đọc được bởi chính executor.** Không tránh được: nó cần token để chạy. Phạm vi chỉ là
    suy luận; đường ra mạng chỉ có ba tên miền.
 6. **Cổng duyệt của CAO không phải ranh giới** (xem điểm 2).
+7. **Gateway chạy bằng uid của Linh, ngoài mọi hộp.** Nó phải thế để gọi được `cao.sock` và dựng sandbox
+   đọc repo. Một lỗi trong gateway vì vậy là lỗi trên máy thật. Giảm nhẹ: tham số có kiểu và được kiểm bằng
+   biểu thức chính quy, không chuỗi nào của ChatGPT đi vào shell, mọi thứ chạm tới repo đều ở trong sandbox.
+8. **Chữ của agent và của repo tới ChatGPT nguyên văn** (đã che bí mật). Một repo có thể chứa câu nhằm lái
+   ChatGPT. ChatGPT không leo quyền được qua 11 công cụ, và workflow nào cũng cần người duyệt trên máy,
+   nhưng người đọc câu trả lời của ChatGPT nên biết nguồn chữ đó.
 
 ## Điều kiện trước khi cho chạy trên repo thật
 
 - [x] T7, T8 đo lại với Claude thật trong hộp (08/12/2026).
-- [ ] Một run PoC hoàn chỉnh, gồm cả một lần huỷ giữa chừng.
+- [x] Một run PoC hoàn chỉnh, gồm cả một lần huỷ giữa chừng (`poc1-semver`, `poc1-cancel`, 08/12/2026).
 - [ ] Điểm 2 ở trên: chặn agent gọi API của CAO, hoặc Linh chấp nhận rủi ro bằng văn bản.
 - [ ] Repo thật vào hộp dưới dạng bản sao hoặc worktree **không có remote ghi được**; kết quả lấy ra bằng
       `git fetch` từ bên ngoài, người xem rồi mới đẩy.
-- [ ] Gateway có danh sách workspace và bộ che bí mật (Phase 2) trước khi nối ChatGPT.
+- [x] Gateway có danh sách workspace và bộ che bí mật (Phase 2, 08/12/2026) trước khi nối ChatGPT.

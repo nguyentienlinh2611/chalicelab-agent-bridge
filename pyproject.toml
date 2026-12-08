@@ -5,7 +5,7 @@ description = "Lớp mỏng quanh AWS CLI Agent Orchestrator: hộp cách ly, pr
 requires-python = ">=3.11"
 dependencies = [
     "mcp>=2,<3",
-]  # `mcp`: máy chủ thử cổng 5 (probe.py), sau này là gateway; phần còn lại chỉ dùng thư viện chuẩn
+]  # `mcp`: máy chủ thử cổng 5 (probe.py) và gateway.py; phần còn lại chỉ dùng thư viện chuẩn
 
 [dependency-groups]
 dev = ["pytest>=8"]
