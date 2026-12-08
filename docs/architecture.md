@@ -34,7 +34,7 @@ Gateway MCP (ngoài hộp, cùng máy)                                  [Phase 2
 | `deploy/box/landlock.py` | Giới hạn đọc/ghi tệp cho một lệnh và con cháu của nó | chạy, có kiểm thử |
 | `deploy/box/profiles/` | `claude_executor`, `codex_reviewer` | đã cài vào CAO |
 | `deploy/box/seed/` | Cấu hình ban đầu của HOME trong hộp (Codex chỉ đọc, quyền Claude) | đã chép |
-| `deploy/box/workflows/review_loop.py` | Vòng thực thi–review có giới hạn | đã chạy ba run thật (xem `docs/poc-results.md`) |
+| `deploy/box/workflows/review_loop.py` | Vòng thực thi–review có giới hạn | đã chạy bốn run thật (xem `docs/poc-results.md`) |
 | `src/agent_bridge/cao.py` | Client HTTP tới CAO qua unix socket | chạy |
 | `src/agent_bridge/redact.py` | Che bí mật trong chữ trả về | có, chưa nối (Phase 2) |
 | gateway MCP | Mặt công cụ cho ChatGPT | **chưa viết** (Phase 2) |

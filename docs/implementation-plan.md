@@ -11,13 +11,13 @@ trước có bằng chứng trong `docs/poc-results.md`.
 - [x] Claude qua CAO bằng token `setup-token` mới (08/12).
 - [ ] **ChatGPT gọi được công cụ ghi** — chờ Linh lên gói Business và tạo tunnel (`docs/tunnel-setup.md`).
 
-## Phase 1: PoC cục bộ — đã chạy ba run, còn một việc
+## Phase 1: PoC cục bộ — xong (bốn run)
 
 - [x] Hai profile, kịch bản `review_loop`, repo dùng một lần `poc1`, kiểm thử luật.
 - [x] Linh duyệt chạy PoC (08/12).
 - [x] Chạy trọn run: `poc1` (dừng ở trần 5 vòng), `poc1-r2` (được duyệt ở vòng 1).
-- [ ] Một run có vòng sửa thực chất: reviewer tìm ra lỗi mã, executor sửa, reviewer kiểm lại. Cần một đề
-      khó hơn, tức input mới và Linh duyệt kế hoạch mới.
+- [x] Một run có vòng sửa thực chất: `poc1-semver` (reviewer bắt hai lỗi thật, executor sửa, reviewer kiểm
+      lại, duyệt ở vòng 2).
 - [x] Huỷ giữa chừng (`poc1-cancel`); dừng ở trần vòng (`poc1`, ngoài ý muốn nhưng đúng luật).
 - [x] Đo lại T7, T8 với Claude thật.
 

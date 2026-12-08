@@ -67,15 +67,16 @@ Ba điểm còn mở:
 
 Repo: `~/.local/share/chalicelab-agent-bridge/workspaces/poc1` (gói `textutil` rỗng). Yêu cầu: thêm
 `textutil.slugify` với 5 tiêu chí; lệnh kiểm `python3 -m unittest -q`; tối đa 5 vòng. Linh duyệt chạy
-ngày 08/12/2026. Ba lần chạy, cùng input:
+ngày 08/12/2026. Ba lần chạy đầu cùng input; lần thứ tư là một đề khó hơn (Linh duyệt riêng):
 
 | Run | Kết thúc | Thời gian | Bước | Vòng | Commit | Lệnh kiểm |
 |---|---|---|---|---|---|---|
 | `poc1` | `escalated:max_rounds` | 252 giây | 12 | 5 | `54406e7` (chỉ ở vòng 1) | 0 (6 test) |
 | `poc1-r2` | `approved` | 93 giây | 4 | 1 | `91cdf49` | 0 (5 test) |
 | `poc1-cancel` | `cancelled` (huỷ tay) | huỷ ở giây 55 | 3 | 0 | không | không chạy |
+| `poc1-semver` | `approved` | 176 giây | 6 | 2 | `91e6d9b`, `ea4616f` | 0 (11 test, cây sạch, không `.pyc`) |
 
-Commit của hai lần đầu giữ ở nhánh `run1`, `run2` của repo thử; kết quả ở `~/results/<run>.json` trong hộp.
+Commit giữ ở các nhánh `run1`, `run2`, `run-semver` của repo thử; kết quả ở `~/results/<run>.json` trong hộp.
 
 **Run `poc1`: dừng đúng luật, nhưng vì một lỗi cấu hình.** Claude làm và commit ở vòng 1. Ở cả sáu lần
 review, Codex trả `REQUEST_CHANGES` với cùng một lý do: "the permitted tools (fs_read, fs_list,
@@ -107,12 +108,27 @@ giống nhau giữa hai lần chạy cùng input.
 xoá, không còn tiến trình `claude`/`codex` nào, repo vẫn ở commit gốc và sạch. Nộp lại cùng `run_id`: 409.
 Run bị huỷ không có tệp kết quả, và bước đang chạy vẫn ghi `running` trong sổ.
 
-**Chưa thấy trong run thật:** một vòng sửa có thực chất (reviewer tìm ra lỗi mã, executor sửa, reviewer
-kiểm lại). Run `poc1` đi qua đủ các bước đó về mặt cơ chế, nhưng nội dung là tranh cãi về công cụ.
+**Run `poc1-semver`: một vòng sửa có thực chất.** Đề: thêm `textutil/semver.py` với `parse` và `compare`
+theo SemVer 2.0.0, 7 tiêu chí (thứ tự ưu tiên của pre-release, bỏ qua build metadata, danh sách đầu vào
+không hợp lệ kể cả chữ số không phải ASCII và xuống dòng ở cuối, `TypeError` cho đầu vào không phải `str`,
+không commit tệp bytecode, cây làm việc sạch). Lệnh kiểm:
+`python3 -B -m unittest -q`, cộng `git status --porcelain` rỗng, cộng không có `.pyc` trong `git ls-files`.
+- Vòng 1: Claude commit `91e6d9b` (mã, 9 test, `.gitignore`). Codex chạy 3 lệnh, tự thử ca biên và trả
+  `REQUEST_CHANGES` với hai lỗi chặn có số dòng: số dài hơn 4.300 chữ số làm `int()` của Python ném
+  `ValueError` dù SemVer không giới hạn độ dài; `compare("invalid", None)` ném `ValueError` trước khi kiểm
+  kiểu của đối số thứ hai. Cả hai đều là lỗi thật mà bộ test của executor không bắt được.
+- Vòng 2: Claude sửa cả hai, thêm 2 test, commit `ea4616f`. Codex kiểm lại bằng ca biên của riêng nó rồi
+  `APPROVE`. Kịch bản chạy lệnh kiểm: 0.
+- Kiểm thêm ngoài hai agent (tôi chạy trong hộp, 08/12): 19 chuỗi không hợp lệ đều bị từ chối, 8 chuỗi hợp
+  lệ đều được nhận, chuỗi thứ tự của đặc tả đúng cả hai chiều, kiểu sai ném `TypeError`. Không thấy sai.
+
+So với `poc1-r2`: tiêu chí viết rõ "không commit bytecode" và lệnh kiểm có soát điều đó thì không còn
+`.pyc` trong commit. Thứ gì không nằm trong tiêu chí hoặc lệnh kiểm thì đừng mong hai agent tự giữ.
 
 Số đo phụ:
 - Cổng duyệt: `poc1` cần `plan-v2:5d6d73ab…`; sau khi sửa profile và kịch bản, mã đổi thành
-  `plan-v2:fde031ff…` và CAO đòi duyệt lại. Chạy lại cùng kế hoạch, cùng mốc repo thì không đòi.
+  `plan-v2:fde031ff…` và CAO đòi duyệt lại. Chạy lại cùng kế hoạch, cùng mốc repo thì không đòi. Đề semver
+  (input mới) là `plan-v2:300f326f…`.
 - Mô hình (chưa cấu hình, mặc định của từng CLI): Claude `claude-sonnet-5-5`, Codex `gpt-6-astra`.
 - Không đo được số token của từng bước qua giao diện tmux. Giới hạn hiện có là số vòng và hạn mỗi bước.
 - Đường ra trong ba lần chạy: chỉ `api.anthropic.com` và `chatgpt.com` được cho qua. Bị chặn mà không ảnh

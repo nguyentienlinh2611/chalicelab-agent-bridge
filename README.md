@@ -4,7 +4,7 @@ Lớp mỏng quanh [AWS CLI Agent Orchestrator](https://github.com/awslabs/cli-a
 giao việc cho Claude Code (làm) và Codex (soát độc lập) trên máy homelab, trong một hộp cách ly.
 
 Trạng thái 08/12/2026: Phase 0 đạt sáu trên bảy cổng (cổng ChatGPT chờ gói Business và tunnel), Phase 1 đã chạy
-ba run trên repo thử. Gateway cho ChatGPT chưa viết.
+bốn run trên repo thử. Gateway cho ChatGPT chưa viết.
 Đọc theo thứ tự: `docs/poc-results.md` → `docs/architecture.md` → `docs/cao-integration.md` →
 `docs/threat-model.md` → `docs/implementation-plan.md`.
 
