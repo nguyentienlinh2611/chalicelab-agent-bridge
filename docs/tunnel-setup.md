@@ -204,7 +204,12 @@ workspace are already linked, you can add the missing organization or workspace 
 settings." Trong bảng Tunnels trên Platform, bấm Edit ở dòng tunnel, thêm mã workspace vào ô
 **Workspace IDs** ("Add workspace IDs if this tunnel should be available to ChatGPT workspaces").
 
-Hai điều chưa kiểm:
+**Kết quả sau khi Linh thêm mã workspace (08/12, 17:24):** lưu được, không gặp lỗi xác minh. Thông tin
+tunnel giờ có một `workspace_ids` (chuỗi 36 ký tự, dạng UUID) cạnh `organization_ids`. ChatGPT tạo được
+plugin, và hai lệnh đầu tiên tới máy này: một lệnh dò máy chủ (`openai-mcp-discover`) và một `tools/list`
+trả về `probe_read`, `probe_write`; cả hai trả lời được nhận (HTTP 200).
+
+Hai điều lúc đó chưa kiểm (giữ lại để biết đường nếu gặp lại):
 
 - Chỗ lấy mã workspace. Bài trợ giúp của OpenAI chỉ nói trang General của Workspace settings quản lý
   "Workspace and organization identifiers"; mã có dạng UUID theo một bài khác.
