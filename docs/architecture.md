@@ -1,14 +1,14 @@
-# Kiến trúc ChaliceLab Agent Bridge
+# Kiến trúc ChaliceLab Agent Bridge (v2 — đa tác nhân hai chiều)
 
-Ngày: 2026-12-08 · Trạng thái: bản Phase 0, chờ Linh duyệt · Issue: workspace#521
+Ngày: 2026-12-08 (bản v2, sửa theo amendment "Bidirectional Multi-Agent Gateway") · Trạng thái: Phase 0, chờ Linh duyệt · Issue: workspace#521
 
 ## 1. Mục đích
 
-Một MCP server tự chạy (self-hosted) trên máy jump của homelab, cho phép ChatGPT trên web — đóng vai MCP client — giao việc multi-turn software-engineering cho Claude Code chạy headless trên máy Linux. Vai trò con người: Product Owner và người duyệt cuối. ChatGPT: kiến trúc sư/reviewer độc lập. Claude Code: kỹ sư thực thi. MCP server: cầu nối + quản lý tác vụ + biên an toàn.
+Một MCP server tự chạy (self-hosted) trên máy jump của homelab, là **cổng giao tiếp hai chiều** giữa các agent AI: ChatGPT Web, Codex CLI và Claude Code. Vai trò con người: Product Owner và người duyệt cuối. Các agent có thể tham vấn, giao việc và review chéo nhau — tất cả qua một hạ tầng dùng chung (conversation manager, task queue, workspace registry, audit log, execution policy). Hệ thống **không phụ thuộc duy nhất** vào ChatGPT Web custom MCP: mất nó, hai chế độ còn lại vẫn chạy đầy đủ.
 
 ## 2. Ràng buộc đo được (không đoán)
 
-Mọi con số dưới đây được xác minh 2026-12-08 từ tài liệu chính thức hoặc thử nghiệm trực tiếp trên máy (xuất xứ trong `docs/research/`):
+Mọi con số được xác minh 2026-12-08 từ tài liệu chính thức hoặc thử nghiệm trực tiếp trên máy (xuất xứ trong `docs/research/`):
 
 | Ràng buộc | Giá trị | Nguồn |
 |---|---|---|
@@ -17,147 +17,178 @@ Mọi con số dưới đây được xác minh 2026-12-08 từ tài liệu chí
 | ChatGPT write tools | chỉ plan Business/Enterprise/Edu; Pro chỉ read/fetch | OpenAI help 12584461 |
 | MCP spec hiện hành | 2026-07-28 (stateless); ChatGPT có vẻ còn nói era legacy (`initialize`) | modelcontextprotocol.io + OpenAI docs |
 | Claude Code headless | `claude -p --output-format stream-json --verbose`, `--session-id`/`--resume`, `--restricted` | code.claude.com + binary 2.1.332 |
-| Token tự động hoá | `claude setup-token` → `CLAUDE_CODE_OAUTH_TOKEN`, hạn 1 năm, không refresh | code.claude.com docs |
-| Sandbox | bwrap 0.11.1 unprivileged; bwrap lồng nhau **thất bại** (một lớp duy nhất); `--unshare-net` + fd socket pass-through hoạt động | đo trên máy |
-| Egress cần thiết của Claude Code | chỉ `api.anthropic.com:443` (qua proxy CONNECT allow-list, đo bằng run thật) | đo trên máy |
-| Kill toàn bộ tiến trình con | SIGTERM/SIGKILL bwrap qua PID namespace, ~0,5 s, kể cả setsid + trap "" | đo trên máy |
-| Isolation hội thoại | session `.jsonl` nằm trong HOME riêng; `--resume` từ HOME khác → "No conversation found" | đo trên máy |
+| Token Claude Code | `claude setup-token` → `CLAUDE_CODE_OAUTH_TOKEN`, 1 năm, không refresh — **đã lấy, test success** | đo trên máy 2026-12-08 |
+| Codex CLI headless | `codex exec --sandbox read-only --json --ephemeral`, `--output-last-message <file>`, `codex exec resume <session_id>` multi-turn, `codex exec review` — **đã đo, đọc được file workspace, tóm tắt đúng** | đo trên máy 2026-12-08 |
+| Codex auth | `auth_mode: chatgpt` (ChatGPT subscription của Linh) — chính thức, không reverse-engineer; `o4-mini` không dùng được, model mặc định (gpt-5 family) chạy được | đo trên máy |
+| Sandbox | bwrap 0.11.1 unprivileged; bwrap lồng **thất bại** (một lớp); `--unshare-net` + fd socket pass hoạt động | đo trên máy |
+| Egress Claude Code | chỉ `api.anthropic.com:443` (proxy CONNECT allow-list, run thật) | đo trên máy |
+| Egress Codex | cần đo: endpoint ChatGPT backend (codex với ChatGPT auth); proxy allow-list phải thêm nó khi Codex chạy trong bwrap | việc nợ #O7 |
+| Kill cây tiến trình | SIGTERM bwrap qua PID namespace, ~0,5 s | đo trên máy |
+| Isolation hội thoại | session `.jsonl` trong HOME riêng; resume từ HOME khác → không tìm thấy (cả Claude lẫn Codex session storage gắn CODEX_HOME/config dir) | đo trên máy |
 
-## 3. Sơ đồ tổng thể
+## 3. Sơ đồ tổng thể (v2)
 
 ```
-ChatGPT Web (Work tab, plugin "custom MCP server")
-    │  MCP client, era legacy (initialize) — có thể sẽ cập nhật
+┌────────────────────────────────────────────────────────────────┐
+│ ChatGPT Web (Business, plugin custom MCP)          [MODE 1]    │
+│   │ MCP client (legacy era) qua Secure MCP Tunnel              │
+└───┼────────────────────────────────────────────────────────────┘
     ▼
-OpenAI Secure MCP Tunnel  (api.openai.com:443, chỉ chiều ra)
-    │  tunnel-client chạy trên máy jump, forward HTTP → 127.0.0.1:8750
-    ▼
-Bridge Server — Python 3.11, uvicorn, bind 127.0.0.1:8750
-    │  dual-era MCP (legacy + 2026-07-28), bearer-token auth
-    │  SQLite: tasks, conversations, audit log
-    ▼
-Worker Manager (cùng tiến trình, thread pool)
-    │  bwrap (1 lớp): --unshare-user --unshare-pid --unshare-ipc --unshare-uts
-    │                --unshare-net, HOME riêng mỗi conversation,
-    │                --chdir /workspace (bind read-only từ allowlist)
-    │  egress: proxy CONNECT (127.0.0.1:8118) → chỉ api.anthropic.com:443
-    ▼
-Claude Code CLI 2.1.332+  (claude -p, stream-json, --restricted,
-    │                       CLAUDE_CODE_OAUTH_TOKEN, --session-id/--resume)
-    ▼
-Kết quả stream-json → tóm lược + cap kích thước → trả về tool caller
+┌────────────────────────────────────────────────────────────────┐
+│ Bridge Server — Python 3.11, 127.0.0.1:8750                    │
+│  • dual-era MCP (legacy + 2026-07-28)                          │
+│  • bearer-token auth (mỗi hướng một token)                      │
+│  • SQLite: task, conversation, audit, workspace_evidence       │
+│  • Conversation Manager / Task Queue / Approval Manager         │
+│  • Execution Policy: budgets, recursion depth, max rounds       │
+│  • Orchestrator (MODE 3: deterministic workflow engine)        │
+└───────┬───────────────────────┬───────────────────────────────┘
+        │ Provider A             │ Provider B
+        ▼                       ▼
+┌──────────────────┐    ┌──────────────────┐
+│ claude provider  │    │ codex provider    │
+│ bwrap 1 lớp:     │    │ codex exec        │
+│  --unshare-*     │    │  --sandbox        │
+│  --restricted    │    │  read-only        │
+│  HOME riêng      │    │  CODEX_HOME riêng │
+│  proxy: chỉ      │    │  (trong bwrap ở   │
+│  api.anthropic   │    │   Phase 3+; MVP:  │
+│                  │    │   sandbox riêng   │
+│                  │    │   của Codex +     │
+│                  │    │   egress check)   │
+└──────────────────┘    └──────────────────┘
+
+┌────────────────────────────────────────────────────────────────┐
+│ Claude Code (interactive/dev)  [MODE 2: Claude-driven]         │
+│   `claude mcp add agent-bridge` → tool ask_openai,             │
+│   request_independent_review, get_workspace_evidence…          │
+└────────────────────────────────────────────────────────────────┘
 ```
 
-## 4. Quyết định thiết kế
+## 4. Provider abstraction
 
-### 4.1 Async tools bắt buộc — không request nào ôm trọn một lượt agent
+Mọi agent chạy qua **một** interface (`src/agent_bridge/providers/base.py`):
 
-Một lượt Claude Code có thể chạy 5–30 phút; tunnel chết ở 120 giây và không cho gia hạn. Vì vậy **mọi tool gọi agent đều là không đồng bộ**:
+```python
+class Provider(Protocol):
+    name: str                      # "claude" | "codex" | "responses"
+    def start_turn(conv, prompt, limits) -> TaskHandle
+    def read_output(handle, offset) -> OutputChunk   # cap, redact
+    def cancel(handle) -> None
+```
 
-- `task_start(...)` trả về ngay (≤ 2 s) kèm `task_id`.
-- `task_wait(task_id, max_wait_s)` long-poll tối đa **25 s** (chừa biên cho queue tunnel + mạng), rồi trả về snapshot hiện trạng: `running` + phần output đã có, hoặc `done/failed/cancelled` + kết quả.
-- ChatGPT tự gọi `task_wait` lặp lại — mô hình agent phía ChatGPI quen pattern "gọi tool, thấy chưa xong, gọi lại".
-- Không dùng Tasks extension MCP (Beta, không host nào hỗ trợ — đo được). Job store nội bộ sau này có thể map sang `tasks/get` nếu muốn.
+- **Claude provider** (mặc định cho implement): bwrap + `claude -p --restricted`, `CLAUDE_CODE_OAUTH_TOKEN` từ `~/.config/chalicelab/agent-bridge-oauth-token`, HOME riêng mỗi conversation, egress chỉ `api.anthropic.com:443`.
+- **Codex provider** (mặc định cho review độc lập): `codex exec --sandbox read-only --json --ephemeral -C <workspace> --output-last-message <file>`, `CODEX_HOME` riêng mỗi conversation, auth ChatGPT chính thức. Multi-turn qua `codex exec resume <session_id>`. Không chạy lệnh write (read-only sandbox của Codex tự Landlock-enforce).
+- **Responses API provider** (tùy chọn, sau): OpenAI API key (nếu Linh muốn tách khỏi subscription) — chỉ khi hai provider đầu ổn định.
 
-Tác dụng phụ cần chú ý: giữa các lần `task_wait`, nếu ChatGPT mở request khác, tunnel vẫn xử lý song song (queue 1.000, rate 600/phút — dư). Một turn chạy nền **không** chết khi request `task_wait` rớt: `task_start` đã trả về từ trước, ta tự quyết là dropped-poll không huỷ task (ngược với ngữ nghĩa SSE hiện đại cho request đang bay).
+**Không dùng** proxy/reverse-engineer consumer auth. Không duplicate hạ tầng: mọi provider dùng chung task queue, conversation manager, audit, workspace registry, approval manager, execution policy.
 
-### 4.2 MCP dual-era
+### 4.1 Lựa chọn default provider (đánh giá auth + entitlement)
 
-Máy chủ chưa biết client nào sẽ nối. Era modern (2026-07-28) bỏ `initialize`, bắt buộc `MCP-Method`/`MCP-Name`, `server/discover`; client legacy không có cơ chế fall-forward — server modern-only trả 400 và client legacy chết ngay. Nghiên cứu cho thấy OpenAI docs vẫn nhắc `initialize` → ChatGPT có khả năng cao đang nói legacy.
+| Provider | Auth chính thức | Entitlement | Kết luận |
+|---|---|---|---|
+| Claude Code CLI | `setup-token` OAuth 1 năm (Max subscription) | personal automation trên máy mình = được (help 15036540) | **default implement** |
+| Codex CLI | ChatGPT subscription OAuth (đang trên máy) | dùng codex CLI là cách dùng thông thường | **default review** |
+| Codex SDK / app-server | như trên + programmatic | để đánh giá ở Phase 2+ khi cần streaming tool | hoãn |
+| Responses API | API key (trả tiền) | không cần subscription | optional |
 
-Quyết định: **một endpoint, hai era trên cùng process**. Kiểm tra có `MCP-Protocol-Version` header + `_meta` protocolVersion:
-- Có và `>= 2026-07-28` → semantics modern: không session, validate header, `server/discover`, `resultType`, `ttlMs`.
-- POST mang `initialize` / không header phiên bản → phục vụ theo legacy (2025-11-25): trả session handshake như cũ, GET stream cho phép, resumability không cần.
+## 5. Ba chế độ cộng tác
 
-Dùng SDK `mcp` Python (2.3.0, đã cài thử trên Python 3.14) làm nền validation, tự viết lớp phân era ở tầng ASGI nếu SDK chưa dual. Ghi chú SDK cần đo thêm (xem §9).
+### MODE 1 — ChatGPT-driven (tunnel, Phase 4)
+ChatGPT Web là MCP client qua Secure MCP Tunnel; gọi `submit_agent_task` → bridge spawn provider (thường claude) → `task_wait` lặp. Như thiết kế v1 (§4.1 v1: async tools vì deadline 120s).
 
-### 4.3 Conversation = server-minted handle, không phải Mcp-Session-Id
+### MODE 2 — Claude-driven (MVP, Phase 1)
+Claude Code (interactive, trên máy này hoặc remote) thêm bridge làm **MCP server** (`claude mcp add --transport http agent-bridge http://127.0.0.1:8750/mcp`). Bridge exposing các tool để Claude **tham vấn Codex độc lập**:
+- `ask_openai(prompt, workspace?)` — spawn codex provider, async như mọi task.
+- `request_independent_review(diff_or_evidence_ref)` — Codex **tự đọc** evidence (không chỉ đọc summary của Claude).
+- `get_agent_task_status/result`, `send_agent_message` (thêm lượt vào conversation Codex).
 
-MCP 2026-07-28 không còn session. Handle là **tên, không phải chứng thực**: 128-bit entropy (secrets.token_urlsafe), TTL 24 h idle, map server-side sang:
-- `home_dir` — HOME riêng cho Claude Code (isolation session `.jsonl` theo conversation, tận dụng hành vi "resume từ HOME khác → không tìm thấy").
-- `workspace` — thư mục nguồn được bind read-only (hoặc read-write ở Phase 3+ trong worktree) vào `/workspace` trong sandbox.
-- `mode` — `ANALYZE` (mặc định) hoặc `IMPLEMENT` (mặc định tắt, phải bật bằng config + phê duyệt).
+Kiểm soát: token bridge riêng cho hướng này (Linh tạo khi `claude mcp add`); recursion depth 1 (Claude trong bridge không được gọi lại bridge).
 
-`task_start` nhận hoặc `conversation_id` (tiếp tục) hoặc tạo mới. Mọi tool sau đó đều tra handle; handle sai/hết hạn trả `isError: true` kèm câu định hướng.
+### MODE 3 — Orchestrator-driven (Phase 2)
+Một workflow engine deterministic trong bridge (Python, mô phỏng kiểu Workflow: fan-out + verify) điều phối claude + codex headless không cần browser. Job định nghĩa bằng YAML (bước, provider, điều kiện). Dùng cho: nightly cross-review, batch task. Cùng task queue + audit.
 
-### 4.4 An toàn thực thi — ba lớp độc lập
+## 6. Giao diện MCP tool (hai chiều, dùng chung)
 
-1. **bwrap** (OS): `--unshare-user --unshare-pid --unshare-ipc --unshare-uts --unshare-cgroup-try --die-with-parent --new-session --unshare-net`. Filesystem: ro-bind `/usr`, `/etc` tối thiểu (passwd/group/hosts tự viết — user "agent"), tmpfs `/tmp`, bind home + workspace. **Không bind**: `~/.claude` thật, `~/.config`, `chalicelab-deploy` (chứa cert/key riêng track trong git!), bất kỳ secret nào. Token Claude Code **không ghi vào file trong sandbox** — truyền qua biến môi trường `CLAUDE_CODE_OAUTH_TOKEN`, process env không readable từ /proc của user khác trong PID ns riêng.
-2. **`--restricted`** (Claude Code): confine Read/Edit/Glob vào working dirs, chặn project settings/hooks/MCP, từ chối bypassPermissions.
-3. **Mạng**: `--unshare-net` + proxy CONNECT trong namespace riêng, allow-list **chỉ** `api.anthropic.com:443`. DNS không cần (proxy nhận hostname, resolve ở phía proxy). Đã đo: Claude Code chạy đủ PONG-Reply với cấu hình này.
+| Tool | Hướng | Ghi chú |
+|---|---|---|
+| `bridge_info` | cả hai | phiên bản, providers, giới hạn, budgets còn lại |
+| `workspace_list` | cả hai | allowlist + mô tả |
+| `conversation_create(provider, workspace)` | cả hai | trả handle |
+| `ask_claude(conversation_id, prompt)` | ChatGPT→Claude, Orchestrator | async, `readOnlyHint:false` |
+| `ask_openai(conversation_id, prompt)` | Claude→Codex, Orchestrator | async, `readOnlyHint:false` |
+| `submit_agent_task(provider, prompt, workspace, parent_task_id?)` | Orchestrator | general hóa của task_start |
+| `send_agent_message(conversation_id, message)` | cả hai | thêm lượt vào conversation đang sống |
+| `get_agent_conversation(conversation_id, since?)` | cả hai | lịch sử hội thoại đã redact |
+| `get_agent_task_status(task_id)` | cả hai | không chờ |
+| `get_agent_task_result(task_id, offset?)` | cả hai | output cap 50 KB/lần |
+| `task_wait(task_id, max_wait_s≤25)` | cả hai | long-poll bounded |
+| `task_cancel(task_id)` | cả hai | kill cây tiến trình |
+| `request_independent_review(evidence_ref, focus?)` | cả hai | spawn provider **khác** với provider đã làm việc; reviewer đọc evidence trực tiếp |
+| `get_workspace_evidence(evidence_ref, path?)` | cả hai | đọc read-only file/đoạn output đã được bridge ghi vào evidence store |
 
-Huỷ task = SIGTERM bwrap → toàn bộ cây chết trong ~0,5 s (đã đo, kể cả trap-immune).
+**Evidence store**: mọi output của task + diff (Phase 3) được bridge ghi vào `var/evidence/<task_id>/` (redact sẵn). Reviewer (Claude hay Codex) đọc evidence **qua** provider sandbox với workspace bind read-only `var/evidence` — không bao giờ chỉ dựa vào textual summary của agent implement. Đây là "independent review" của amendment: review độc lập = độc lập cả *nguồn dữ liệu*.
 
-### 4.5 Xác thực bridge
+## 7. Chống vòng lặp (loop prevention)
 
-- `tunnel-client` ↔ OpenAI: identity OpenAI (tunnel_id + runtime API key scope Tunnels Read/Use).
-- ChatGPT → bridge: tunnel forward `Authorization` header. Bridge kiểm **bearer token tĩnh** từ Secret file (`var/secrets/bridge.token`, 256-bit), so sánh hằng-thời-gian. Header sai → 401 ngay. Không OAuth: một người dùng, tự chủ, OAuth 2.1 + RFC 9728 là overhead không tương xứng; spec MCP cho phép "custom authentication strategies".
-- Origin: accept khi vắng mặt (server-to-server qua tunnel không gửi Origin đoán được — sẽ đo thực tế khi có tunnel; nếu có thì allowlist).
+- `parent_task_id`: mọi task sinh từ lời một agent khác mang quan hệ cha-con; **độ sâu đệ quy tối đa 2** (mặc định; config).
+- **Max rounds** mỗi cặp hội thoại: 10 lượt rồi buộc chốt (`completion_criteria` do caller khai báo ở `submit_agent_task`; thiếu → bridge từ chối).
+- **Max duration** mỗi task: 30 phút (claude) / 15 phút (codex); tổng workflow orchestrator: 2 h.
+- **Budgets**: `--max-budget-usd` cho claude (đo #O2), usage tokens từ JSONL codex quy đổi; budget ngày tổng (default 5 USD tương đương), khi cạn → 402-like `isError` "budget exhausted".
+- **Human escalation**: khi hai agent bất đồng quá N=3 rounds review mà không hội tụ, orchestrator dừng và tạo entry `escalation` trong audit + thông báo Telegram cho Linh. Không tự tie-break bằng cách thêm vòng.
+- Không provider nào trong bridge được gọi bridge (recursion depth 1 tại entrance).
 
-### 4.6 Trạng thái & bền vững
+## 8. An toàn thực thi (giữ nguyên v1, cộng thêm)
 
-- **SQLite** (`var/bridge.db`, WAL): bảng `task` (id, conversation_id, status, prompt, output_snapshot, exit_code, cost_usd, created/updated), `conversation` (id, home_dir, workspace, mode, last_used), `audit` (mọi tool call: principal, tool, args-hash, verdict).
-- Queue trách nhiệm Worker Manager trong process; task `running` sau khi restart được đánh `failed: interrupted` (không resume tự động — đơn giản, an toàn).
-- Idempotency: `task_start` nhận `client_ref` tuỳ chọn; trùng ref trong 5 phút → trả task cũ.
+1. **bwrap** (một lớp) cho claude provider: như v1 §4.4 — không bind secret, HOME riêng, `--unshare-net` + proxy allow-list.
+2. **Codex sandbox riêng** (Landlock của `--sandbox read-only`) + `CODEX_HOME` riêng + `-C <workspace>`; Phase 3+ bọc tiếp bằng bwrap với allow-list egress OpenAI (#O7 đo trước).
+3. **`--restricted`** cho claude; **`--sandbox read-only`** cho codex; không `--dangerously-bypass-*` nào.
+4. Evidence store đọc read-only qua mọi provider; write chỉ do bridge.
+5. Redaction output (pattern `oat0`, `sk-ant`, `sk-`, `-----BEGIN`) trước khi evidence ghi và trước khi trả tool.
 
-### 4.7 Giao diện tool (Phase 1, read-only)
+Threat model cập nhật ở `docs/threat-model.md` (T11–T15 mới: agent-to-agent injection, vòng lặp chi phí, evidence poisoning, provider drift).
 
-| Tool | Ghi chú |
-|---|---|
-| `bridge_info` | phiên bản, mode IMPLEMENT bật/tắt, giới hạn |
-| `workspace_list` | các workspace trong allowlist + mô tả |
-| `conversation_create(workspace)` | trả handle |
-| `task_start(conversation_id, prompt, client_ref?)` | async, trả `task_id` |
-| `task_wait(task_id, max_wait_s≤25)` | long-poll có giới hạn |
-| `task_status(task_id)` | chỉ đọc, không chờ |
-| `task_output(task_id, offset?)` | phần output chưa đọc (cap 50 KB/lần) |
-| `task_cancel(task_id)` | SIGTERM cây bwrap |
-| `conversation_list()` | các conversation còn hạn |
+## 9. Compatibility gate (ChatGPT Web)
 
-Annotation trung thực: `task_start/cancel` `readOnlyHint:false` (ChatGPT coi không-readOnly là write action → hiện confirm như ý muốn), các tool còn lại read-only.
+Trước khi làm MODE 1: (a) xác nhận plan Business có write-tool; (b) đo era MCP thật của ChatGPT + `Authorization` header qua tunnel (#O1, #O4, #O5). **Nếu gate fail → hệ thống vẫn đầy đủ qua MODE 2 + MODE 3.** Tunnel không phải điều kiện tiên quyết của Phase 1/2 nữa — chỉ của MODE 1.
 
-### 4.8 Output về phía ChatGPT
+## 10. Thứ tự thực thi (mới theo amendment)
 
-- Output Claude Code được **cap** (mặc định 50 KB mỗi lần đọc, tổng 500 KB mỗi task) và chèn delimiter `<agent-output>…</agent-output>` để phía ChatGPT không nhầm là chỉ dẫn trực tiếp.
-- `task_wait`/`task_status` trả về: status, số turn, chi phí (cost_usd từ stream-json `result`), phần text cuối, và `next_hint` (câu gợi ý "gọi task_wait tiếp" / "task đã xong, đọc output").
-- Redaction: quét output cho pattern `oat01-/oat02-`, `sk-ant-`, `-----BEGIN`, đường dẫn tuyệt đối ngoài workspace (thay bằng `/workspace/…`).
+1. **Bước 1 — vòng lặp địa phương Claude ↔ Codex trên homelab (không tunnel, không ChatGPT Web)**: bridge MVP + MODE 2 (claude mcp add). Nghiệm thu: Claude Code tham vấn Codex một câu hỏi code, đọc evidence độc lập, xong trong 5 phút.
+2. **Bước 2 — cổng MCP dùng chung hoàn thiện**: dual-era, MODE 3 orchestrator, loop prevention đầy đủ, audit, budgets.
+3. **Bước 3 — ChatGPT Web (MODE 1)**: khi tunnel + plan Business + compatibility gate xong.
 
-## 5. Chạy trên máy nào
+(Các phase v1 1→4 map vào: Phase 1 = bước 1, Phase 2 = bước 2, Phase 4 = bước 3; Phase 3 IMPLEMENT giữ nguyên vị trí sau bước 2.)
 
-Máy jump = chính máy dev này (linhnt2611@…). Yêu cầu: có `claude` binary, `bwrap`, Python 3.11+, SQLite. systemd unit `chalice-bridge.service` (user `agent-bridge` không đặc quyền, `DynamicUser=yes`, `ProtectSystem=strict`, chỉ write được `var/`) + `chalice-tunnel.service` (tunnel-client, outbound 443). Không Kubernetes, không Docker, không PostgreSQL — theo ràng buộc dự án.
+## 11. Những gì bridge KHÔNG làm (giới hạn cứng, giữ nguyên v1 + thêm)
 
-## 6. Roadmap theo phase
+- Không `--dangerously-skip-permissions` / `--dangerously-bypass-approvals-and-sandbox` — bao giờ, không cờ.
+- Không push/merge/SSH/infrastructure/prod — commit local trong worktree là tối đa (Phase IMPLEMENT).
+- Không tool "bash" trực tiếp cho client; shell chỉ qua provider sandbox.
+- Không trả credential/key/secret qua output (redaction).
+- Không cho AI tự duyệt (approval) thao tác đặc quyền của chính nó.
+- IMPLEMENT mặc định tắt, bật bằng config file trên máy.
+- **Không** tự mediatk bất đồng giữa hai agent quá budget — escalate con người.
 
-- **Phase 1 (MVP read-only)**: bridge dual-era, 9 tool ở §4.7, bwrap ANALYZE mode, SQLite, audit, bearer auth, systemd. ChatGPT chỉ đọc và hỏi Claude Code (research, review code, giải thích). Không ghi file nào ngoài sandbox tmpfs.
-- **Phase 2 (bền vững)**: queue flush đĩa, idempotency đầy đủ, hủy giữa chừng mạng, long-poll 25 s được tunnel giữ (SSE `X-Accel-Buffering: no` + comment keep-alive), metrics Prometheus mini.
-- **Phase 3 (code có kiểm)**: mode IMPLEMENT — worktree git read-only→copy, phê duyệt **con người** qua nút/câu lệnh trên máy (không qua MCP — không tool nào cho AI tự duyệt chính nó), diff gửi lại ChatGPT, không push (chỉ local commit trong worktree), rate limit task/h.
-- **Phase 4 (vận hành)**: tunnel thật (tunnel_id của Linh), deploy systemd, runbook, cảnh báo khi bridge chết (Telegram).
+## 12. Câu hỏi còn mở (cho Linh)
 
-## 7. Những gì bridge KHÔNG làm (đặt giới hạn cứng)
+1. ~~Plan ChatGPT~~ → Business (đã chốt).
+2. Tunnel: Linh tự tạo theo `docs/tunnel-setup.md` (không còn chặn bước 1).
+3. ~~Token Claude~~ → đã có.
+4. ~~Máy~~ → máy dev này.
+5. **Mới**: Codex dùng ChatGPT auth của Linh (như đang chạy `codex` tương tác) — đồng ý dùng cho bridge provider? (Cũng là subscription của Linh; codex usage tính vào quota ChatGPT.)
 
-- Không `--dangerously-skip-permissions` — không bao giờ, không có cờ.
-- Không push/merge/SSH/infrastructure/prod — kể cả Phase 3; commit local trong worktree là tối đa.
-- Không chạy lệnh shell tuỳ ý: prompt đi qua Claude Code với `--restricted`; không tool "bash" trực tiếp.
-- Không trả credential/key/secret qua tool output (redaction ở §4.8).
-- Mode IMPLEMENT mặc định **tắt**; bật = sửa file config trên máy + khởi động lại, không qua MCP.
+## 13. Việc đo còn nợ
 
-## 8. Câu hỏi còn mở cho Linh
+- #O1 `Authorization` header qua tunnel (khi có tunnel).
+- #O2 `--max-budget-usd` hiệu lực thật.
+- #O3 `--max-turns` enforce.
+- #O4 era MCP của ChatGPT.
+- #O5 `Origin` header từ tunnel.
+- #O6 SDK `mcp` 2.3.0 dual-era.
+- **#O7 endpoint egress của Codex với ChatGPT auth** (proxy allow-list cần thêm gì) — đo trước khi bọc Codex trong bwrap.
+- **#O8 `codex exec resume` trong CODEX_HOME riêng** — isolation session như claude.
 
-1. **Plan ChatGPT**: write tools cần Business/Enterprise (~25-60 USD/th). Với Pro, ChatGPT chỉ gọi được tool read-only — vẫn đủ cho flux "ChatGPT review, Claude implement" nếu chấp nhận ChatGPT không tự tạo task IMPLEMENT. Chọn hướng nào?
-2. **Tunnel**: cần `tunnel_id` từ platform.openai.com (Tunnels Read+Manage) + runtime API key. Linh tự tạo hay đưa quyền cho agent setup?
-3. **Token Claude Code**: chạy `claude setup-token` (1 năm) — dùng subscription Max hiện tại. Đồng ý? (Rút lại bất cứ lúc nào; 401 là tín hiệu token chết.)
-4. **Máy**: chạy bridge trên máy dev này (máy jump homelab) đúng ý chưa, hay muốn một VM riêng để blast-radius tách hẳn khỏi môi trường dev?
+## 14. Nguồn
 
-## 9. Việc đo/thử nghiệm còn nợ (agent tự làm, Phase 0 kéo dài)
-
-- Đo era MCP thực tế của ChatGPT: log request đầu tiên khi có tunnel (hoặc với ngrok tạm cho thử).
-- Đo `Origin` header từ ChatGPT qua tunnel.
-- Đo hành vi `--max-turns` (flag không có trong help 2.1.332 nhưng được chấp nhận — cần xác nhận giới hạn turn có hoạt động).
-- Đo `--max-budget-usd` thật (chặn chi phí mỗi task).
-- Đo SDK `mcp` 2.3.0: dual-era trên cùng endpoint? helpers resource-server? Nếu SDK chỉ modern → tự viết lớp ASGI phân era.
-- Đo refresh token `.credentials.json`: hiện bridge dự kiến `CLAUDE_CODE_OAUTH_TOKEN` nên không cần; ghi nhận rủi ro khi copy credentials.json (refresh single-use, các bản copy giết nhau).
-
-## 10. Nguồn
-
-Toàn bộ trích dẫn verbatim trong `docs/research/2026-12-08-*.md` (5 file, ~2.300 dòng):
-`mcp-spec`, `chatgpt-mcp-client`, `secure-tunnel`, `claude-code-headless`, `claude-auth-policy-sdk`.
+`docs/research/2026-12-08-*.md` (5 file verbatim) + đo Codex CLI 2026-12-08 trên máy (PONG, đọc architecture.md đúng, JSONL events, --output-last-message, resume, o4-mini 400).
