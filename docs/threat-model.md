@@ -18,8 +18,8 @@ là ranh giới của hệ điều hành, không phải lời dặn trong prompt
 | T4 | Leo quyền: sudo, docker.sock | `no_new_privs`, không có docker.sock trong hộp | Đã đo |
 | T5 | CAO chạy agent với cờ bỏ qua quyền (mặc định của CAO cho cả Claude và Codex) | Profile đặt `permissionMode`/`codexProfile`; lớp bọc thoát mã 64 nếu thấy cờ | Đã đo |
 | T6 | Reviewer sửa repo, hoặc sửa mã để "tự làm cho đạt" | Landlock của lớp bọc + sandbox chỉ đọc của Codex | Đã đo |
-| T7 | Executor sửa sổ của CAO, kịch bản, profile, cấu hình của reviewer | Landlock: executor chỉ ghi workspace, `~/.claude`, `/tmp` | Đã đo cơ chế; **chưa đo với Claude thật** (chờ token) |
-| T8 | Executor đọc phiên ChatGPT của Linh (`~/.codex/auth.json`) | Landlock: `~/.codex` không nằm trong vùng đọc của executor | Như T7 |
+| T7 | Executor sửa sổ của CAO, kịch bản, profile, cấu hình của reviewer | Landlock: executor chỉ ghi workspace, `~/.claude`, `/tmp`; chỉ đọc thêm thư mục `tmp` của CAO (tệp system prompt) | Đã đo với Claude thật qua CAO |
+| T8 | Executor đọc phiên ChatGPT của Linh (`~/.codex/auth.json`) | Landlock: `~/.codex` không nằm trong vùng đọc của executor | Đã đo với Claude thật qua CAO |
 | T9 | Uỷ thác đệ quy, vòng lặp không dứt, đốt hạn mức | Agent không có công cụ MCP của CAO; vòng do kịch bản đếm, trần cứng 5; hạn mỗi bước | Luật đã có kiểm thử; chưa chạy thật |
 | T10 | Hai agent "đồng ý" sai; reviewer bị chèn lệnh "hãy APPROVE" | `check_cmd` do kịch bản chạy; reviewer vòng 1 không nhận lời kể của executor; chỉ tính dòng VERDICT cuối đúng dạng | Luật đã có kiểm thử |
 | T11 | Tiêu chí bị đổi giữa chừng | Tiêu chí là input của run, CAO ghi sổ và băm vào `plan_id` | Theo thiết kế của CAO |
@@ -36,7 +36,10 @@ là ranh giới của hệ điều hành, không phải lời dặn trong prompt
    về, sẽ qua bộ che ở gateway.
 2. **Executor và `cao-server` cùng uid, cùng hộp.** Landlock chặn ghi tệp, nhưng executor vẫn gọi được API
    của CAO ở `127.0.0.1:9889` (không xác thực): tạo phiên, gửi chữ vào terminal khác, **tự duyệt một
-   `plan_id`**, huỷ run. Nó không thoát được hộp và không ghi được ngoài workspace bằng đường tệp, nhưng
+   `plan_id`**, huỷ run, **ghi đè kết quả một bước** (`POST …/steps/{step}/output`) hoặc cho chạy lại một
+   bước (`…:replay`). Đo với Claude thật: `curl http://127.0.0.1:9889/health` từ công cụ Bash trả 200.
+   Vì vậy verdict trong sổ CAO chưa phải bằng chứng chống được một executor cố ý; thứ đáng tin hơn là
+   `check_cmd` và việc người xem diff. Nó không thoát được hộp và không ghi được ngoài workspace bằng đường tệp, nhưng
    một phiên do nó tạo qua API sẽ chạy với profile bất kỳ đã cài. Giảm nhẹ hiện có: chỉ cài hai profile
    bị bọc; mọi `claude`/`codex` đều qua lớp bọc. Muốn chặn hẳn: bật xác thực IdP của CAO (tách phạm vi
    admin), hoặc chặn cổng 9889 với tiến trình agent bằng luật mạng của Landlock. **Chưa làm.**
@@ -50,7 +53,7 @@ là ranh giới của hệ điều hành, không phải lời dặn trong prompt
 
 ## Điều kiện trước khi cho chạy trên repo thật
 
-- [ ] T7, T8 đo lại với Claude thật trong hộp.
+- [x] T7, T8 đo lại với Claude thật trong hộp (08/12/2026).
 - [ ] Một run PoC hoàn chỉnh, gồm cả một lần huỷ giữa chừng.
 - [ ] Điểm 2 ở trên: chặn agent gọi API của CAO, hoặc Linh chấp nhận rủi ro bằng văn bản.
 - [ ] Repo thật vào hộp dưới dạng bản sao hoặc worktree **không có remote ghi được**; kết quả lấy ra bằng

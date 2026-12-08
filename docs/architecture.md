@@ -34,7 +34,7 @@ Gateway MCP (ngoài hộp, cùng máy)                                  [Phase 2
 | `deploy/box/landlock.py` | Giới hạn đọc/ghi tệp cho một lệnh và con cháu của nó | chạy, có kiểm thử |
 | `deploy/box/profiles/` | `claude_executor`, `codex_reviewer` | đã cài vào CAO |
 | `deploy/box/seed/` | Cấu hình ban đầu của HOME trong hộp (Codex chỉ đọc, quyền Claude) | đã chép |
-| `deploy/box/workflows/review_loop.py` | Vòng thực thi–review có giới hạn | đã cài, qua kiểm thử luật; chưa chạy thật |
+| `deploy/box/workflows/review_loop.py` | Vòng thực thi–review có giới hạn | đã chạy ba run thật (xem `docs/poc-results.md`) |
 | `src/agent_bridge/cao.py` | Client HTTP tới CAO qua unix socket | chạy |
 | `src/agent_bridge/redact.py` | Che bí mật trong chữ trả về | có, chưa nối (Phase 2) |
 | gateway MCP | Mặt công cụ cho ChatGPT | **chưa viết** (Phase 2) |
@@ -59,12 +59,14 @@ input: objective, criteria (cố định cho cả run), check_cmd, max_rounds �
        VERDICT: REQUEST_CHANGES  → phát hiện chuyển cho implement-(n+1)
        không có dòng VERDICT     → dừng, "escalated:no_verdict"
  kịch bản tự chạy check_cmd
- kết quả: approved | escalated:max_rounds | escalated:no_verdict | escalated:check_failed
+       hai vòng liền không có commit mới mà vẫn REQUEST_CHANGES → dừng, "escalated:stalled"
+ kết quả: approved | escalated:max_rounds | escalated:stalled | escalated:no_verdict | escalated:check_failed
 ```
 
 - Chuyển bước là code: biểu thức chính quy trên dòng `VERDICT` cuối cùng và một bộ đếm. Không có mô hình
   thứ ba làm trọng tài.
-- Hai agent đồng ý chưa phải bằng chứng: phải thêm `check_cmd` trả 0, do kịch bản chạy.
+- Hai agent đồng ý chưa phải bằng chứng: phải thêm `check_cmd` trả 0, do kịch bản chạy. Và cả hai cộng lại
+  vẫn chưa thay người xem diff: run `poc1-r2` được duyệt với 4 tệp `.pyc` nằm trong commit.
 - Tiêu chí nằm trong input; CAO ghi input vào sổ và băm vào `plan_id`, nên không đổi được giữa chừng.
 - Chạy trong `cao-server`, không cần trình duyệt mở. Mỗi bước có hạn `step_timeout`; quá hạn là run hỏng.
 - Ngân sách token: **không đo được** khi chạy bằng gói thuê bao qua giao diện tmux. Giới hạn thay thế là
@@ -78,7 +80,7 @@ Mười một công cụ theo mục 7 của quyết định. Nguyên tắc ánh 
 |---|---|
 | `list_workspaces` | danh sách cho phép của gateway (không phải của CAO) |
 | `start_workflow` | `POST /workflows/runs:submit` với kịch bản **cố định**; `check_cmd` lấy từ cấu hình workspace, không nhận từ ChatGPT |
-| `get_workflow_status`, `get_workflow_result` | `GET /workflows/runs/{id}`, `…/result`, cộng `~/results/<id>.json` |
+| `get_workflow_status`, `get_workflow_result` | `GET /workflows/runs/{id}` (có lời từng bước ở `steps[].result.text`), cộng `~/results/<id>.json`; run bị huỷ không có tệp kết quả |
 | `get_agent_conversation` | `…/steps/{step}/transcript` (có phân trang) |
 | `cancel_workflow` | `POST …/cancel` |
 | `get_git_diff`, `read_workspace_file` | gateway tự đọc trong workspace, chỉ đọc, chặn đường dẫn thoát ra ngoài |

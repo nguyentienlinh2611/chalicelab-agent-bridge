@@ -22,7 +22,7 @@ def wf(tmp_path, monkeypatch):
     return m
 
 
-def run(wf, monkeypatch, reviews, *, check_exit=0, max_rounds=5):
+def run(wf, monkeypatch, reviews, *, check_exit=0, max_rounds=5, commits=True):
     """Chạy main() với reviewer trả lần lượt `reviews` (phần tử đầu là review kế hoạch)."""
     calls, out, replies = [], {}, iter(reviews)
 
@@ -34,7 +34,11 @@ def run(wf, monkeypatch, reviews, *, check_exit=0, max_rounds=5):
     monkeypatch.setattr(wf, "step", step)
     monkeypatch.setattr(wf, "get_inputs", lambda: {"objective": "O", "criteria": "C", "check_cmd": "check",
                                                     "max_rounds": max_rounds, "step_timeout": 5})
-    monkeypatch.setattr(wf, "sh", lambda cmd, timeout=300: {"exit_code": check_exit if cmd == "check" else 0, "output": "abc123\n"})
+    def sh(cmd, timeout=300):  # HEAD đổi sau mỗi lần executor làm, trừ khi commits=False
+        n = sum(c["provider"] == "claude_code" for c in calls) if commits else 0
+        return {"exit_code": check_exit if cmd == "check" else 0, "output": f"head{n}\n"}
+
+    monkeypatch.setattr(wf, "sh", sh)
     monkeypatch.setattr(wf, "emit_output", out.update)
     wf.main()
     return out, calls
@@ -79,3 +83,10 @@ def test_agreement_is_not_enough_when_check_fails(wf, monkeypatch):
 def test_implement_steps_never_rerun_silently(wf, monkeypatch):
     _, calls = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"])
     assert {c["step_id"]: c["recovery"] for c in calls}["implement-1"] == "manual"
+
+
+def test_no_new_commit_and_still_rejected_escalates_early(wf, monkeypatch):
+    out, calls = run(wf, monkeypatch, ["VERDICT: APPROVE"] + ["VERDICT: REQUEST_CHANGES"] * 5, commits=False)
+    assert (out["status"], out["rounds_used"]) == ("escalated:stalled", 2)  # reviewer đã xem lời phản bác một lần
+    assert [c["step_id"] for c in calls][-1] == "review-2"
+

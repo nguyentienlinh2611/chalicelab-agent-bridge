@@ -3,21 +3,23 @@
 Thay `docs/plan-phase1.md` (kế hoạch cho gateway tự viết vòng lặp, đã bỏ). Mỗi phase chỉ bắt đầu khi phase
 trước có bằng chứng trong `docs/poc-results.md`.
 
-## Phase 0: tương thích — xong phần làm được, hai cổng chờ Linh
+## Phase 0: tương thích — sáu cổng đạt, cổng 5 chờ Linh
 
 - [x] Đọc mã nguồn và tài liệu CAO ở một commit cố định (`docs/cao-integration.md`).
 - [x] Cài CAO, tmux vào thư mục người dùng; dựng hộp; đo ranh giới.
 - [x] Codex qua CAO bằng phiên ChatGPT sẵn có, chỉ đọc.
-- [ ] **Claude qua CAO** — chờ Linh đăng nhập lại `setup-token` (token cũ hỏng).
+- [x] Claude qua CAO bằng token `setup-token` mới (08/12).
 - [ ] **ChatGPT gọi được công cụ ghi** — chờ Linh lên gói Business và tạo tunnel (`docs/tunnel-setup.md`).
 
-## Phase 1: PoC cục bộ — đã dựng, chờ chạy
+## Phase 1: PoC cục bộ — đã chạy ba run, còn một việc
 
 - [x] Hai profile, kịch bản `review_loop`, repo dùng một lần `poc1`, kiểm thử luật.
-- [ ] Linh duyệt `plan_id` của PoC (hoặc quyết cách duyệt, xem `docs/cao-integration.md` mục 6).
-- [ ] Chạy trọn một run: Claude làm → Codex soát → Claude sửa → Codex xác nhận → dừng.
-- [ ] Chạy một run rồi huỷ giữa chừng; một run cố ý không đạt để thấy dừng ở trần vòng.
-- [ ] Đo lại T7, T8 với Claude thật. Ghi số vào `docs/poc-results.md`.
+- [x] Linh duyệt chạy PoC (08/12).
+- [x] Chạy trọn run: `poc1` (dừng ở trần 5 vòng), `poc1-r2` (được duyệt ở vòng 1).
+- [ ] Một run có vòng sửa thực chất: reviewer tìm ra lỗi mã, executor sửa, reviewer kiểm lại. Cần một đề
+      khó hơn, tức input mới và Linh duyệt kế hoạch mới.
+- [x] Huỷ giữa chừng (`poc1-cancel`); dừng ở trần vòng (`poc1`, ngoài ý muốn nhưng đúng luật).
+- [x] Đo lại T7, T8 với Claude thật.
 
 ## Phase 2: gateway
 

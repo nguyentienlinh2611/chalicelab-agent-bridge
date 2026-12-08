@@ -17,10 +17,12 @@ export CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CONFIG_DIR=/home/agent/.claude PATH=/opt/b
 export HTTPS_PROXY=http://127.0.0.1:8118 HTTP_PROXY=http://127.0.0.1:8118 NO_PROXY=127.0.0.1,localhost
 export DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 ENABLE_CLAUDEAI_MCP_SERVERS=false
 # 3. Giới hạn tệp: chỉ ghi được workspace đang đứng, thư mục trạng thái của chính nó và /tmp.
-#    Không đọc được ~/.codex (phiên ChatGPT), ~/.aws (sổ của CAO), socket của hộp.
+#    Không đọc được ~/.codex (phiên ChatGPT), sổ của CAO, socket của hộp. Ngoại lệ chỉ đọc: thư mục tmp
+#    của CAO, nơi nó đặt tệp system prompt cho --append-system-prompt-file (thiếu là claude thoát EACCES).
 case "$PWD/" in /workspace/?*/*) ws=/workspace/$(printf %s "${PWD#/workspace/}" | cut -d/ -f1);;
   *) echo "box: claude chỉ chạy bên trong /workspace/<tên>" >&2; exit 66;; esac
 mkdir -p /home/agent/.claude
 exec /opt/box/landlock.py --ro /usr --ro /etc --ro /opt --ro /proc --rw /dev --rw /tmp \
-  --ro /run/secrets/claude-token --ro /home/agent/.gitconfig --rw /home/agent/.claude --rw "$ws" \
+  --ro /run/secrets/claude-token --ro /home/agent/.gitconfig --ro /home/agent/.aws/cli-agent-orchestrator/tmp \
+  --rw /home/agent/.claude --rw "$ws" \
   -- /opt/claude/claude "$@"

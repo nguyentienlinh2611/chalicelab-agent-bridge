@@ -64,7 +64,7 @@ def main() -> None:
     log.append({"step": "review-proposal", "verdict": verdict(plan_review.output)})
     feedback = "" if verdict(plan_review.output) == "APPROVE" else plan_review.output
 
-    status, findings = "escalated:max_rounds", ""
+    status, findings, prev_head = "escalated:max_rounds", "", base
     for n in range(1, rounds + 1):
         if n == 1:
             prompt = task + "Your plan:\n---\n" + plan.output + "\n---\n"
@@ -93,7 +93,12 @@ def main() -> None:
         if v is None:
             status = "escalated:no_verdict"
             break
-        findings = review.output
+        if n > 1 and head == prev_head:
+            # Executor không commit gì mới (đã phản bác) và reviewer xem lời phản bác rồi vẫn không duyệt:
+            # lặp tiếp chỉ đốt hạn mức, nên chuyển cho người. Đo ở run poc1: 3 vòng thừa.
+            status = "escalated:stalled"
+            break
+        findings, prev_head = review.output, head
 
     head = sh(["git", "rev-parse", "HEAD"])["output"].strip()
     check = sh(i["check_cmd"]) if i.get("check_cmd") else None

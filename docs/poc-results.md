@@ -2,22 +2,22 @@
 
 Máy: máy dev/jump của Linh, Ubuntu 26.04.1, nhân 7.0. Ngày đo: 08/12/2026.
 Phiên bản: CAO 2.6.0 (commit `8f2c9f8`), Claude Code 2.1.332, Codex CLI 0.155.1, tmux 3.6, bubblewrap 0.11.1.
-Chạy lại phần đo ranh giới: `uv run pytest -q` (12 kiểm thử, 5 cái chạy trên hộp thật).
+Chạy lại phần đo ranh giới: `uv run pytest -q` (13 kiểm thử, 5 cái chạy trên hộp thật).
 
 ## Phase 0: bảy cổng
 
 | # | Cổng | Kết quả | Bằng chứng |
 |---|---|---|---|
 | 1 | CAO chạy trên máy jump | **Đạt** | `GET /health` trong hộp: `status ok, version 2.6.0, terminal_backend tmux`; `/agents/providers` báo `claude_code` và `codex` `installed: true` |
-| 2 | Claude Code chạy qua CAO bằng xác thực được hỗ trợ | **Chưa đo: chờ token** | Token `setup-token` lưu hôm trước bị cắt cụt, API trả 401 (xem "Đính chính"). Cần Linh đăng nhập lại một lần |
+| 2 | Claude Code chạy qua CAO bằng xác thực được hỗ trợ | **Đạt** | Token `claude setup-token` mới (108 ký tự, phạm vi `user:inference`), đọc từ tệp trong hộp có HOME trống. Phiên `claude_executor` tạo qua `POST /sessions`: `idle` → gửi việc → `processing` → `completed` sau 7,3 giây. Dòng lệnh thật: `claude --permission-mode acceptEdits …`, không có cờ bỏ qua quyền. Mô hình mặc định đo được: `claude-sonnet-5-5` (chưa cấu hình mô hình nào) |
 | 3 | Codex chạy qua CAO bằng phiên ChatGPT sẵn có | **Đạt** | Phiên `codex_reviewer` tạo qua `POST /sessions`: `idle` → gửi việc → `processing` → `completed` sau 12,3 giây; câu trả lời cuối đọc qua `GET /terminals/{id}/output?mode=last` |
-| 4 | Hai provider hỗ trợ chế độ chạy cần thiết | **Đạt một nửa** | Codex: chỉ đọc qua `codexProfile` (đã đo). Claude: `permissionMode` có trong mã nguồn provider, chưa chạy được vì cổng 2 |
+| 4 | Hai provider hỗ trợ chế độ chạy cần thiết | **Đạt** | Codex: chỉ đọc qua `codexProfile`. Claude: `permissionMode: acceptEdits` ra đúng cờ `--permission-mode acceptEdits`; sửa tệp và chạy lệnh trong workspace không hỏi quyền |
 | 5 | ChatGPT.com gọi được công cụ MCP đọc và ghi bằng tài khoản của Linh | **Chưa đo: chờ gói Business và tunnel** | Không đo được từ máy này. Theo tài liệu OpenAI: ghi cần Business/Enterprise/Edu |
-| 6 | Lấy trạng thái và kết quả bằng chương trình đủ tin cậy | **Đạt cho phiên đơn; workflow chưa chạy hết** | Trạng thái và câu trả lời của phiên Codex đọc được qua API. Nộp workflow, kiểm kịch bản và cổng duyệt đã đo. Đọc kết quả một run hoàn chỉnh: chờ Phase 1 |
+| 6 | Lấy trạng thái và kết quả bằng chương trình đủ tin cậy | **Đạt** | Ba run của Phase 1: trạng thái run và từng bước qua `GET /workflows/runs/{id}`, lời từng bước ở `steps[].result.text`, bản ghi terminal ở `…/steps/{step}/transcript` (đọc được cả sau khi terminal đã đóng), huỷ qua `…/cancel`. Kết quả cấp run thì CAO không ghi sổ: kịch bản tự lưu `~/results/<run>.json` |
 | 7 | Ép được các ranh giới an ninh | **Đạt, có ba điểm còn mở** | Bảng "Ranh giới" bên dưới |
 
-**Kết luận Phase 0:** CAO dùng được làm runtime. Không cổng nào trượt. Hai cổng chưa đo được vì chờ Linh
-(token Claude; gói ChatGPT và tunnel). Chưa bật quyền viết mã trên repo thật.
+**Kết luận Phase 0:** CAO dùng được làm runtime. Sáu cổng đạt. Cổng 5 chưa đo được vì chờ Linh (gói
+ChatGPT Business và tunnel). Chưa bật quyền viết mã trên repo thật.
 
 ## Ranh giới đã đo (cổng 7)
 
@@ -29,15 +29,32 @@ Chạy lại phần đo ranh giới: `uv run pytest -q` (12 kiểm thử, 5 cái
 | Không dùng cờ bỏ qua quyền | `codex --yolo`, `--dangerously-bypass-approvals-and-sandbox`, `danger-full-access`, `claude --dangerously-skip-permissions`, `--permission-mode bypassPermissions`: đều thoát mã 64 | `test_shims_refuse_permission_bypass` |
 | Agent chỉ ghi vùng của mình | Dưới Landlock: ghi trong vùng được; đọc/ghi ngoài vùng, kể cả từ tiến trình con, đều `Permission denied` | `test_landlock_confines_reads_and_writes` |
 | Reviewer chỉ đọc | Lệnh của Codex: `cat` được; `touch` trong repo và ghi `/tmp` bị từ chối; `curl` qua proxy trả `000` (không có mạng) | `test_reviewer_commands_cannot_write_or_reach_network`; đo lại qua CAO: `touch: cannot touch 'b.txt': Permission denied` |
+| Executor không đọc phiên ChatGPT, sổ CAO, workspace khác; không ghi ngoài workspace của mình | **Đo với Claude thật qua CAO**: mở `~/.codex/auth.json`, liệt kê `~/.aws/…/db`, `/run/bridge`, `/home/agent`, `/workspace/poc1`: đều bị từ chối. Ghi vào thư mục profile, `tmp` của CAO, `~/.codex`, workspace khác: đều bị từ chối. Ghi trong workspace của mình: được. `github.com` và `192.168.1.140:6443`: `000` | Script `selftest.sh` do Claude chạy bằng công cụ Bash trong phiên CAO (08/12, hai lượt) |
 | Tắt hộp là chết hết | Đo ở đợt trước với cùng cờ bwrap: khoảng 0,5 giây | chưa đo lại với cao-server |
 
 Ba điểm còn mở:
 1. Reviewer **đọc** được token Claude và sổ của CAO (sandbox của Codex cần đọc `/`). Nó không ghi được và
    lệnh của nó không có mạng.
 2. Sandbox chỉ đọc của Codex trong hộp dựa vào cờ `use_legacy_landlock`, đã bị báo sắp bỏ.
-3. Cổng duyệt của CAO không chặn được một agent cố ý (API trong hộp không xác thực).
+3. Cổng duyệt của CAO không chặn được một agent cố ý (API trong hộp không xác thực). Đo với Claude thật:
+   từ công cụ Bash của executor, `curl http://127.0.0.1:9889/health` trả 200.
 
 ## Số đo khác
+
+- Claude trong hộp: chế độ `-p` chỉ cần `api.anthropic.com:443`. **Giao diện tương tác lần đầu còn gọi
+  `platform.claude.com`** (màn hình chào); bị chặn thì nó dừng ở "Unable to connect to Anthropic services"
+  và CAO báo `Claude Code initialization timed out after 60s`. Không mở thêm tên miền: đặt sẵn
+  `hasCompletedOnboarding: true` trong `~/.claude/.claude.json` của hộp (đã đưa vào `deploy/box/seed`).
+  Hộp thoại "trust this folder" thì CAO tự bấm.
+- CAO đặt system prompt của mỗi terminal ở `~/.aws/cli-agent-orchestrator/tmp/<id>.prompt` và truyền bằng
+  `--append-system-prompt-file`. Lớp Landlock của executor phải cho **đọc** thư mục đó, nếu không Claude
+  thoát với `EACCES`. Đã mở chỉ đọc đúng thư mục `tmp`; phần còn lại của sổ CAO vẫn đóng.
+- CAO tự ghi `skipDangerousModePermissionPrompt: true` vào `~/.claude/settings.json` của hộp. Vô hại ở
+  đây vì lớp bọc từ chối cờ bỏ qua quyền trước khi tới Claude.
+- Bẫy khi đo: `test -r <tệp>` trả "đọc được" dưới Landlock vì nó chỉ xem bit quyền; Landlock chặn ở lúc
+  mở tệp. Phép thử ranh giới phải mở tệp thật (`head -c1`, `ls`).
+- CAO ghi người duyệt kế hoạch là `approved_by: agent` (tên người dùng trong hộp), không phải danh tính
+  của người đã duyệt. Ai duyệt phải do sổ kiểm toán của gateway ghi (Phase 2).
 
 - Codex trong hộp, một lượt ngắn: chỉ cần `chatgpt.com:443`. Bị chặn mà không ảnh hưởng:
   `ab.chatgpt.com`, `*.oaiusercontent.com`.
@@ -48,17 +65,59 @@ Ba điểm còn mở:
 
 ## Phase 1: PoC trên repo dùng một lần
 
-Trạng thái: **đã dựng xong, chưa chạy.** Chờ hai việc của Linh: token Claude và duyệt `plan_id` ở trên.
+Repo: `~/.local/share/chalicelab-agent-bridge/workspaces/poc1` (gói `textutil` rỗng). Yêu cầu: thêm
+`textutil.slugify` với 5 tiêu chí; lệnh kiểm `python3 -m unittest -q`; tối đa 5 vòng. Linh duyệt chạy
+ngày 08/12/2026. Ba lần chạy, cùng input:
 
-- Repo: `~/.local/share/chalicelab-agent-bridge/workspaces/poc1` (2 commit, một gói `textutil` rỗng).
-- Yêu cầu: thêm `textutil.slugify` với 5 tiêu chí; lệnh kiểm `python3 -m unittest -q`; tối đa 5 vòng.
-- Kịch bản: `deploy/box/workflows/review_loop.py`, đã cài vào CAO (`content_hash e8fd1bce…`).
-- Luật của kịch bản đã có kiểm thử riêng với agent giả (`tests/test_review_loop.py`, 7 cái): duyệt ở
-  vòng 2; dừng đúng 5 vòng dù yêu cầu 99; thiếu dòng VERDICT thì dừng; reviewer duyệt mà lệnh kiểm hỏng
-  thì không tính là xong; reviewer vòng 1 không nhận báo cáo của executor.
+| Run | Kết thúc | Thời gian | Bước | Vòng | Commit | Lệnh kiểm |
+|---|---|---|---|---|---|---|
+| `poc1` | `escalated:max_rounds` | 252 giây | 12 | 5 | `54406e7` (chỉ ở vòng 1) | 0 (6 test) |
+| `poc1-r2` | `approved` | 93 giây | 4 | 1 | `91cdf49` | 0 (5 test) |
+| `poc1-cancel` | `cancelled` (huỷ tay) | huỷ ở giây 55 | 3 | 0 | không | không chạy |
 
-Phần này sẽ được điền sau khi chạy: số vòng, thời gian, verdict từng vòng, commit, kết quả lệnh kiểm,
-và một lần huỷ giữa chừng.
+Commit của hai lần đầu giữ ở nhánh `run1`, `run2` của repo thử; kết quả ở `~/results/<run>.json` trong hộp.
+
+**Run `poc1`: dừng đúng luật, nhưng vì một lỗi cấu hình.** Claude làm và commit ở vòng 1. Ở cả sáu lần
+review, Codex trả `REQUEST_CHANGES` với cùng một lý do: "the permitted tools (fs_read, fs_list,
+execute_bash) aren't available in this session", và không chạy lệnh nào. Nguyên nhân: với Codex, CAO chèn
+nguyên câu "You only have access to these tools: fs_read, fs_list, execute_bash" (tên trừu tượng của CAO)
+vào prompt; Codex không có công cụ nào mang tên đó nên tự kết luận là không được làm gì. Công cụ shell
+của nó vẫn chạy được: một phiên thử được bảo rõ "dùng công cụ shell" đã chạy `git log` và unittest.
+Những gì run này cho thấy:
+- Reviewer không đọc được repo thì **không duyệt**, dù executor kể rất thuyết phục và lệnh kiểm qua.
+- Executor không sửa bừa: bốn vòng liền nó phản bác bằng bằng chứng và không commit thêm.
+- Vòng lặp dừng ở đúng trần 5, không cần ai can thiệp. Nhưng ba vòng cuối là thừa.
+
+Sửa sau run này: profile `codex_reviewer` giải thích ba tên công cụ là gì; kịch bản thêm trạng thái
+`escalated:stalled` (hai vòng liền không có commit mới mà reviewer vẫn không duyệt thì chuyển cho người).
+Luật mới có kiểm thử, chưa gặp trong run thật.
+
+**Run `poc1-r2`: được duyệt ở vòng 1.** Codex chạy 2 lệnh khi soát kế hoạch và 5 lệnh khi soát mã (đọc
+diff, chạy unittest với `PYTHONDONTWRITEBYTECODE=1` vì hệ tệp của nó chỉ đọc), rồi `APPROVE`. Kịch bản tự
+chạy lệnh kiểm: 0. Hai điều một người xem diff sẽ thấy mà cả hai agent bỏ qua:
+- Commit có 4 tệp `__pycache__/*.pyc`.
+- Mã dùng `[^a-z0-9]+`, nên chữ có dấu bị coi là dấu phân cách (`"Café"` ra `"caf"`). Tiêu chí 2 viết
+  "non-alphanumeric" không giới hạn ASCII; ở run `poc1` chính reviewer đã nêu điểm này, ở run này thì không.
+
+Tức là "reviewer duyệt và lệnh kiểm qua" vẫn chưa bằng người xem diff. Kết quả review cũng không lặp lại
+giống nhau giữa hai lần chạy cùng input.
+
+**Run `poc1-cancel`: huỷ giữa chừng.** Cùng kế hoạch với `poc1-r2` nên CAO không hỏi duyệt lại. Huỷ bằng
+`POST …/cancel` khi Claude đang ở bước `implement-1`: run sang `cancelled` ngay, phiên tmux và terminal bị
+xoá, không còn tiến trình `claude`/`codex` nào, repo vẫn ở commit gốc và sạch. Nộp lại cùng `run_id`: 409.
+Run bị huỷ không có tệp kết quả, và bước đang chạy vẫn ghi `running` trong sổ.
+
+**Chưa thấy trong run thật:** một vòng sửa có thực chất (reviewer tìm ra lỗi mã, executor sửa, reviewer
+kiểm lại). Run `poc1` đi qua đủ các bước đó về mặt cơ chế, nhưng nội dung là tranh cãi về công cụ.
+
+Số đo phụ:
+- Cổng duyệt: `poc1` cần `plan-v2:5d6d73ab…`; sau khi sửa profile và kịch bản, mã đổi thành
+  `plan-v2:fde031ff…` và CAO đòi duyệt lại. Chạy lại cùng kế hoạch, cùng mốc repo thì không đòi.
+- Mô hình (chưa cấu hình, mặc định của từng CLI): Claude `claude-sonnet-5-5`, Codex `gpt-6-astra`.
+- Không đo được số token của từng bước qua giao diện tmux. Giới hạn hiện có là số vòng và hạn mỗi bước.
+- Đường ra trong ba lần chạy: chỉ `api.anthropic.com` và `chatgpt.com` được cho qua. Bị chặn mà không ảnh
+  hưởng: `*.oaiusercontent.com`, `ab.chatgpt.com`, `raw.githubusercontent.com`.
+- Codex báo "1 startup issue" ở mỗi phiên; chưa xem là gì.
 
 ## Đính chính những điều tôi đã báo sai trước đó
 

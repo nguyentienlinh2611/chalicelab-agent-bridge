@@ -51,6 +51,10 @@ HTTP API của `cao-server` (mặc định `127.0.0.1:9889`). Ta dùng HTTP API,
 - `allowedTools` với Codex chỉ là lời dặn trong prompt ("Soft — Security system prompt only",
   `docs/tool-restrictions.md`). Chính CAO ghi cảnh báo "Treat this worker as unrestricted" khi tạo phiên.
   Cái thật sự chặn ghi là sandbox của Codex và lớp Landlock của ta (mục 4).
+  **Lời dặn đó còn gây hại** (đo ở run `poc1`): CAO chèn "You only have access to these tools: fs_read,
+  fs_list, execute_bash", là tên trừu tượng của CAO. Codex không có công cụ nào mang tên đó nên từ chối
+  chạy mọi lệnh và không duyệt gì. Không bỏ được câu này nếu không dùng `*` (mà `*` thì CAO chạy `--yolo`),
+  nên prompt của profile reviewer phải giải thích lại ba cái tên.
 
 **Agent profiles** (`docs/agent-profile.md`). Markdown có frontmatter. Trường ta dùng: `provider`,
 `allowedTools`, `permissionMode`, `codexProfile`. Chưa đặt `model` hay mức suy luận: chưa kiểm mã mô

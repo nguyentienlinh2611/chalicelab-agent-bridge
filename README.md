@@ -3,7 +3,8 @@
 Lớp mỏng quanh [AWS CLI Agent Orchestrator](https://github.com/awslabs/cli-agent-orchestrator) để ChatGPT.com
 giao việc cho Claude Code (làm) và Codex (soát độc lập) trên máy homelab, trong một hộp cách ly.
 
-Trạng thái 08/12/2026: Phase 0 xong phần làm được, Phase 1 đã dựng và chờ chạy. Gateway cho ChatGPT chưa viết.
+Trạng thái 08/12/2026: Phase 0 đạt sáu trên bảy cổng (cổng ChatGPT chờ gói Business và tunnel), Phase 1 đã chạy
+ba run trên repo thử. Gateway cho ChatGPT chưa viết.
 Đọc theo thứ tự: `docs/poc-results.md` → `docs/architecture.md` → `docs/cao-integration.md` →
 `docs/threat-model.md` → `docs/implementation-plan.md`.
 
@@ -20,7 +21,7 @@ from pathlib import Path
 from agent_bridge.cao import call
 print(call("POST", "/workflows", body={"name": "review_loop", "source": Path("../deploy/box/workflows/review_loop.py").read_text()}))
 PY
-uv run pytest -q                   # 12 kiểm thử; 5 cái đo ranh giới trên hộp thật
+uv run pytest -q                   # 13 kiểm thử; 5 cái đo ranh giới trên hộp thật
 ```
 
 Chạy một workflow (repo phải nằm trong `~/.local/share/chalicelab-agent-bridge/workspaces/<tên>`):
@@ -40,9 +41,12 @@ cat ~/.local/share/chalicelab-agent-bridge/home/results/r1.json
 | Thấy | Nguyên nhân thường gặp |
 |---|---|
 | `box: cờ bị cấm: …` trong pane, agent không lên | Profile thiếu `permissionMode` (Claude) hoặc `codexProfile` (Codex): CAO đã thêm cờ bỏ qua quyền |
+| `Claude Code initialization timed out after 60s` | Claude dừng ở màn hình chào vì `platform.claude.com` bị chặn: thiếu `hasCompletedOnboarding` trong `~/.claude/.claude.json` của hộp |
+| Claude: `Error reading append system prompt file: EACCES` | Lớp bọc claude thiếu `--ro /home/agent/.aws/cli-agent-orchestrator/tmp` |
 | `box: thiếu token Claude` | Chưa có `~/.config/chalicelab/agent-bridge-oauth-token` (chạy `claude setup-token`) |
 | Codex: `bwrap: No permissions to create a new namespace` | Mất `use_legacy_landlock = true` trong `~/.codex/reviewer.config.toml` của hộp |
 | Codex: `Failed to execvp /bin/sh: Permission denied` | Lớp bọc codex thiếu `--ro /` |
+| Reviewer nói công cụ `fs_read`/`execute_bash` "không có trong phiên" và không chạy lệnh nào | Profile reviewer mất đoạn "Tool names": CAO chèn tên công cụ trừu tượng, Codex hiểu theo nghĩa đen |
 | `Invalid host header` từ CAO | Gọi API với Host khác loopback; dùng `agent_bridge.cao` |
 | Agent treo, trạng thái `waiting_user_answer` | Claude hỏi quyền cho một công cụ chưa cho phép; xem màn hình qua `GET /terminals/{id}/output?mode=full` |
 | Gọi mạng hỏng trong hộp | Xem `~/.local/share/chalicelab-agent-bridge/run/egress.log`: dòng `deny` cho biết đích bị chặn |
