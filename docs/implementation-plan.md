@@ -1,0 +1,49 @@
+# Kế hoạch triển khai
+
+Thay `docs/plan-phase1.md` (kế hoạch cho gateway tự viết vòng lặp, đã bỏ). Mỗi phase chỉ bắt đầu khi phase
+trước có bằng chứng trong `docs/poc-results.md`.
+
+## Phase 0: tương thích — xong phần làm được, hai cổng chờ Linh
+
+- [x] Đọc mã nguồn và tài liệu CAO ở một commit cố định (`docs/cao-integration.md`).
+- [x] Cài CAO, tmux vào thư mục người dùng; dựng hộp; đo ranh giới.
+- [x] Codex qua CAO bằng phiên ChatGPT sẵn có, chỉ đọc.
+- [ ] **Claude qua CAO** — chờ Linh đăng nhập lại `setup-token` (token cũ hỏng).
+- [ ] **ChatGPT gọi được công cụ ghi** — chờ Linh lên gói Business và tạo tunnel (`docs/tunnel-setup.md`).
+
+## Phase 1: PoC cục bộ — đã dựng, chờ chạy
+
+- [x] Hai profile, kịch bản `review_loop`, repo dùng một lần `poc1`, kiểm thử luật.
+- [ ] Linh duyệt `plan_id` của PoC (hoặc quyết cách duyệt, xem `docs/cao-integration.md` mục 6).
+- [ ] Chạy trọn một run: Claude làm → Codex soát → Claude sửa → Codex xác nhận → dừng.
+- [ ] Chạy một run rồi huỷ giữa chừng; một run cố ý không đạt để thấy dừng ở trần vòng.
+- [ ] Đo lại T7, T8 với Claude thật. Ghi số vào `docs/poc-results.md`.
+
+## Phase 2: gateway
+
+1. Máy chủ MCP (`mcp` SDK 2.x, `MCPServer`, streamable HTTP, nghe `127.0.0.1`) với 11 công cụ ở
+   `docs/architecture.md`. Mỗi công cụ là vài dòng quanh `agent_bridge.cao.call`.
+2. Danh sách workspace trong một tệp cấu hình: tên → đường dẫn trong hộp, `check_cmd`, có cho ghi không.
+3. Xác thực Bearer cho gateway; sổ kiểm toán mỗi lần gọi công cụ; nối `redact.py`; cắt và phân trang chữ trả về.
+4. Kiểm thử: đường dẫn thoát khỏi workspace bị từ chối; không có công cụ nào tới được route duyệt, cài
+   profile, tạo kịch bản; trả lời dưới 120 giây khi CAO chậm.
+5. Thử bằng một client MCP cục bộ trước khi đụng tới ChatGPT.
+
+## Phase 3: nối ChatGPT.com
+
+1. Linh: gói Business, tạo tunnel, cất `TUNNEL_ID` và khoá chạy (`docs/tunnel-setup.md`).
+2. Chạy `tunnel-client` trỏ vào gateway. Đo cổng 5: một công cụ đọc, một công cụ ghi.
+3. Chạy câu nghiệm thu ở `docs/acceptance-criteria.md` từ ChatGPT.com, đóng trình duyệt giữa chừng.
+
+## Phase 4: an ninh và độ bền
+
+- Chặn agent gọi API của CAO (rủi ro còn lại số 2 trong `docs/threat-model.md`).
+- `codex login` riêng trong hộp; phương án khi cờ Landlock cũ của Codex bị bỏ.
+- Người dùng hệ thống riêng hoặc VM riêng cho hộp (cần Linh duyệt vì đụng quyền quản trị).
+- Dịch vụ systemd mức người dùng cho hộp, gateway, tunnel; khởi động lại sau khi máy tắt; dọn log.
+- Quy trình đưa repo thật vào hộp không kèm remote ghi được, và lấy kết quả ra cho người xem.
+
+## Phase 5: workflow theo lĩnh vực
+
+Kỹ thuật phần mềm, nghiên cứu kiến trúc, review mã, nghiên cứu định lượng, kỹ thuật dữ liệu. Mỗi cái là một
+kịch bản cùng khuôn với `review_loop.py`, thêm profile nếu cần. Chưa bắt đầu.

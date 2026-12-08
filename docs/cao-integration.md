@@ -1,0 +1,143 @@
+# Tích hợp AWS CLI Agent Orchestrator (CAO)
+
+Bản CAO đã đọc và cài: **v2.6.0, commit `8f2c9f844b8cafa71a2127065145589eaf4fc57e`** (08/12/2026).
+Mọi đường dẫn `docs/…`, `src/…` trong tệp này là của repo CAO ở commit đó. Số đo là trên máy dev/jump
+ngày 08/12/2026; bảng kết quả đầy đủ ở `docs/poc-results.md`.
+
+## 1. Ta dùng gì của CAO, tự làm gì
+
+| Việc | Ai làm | Ghi chú |
+|---|---|---|
+| Vòng đời agent, phiên tmux, đọc trạng thái và câu trả lời | CAO | provider `claude_code`, `codex` |
+| Profile agent | CAO | hai profile của ta ở `deploy/box/profiles/` |
+| Chạy workflow nhiều bước, sổ ghi, huỷ, chạy tiếp | CAO | `cao workflow` tầng script (Python) |
+| Cổng duyệt của người trước khi chạy một kế hoạch | CAO | bật sẵn; không có công cụ MCP nào cấp duyệt |
+| Luật chuyển bước (ai làm, ai soát, bao nhiêu vòng, khi nào dừng) | Ta | `deploy/box/workflows/review_loop.py`, code thuần, không có mô hình định tuyến |
+| Ranh giới tệp, mạng, tiến trình | Ta | `deploy/box.py` (bubblewrap) + `deploy/box/landlock.py` + ba lớp bọc trong `deploy/box/shims/` |
+| Mặt tiếp xúc với ChatGPT | Ta (Phase 2) | gateway MCP mỏng gọi HTTP API của CAO qua `src/agent_bridge/cao.py` |
+
+Không fork CAO. Mọi thứ của ta nằm ngoài mã CAO: profile, kịch bản workflow, lớp bọc quanh `claude`/`codex`
+trên `PATH`, và client HTTP.
+
+## 2. Mười một chủ đề phải rà (mục 3 của quyết định kiến trúc)
+
+**cao-ops-mcp-server** (`docs/control-planes.md`). Máy chủ MCP stdio cho agent bên ngoài điều khiển CAO:
+`list_profiles`, `get_profile_details`, `install_profile`, `launch_session`, `send_session_message`,
+`read_session_output`, `get_terminal_status`, `get_terminal_output`, `list_sessions`, `get_session_info`,
+`shutdown_session`. Nó **không có công cụ workflow** và có `install_profile`, `launch_session` với
+thư mục và biến môi trường tuỳ ý. Vì vậy gateway không chuyển tiếp bộ công cụ này cho ChatGPT; nó gọi
+thẳng HTTP API (tài liệu CAO ghi "Custom application → HTTP API").
+
+**cao-mcp-server**. Máy chủ MCP chạy *bên trong* phiên agent (`assign`, `handoff`, `send_message`, 15
+công cụ `workflow_*`). Hai profile của ta không khai `mcpServers` và không có `@cao-mcp-server` trong
+`allowedTools`, nên agent không tự giao việc cho agent khác được. Đây là cách chặn uỷ thác đệ quy.
+
+**External control planes**. Bốn mặt vào (Web UI, `cao session`, `cao-ops-mcp`, `cao fleet`) đều đi qua
+HTTP API của `cao-server` (mặc định `127.0.0.1:9889`). Ta dùng HTTP API, qua unix socket.
+
+**Claude Code provider** (`docs/claude-code.md`, `src/…/providers/claude_code.py:698-733, 866-883`).
+- Mặc định chạy `claude --dangerously-skip-permissions`. Chỉ khi profile có `permissionMode` thì đổi
+  thành `claude --permission-mode <giá trị>`. Profile của ta đặt `permissionMode: acceptEdits`.
+- Trước khi gọi `claude`, CAO chạy `unset` mọi biến `CLAUDE*` trong pane (trừ vài cờ Bedrock/Vertex).
+  Hệ quả: **`CLAUDE_CODE_OAUTH_TOKEN` không truyền qua môi trường được.** Lớp bọc `shims/claude` nạp
+  token từ tệp ngay trước khi `exec`.
+- `allowedTools` được ép cứng bằng `--disallowedTools`.
+- Trạng thái (idle/processing/completed/waiting_user_answer/error) và câu trả lời cuối đọc từ màn hình tmux.
+
+**Codex CLI provider** (`docs/codex-cli.md`, `src/…/providers/codex.py:1822-1892`).
+- Mặc định chạy `codex --yolo` (tức `--dangerously-bypass-approvals-and-sandbox`). Chỉ khi profile có
+  `codexProfile` **và** `allowedTools` không chứa `*` thì đổi thành `codex --profile <tên>`, đọc
+  `$CODEX_HOME/<tên>.config.toml`. Profile của ta đặt `codexProfile: reviewer`.
+- `allowedTools` với Codex chỉ là lời dặn trong prompt ("Soft — Security system prompt only",
+  `docs/tool-restrictions.md`). Chính CAO ghi cảnh báo "Treat this worker as unrestricted" khi tạo phiên.
+  Cái thật sự chặn ghi là sandbox của Codex và lớp Landlock của ta (mục 4).
+
+**Agent profiles** (`docs/agent-profile.md`). Markdown có frontmatter. Trường ta dùng: `provider`,
+`allowedTools`, `permissionMode`, `codexProfile`. Chưa đặt `model` hay mức suy luận: chưa kiểm mã mô
+hình nào được nhận nên để mặc định của từng CLI.
+
+**Workflow execution** (`docs/workflows.md`, `docs/workflow-scripts-authoring-guide.md`).
+- Tầng script: một tệp Python gọi `step(provider, agent, prompt, recovery=…, step_id=…, timeout=…)`.
+  Mỗi bước mở **một terminal mới**, chạy, trả câu trả lời cuối, rồi đóng. Agent không giữ ngữ cảnh giữa
+  các bước; thứ nối các bước là repo và phần chữ kịch bản chuyển tiếp.
+- Nộp chạy không chờ: `POST /workflows/runs:submit` trả `run_id` ngay. Theo dõi: `GET /workflows/runs/{id}`,
+  `…/result`, `…/events`; màn hình và bản ghi từng bước: `…/steps/{step}/screen`, `…/transcript`
+  (đã che bí mật, 256 KiB cuối). Huỷ: `POST …/cancel`. Chạy tiếp sau sự cố: `POST …/resume`.
+- **Kết quả cấp run (`emit_output`) không được ghi sổ**; chỉ câu trả lời từng bước được giữ. Kịch bản của
+  ta tự ghi `~/results/<run_id>.json`.
+- Kịch bản phải tất định (không đồng hồ, không số ngẫu nhiên) vì chạy tiếp là chạy lại từ đầu và CAO
+  phát lại kết quả đã ghi. `review_loop.py` qua bước kiểm (`validate`: pass, không cảnh báo).
+
+**Authentication** (`src/…/security/auth.py`). API **tắt xác thực theo mặc định**. Có hai chế độ bật:
+IdP (JWKS, có ba phạm vi `cao:read`/`cao:write`/`cao:admin`) và token cục bộ `CAO_AUTH_LOCAL_TOKEN`
+(một token, toàn quyền). Biến `CAO_*` được chuyển vào mọi pane, nên token cục bộ không tách được agent
+khỏi người vận hành. Ta không dựa vào xác thực của CAO: `cao-server` chỉ nghe loopback **bên trong hộp**,
+đường vào duy nhất từ ngoài là unix socket quyền 600.
+
+**Session lifecycle** (`docs/terminal-lifecycle.md`). Xoá terminal qua API hay `cao shutdown` đều chụp
+lại scrollback trước; tiến trình chết đột ngột thì không. Log giữ 14 ngày.
+
+**Agent messaging** (`docs/inbox-delivery.md`). Tin giữa agent đi qua hộp thư, giao khi terminal nhận
+rảnh. Workflow của ta không dùng: kịch bản chuyển chữ giữa các bước, hai agent không nhắn trực tiếp.
+
+**Tool restrictions** (`docs/tool-restrictions.md`). Claude Code: ép cứng. Codex: chỉ dặn. Xem trên.
+
+**Failure recovery**. Bước quá hạn hoặc hỏng → run `failed`, dừng. Chạy tiếp: mỗi bước hoặc phát lại
+kết quả cũ, hoặc chạy lại, hoặc **dừng chờ người** khi kết cục không rõ. Bước `implement-N` của ta khai
+`recovery="manual"` (làm lại có thể ghi đè repo), bước review khai `idempotent`.
+
+## 3. Cổng duyệt kế hoạch của CAO
+
+Lượt chạy đầu của một kế hoạch bị từ chối `403 approval_required` kèm `plan_id` (đã đo). `plan_id` băm
+từ: mã nguồn kịch bản, input, trạng thái repo (commit + worktree), và **toàn bộ** profile đã cài. Đổi
+một thứ là phải duyệt lại. Duyệt bằng `cao workflow approve <plan_id>` hoặc `POST /workflows/plans/approve`;
+không có công cụ MCP cấp duyệt ("An MCP grant tool would let an agent approve the plan it just wrote").
+
+Hai điều cần biết:
+1. Vì input nằm trong `plan_id`, **mỗi yêu cầu mới từ ChatGPT cần một lần duyệt ngoài ChatGPT**. Đây là
+   quyết định chờ Linh (mục 6).
+2. Route duyệt là HTTP và API không có xác thực, nên một agent trong hộp gọi được nó. Cổng này chặn nhầm
+   lẫn, không chặn được agent cố ý. Thứ chặn push/merge/deploy thật sự là hộp: không khoá SSH, không
+   token GitHub, không đường mạng tới GitHub hay mạng nội bộ.
+
+## 4. Ranh giới (CAO không cung cấp, ta tự dựng)
+
+tmux và git worktree không phải ranh giới. Ba lớp, đều đã đo:
+
+1. **Hộp bubblewrap** (`deploy/box.py`): toàn bộ `cao-server`, tmux, agent chạy trong một sandbox. HOME
+   riêng, chỉ thấy `/usr` (chỉ đọc) và thư mục workspaces. Network namespace riêng chỉ có loopback; đường ra
+   duy nhất là proxy CONNECT theo danh sách (`api.anthropic.com`, `chatgpt.com`, `auth.openai.com`), ghi
+   mọi lượt cho/chặn vào `run/egress.log`. PID namespace riêng. `no_new_privs`.
+2. **Lớp bọc** (`deploy/box/shims/`): `claude` và `codex` trên `PATH` là script của ta. Chúng thoát mã 64
+   nếu thấy `--dangerously-skip-permissions`, `bypassPermissions`, `--yolo`,
+   `--dangerously-bypass-approvals-and-sandbox` hay `danger-full-access`. Profile cấu hình sai thì agent
+   không khởi động, thay vì chạy không hỏi quyền.
+3. **Landlock theo từng agent** (`deploy/box/landlock.py`): executor chỉ ghi được workspace đang đứng,
+   `~/.claude` và `/tmp`; không đọc được `~/.codex`, sổ của CAO. Reviewer không ghi được gì ngoài
+   `~/.codex` và `/tmp` của chính tiến trình codex; lệnh nó chạy thì không ghi được cả hai chỗ đó và
+   không có mạng (sandbox của Codex).
+
+Hai điều đo được trái với dự tính:
+- Sandbox mặc định của Codex dùng bubblewrap và **không lồng được** trong hộp ("bwrap: No permissions to
+  create a new namespace"). Phải bật `features.use_legacy_landlock = true`. Codex báo cờ này "deprecated
+  and will be removed soon": giữ nguyên Codex 0.155.1 cho tới khi có phương án khác (mục 6).
+- Sandbox của Codex cần quyền đọc thư mục gốc `/`, nên lớp Landlock của reviewer cho đọc cả hộp. Reviewer
+  đọc được (không ghi được) token Claude và sổ CAO.
+
+## 5. Xác thực của hai agent
+
+- **Codex**: phiên ChatGPT sẵn có của Linh (`auth_mode: chatgpt`). Tệp `~/.codex/auth.json` được **chép**
+  vào HOME của hộp. Chỉ cần `chatgpt.com:443` cho một lượt thường. Rủi ro lệch phiên khi một bên làm mới
+  token: xem `docs/threat-model.md` T14. Bản lâu dài nên là một lần `codex login` riêng trong hộp.
+- **Claude Code**: token `claude setup-token` (phạm vi `user:inference`, gói Max), tệp
+  `~/.config/chalicelab/agent-bridge-oauth-token`, gắn chỉ đọc vào hộp. Không dùng khoá API trả tiền.
+
+## 6. Việc mở, cần Linh quyết
+
+1. **Duyệt mỗi lượt chạy ở đâu?** (a) Giữ cổng của CAO: mỗi yêu cầu từ ChatGPT, Linh gõ một lệnh duyệt ở
+   máy. (b) Tắt cổng trong `settings.json` của hộp và để gateway chỉ cho chạy đúng một kịch bản cố định
+   trên workspace trong danh sách. Tôi nghiêng về (a) cho tới khi hộp chạy ổn vài tuần.
+2. **Cờ Landlock cũ của Codex sẽ bị bỏ.** Khi đó: hoặc chạy Codex tắt sandbox riêng và chỉ dựa vào lớp
+   Landlock của ta, hoặc đưa cả hộp vào một VM riêng trên Proxmox (bwrap lồng được ở đó nếu AppArmor của
+   VM cho phép). Chưa cần quyết ngay.
+3. **`codex login` riêng trong hộp** thay cho bản chép `auth.json`.

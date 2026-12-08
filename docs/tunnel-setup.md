@@ -1,83 +1,88 @@
-# Hướng dẫn tạo OpenAI Secure MCP Tunnel
+# Tạo OpenAI Secure MCP Tunnel (Linh tự làm)
 
-Thực hiện một lần, mất khoảng 10–15 phút.
+Bản này thay bản cũ. Bản cũ có vài chi tiết do tôi tự suy ra (dạng mã tunnel, tên tệp tải về, tên cờ,
+đường dẫn menu) và không có trong tài liệu của OpenAI. Mọi câu trong ngoặc kép dưới đây chép nguyên
+từ tài liệu chính thức, đã lưu ở `docs/research/2026-12-08-secure-tunnel.md`. Chỗ nào tài liệu không
+nói, tôi ghi rõ "chưa kiểm".
 
-## Bước 1 — Tạo tunnel trên platform.openai.com
+Chưa cần làm ngay. Tunnel chỉ dùng tới ở Phase 3, sau khi gateway (Phase 2) chạy được.
 
-1. Vào **https://platform.openai.com** → đăng nhập tài khoản OpenAI có quyền tạo tunnel (cần Plus hoặc API account).
-2. Menu trái → **Settings → Tunnels** (hoặc tìm "Tunnels" trong thanh điều hướng).
-3. Nhấn **Create tunnel** → đặt tên (ví dụ: `chalicelab-agent-bridge`) → **Create**.
-4. Sao chép **Tunnel ID** (dạng `tun_xxxxxxxxxxxx`) — lưu lại.
+## Trước khi bắt đầu
 
-## Bước 2 — Tạo Runtime API key cho tunnel-client
+Tài liệu yêu cầu ba thứ:
 
-1. Cùng trang Settings → **Runtime keys** (hoặc API keys phần Runtime).
-2. Nhấn **Create key** → chọn **Restricted**.
-3. Tick: `Tunnels — Read` + `Tunnels — Use` (KHÔNG tick Manage, không dùng Full/Admin key cho daemon).
-4. Sao chép key (dạng `sk-...`) — chỉ hiển thị một lần, lưu ngay.
+> "A `tunnel_id` from Platform tunnel settings. A runtime API key for `tunnel-client`. An MCP server
+> that `tunnel-client` can reach over stdio or HTTP from inside your network."
 
-Lưu hai giá trị vào file secret trên máy:
+Và gói ChatGPT phải cho dùng MCP tuỳ biến có ghi (write). Theo ghi chú nghiên cứu, đó là Business,
+Enterprise hoặc Edu; gói Pro chỉ đọc. Anh đã nói sẽ chuyển sang Business. **Cổng số 5 của Phase 0
+(ChatGPT gọi được công cụ đọc và ghi bằng tài khoản của anh) chưa đo được cho tới khi có gói này.**
 
-```bash
-mkdir -p ~/.config/chalicelab
-cat > ~/.config/chalicelab/openai-tunnel.env << 'EOF'
-TUNNEL_ID=tun_xxxxxxxxxxxx
-CONTROL_PLANE_API_KEY=sk-...
-EOF
-chmod 600 ~/.config/chalicelab/openai-tunnel.env
+## Bước 1: tạo tunnel và lấy `tunnel_id`
+
+Tài liệu chỉ nói `tunnel_id` lấy từ "Platform tunnel settings". Đường bấm cụ thể trên
+platform.openai.com: **chưa kiểm**, anh tìm mục Tunnels trong phần cài đặt của tổ chức.
+
+- Với tài khoản cá nhân: "use the personal Platform organization that belongs to that account".
+- Quyền để tạo tunnel: "Creating or editing a tunnel requires Tunnels **Read** + **Manage**."
+- Ví dụ trong tài liệu cho thấy mã có dạng `tunnel_` cộng 32 ký tự hex.
+
+## Bước 2: tạo khoá chạy cho `tunnel-client`
+
+> "When creating `CONTROL_PLANE_API_KEY` in Platform Runtime API keys, choose **Restricted** and
+> select Tunnels **Read** + **Use**. Do not use **All** or swap in an admin key for the long-lived
+> daemon."
+
+Khoá này khác khoá dùng để gọi mô hình. Nó không được có quyền nào ngoài Tunnels Read + Use.
+
+## Bước 3: cất hai giá trị vào máy
+
+Tạo tệp `~/.config/chalicelab/openai-tunnel.env`, quyền 600, hai dòng:
+
+```
+TUNNEL_ID=<mã ở bước 1>
+CONTROL_PLANE_API_KEY=<khoá ở bước 2>
 ```
 
-## Bước 3 — Tải tunnel-client
+Đừng dán hai giá trị này vào khung chat. Tôi chỉ đọc tệp bằng chương trình, không in ra.
+
+## Bước 4 (tôi làm ở Phase 3): chạy `tunnel-client`
+
+Lệnh theo tài liệu, dạng cho máy chủ MCP qua HTTP:
 
 ```bash
-# Go binary, ~20 MB, không cần cài
-mkdir -p ~/bin
-# Lấy version mới nhất (v0.0.22 as of 2026-12-02)
-# Trang release: https://github.com/openai/tunnel-client/releases
-TVER=v0.0.22
-curl -sL "https://github.com/openai/tunnel-client/releases/download/${TVER}/tunnel-client_linux_amd64.tar.gz" \
-  | tar -xz -C ~/bin/ tunnel-client
-chmod +x ~/bin/tunnel-client
-~/bin/tunnel-client version
+export CONTROL_PLANE_API_KEY="sk-..."
+tunnel-client init --sample <mẫu> --profile <tên> --tunnel-id <tunnel_id> \
+  --mcp-server-url http://127.0.0.1:<cổng gateway>/mcp
+tunnel-client doctor --profile <tên> --explain
+tunnel-client run --profile <tên>
 ```
 
-## Bước 4 — Thử chạy tunnel trỏ vào bridge (Phase 1 chưa có bridge — thử với echo server)
+- Tài liệu chỉ nêu tên mẫu cho stdio (`sample_mcp_stdio_local`). Tên mẫu cho HTTP: **chưa kiểm**,
+  xem `tunnel-client init --help`.
+- Tệp phát hành tôi đã tải và đối chiếu mã băm: `tunnel-client-runtime-v0.0.22-linux-amd64.zip`,
+  bên trong là một tệp chạy `tunnel-client-runtime`. Tôi **chưa chạy** nó, nên mọi hành vi của lệnh
+  ở trên mới dựa vào tài liệu.
+- Tài liệu chỉ có mẫu dịch vụ systemd mức hệ thống (cần sudo). Chạy mức người dùng: **chưa kiểm**.
+- "Keep `tunnel-client run ...` healthy while you create or test the app."
 
-```bash
-source ~/.config/chalicelab/openai-tunnel.env
-~/bin/tunnel-client \
-  --tunnel-id "$TUNNEL_ID" \
-  --api-key "$CONTROL_PLANE_API_KEY" \
-  --target http://127.0.0.1:8750
-```
+## Bước 5: nối từ ChatGPT
 
-Khi bridge đã chạy ở localhost:8750, `tunnel-client` forward mọi request từ ChatGPT vào đó.
+> "Go to ChatGPT Plugins, select the plus button, then **Add custom MCP server**, and choose
+> **Tunnel** under **Connection**. Select an available tunnel when ChatGPT lists it, or paste a valid
+> `tunnel_id` if you already have one. Configure authentication, review the risk warning, and select
+> **I understand and want to continue**, then **Create as a plugin**."
 
-## Bước 5 — Thêm tunnel vào ChatGPT (cần plan Business/Enterprise cho write tools)
+Xác thực: "Authentication options include **OAuth**, **No authentication**, and **OAuth or no
+authentication**." Chọn kiểu nào là quyết định của Phase 3, ghi trong `docs/implementation-plan.md`.
 
-1. Vào **https://chatgpt.com/plugins** → dấu **+** → **Add custom MCP server**.
-2. **Connection**: chọn **Tunnel** → chọn tunnel vừa tạo (`chalicelab-agent-bridge`).
-3. **Authentication**: `No authentication` (bearer token bridge sẽ được inject qua header khác — thử trước với No auth, đo xem có `Authorization` header không).
-4. Tick risk warning → **Create as a plugin**.
-5. Install plugin → mở chat Work tab → gõ `@chalicelab-agent-bridge`.
-
-## Giới hạn cần nhớ
+## Giới hạn ảnh hưởng tới thiết kế
 
 | Giới hạn | Giá trị |
 |---|---|
-| Deadline tuyệt đối mỗi request | **120 giây** (progress không gia hạn) |
-| Rate limit | 600 req/phút |
-| Queue | 1.000 request đang chờ |
+| Hạn trả lời một yêu cầu | 120 giây, tính cả thời gian chờ trong hàng; thông báo tiến độ không kéo dài hạn này |
+| Tần suất | 600 yêu cầu mỗi phút |
+| Kích thước một yêu cầu hoặc trả lời | 10 MiB |
 
-Vì deadline 120s, bridge dùng async tools: `task_start` trả ngay, `task_wait` long-poll ≤25s.
-
-## Các bước Linh cần làm
-
-- [ ] Bước 1–4 ở trên
-- [ ] Chép `TUNNEL_ID` và `CONTROL_PLANE_API_KEY` vào `~/.config/chalicelab/openai-tunnel.env`
-- [ ] Báo agent khi đã xong → agent sẽ cài `tunnel-client`, thêm vào systemd, bắt đầu Phase 1
-
-## Chú ý cho agent
-
-- Tunnel chưa cần setup ngay; Phase 1 MVP dùng ngrok hoặc curl trực tiếp vào bridge để test.
-- Khi có file `openai-tunnel.env`, agent đọc giá trị từ đó để viết `chalice-tunnel.service`.
+Vì hạn 120 giây, mọi công cụ của gateway phải trả lời ngay (trả mã workflow, rồi ChatGPT hỏi lại
+trạng thái). Không công cụ nào được chờ agent làm xong.

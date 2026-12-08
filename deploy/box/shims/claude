@@ -1,0 +1,26 @@
+#!/bin/sh
+# Lớp bọc quanh Claude Code trong hộp. Ba việc:
+# 1. Cấm cứng cờ bỏ qua quyền. CAO thêm --dangerously-skip-permissions khi profile thiếu permissionMode;
+#    ở đây profile cấu hình sai sẽ không khởi động được, thay vì chạy không hỏi quyền.
+prev=
+for a in "$@"; do
+  case "$a" in
+    --dangerously-skip-permissions|--allow-dangerously-skip-permissions|--permission-mode=bypassPermissions)
+      echo "box: cờ bị cấm: $a" >&2; exit 64;;
+    bypassPermissions) [ "$prev" = "--permission-mode" ] && { echo "box: cờ bị cấm: bypassPermissions" >&2; exit 64; };;
+  esac
+  prev=$a
+done
+# 2. Nạp token. CAO xoá mọi biến CLAUDE* trước khi gọi claude, nên token không truyền qua môi trường được.
+CLAUDE_CODE_OAUTH_TOKEN=$(cat /run/secrets/claude-token) || { echo "box: thiếu token Claude" >&2; exit 65; }
+export CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CONFIG_DIR=/home/agent/.claude PATH=/opt/box/shims:/usr/bin:/bin
+export HTTPS_PROXY=http://127.0.0.1:8118 HTTP_PROXY=http://127.0.0.1:8118 NO_PROXY=127.0.0.1,localhost
+export DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 ENABLE_CLAUDEAI_MCP_SERVERS=false
+# 3. Giới hạn tệp: chỉ ghi được workspace đang đứng, thư mục trạng thái của chính nó và /tmp.
+#    Không đọc được ~/.codex (phiên ChatGPT), ~/.aws (sổ của CAO), socket của hộp.
+case "$PWD/" in /workspace/?*/*) ws=/workspace/$(printf %s "${PWD#/workspace/}" | cut -d/ -f1);;
+  *) echo "box: claude chỉ chạy bên trong /workspace/<tên>" >&2; exit 66;; esac
+mkdir -p /home/agent/.claude
+exec /opt/box/landlock.py --ro /usr --ro /etc --ro /opt --ro /proc --rw /dev --rw /tmp \
+  --ro /run/secrets/claude-token --ro /home/agent/.gitconfig --rw /home/agent/.claude --rw "$ws" \
+  -- /opt/claude/claude "$@"

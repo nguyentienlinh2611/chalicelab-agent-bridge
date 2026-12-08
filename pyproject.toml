@@ -1,0 +1,20 @@
+[project]
+name = "chalicelab-agent-bridge"
+version = "0.2.0"
+description = "Lớp mỏng quanh AWS CLI Agent Orchestrator: hộp cách ly, profile, workflow review có giới hạn, client API"
+requires-python = ">=3.11"
+dependencies = []  # chỉ dùng thư viện chuẩn; `mcp` vào khi làm gateway (Phase 2)
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agent_bridge"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

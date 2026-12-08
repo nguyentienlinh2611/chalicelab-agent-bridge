@@ -1,0 +1,9 @@
+# Hồ sơ Codex cho vai reviewer (CAO gọi: codex --profile reviewer).
+sandbox_mode = "read-only"
+approval_policy = "never"
+
+[features]
+# Sandbox mặc định của Codex dùng bubblewrap, không lồng được vào hộp bwrap ngoài (đo 08/12/2026:
+# "bwrap: No permissions to create a new namespace"). Landlock không cần namespace nên chạy được.
+# Cờ này đã bị đánh dấu sắp bỏ: giữ nguyên phiên bản Codex cho tới khi có cách khác.
+use_legacy_landlock = true
