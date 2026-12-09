@@ -382,6 +382,61 @@ Chưa đo trong run này: đóng trình duyệt giữa chừng (A5); ChatGPT có
 không (chỉ Linh thấy được); các nhánh `escalated:*` của kịch bản bản 09/12 với agent thật (run này duyệt ngay
 vòng 1, các nhánh kia mới có kiểm thử).
 
+### Hai run tiếp theo từ ChatGPT (09/12, 14:08–14:22) và kiểm độc lập
+
+Linh giao tiếp hai việc trong cùng cuộc trò chuyện ChatGPT. Tôi không đọc được cuộc trò chuyện đó (đường chia sẻ
+`/share/e/…` đòi đăng nhập workspace ChatGPT), nên phần dưới chỉ là phía máy mình: sổ kiểm toán của gateway, CAO,
+và repo.
+
+| | `wf-20261209-071042-d7c1` | `wf-20261209-071957-df3b` |
+|---|---|---|
+| Đề ChatGPT viết | thêm `is_valid(version)` | thêm `satisfies(version, expression)`, 10 tiêu chí đánh số (toán tử so sánh, AND/OR, `^`, `~`, lọc bản tiền phát hành theo từng nhánh, số nghìn chữ số) |
+| Trần vòng | 3 | 5 |
+| Linh duyệt trên máy sau | 103 giây | 80 giây |
+| Thời gian run | 116 giây | 131 giây |
+| Kết quả | `approved`, vòng 1 | `approved`, vòng 1 |
+| Commit | `e044805` → `18ef183`, +46 −1 | `18ef183` → `02f8c7e`, +229 −1 |
+| Lệnh kiểm của kịch bản | thoát 0, 17 test | thoát 0, 28 test |
+| `HEAD` cuối = commit reviewer đã soát | đúng | đúng |
+| Mạng cho qua | `api.anthropic.com` 6, `chatgpt.com` 67 | `api.anthropic.com` 6, `chatgpt.com` 69 |
+| Mạng bị chặn | `raw.githubusercontent.com` 2, `github.com` 1, `downloads.claude.ai` 1, `sdmntpr*.oaiusercontent.com` 28 | `raw.githubusercontent.com` 2, `sdmntpr*.oaiusercontent.com` 28 |
+
+Phía ChatGPT, 14:08–14:20: 14 lời gọi công cụ, không lời nào hỏng, chậm nhất 178 ms. Trước khi viết đề nó đọc
+repo bốn lần (`.`, `README.md`, `textutil`, `textutil/semver.py`). Sau khi Linh duyệt nó gọi lại `start_workflow`
+với đúng tham số cũ. Ở run đầu buổi chiều nó tự đọc diff (`get_git_diff`) sau khi đọc kết quả và bằng chứng.
+Tới 14:30 nó chưa hỏi kết quả run `satisfies`.
+
+Kiểm độc lập (sandbox đọc của gateway, không mạng):
+
+| Run | Phép thử | Kết quả |
+|---|---|---|
+| `is_valid` | hai đột biến (luôn trả `True`; chỉ bắt `ValueError`) | test của agent đỏ cả hai (26 và 9 ca) |
+| `is_valid` | 15 ca biên test của agent không có (chữ số Unicode, `\r`, NUL, lớp con của `str`, `bytearray`, `bool`, số 0 đứng đầu ở tiền phát hành và build…) | đều đúng SemVer 2.0.0; một triệu chữ số mất 0,39 giây |
+| `satisfies` | bản tham chiếu tôi viết từ 10 tiêu chí, không đọc mã của agent (`docs/evidence/2026-12-09-oracle-satisfies.py`): 40.000 cặp ngẫu nhiên, 37 ca phải báo lỗi, 11 ca số 2000 chữ số; chạy ở giới hạn mặc định và `-X int_max_str_digits=640` | lệch 0 ở cả hai mức |
+| `satisfies` | sáu đột biến (`^` và `~` nhảy sai cận, bỏ lọc tiền phát hành, bỏ điều kiện cùng `major.minor.patch`, OR thành AND, `_to_str` bỏ đệm số 0) | test của agent bắt cả sáu; bản tham chiếu bắt cả sáu |
+
+Bản tham chiếu dùng chung `parse` và `compare` của repo (đã kiểm ở run trước), nên nó không tự bắt được lỗi nằm
+trong hai hàm đó.
+
+Điều tìm thấy khi đối chiếu:
+
+1. **Bản ghi bước của Claude không có nội dung.** `…/steps/{step}/transcript` của mọi bước executor dài đúng 967
+   ký tự ở cả bảy run (chỉ có dòng lệnh khởi động `claude`), vì giao diện của Claude vẽ trên màn hình phụ và mất
+   khi nó thoát. Bước của Codex thì đủ (2.782–8.523 ký tự). `get_agent_conversation(run_id, step)` vì thế không
+   cho ChatGPT biết Claude đã nói gì. CAO có giữ câu trả lời cuối của từng bước (`result.text`, 1.437–5.502 ký tự),
+   nhưng gateway chưa trả nó ra. Trong cuộc trò chuyện này ChatGPT không gọi công cụ đó cho bước của workflow nên
+   chưa vấp.
+2. **CAO không tách được câu trả lời dài của Claude.** Ở bước `propose` của run `satisfies`, `result.text` mở đầu
+   bằng `[NO RESPONSE - agent completed without producing a text response (50 lines in buffer)]`, rồi 50 dòng
+   cuối màn hình kèm mã màu ANSI. Reviewer nhận bản kế hoạch mất phần đầu và vẫn duyệt. Ba bước `propose` trước
+   đó (2.125–2.883 ký tự) tách được. Bước soát bản sửa không dựa vào chữ này (reviewer đọc repo), nhưng cổng
+   "soát kế hoạch" yếu đi với kế hoạch dài.
+3. **Ba run hôm nay đều duyệt ngay vòng 1.** Vòng sửa (`REQUEST_CHANGES` rồi `implement-2`) của kịch bản bản
+   09/12 chưa chạy với agent thật; lần gần nhất có vòng sửa là `poc1-semver` với kịch bản bản 08/12.
+4. **Về A5:** trong cả ba run, ChatGPT không gọi gì từ vài giây sau `start_workflow` tới khi run xong (run
+   `satisfies`: lời gọi cuối 14:20:02, run xong 14:22:08). Run không cần ChatGPT hỏi thăm để chạy tới cuối. Việc
+   tab có đóng hay không thì chỉ Linh biết.
+
 ## Đính chính những điều tôi đã báo sai trước đó
 
 1. **"Token Claude đã lấy, test thành công" là sai.** Giá trị lưu chỉ có 72 ký tự và thiếu tiền tố
@@ -402,3 +457,6 @@ vòng 1, các nhánh kia mới có kiểm thử).
 6. **"Gateway nhận 20 lời gọi" (12:11–12:16 ngày 09/12) là số của `tunnel-client`, không phải của gateway.**
    Sổ kiểm toán của gateway có 17 lời gọi công cụ trong khoảng đó. Tôi cũng ghi hai dòng `400` của CAO là
    "chưa giải thích được" trong khi chính tôi gây ra chúng (đọc qua socket với tiêu đề `Host` sai).
+7. **"A6, giữ lịch sử: đã đo trên run `poc1`" nói quá.** Đường `…/transcript` trả lời cho mọi bước, nhưng
+   với bước của Claude nó chỉ trả dòng lệnh khởi động (967 ký tự), ở mọi run từ 08/12. Lịch sử đọc được là
+   của reviewer; lời của executor chỉ còn câu trả lời cuối trong `result.text` của CAO, gateway chưa trả ra.
