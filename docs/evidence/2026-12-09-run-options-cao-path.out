@@ -1,0 +1,96 @@
+
+=== ca c: provider=claude_code profile=claude_executor model=sonnet
+-bash-5.3$ unset $(env | sed -n 's/^\(CLAUDE[A-Z_]*\)=.*/\1/p' | grep -v -E 'CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY)|CLAUDE_CODE_SKIP_(BEDROCK|VERTEX|FOUNDRY)_AUTH|CLAUDE_CODE_EFFORT_LEVEL') 2>/dev/null; claude --permission-mode acceptEdits --session-id 226a47a5-846c-4027-86d0-d481e1534544 --model sonnet --append-system-prompt-file /home/agent/.aws/cli-agent-orchestrator/tmp/96231df4.prompt --disallowedTools CronCreate --disallowedTools CronDelete --disallowedTools CronList --disallowedTools EnterWorktree --disallowedTools ExitWorktree --disallowedTools FetchInboxMessage --disallowedTools ListAgents --disallowedTools RemoteTrigger --disallowedTools ScheduleWakeup --disallowedTools SendFile --disallowedTools SendMessage --disallowedTools TeamCreate --disallowedTools TeamDelete --disallowedTools WebFetch --disallowedTools WebSearch --disallowedTools Workflow
+unset $(env | sed -n 's/^\(CLAUDE[A-Z_]*\)=.*/\1/p' | grep -v -E 'CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY)|CLAUDE_CODE_SKIP_(BEDROCK|VERTEX|FOUNDRY)_AUTH|CLAUDE_CODE_EFFORT_LEVEL') 2>/dev/null; claude --permission-mode acceptEdits --session-id 226a47a5-846c-4027-86d0-d481e1534544 --model sonnet --append-system-prompt-file /home/agent/.aws/cli-agent-orchestrator/tmp/96231df4.prompt --disallowedTools CronCreate --disallowedTools CronDelete --disallowedTools CronList --disallowedTools EnterWorktree --disallowedTools ExitWorktree --disallowedTools FetchInboxMessage --disallowedTools ListAgents --disallowedTools RemoteTrigger --disallowedTools ScheduleWakeup --disallowedTools SendFile --disallowedTools SendMessage --disallowedTools TeamCreate --disallowedTools TeamDelete --disallowedTools WebFetch --disallowedTools WebSearch --disallowedTools Workflow
+78 ▐▛███▛█ClaudeCodev2.1.332
+▝▜██████▀Sonnet5.5·ClaudeAPI
+ ▝▝▝▝/workspace/poc1
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+⏵⏵accepteditson◐medium·/effort
+ (shift+tab to cycle) · ← for agents
+[ĐẠT] ca c: dòng lệnh có `--model sonnet`
+[ĐẠT] ca c: dòng lệnh không có `--effort`
+[ĐẠT] ca c: banner đúng model
+[ĐẠT] ca c: banner mức = None
+
+=== ca d: provider=codex profile=codex_reviewer_xhigh model=gpt-6-astra
+-bash-5.3$ echo readyecho ready
+ready
+-bash-5.3$ codex --profile reviewer --no-alt-screen --disable shell_snapshot --model gpt-6-astra -c 'model_reasoning_effort="xhigh"' -c check_for_update_on_startup=false -c "developer_instructions=$(cat /home/agent/.aws/cli-agent-orchestrator/tmp/efa10319.codex_developer_instructions)"
+codex --profile reviewer --no-alt-screen --disable shell_snapshot --model gpt-6-astra -c 'model_reasoning_effort="xhigh"' -c check_for_update_on_startup=false -c "developer_instructions=$(cat /home/agent/.aws/cli-agent-orchestrator/tmp/efa10319.codex_developer_instructions)"
+╭───────────────────────────────────────╮│ >_ OpenAI Codex (v0.155.1)            ││                                       ││ model:     loading   /model to change ││ directory: loading                    │╰───────────────────────────────────────╯  › Ask Codex to do anything   ? for shortcuts╭╭╭╭╭╭/workspace/poc1╭╭╭╭╭╭╭╭╭╭╭╭╭╭gpt-6-astra default · /workspace/poc1╭╭
+⚠ `[features].use_legacy_landlock` is deprecated and will be removed soon.
+Remove this setting to stop opting into the legacy Linux sandbox behavior.
+╭─────────────────────────────────────────────────╮
+│ >_ OpenAI Codex (v0.155.1)                      │
+│                                                 │
+│ model:     gpt-6-astra xhigh   /model to change │
+│ directory: /workspace/poc1                      │
+╰─────────────────────────────────────────────────╯
+  Tip: New Use /fast to enable our fastest inference with increased plan usage.
+⚠ 1 startup issue · ctrl + t for details  › Ask Codex to do anything   gpt-6-astra xhigh · /workspace/poc1
+[ĐẠT] ca d: dòng lệnh có `--profile reviewer`
+[ĐẠT] ca d: dòng lệnh có `--model gpt-6-astra`
+[ĐẠT] ca d: dòng lệnh có `model_reasoning_effort`
+[ĐẠT] ca d: banner đúng model
+[ĐẠT] ca d: banner mức = xhigh
+
+=== ca e: provider=codex profile=codex_reviewer model=(không truyền)
+-bash-5.3$ echo readyecho ready
+ready
+-bash-5.3$ codex --profile reviewer --no-alt-screen --disable shell_snapshot -c check_for_update_on_startup=false -c "developer_instructions=$(cat /home/agent/.aws/cli-agent-orchestrator/tmp/3e5b4eea.codex_developer_instructions)"codex --profile reviewer --no-alt-screen --disable shell_snapshot -c check_for_update_on_startup=false -c "developer_instructions=$(cat /home/agent/.aws/cli-agent-orchestrator/tmp/3e5b4eea.codex_developer_instructions)"
+╭───────────────────────────────────────╮│ >_ OpenAI Codex (v0.155.1)            ││                                       ││ model:     loading   /model to change ││ directory: loading                    │╰───────────────────────────────────────╯  › Ask Codex to do anything   ? for shortcuts╭╭╭╭╭╭/workspace/poc1╭╭╭╭╭╭╭╭╭╭╭╭╭gpt-6-astra default · /workspace/poc1╭╭╭
+⚠ `[features].use_legacy_landlock` is deprecated and will be removed soon.
+Remove this setting to stop opting into the legacy Linux sandbox behavior.
+╭───────────────────────────────────────────╮
+│ >_ OpenAI Codex (v0.155.1)                │
+│                                           │
+│ model:     gpt-6-astra   /model to change │
+│ directory: /workspace/poc1                │
+╰───────────────────────────────────────────╯
+  Tip: New Use /fast to enable our fastest inference with increased plan usage.
+⚠ 1 startup issue · ctrl + t for details  › Ask Codex to do anything   gpt-6-astra default · /workspace/poc1
+[ĐẠT] ca e: dòng lệnh có `--profile reviewer`
+[ĐẠT] ca e: dòng lệnh không có `--model`
+[ĐẠT] ca e: dòng lệnh không có `model_reasoning_effort`
+[ĐẠT] ca e: banner đúng model
+[ĐẠT] ca e: banner mức = None
+
+=== ca a: provider=claude_code profile=claude_executor_high model=opus
+-bash-5.3$ unset $(env | sed -n 's/^\(CLAUDE[A-Z_]*\)=.*/\1/p' | grep -v -E 'CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY)|CLAUDE_CODE_SKIP_(BEDROCK|VERTEX|FOUNDRY)_AUTH|CLAUDE_CODE_EFFORT_LEVEL') 2>/dev/null; claude --permission-mode acceptEdits --session-id ed2ec1f1-c505-45cf-b063-1347b5dd63d8 --model opus --effort high --append-system-prompt-file /home/agent/.aws/cli-agent-orchestrator/tmp/e7ad9395.prompt --disallowedTools CronCreate --disallowedTools CronDelete --disallowedTools CronList --disallowedTools EnterWorktree --disallowedTools ExitWorktree --disallowedTools FetchInboxMessage --disallowedTools ListAgents --disallowedTools RemoteTrigger --disallowedTools ScheduleWakeup --disallowedTools SendFile --disallowedTools SendMessage --disallowedTools TeamCreate --disallowedTools TeamDelete --disallowedTools WebFetch --disallowedTools WebSearch --disallowedTools Workflowunset $(env | sed -n 's/^\(CLAUDE[A-Z_]*\)=.*/\1/p' | grep -v -E 'CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY)|CLAUDE_CODE_SKIP_(BEDROCK|VERTEX|FOUNDRY)_AUTH|CLAUDE_CODE_EFFORT_LEVEL') 2>/dev/null; claude --permission-mode acceptEdits --session-id ed2ec1f1-c505-45cf-b063-1347b5dd63d8 --model opus --effort high --append-system-prompt-file /home/agent/.aws/cli-agent-orchestrator/tmp/e7ad9395.prompt --disallowedTools CronCreate --disallowedTools CronDelete --disallowedTools CronList --disallowedTools EnterWorktree --disallowedTools ExitWorktree --disallowedTools FetchInboxMessage --disallowedTools ListAgents --disallowedTools RemoteTrigger --disallowedTools ScheduleWakeup --disallowedTools SendFile --disallowedTools SendMessage --disallowedTools TeamCreate --disallowedTools TeamDelete --disallowedTools WebFetch --disallowedTools WebSearch --disallowedTools Workflow
+78 ▐▛███▛█ClaudeCodev2.1.332
+▝▜██████▀Opus5.5withhigheffort·ClaudeAPI
+ ▝▝▝▝/workspace/poc1
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+⏵⏵accepteditson●high·/effort
+ (shift+tab to cycle) · ← for agents
+--- trạng thái sau câu hỏi: completed; câu trả lời (mode=last): 'OK'
+[ĐẠT] ca a: dòng lệnh có `--model opus`
+[ĐẠT] ca a: dòng lệnh có `--effort high`
+[ĐẠT] ca a: banner đúng model
+[ĐẠT] ca a: banner mức = high
+[ĐẠT] ca a: model trả lời OK
+
+=== ca b: provider=claude_code profile=claude_executor_medium model=fable
+-bash-5.3$ unset $(env | sed -n 's/^\(CLAUDE[A-Z_]*\)=.*/\1/p' | grep -v -E 'CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY)|CLAUDE_CODE_SKIP_(BEDROCK|VERTEX|FOUNDRY)_AUTH|CLAUDE_CODE_EFFORT_LEVEL') 2>/dev/null; claude --permission-mode acceptEdits --session-id 8110a0f3-85c1-47e5-a142-8435bd63f65d --model fable --effort medium --append-system-prompt-file /home/agent/.aws/cli-agent-orchestrator/tmp/3e61a581.prompt --disallowedTools CronCreate --disallowedTools CronDelete --disallowedTools CronList --disallowedTools EnterWorktree --disallowedTools ExitWorktree --disallowedTools FetchInboxMessage --disallowedTools ListAgents --disallowedTools RemoteTrigger --disallowedTools ScheduleWakeup --disallowedTools SendFile --disallowedTools SendMessage --disallowedTools TeamCreate --disallowedTools TeamDelete --disallowedTools WebFetch --disallowedTools WebSearch --disallowedTools Workflowunset $(env | sed -n 's/^\(CLAUDE[A-Z_]*\)=.*/\1/p' | grep -v -E 'CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY)|CLAUDE_CODE_SKIP_(BEDROCK|VERTEX|FOUNDRY)_AUTH|CLAUDE_CODE_EFFORT_LEVEL') 2>/dev/null; claude --permission-mode acceptEdits --session-id 8110a0f3-85c1-47e5-a142-8435bd63f65d --model fable --effort medium --append-system-prompt-file /home/agent/.aws/cli-agent-orchestrator/tmp/3e61a581.prompt --disallowedTools CronCreate --disallowedTools CronDelete --disallowedTools CronList --disallowedTools EnterWorktree --disallowedTools ExitWorktree --disallowedTools FetchInboxMessage --disallowedTools ListAgents --disallowedTools RemoteTrigger --disallowedTools ScheduleWakeup --disallowedTools SendFile --disallowedTools SendMessage --disallowedTools TeamCreate --disallowedTools TeamDelete --disallowedTools WebFetch --disallowedTools WebSearch --disallowedTools Workflow
+78 ▐▛███▛█ClaudeCodev2.1.332
+▝▜██████▀Fable5.2withmediumeffort·ClaudeAPI
+ ▝▝▝▝/workspace/poc1
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+⏵⏵accepteditson◐medium·/effort
+ (shift+tab to cycle) · ← for agents
+--- trạng thái sau câu hỏi: completed; câu trả lời (mode=last): 'OK'
+[ĐẠT] ca b: dòng lệnh có `--model fable`
+[ĐẠT] ca b: dòng lệnh có `--effort medium`
+[ĐẠT] ca b: banner đúng model
+[ĐẠT] ca b: banner mức = medium
+[ĐẠT] ca b: model trả lời OK
+
+phiên thử còn lại: []
+kết quả: {'a': 'ĐẠT', 'b': 'ĐẠT', 'c': 'ĐẠT', 'd': 'ĐẠT', 'e': 'ĐẠT'}

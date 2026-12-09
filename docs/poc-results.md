@@ -464,6 +464,37 @@ Hai việc hỏng trong lúc sửa, ghi lại để lần sau tránh:
   gõ nội dung script vào ô nhập của Claude (hai lần). Không có gì được gửi đi: không có tệp phiên mới,
   `history.jsonl` không đổi, workspace sạch ở `02f8c7e`. Bản đo dùng lại đóng stdin (`</dev/null`).
 
+### Tham số run: model và mức suy luận đi qua CAO tới đâu (09/12, tối)
+
+Trước khi viết mã cho các tham số model và mức suy luận của `start_workflow`, tôi đo ba điều mới chỉ được đọc
+trong mã của CAO. `docs/evidence/2026-12-09-run-options-cao-path.py` mở năm phiên CAO trực tiếp (như
+`ask_agent` vẫn làm), đọc dòng lệnh và banner trong terminal rồi đóng phiên. Kết quả nguyên văn ở tệp `.out`
+cùng tên. Các biến thể profile (`claude_executor_high`, ...) là thứ bước cài sinh ra từ profile gốc.
+
+| Ca | Profile và model gửi CAO | Cờ CLI nhận được | Banner | Câu hỏi thật |
+|---|---|---|---|---|
+| a | `claude_executor_high`, `opus` | `--model opus --effort high` | Opus 5.5, mức high | trả `OK` |
+| b | `claude_executor_medium`, `fable` | `--model fable --effort medium` | Fable 5.2, mức medium | trả `OK` |
+| c | `claude_executor`, `sonnet` | `--model sonnet`, không có `--effort` | Sonnet 5.5, không kèm mức | không hỏi |
+| d | `codex_reviewer_xhigh`, `gpt-6-astra` | `--profile reviewer --model gpt-6-astra -c 'model_reasoning_effort="xhigh"'` | `gpt-6-astra xhigh` | không hỏi |
+| e | `codex_reviewer`, không truyền model | `--profile reviewer`, không thêm cờ nào | `gpt-6-astra`, dòng trạng thái ghi `default` | không hỏi |
+
+Điều rút ra:
+
+- Trường mức suy luận của profile thành cờ CLI ở cả hai provider. Với Codex, `codexProfile` và `codexConfig`
+  dùng cùng lúc được: `--profile reviewer` (sandbox chỉ đọc) vẫn còn khi có mức.
+- Gói thuê bao trong hộp gọi được Opus và Fable. Đây là hai lời gọi thật, mỗi lời một câu, cấm dùng công cụ;
+  sau đó `git status` của `poc1` rỗng và không còn phiên thử nào.
+- Dòng trạng thái của Claude in mức đang áp dụng kể cả khi không truyền `--effort` (ca c: `medium`).
+- Bản ghi terminal của CAO là dòng byte thô. Bỏ mã điều khiển thì lệnh dời con trỏ mất theo, nên banner của
+  Claude dính liền: `Opus5.5withhigheffort·ClaudeAPI`. Ai đọc banner qua `get_agent_conversation` sẽ thấy dạng
+  này. Codex vẽ khung hai lần, lần đầu ghi `model: loading`.
+- **Chưa đo:** cửa `model` của một bước workflow (`RunStepRequest.model`) mới được đọc trong mã. Phép đo này đi
+  cùng đường từ `create_terminal` trở xuống; cửa của bước sẽ đo ở run nghiệm thu.
+- Lần chạy đầu của script báo trượt phần banner ở ca c, d, e. Lỗi của script: nó đòi khoảng trắng trong banner
+  Claude và lấy luôn khung `loading` của Codex. Cờ trên dòng lệnh đã đúng từ lần đó. Tệp `.out` là của lần chạy
+  lại sau khi sửa script.
+
 ## Đính chính những điều tôi đã báo sai trước đó
 
 1. **"Token Claude đã lấy, test thành công" là sai.** Giá trị lưu chỉ có 72 ký tự và thiếu tiền tố
