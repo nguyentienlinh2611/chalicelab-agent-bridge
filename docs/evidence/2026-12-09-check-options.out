@@ -1,0 +1,16 @@
+vai      | model       | mức    | kết quả | ghi chú
+executor | sonnet      | -      | ĐẠT     |
+executor | sonnet      | medium | ĐẠT     |
+executor | sonnet      | high   | ĐẠT     |
+executor | opus        | -      | ĐẠT     |
+executor | opus        | medium | ĐẠT     |
+executor | opus        | high   | ĐẠT     |
+executor | fable       | -      | ĐẠT     |
+executor | fable       | medium | ĐẠT     |
+executor | fable       | high   | ĐẠT     |
+reviewer | gpt-6-astra | -      | ĐẠT     |
+reviewer | gpt-6-astra | medium | ĐẠT     |
+reviewer | gpt-6-astra | high   | ĐẠT     |
+reviewer | gpt-6-astra | xhigh  | ĐẠT     |
+
+Lệnh này không chứng minh gói thuê bao gọi được model: nó không gửi câu nào. Model mới của người làm cần thêm một câu hỏi thật trước khi vào gateway.json.
