@@ -326,6 +326,22 @@ Không có dòng WARN hay ERROR ở hai nhật ký.
 
 Chưa có lời gọi `start_workflow` nào, nên chưa có kế hoạch chờ duyệt.
 
+### Lời gọi đầu tiên từ ChatGPT và hai sự cố (09/12, 12:11–12:20)
+
+Linh làm mới danh sách công cụ trong ChatGPT rồi giao việc. Từ 12:11 đến 12:16 gateway nhận 20 lời gọi qua
+tunnel: `list_workspaces`, `ask_agent` (Codex phân tích `poc1`, trả lời 4.519 ký tự sau 88 giây),
+`get_agent_conversation`, `read_workspace_file`, và lúc 12:16:43 `start_workflow`, trả `approval_required`
+kèm mã như thiết kế. Số của `tunnel-client`: 20 lệnh nhận, 20 trả lời được OpenAI nhận, 0 hỏng, 0 quá hạn.
+Tiêu chí A1 (workflow khởi động từ ChatGPT.com) có dòng `start_workflow` trong sổ kiểm toán.
+
+| Sự cố | Nguyên nhân đo được | Xử lý |
+|---|---|---|
+| 12:13:53–12:15:16: ChatGPT báo "Kết nối bị gián đoạn"; `tunnel-client` hai lần `poll timed out` | Card mạng dây của máy (`enp0s31f6`) rớt rồi lên lại 8 lần từ 12:13:24 đến 12:14:35 (nhật ký nhân: `NIC Link is Down`/`Up`); cả tuần chỉ có đợt này | Không phải lỗi của cầu nối. Tunnel tự nối lại lúc 12:15:16, không lệnh nào mất |
+| 12:17:14–12:17:44: hộp CAO và tunnel tắt; lệnh `gateway approve` của Linh gặp `FileNotFoundError` | Hai tiến trình là con của phiên agent đã bật chúng; phiên đó kết thúc thì chúng bị dừng theo | Bật lại bằng `systemd-run --user` (README); `approve` giờ báo rõ "hộp CAO không chạy" và giữ nguyên tệp chờ |
+
+Chưa giải thích được: nhật ký truy cập của CAO có hai dòng `400 Bad Request` cho `GET /terminals/<id>` và
+`…/output` trong khoảng 12:13:53–12:15:41, trong khi sổ kiểm toán của gateway không có lời gọi hỏng nào.
+
 ## Đính chính những điều tôi đã báo sai trước đó
 
 1. **"Token Claude đã lấy, test thành công" là sai.** Giá trị lưu chỉ có 72 ký tự và thiếu tiền tố

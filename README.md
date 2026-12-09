@@ -27,6 +27,15 @@ PY
 uv run pytest -q                   # 39 kiểm thử; phần đo ranh giới chạy trên hộp thật
 ```
 
+Chạy lâu, không chết theo terminal hay phiên agent đã bật nó (dịch vụ tạm của người dùng, mất khi khởi động lại máy):
+
+```bash
+systemd-run --user --unit=agent-bridge-box    --collect -p WorkingDirectory=$PWD -p KillMode=mixed /usr/bin/python3 deploy/box.py up
+systemd-run --user --unit=agent-bridge-tunnel --collect -p WorkingDirectory=$PWD -p KillMode=mixed /usr/bin/python3 deploy/tunnel.py up gateway
+systemctl --user status agent-bridge-box agent-bridge-tunnel
+systemctl --user stop agent-bridge-tunnel agent-bridge-box    # tắt (hoặc tunnel.py down, box.py down)
+```
+
 Chạy một workflow (repo phải nằm trong `~/.local/share/chalicelab-agent-bridge/workspaces/<tên>`):
 
 ```bash
