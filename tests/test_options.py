@@ -54,3 +54,39 @@ def test_variant_refuses_a_base_that_already_sets_the_field():
         options.variant_text(base, "executor", "ultra")                 # mức không có ở vai này
     with pytest.raises(ValueError):
         options.variant_text(base.replace("name: claude_executor", "name: khac"), "executor", "high")
+
+
+PROBE = (Path(__file__).parents[1] / "docs/evidence/2026-12-09-run-options-banner-probe.out").read_text()
+
+
+def screen(args):
+    return PROBE.split(f"=== claude [{args}]\n")[1].split("\n===")[0]
+
+
+def test_claude_banner_reads_what_the_cli_applied():
+    """Trên chính kết quả đo 09/12: CLI không từ chối giá trị sai, banner mới là thứ nói thật."""
+    assert options.claude_banner(screen("--model opus --effort high")) == {"recognized": True, "effort": "high"}
+    assert options.claude_banner(screen("--model sonnet --effort medium")) == {"recognized": True, "effort": "medium"}
+    assert options.claude_banner(screen("--model fable")) == {"recognized": True, "effort": None}
+    assert options.claude_banner(screen("--effort bogus")) == {"recognized": True, "effort": None}
+    assert options.claude_banner(screen("--model khong-co-model-nay"))["recognized"] is False
+    assert options.claude_banner("") == {"recognized": False, "effort": None}       # CLI không lên: không phải là đạt
+    assert options.claude_banner("-bash: claude: command not found") == {"recognized": False, "effort": None}
+
+
+def test_codex_pairs_come_from_the_catalogue():
+    cache = {"models": [{"slug": "gpt-6-astra", "supported_reasoning_levels": [{"effort": "low"}, {"effort": "ultra"}]},
+                        {"slug": "gpt-6-luna", "supported_reasoning_levels": [{"effort": "low"}]}]}
+    assert options.codex_supports(cache, "gpt-6-astra") and options.codex_supports(cache, "gpt-6-astra", "ultra")
+    assert not options.codex_supports(cache, "gpt-6-luna", "ultra")
+    assert not options.codex_supports(cache, "khong-co-model", "low")
+    for broken in (None, {}, {"models": "x"}, {"models": [{"slug": "gpt-6-astra"}]}):
+        assert not options.codex_supports(broken, "gpt-6-astra", "low")
+
+
+def test_cases_cover_each_model_alone_and_each_pair():
+    allow = options.allowed({"executor": {"models": ["sonnet", "opus"], "efforts": ["high"]},
+                             "reviewer": {"models": ["gpt-6-astra"], "efforts": ["medium", "xhigh"]}})
+    assert options.cases(allow) == [("executor", "sonnet", ""), ("executor", "sonnet", "high"), ("executor", "opus", ""),
+                                    ("executor", "opus", "high"), ("reviewer", "gpt-6-astra", ""),
+                                    ("reviewer", "gpt-6-astra", "medium"), ("reviewer", "gpt-6-astra", "xhigh")]

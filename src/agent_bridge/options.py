@@ -66,6 +66,32 @@ def write_variants(src_dir: Path, out_dir: Path) -> list[str]:
     return list(texts)
 
 
+def cases(allow: dict) -> list[tuple[str, str, str]]:
+    """Mọi thứ ChatGPT chọn được từ một danh sách cho phép: (vai, model, mức); mức rỗng là model đứng một mình."""
+    return [(role, model, effort) for role in BASE for model in allow[role]["models"]
+            for effort in ("", *allow[role]["efforts"])]
+
+
+def claude_banner(screen: str) -> dict:
+    """Đọc màn hình khởi động của Claude Code. CLI không từ chối model lạ hay mức lạ (đo 09/12): model lạ vẫn lên
+    kèm dòng "isn't recognized", mức lạ bị bỏ qua im lặng. Thứ nói thật là dòng ngay dưới `Claude Code v…`."""
+    lines = screen.splitlines()
+    banner = next((b for a, b in zip(lines, lines[1:]) if "Claude Code v" in a and " · " in b), "")
+    effort = re.search(r"with (\w+) effort", banner)
+    return {"recognized": bool(banner) and "isn't recognized" not in screen,
+            "effort": effort.group(1) if effort else None}
+
+
+def codex_supports(cache: object, model: str, effort: str = "") -> bool:
+    """Tra danh mục ~/.codex/models_cache.json: Codex CLI khởi động được với cả model lạ lẫn mức mà model không
+    hỗ trợ (đo 09/12), nên banner của nó không chứng minh gì."""
+    try:
+        entry = next(m for m in cache["models"] if m["slug"] == model)
+        return not effort or effort in [level["effort"] for level in entry["supported_reasoning_levels"]]
+    except (TypeError, KeyError, StopIteration):
+        return False
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 4 or sys.argv[1] != "variants":
         sys.exit("usage: python3 -m agent_bridge.options variants <profiles dir> <out dir>")
