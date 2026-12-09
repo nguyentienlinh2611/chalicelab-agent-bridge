@@ -47,6 +47,8 @@ PENDING = STATE / "gateway" / "pending"
 WORKFLOW = "review_loop"            # kịch bản cố định; ChatGPT không chọn được kịch bản khác
 ASK_AGENTS = {"codex": ("codex", "codex_reviewer")}  # chỉ profile chỉ-đọc. Claude chưa có profile chỉ-đọc.
 PAGE = 12000                        # ký tự mỗi trang chữ trả về
+# Mã điều khiển terminal (màu, di chuyển con trỏ, tiêu đề cửa sổ): CAO trả nguyên khi nó không tách được câu trả lời.
+_ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
 REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/~^-]{0,99}")
 PLAN = re.compile(r"plan-v2:[0-9a-f]{64}")
@@ -314,8 +316,9 @@ def get_workflow_result(*, run_id: str) -> dict:
 
 @tool(read_only=True, title="Read an agent conversation")
 def get_agent_conversation(*, run_id: str = "", step: str = "", conversation_id: str = "", offset: int = 0) -> dict:
-    """Read what an agent wrote. Either (run_id and step) for the terminal transcript of one workflow step,
-    or conversation_id for the latest answer in a conversation started with ask_agent. Paginated by offset."""
+    """Read what an agent wrote. Either (run_id and step) for one workflow step: its final answer as kept by
+    the orchestrator, then its terminal transcript (the transcript of an executor step can be empty). Or
+    conversation_id for the latest answer in a conversation started with ask_agent. Paginated by offset."""
     if conversation_id:
         t = _ask_terminal(conversation_id)
         out = cao.call("GET", f"/terminals/{conversation_id}/output", params={"mode": "last"})
@@ -325,7 +328,11 @@ def get_agent_conversation(*, run_id: str = "", step: str = "", conversation_id:
     if step not in known:
         raise Refused(f"unknown step; this run has: {sorted(known, key=lambda i: _step_order({'id': i}))}")
     t = cao.call("GET", f"/workflows/runs/{run_id}/steps/{step}/transcript")
-    return {"run_id": run_id, "step": step, **_page(t.get("text", ""), offset)}
+    # Claude vẽ trên màn hình phụ: khi nó thoát, bản ghi terminal chỉ còn dòng lệnh khởi động (đo 09/12, 967 ký tự
+    # ở cả bảy run). Câu trả lời cuối của bước thì CAO có giữ, nên trả nó trước rồi mới tới bản ghi.
+    final = next(((s.get("result") or {}).get("text") or "" for s in r.get("steps") or [] if s.get("id") == step), "")
+    text = (f"[final answer of this step]\n{final}\n\n[terminal transcript]\n" if final else "") + (t.get("text") or "")
+    return {"run_id": run_id, "step": step, **_page(_ANSI.sub("", text), offset)}
 
 
 @tool(read_only=False, title="Ask a read-only agent")

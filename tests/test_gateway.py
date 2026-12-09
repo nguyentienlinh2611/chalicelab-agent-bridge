@@ -334,3 +334,18 @@ def test_redact_and_paging():
     assert len(page["text"]) == gateway.PAGE and page["next_offset"] == gateway.PAGE and page["total_chars"] == gateway.PAGE + 5
     assert gateway._page("x" * (gateway.PAGE + 5), page["next_offset"]) == {
         "text": "xxxxx", "offset": gateway.PAGE, "total_chars": gateway.PAGE + 5, "next_offset": None}
+
+
+def test_step_conversation_carries_the_final_answer(state):
+    """Bản ghi terminal của một bước Claude rỗng sau khi nó thoát; câu trả lời cuối CAO giữ phải tới được người đọc,
+    đã bỏ mã màu và đã che bí mật."""
+    run = {"run_id": "r1", "state": "completed", "steps": [
+        {"id": "propose", "state": "completed",
+         "result": {"text": "[NO RESPONSE - x]\n\x1b[1mPlan\x1b[0m: use \x1b[38;5;153mparse\x1b[39m sk-ant-" + "a" * 30}},
+        {"id": "review-proposal", "state": "completed", "result": None}]}
+    state.fake.reply = lambda m, p, kw: {"text": "-bash-5.3$ claude --session-id 1"} if p.endswith("/transcript") else run
+    out = gateway.get_agent_conversation(run_id="r1", step="propose")["text"]
+    assert out == ("[final answer of this step]\n[NO RESPONSE - x]\nPlan: use parse [REDACTED]\n\n"
+                   "[terminal transcript]\n-bash-5.3$ claude --session-id 1")
+    assert gateway.get_agent_conversation(run_id="r1", step="review-proposal")["text"] == "-bash-5.3$ claude --session-id 1"
+

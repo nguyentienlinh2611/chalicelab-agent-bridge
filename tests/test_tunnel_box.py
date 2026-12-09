@@ -40,8 +40,10 @@ def test_tunnel_box_reaches_only_openai_and_sees_no_secrets():
 
 def test_bare_up_starts_nothing():
     """Đưa gateway ra ChatGPT phải là việc gõ rõ ra: `up` trần chỉ in cách dùng."""
+    pid = STATE / "run" / "tunnel.pid"   # tunnel thật có thể đang chạy: so trước và sau, không đòi tệp vắng mặt
+    before = pid.read_text() if pid.exists() else None
     r = subprocess.run([sys.executable, str(TUNNEL), "up"], capture_output=True, text=True, timeout=20)
-    assert r.returncode == 2 and "up gateway" in r.stdout and not (STATE / "run" / "tunnel.pid").exists()
+    assert r.returncode == 2 and "up gateway" in r.stdout and (pid.read_text() if pid.exists() else None) == before
 
 
 def test_gateway_is_reachable_from_the_tunnel_box_only_as_a_socket(tmp_path):
