@@ -25,6 +25,8 @@ echo done
 
 
 def test_tunnel_box_reaches_only_openai_and_sees_no_secrets():
+    agents_log = STATE / "run" / "egress.log"   # bằng chứng mạng của agent: lượt của tunnel không được lẫn vào
+    before = agents_log.stat().st_size if agents_log.exists() else 0
     out = subprocess.run([sys.executable, str(TUNNEL), "run", "--", "/bin/sh", "-c", SCRIPT, "sh",
                           str(Path.home()), str(STATE), str(TUNNEL.parents[1])],
                          capture_output=True, text=True, timeout=120).stdout.split()
@@ -32,6 +34,8 @@ def test_tunnel_box_reaches_only_openai_and_sees_no_secrets():
     assert "openai=401" in out            # tới được api.openai.com (401 vì không có khoá)
     assert {"github=000", "lan=000", "direct=000", "cao=000", "keys=0", "run=proxy.sock,tunnel,"} <= set(out)
     assert not [l for l in out if l.startswith("visible=")] and "repo=writable" not in out
+    added = agents_log.read_text()[before:] if agents_log.exists() else ""
+    assert "api.openai.com" not in added and "api.openai.com" in (STATE / "run" / "tunnel-egress.log").read_text()
 
 
 def test_bare_up_starts_nothing():

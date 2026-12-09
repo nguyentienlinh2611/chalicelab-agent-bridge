@@ -35,8 +35,11 @@ ALLOW = {
 }
 
 
+EGRESS = "egress.log"  # sổ này là bằng chứng mạng của agent; tunnel.py ghi sang tệp khác để không lẫn
+
+
 def log(kind, **kw):
-    with open(STATE / "run" / "egress.log", "a") as f:
+    with open(STATE / "run" / EGRESS, "a") as f:
         f.write(json.dumps({"ts": round(time.time(), 3), "kind": kind, **kw}) + "\n")
 
 

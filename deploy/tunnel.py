@@ -38,6 +38,7 @@ PY = REPO / ".venv/bin/python"
 PROBE = ["--mcp.command", f"{PY} -m agent_bridge.probe"]  # stdio, chạy trong hộp
 GATEWAY = ["--mcp.server-url", "channel=main,url=http://gateway/mcp,unix-socket=/run/gateway.sock"]
 box.ALLOW = {("api.openai.com", 443)}  # proxy của tiến trình NÀY; hộp CAO chạy tiến trình khác, danh sách khác
+box.EGRESS = "tunnel-egress.log"       # không ghi chung sổ với hộp CAO: get_execution_evidence đọc sổ kia làm bằng chứng của agent
 
 
 def secrets():
