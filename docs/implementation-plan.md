@@ -41,11 +41,21 @@ trước có bằng chứng trong `docs/poc-results.md`.
 - Chưa đo: trả lời dưới 120 giây khi CAO chậm (các hạn trong code: 30 giây mỗi lời gọi CAO, 90 giây khi
   mở phiên, 20 giây mỗi lệnh đọc repo).
 
+## Soát an ninh trước Phase 3 — xong (09/12)
+
+- [x] Soát độc lập `gateway.py` và `tunnel.py`; sửa hết các điểm nêu ra.
+- [x] Đóng các đường vòng quanh Landlock của agent: tmux (seccomp cấm socket unix), API của CAO (luật TCP của
+      Landlock, socket trao bằng fd), lệnh kiểm và `git` chạy ngoài Landlock, `run/` nằm trong hộp.
+- [x] Repo không mang được cấu hình Codex và `AGENTS.md` vào phiên reviewer.
+- [x] Luật `escalated:head_moved`.
+- [x] Đo lại với Claude và Codex thật qua CAO; 39 kiểm thử; gỡ thử từng lớp bảo vệ (28 lần, đều đỏ).
+- [ ] Một run thật với kịch bản mới (cần Linh duyệt kế hoạch: mã kịch bản và `check_cmd` đã đổi).
+
 ## Phase 3: nối ChatGPT.com — chờ Linh duyệt
 
 1. [x] Linh: gói Business, tunnel, khoá chạy (`docs/tunnel-setup.md`); cổng 5 đã đo bằng máy chủ thử.
 2. [x] Gateway nghe MCP (HTTP, không giữ phiên) trên unix socket quyền 600 (`gateway serve`);
-   `deploy/tunnel.py up` chạy gateway ngoài hộp và cho `tunnel-client` nối vào socket đó, `up probe` giữ
+   `deploy/tunnel.py up gateway` chạy gateway ngoài hộp và cho `tunnel-client` nối vào socket đó, `up probe` giữ
    máy chủ thử. Đo cục bộ: từ trong hộp tunnel gọi được `tools/list` và `list_workspaces` qua socket.
    **Chưa đo:** `tunnel-client` thật với cờ `unix-socket=` (có trong `run --help` v0.0.22).
 3. Linh duyệt việc đặt gateway sau tunnel (từ lúc đó ChatGPT gọi được 11 công cụ thật).
@@ -54,7 +64,9 @@ trước có bằng chứng trong `docs/poc-results.md`.
 
 ## Phase 4: an ninh và độ bền
 
-- Chặn agent gọi API của CAO (rủi ro còn lại số 2 trong `docs/threat-model.md`).
+- [x] Chặn agent gọi API của CAO (xong 09/12, T20 trong `docs/threat-model.md`).
+- Reviewer còn đọc được token Claude, phiên ChatGPT và sổ CAO; `/tmp` dùng chung trong hộp (rủi ro còn lại
+  số 1 và 2).
 - `codex login` riêng trong hộp; phương án khi cờ Landlock cũ của Codex bị bỏ.
 - Người dùng hệ thống riêng hoặc VM riêng cho hộp (cần Linh duyệt vì đụng quyền quản trị).
 - Dịch vụ systemd mức người dùng cho hộp, gateway, tunnel; khởi động lại sau khi máy tắt; dọn log.

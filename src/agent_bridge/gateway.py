@@ -9,22 +9,24 @@ Luật của lớp này (đầu vào từ ChatGPT là dữ liệu lạ; nội du
   - chỉ workspace có tên trong STATE/gateway.json; thiếu tệp đó thì mọi công cụ đều từ chối;
   - không có công cụ chạy lệnh, chọn thư mục, cài profile, sửa kịch bản hay DUYỆT kế hoạch;
   - chạy workflow viết mã chỉ khi workspace đặt "write": true; lệnh kiểm lấy từ cấu hình, không từ ChatGPT;
-  - đọc repo (git diff, tệp) chạy trong một sandbox chỉ thấy đúng workspace đó, không mạng: repo do agent
-    viết nên .git/config hay một symlink trong đó không được phép chạm tới máy chủ;
+  - đọc repo (git diff, tệp) chạy trong một sandbox chỉ thấy /usr và đúng workspace đó (chỉ đọc), không mạng,
+    không /proc. Repo do agent viết: cấu hình git của nó CHẠY ĐƯỢC chương trình (gpg.program, uploadpack...),
+    nên an toàn nằm ở chỗ sandbox không có gì để lấy, không phải ở chỗ git "không chạy gì";
   - mọi chữ trả về qua bộ che bí mật và bị cắt trang; mỗi lời gọi ghi một dòng vào sổ kiểm toán.
 """
 from __future__ import annotations
 
-import calendar
 import functools
 import json
 import os
 import re
 import secrets
+import stat
 import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
@@ -59,7 +61,11 @@ mcp = MCPServer("chalicelab-agent-bridge", instructions=(
 # ---------------------------------------------------------------- lõi dùng chung
 
 class Refused(ToolError):
-    """Từ chối có chủ ý. CHỈ chữ của lỗi này tới được ChatGPT; mọi lỗi khác ra ngoài thành một câu chung."""
+    """Từ chối có chủ ý. CHỈ chữ của lỗi này tới được ChatGPT; mọi lỗi khác ra ngoài thành một câu chung.
+    `detail` (nếu có) chỉ vào sổ kiểm toán trên máy."""
+    def __init__(self, message: str, detail: str = ""):
+        super().__init__(message)
+        self.detail = detail
 
 
 def _name(value: str, what: str) -> str:
@@ -83,26 +89,48 @@ def _ws(name: str) -> tuple[Path, dict]:
     return path, cfg
 
 
-def _sandbox(ws: Path, argv: list[str], limit: int = 400_000, timeout: int = 20) -> str:
-    """Chạy một lệnh chỉ-đọc trong sandbox chỉ thấy /usr và workspace (chỉ đọc), không mạng, không HOME."""
-    fd = os.open(ws, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)  # gắn theo fd: đổi workspace thành symlink giữa chừng cũng vô ích
-    cmd = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
-           "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C.UTF-8",
-           "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
-           "--symlink", "usr/lib64", "/lib64", "--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache",
-           "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--ro-bind-fd", str(fd), "/w", "--chdir", "/w"]
-    p = subprocess.Popen(cmd + argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         pass_fds=[fd])
-    os.close(fd)
-    timer = threading.Timer(timeout, p.kill)
-    timer.start()
+_SLOTS = threading.BoundedSemaphore(3)  # ponytail: trần số sandbox chạy cùng lúc; đủ cho một người dùng
+GIT = ["git", "--no-pager", "-c", "core.quotepath=off"]
+
+
+def _sandbox(ws: Path, argv: list[str], limit: int = 400_000, timeout: int = 10) -> str:
+    """Chạy một lệnh chỉ-đọc trong sandbox chỉ thấy /usr và workspace (chỉ đọc); không mạng, không HOME, không /proc
+    (qua /proc một chương trình do cấu hình repo gọi sẽ đọc được tên máy và đường dẫn thật của workspace).
+    Hết giờ hoặc lệnh thoát khác 0 là LỖI, không phải kết quả rỗng: một FIFO đặt trong repo làm lệnh treo."""
+    if not _SLOTS.acquire(timeout=5):
+        raise Refused("the server is busy reading workspaces; try again")
     try:
-        out = p.stdout.read(limit + 1)  # ponytail: đọc tối đa `limit` byte rồi giết; đủ cho diff và tệp nguồn
+        fd = os.open(ws, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)  # gắn theo fd: đổi workspace thành symlink giữa chừng cũng vô ích
+        cmd = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv", "--hostname", "sandbox",
+               "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C.UTF-8",
+               "--setenv", "GIT_CONFIG_NOSYSTEM", "1", "--setenv", "GIT_CONFIG_GLOBAL", "/dev/null",
+               "--setenv", "GIT_TERMINAL_PROMPT", "0", "--setenv", "GIT_NO_LAZY_FETCH", "1",
+               "--setenv", "GIT_OPTIONAL_LOCKS", "0",
+               "--setenv", "GIT_NO_REPLACE_OBJECTS", "1",  # refs/replace giấu được một tệp khỏi diff
+               "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
+               "--symlink", "usr/lib64", "/lib64", "--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache",
+               "--dev", "/dev", "--tmpfs", "/tmp", "--ro-bind-fd", str(fd), "/w", "--chdir", "/w"]
+        p = subprocess.Popen(cmd + argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             pass_fds=[fd])
+        os.close(fd)
+        late = threading.Event()
+        timer = threading.Timer(timeout, lambda: (late.set(), p.kill()))
+        timer.start()
+        try:
+            out = p.stdout.read(limit + 1)  # ponytail: đọc tối đa `limit` byte rồi giết; đủ cho diff và tệp nguồn
+            rc = p.wait() if len(out) <= limit else 0
+        finally:
+            timer.cancel()
+            p.kill()
+            p.wait()
     finally:
-        timer.cancel()
-        p.kill()
-        p.wait()
-    return out[:limit].decode("utf-8", errors="replace") + ("\n[...cut at %d bytes]" % limit if len(out) > limit else "")
+        _SLOTS.release()
+    text = out[:limit].decode("utf-8", errors="replace")
+    if late.is_set():
+        raise Refused("reading the workspace timed out", detail=text[-300:])
+    if rc:
+        raise Refused(f"the read failed in the sandbox (exit {rc}); check the arguments", detail=text[-300:])
+    return text + ("\n[...cut at %d bytes]" % limit if len(out) > limit else "")
 
 
 def _page(text: str, offset: int = 0) -> dict:
@@ -132,10 +160,19 @@ def _run(run_id: str) -> dict:
 
 
 def _result_file(run_id: str) -> dict | None:
+    """Tệp kết quả nằm trong HOME của hộp, nơi hộp ghi được: không đi theo symlink, chỉ tệp thường, có trần."""
+    name = f"{_name(run_id, 'run_id')}.json"
     try:
-        return json.loads((RESULTS / f"{_name(run_id, 'run_id')}.json").read_text())
-    except (FileNotFoundError, ValueError):
+        d = os.open(RESULTS, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=d)
+        finally:
+            os.close(d)
+        with os.fdopen(fd, "rb") as f:
+            res = json.loads(f.read(1_000_000)) if stat.S_ISREG(os.fstat(fd).st_mode) else None
+    except (OSError, ValueError):
         return None
+    return res if isinstance(res, dict) else None
 
 
 def _ask_terminal(conversation_id: str) -> dict:
@@ -160,7 +197,7 @@ def tool(*, read_only: bool, destructive: bool = False, title: str):
             try:
                 return fn(*args, **kwargs)
             except Refused as e:
-                err = str(e)
+                err = str(e) + (f" | {e.detail}" if e.detail else "")
                 raise
             except cao.CaoError as e:  # không chuyển thân lỗi của CAO ra ngoài: có thể chứa đường dẫn, chữ của agent
                 err = f"orchestrator error {e.status}"
@@ -174,7 +211,7 @@ def tool(*, read_only: bool, destructive: bool = False, title: str):
             finally:
                 AUDIT.parent.mkdir(parents=True, exist_ok=True)
                 with AUDIT.open("a") as f:
-                    brief = {k: (redact(v)[:200] if isinstance(v, str) else v) for k, v in kwargs.items()}
+                    brief = {k: (redact(v[:400])[:200] if isinstance(v, str) else v) for k, v in kwargs.items()}
                     f.write(json.dumps({"ts": round(t0, 3), "tool": fn.__name__, "args": brief, "ok": err is None,
                                         "ms": round((time.time() - t0) * 1000), **({"error": err} if err else {})},
                                        ensure_ascii=False) + "\n")
@@ -193,9 +230,13 @@ def list_workspaces() -> dict:
     for name, cfg in sorted(_config().items()):
         path = WS_ROOT / name
         if NAME.fullmatch(name) and not path.is_symlink() and (path / ".git").is_dir():
-            head = _sandbox(path, ["git", "log", "-1", "--format=%h %s"]).strip()
-            branch = _sandbox(path, ["git", "branch", "--show-current"]).strip()
-            out.append({"name": name, "branch": redact(branch), "head": redact(head)[:200],
+            try:  # một lời gọi sandbox cho mỗi workspace; cái hỏng không làm hỏng cả danh sách
+                branch, _, head = _sandbox(path, ["sh", "-c", 'git branch --show-current; '
+                                                  'git log -1 --no-show-signature --format="%h %s"'],
+                                           timeout=5).partition("\n")
+            except Refused:
+                branch, head = "", "[unreadable]"
+            out.append({"name": name, "branch": redact(branch.strip())[:200], "head": redact(head.strip())[:200],
                         "workflows_enabled": bool(cfg.get("write"))})
     return {"workspaces": out}
 
@@ -333,15 +374,33 @@ def get_git_diff(*, workspace: str, base: str = "HEAD~1", head: str = "HEAD", st
     ws, _ = _ws(workspace)
     if not REF.fullmatch(base or "") or not REF.fullmatch(head or ""):
         raise Refused("invalid git ref")
-    text = _sandbox(ws, ["git", "--no-pager", "-c", "core.quotepath=off", "diff", "--no-ext-diff", "--no-textconv",
+    # --text: thuộc tính trong repo (`* -diff`) không biến được tệp chữ thành "Binary files differ".
+    text = _sandbox(ws, [*GIT, "diff", "--no-ext-diff", "--no-textconv", "--text",
                          *(["--stat"] if stat_only else []), f"{base}..{head}", "--"])
     return {"workspace": workspace, "base": base, "head": head, **_page(text, offset)}
 
 
-# Symlink trong repo trỏ ra ngoài (/usr là thứ duy nhất khác mà sandbox thấy) bị từ chối, không đọc theo.
-READ_SH = '''p=$(realpath -e -- "$1" 2>/dev/null) || { echo "[no such file or directory]"; exit 0; }
-case "$p" in /w|/w/*) ;; *) echo "[refused: path resolves outside the workspace]"; exit 0;; esac
-if [ -d "$p" ]; then ls -1Ap -- "$p"; else cat -- "$p"; fi'''
+# Chạy TRONG sandbox. Đi từng thành phần của đường dẫn bằng openat + O_NOFOLLOW và đọc qua chính fd đã mở:
+# không đi theo symlink nào, và không có khe giữa lúc kiểm và lúc đọc (bản cũ realpath rồi cat: đổi tệp thành
+# symlink giữa hai bước là đọc được ngoài workspace). Chỉ tệp thường và thư mục; FIFO không làm treo (O_NONBLOCK).
+READ_PY = '''import os, stat, sys
+fd = os.open("/w", os.O_RDONLY | os.O_DIRECTORY)
+try:
+    for part in [p for p in sys.argv[1].split("/") if p not in ("", ".")]:
+        nxt = os.open(part, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        os.close(fd)
+        fd = nxt
+except OSError as e:
+    print("[refused: symbolic links are not followed]" if e.errno == 40 else "[no such file or directory]")
+    sys.exit(0)
+mode = os.fstat(fd).st_mode
+if stat.S_ISDIR(mode):
+    print("\\n".join(sorted(e.name + ("@" if e.is_symlink() else "/" if e.is_dir() else "") for e in os.scandir(fd))))
+elif stat.S_ISREG(mode):
+    sys.stdout.buffer.write(os.fdopen(fd, "rb").read(int(sys.argv[2]) + 1))
+else:
+    print("[refused: not a regular file]")
+'''
 
 
 @tool(read_only=True, title="Read a workspace file")
@@ -351,7 +410,7 @@ def read_workspace_file(*, workspace: str, path: str = ".", offset: int = 0) -> 
     parts = Path(path or ".").parts
     if not path or "\x00" in path or Path(path).is_absolute() or ".." in parts or len(path) > 400:
         raise Refused("path must be relative to the workspace root")
-    text = _sandbox(ws, ["sh", "-c", READ_SH, "sh", "./" + path])
+    text = _sandbox(ws, ["python3", "-I", "-S", "-c", READ_PY, path, "400000"])
     return {"workspace": workspace, "path": path, **_page(text, offset)}
 
 
@@ -361,17 +420,23 @@ def get_execution_evidence(*, run_id: str) -> dict:
     by the workflow itself, each reviewer verdict with the commit it was given for, whether the work tree was
     clean, and which network destinations the sandbox allowed or refused during the run."""
     r, res = _run(run_id), _result_file(run_id) or {}
-    egress: dict[str, int] = {}
+    egress: dict[str, int] | None = {}
+    note = "egress counts cover every sandboxed process in that time window, not only this run"
+
+    def epoch(iso: str) -> float:
+        d = datetime.fromisoformat(iso)
+        if d.tzinfo is None:
+            raise ValueError("timestamp without a time zone")
+        return d.timestamp()
     try:
-        epoch = lambda iso: calendar.timegm(time.strptime(iso, "%Y-%m-%dT%H:%M:%SZ"))
         t0, t1 = epoch(r["started_at"]), epoch(r["finished_at"]) if r.get("finished_at") else time.time()
         for line in (STATE / "run" / "egress.log").read_text().splitlines():
             e = json.loads(line)
             if t0 <= e.get("ts", 0) <= t1 + 1 and e.get("target"):
-                key = f"{e['kind']} {e['target']}"
+                key = f"{e['kind']} {e['target']}"[:200]
                 egress[key] = egress.get(key, 0) + 1
-    except (KeyError, TypeError, ValueError, OSError):
-        pass
+    except (KeyError, TypeError, ValueError, OSError) as e:  # thiếu bằng chứng phải nói ra, không trả {} như "không có gì"
+        egress, note = None, f"egress evidence could not be read on the server ({type(e).__name__})"
     return _clean({
         "run_id": run_id, "state": r.get("state"), "started_at": r.get("started_at"), "finished_at": r.get("finished_at"),
         "status": res.get("status"), "check": res.get("check"), "verdicts": res.get("log"),
@@ -379,8 +444,7 @@ def get_execution_evidence(*, run_id: str) -> dict:
         "worktree_dirty": res.get("worktree_dirty"),
         "steps": [{"step": s.get("id"), "state": s.get("state"), "attempts": s.get("attempts")}
                   for s in sorted(r.get("steps") or [], key=_step_order)],
-        "sandbox_egress": egress,
-        "note": "egress counts cover every sandboxed process in that time window, not only this run"})
+        "sandbox_egress": egress, "note": note})
 
 
 # ---------------------------------------------------------------- phần của người, trên máy
@@ -394,7 +458,10 @@ def _human(argv: list[str]) -> int:
         return 0
     f = PENDING / f"{_name(argv[1], 'plan ref')}.json"
     d = json.loads(f.read_text())
-    print(json.dumps({k: v for k, v in d.items() if k != "plan_id"}, ensure_ascii=False, indent=1))
+    shown = json.dumps({k: v for k, v in d.items() if k != "plan_id"}, ensure_ascii=False, indent=1)
+    # Chữ này tới từ ChatGPT: ký tự điều khiển và ký tự định dạng (đảo chiều chữ, không độ rộng) hiện thành \uXXXX,
+    # để người duyệt thấy đúng thứ mình duyệt.
+    print("".join(c if c.isprintable() or c == "\n" else f"\\u{ord(c):04x}" for c in shown))
     if input("Duyệt kế hoạch này? gõ 'duyet' để đồng ý: ").strip() != "duyet":
         return 1
     cao.call("POST", "/workflows/plans/approve", body={"plan_id": d["plan_id"]})

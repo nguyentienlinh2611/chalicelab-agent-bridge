@@ -11,7 +11,9 @@ _PATTERNS = [
     re.compile(r"gh[pousr]_[A-Za-z0-9]{30,}"),          # GitHub
     re.compile(r"github_pat_[A-Za-z0-9_]{30,}"),
     re.compile(r"AKIA[0-9A-Z]{16}"),                    # AWS access key id
-    re.compile(r"eyJ[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{10,}"),  # JWT
+    # JWT. Phải bắt đầu ở ranh giới: thiếu điều kiện này, một chuỗi dài toàn "eyJeyJ..." làm mẫu thử lại từ mọi
+    # vị trí và tốn thời gian bình phương (đo 09/12/2026: tệp 399 KB mất 30 giây).
+    re.compile(r"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{10,}"),
     re.compile(r"tunnel_[0-9a-f]{32}"),
 ]
 

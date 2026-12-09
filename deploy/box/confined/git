@@ -1,0 +1,7 @@
+#!/bin/sh
+# git của cao-server và của kịch bản workflow, hai thứ KHÔNG chạy dưới Landlock. Repo do executor viết, mà
+# cấu hình git của repo chạy được chương trình tuỳ ý (core.fsmonitor, filter.*.clean, gpg.program, ...).
+# Ở đây git và mọi thứ nó gọi chỉ ĐỌC được workspace, ghi được /tmp: không token, không sổ CAO, không tmux.
+# Agent không đi qua tệp này: PATH của chúng không có /opt/box/confined, và chúng đã bị giới hạn sẵn.
+exec /opt/box/landlock.py --ro /usr --ro /etc --ro /workspace --ro /home/agent/.gitconfig --rw /dev --rw /tmp \
+  --connect 8118 --no-unix -- /usr/bin/git "$@"

@@ -2,7 +2,12 @@
 
 Không có mô hình nào quyết định luồng. Mọi chuyển bước là code dưới đây: nó đọc dòng VERDICT
 cuối cùng của reviewer, đếm vòng, và tự chạy lệnh kiểm tra `check_cmd`. Hai agent đồng ý với nhau
-chưa phải là bằng chứng: kết quả chỉ là "approved" khi reviewer APPROVE và lệnh kiểm tra trả 0.
+chưa phải là bằng chứng: kết quả chỉ là "approved" khi reviewer APPROVE, lệnh kiểm tra trả 0, và HEAD
+vẫn là commit mà reviewer đã soát.
+
+Kịch bản này chạy NGOÀI lớp Landlock của agent (nó phải ghi được ~/results). Vì vậy mọi lệnh nó chạy trên
+repo đều bị giới hạn riêng: repo do executor viết, lệnh kiểm chạy mã của executor, và cấu hình git của repo
+chạy được chương trình tuỳ ý. Lệnh kiểm có đúng quyền của executor; git chỉ đọc.
 
 Cài:  POST /workflows  {"name": "review_loop", "source": <tệp này>}
 Chạy: POST /workflows/runs:submit  với working_directory là repo và các input bên dưới.
@@ -30,6 +35,10 @@ REVIEWER = ("codex", "codex_reviewer")
 HARD_MAX_ROUNDS = 5
 VERDICT = re.compile(r"^\W*VERDICT:\s*(APPROVE|REQUEST_CHANGES)\s*$", re.M)
 RESULTS = Path.home() / "results"
+GIT = ["/opt/box/confined/git", "--no-optional-locks", "--no-replace-objects"]  # refs/replace giấu được tệp khỏi diff
+AS_EXECUTOR = ["/opt/box/landlock.py", "--ro", "/usr", "--ro", "/etc", "--ro", "/opt", "--ro", "/proc",
+               "--ro", "/home/agent/.gitconfig",  # thiếu dòng này git thoát "fatal", và `test -z "$(git status)"` coi lỗi là sạch
+               "--rw", "/dev", "--rw", "/tmp", "--connect", "8118", "--no-unix"]  # + --rw <workspace>; không có token
 
 
 def verdict(text: str) -> str | None:
@@ -38,16 +47,27 @@ def verdict(text: str) -> str | None:
     return found[-1] if found else None
 
 
-def sh(cmd: list[str] | str, timeout: int = 300) -> dict:
-    p = subprocess.run(cmd, shell=isinstance(cmd, str), capture_output=True, text=True, timeout=timeout)
+def sh(cmd: list[str], timeout: int = 300, env: dict | None = None) -> dict:
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL, env=env)
     return {"exit_code": p.returncode, "output": (p.stdout + p.stderr)[-4000:]}
+
+
+def check(cmd: str) -> dict:
+    """Lệnh kiểm chạy mã do executor viết: đúng quyền và đúng PATH của executor (python3 và git của hệ thống,
+    không phải bản trong venv của CAO, thứ mà lớp giới hạn không cho đọc)."""
+    return sh([*AS_EXECUTOR, "--rw", os.getcwd(), "--", "/bin/sh", "-c", cmd],
+              env={**os.environ, "PATH": "/opt/box/shims:/usr/bin:/bin"})
+
+
+def git(*args: str) -> str:
+    return sh([*GIT, *args])["output"]
 
 
 def main() -> None:
     i = get_inputs()
     rounds = max(1, min(int(i.get("max_rounds", 5)), HARD_MAX_ROUNDS))
     t = int(i.get("step_timeout", 900))
-    base = sh(["git", "rev-parse", "HEAD"])["output"].strip()
+    base = git("rev-parse", "HEAD").strip()
     task = (
         f"OBJECTIVE:\n{i['objective']}\n\n"
         f"ACCEPTANCE CRITERIA (fixed for this run; do not change or reinterpret them):\n{i['criteria']}\n\n"
@@ -77,7 +97,7 @@ def main() -> None:
                       + findings + "\n---\nFor each finding either fix it or dispute it with evidence "
                       "(file, line, command output). Run the tests and commit your work with git.")
         impl = step(*EXECUTOR, prompt, recovery="manual", step_id=f"implement-{n}", timeout=t)
-        head = sh(["git", "rev-parse", "HEAD"])["output"].strip()
+        head = git("rev-parse", "HEAD").strip()
         prompt = task + f"Base commit: {base}\nCurrent HEAD: {head}\n"
         if n > 1:  # ở vòng 1 reviewer không được đọc báo cáo của executor: chỉ có repo
             prompt += ("The executor's reply to your earlier findings follows. These are claims to verify, "
@@ -100,20 +120,24 @@ def main() -> None:
             break
         findings, prev_head = review.output, head
 
-    head = sh(["git", "rev-parse", "HEAD"])["output"].strip()
-    check = sh(i["check_cmd"]) if i.get("check_cmd") else None
-    if status == "approved" and check and check["exit_code"] != 0:
+    checked = check(i["check_cmd"]) if i.get("check_cmd") else None
+    head = git("rev-parse", "HEAD").strip()
+    if status == "approved" and checked and checked["exit_code"] != 0:
         status = "escalated:check_failed"
+    if status == "approved" and head != log[-1]["head"]:
+        # Có commit sau lần soát cuối (một tiến trình executor để lại, hoặc chính lệnh kiểm): thứ đang ở HEAD
+        # không phải thứ reviewer đã duyệt.
+        status = "escalated:head_moved"
     result = {
         "status": status,
         "rounds_used": sum(1 for e in log if e["step"].startswith("review-") and e["step"] != "review-proposal"),
         "max_rounds": rounds,
         "base": base,
         "head": head,
-        "commits": sh(["git", "log", "--oneline", f"{base}..HEAD"])["output"],
-        "diff_stat": sh(["git", "diff", "--stat", f"{base}..HEAD"])["output"],
-        "worktree_dirty": sh(["git", "status", "--porcelain"])["output"],
-        "check": check,
+        "commits": git("log", "--oneline", "--no-show-signature", f"{base}..{head}"),
+        "diff_stat": git("diff", "--stat", f"{base}..{head}"),
+        "worktree_dirty": git("status", "--porcelain"),
+        "check": checked,
         "log": log,
     }
     run_id = os.environ.get("CAO_WORKFLOW_RUN_ID", "")

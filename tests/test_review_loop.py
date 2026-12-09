@@ -22,7 +22,7 @@ def wf(tmp_path, monkeypatch):
     return m
 
 
-def run(wf, monkeypatch, reviews, *, check_exit=0, max_rounds=5, commits=True):
+def run(wf, monkeypatch, reviews, *, check_exit=0, max_rounds=5, commits=True, late_commit=False):
     """Chạy main() với reviewer trả lần lượt `reviews` (phần tử đầu là review kế hoạch)."""
     calls, out, replies = [], {}, iter(reviews)
 
@@ -34,11 +34,16 @@ def run(wf, monkeypatch, reviews, *, check_exit=0, max_rounds=5, commits=True):
     monkeypatch.setattr(wf, "step", step)
     monkeypatch.setattr(wf, "get_inputs", lambda: {"objective": "O", "criteria": "C", "check_cmd": "check",
                                                     "max_rounds": max_rounds, "step_timeout": 5})
-    def sh(cmd, timeout=300):  # HEAD đổi sau mỗi lần executor làm, trừ khi commits=False
+    cmds = []
+
+    def sh(cmd, timeout=300, env=None):  # HEAD đổi sau mỗi lần executor làm, trừ khi commits=False
+        cmds.append(cmd)
         n = sum(c["provider"] == "claude_code" for c in calls) if commits else 0
-        return {"exit_code": check_exit if cmd == "check" else 0, "output": f"head{n}\n"}
+        late = sum(c["provider"] == "codex" for c in calls) if late_commit else ""  # HEAD đổi cả sau mỗi lần soát
+        return {"exit_code": check_exit if cmd[-1] == "check" else 0, "output": f"head{n}{late}\n"}
 
     monkeypatch.setattr(wf, "sh", sh)
+    out["_cmds"] = cmds
     monkeypatch.setattr(wf, "emit_output", out.update)
     wf.main()
     return out, calls
@@ -90,3 +95,22 @@ def test_no_new_commit_and_still_rejected_escalates_early(wf, monkeypatch):
     assert (out["status"], out["rounds_used"]) == ("escalated:stalled", 2)  # reviewer đã xem lời phản bác một lần
     assert [c["step_id"] for c in calls][-1] == "review-2"
 
+
+
+def test_commit_after_the_last_review_is_not_approved(wf, monkeypatch):
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], late_commit=True)
+    assert out["status"] == "escalated:head_moved"
+
+
+def test_every_command_on_the_repo_is_confined(wf, monkeypatch):
+    """Kịch bản chạy ngoài Landlock: không lệnh nào của nó được chạm repo bằng quyền của chính nó."""
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"])
+    for cmd in out["_cmds"]:
+        assert isinstance(cmd, list)                                    # không bao giờ shell=True
+        if cmd[-1] == "check":                                          # lệnh kiểm: quyền của executor
+            assert cmd[0] == "/opt/box/landlock.py" and "--no-unix" in cmd and cmd[cmd.index("--connect") + 1] == "8118"
+            assert [cmd[i + 1] for i, a in enumerate(cmd) if a == "--rw"] == ["/dev", "/tmp", wf.os.getcwd()]
+            assert not [a for a in cmd if "secrets" in a or ".codex" in a or ".claude" in a]   # không token, không phiên
+        else:                                                           # git: bản chỉ đọc
+            assert cmd[:3] == ["/opt/box/confined/git", "--no-optional-locks", "--no-replace-objects"]
+    assert sum(c[-1] == "check" for c in out["_cmds"]) == 1

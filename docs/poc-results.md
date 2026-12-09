@@ -2,7 +2,8 @@
 
 Máy: máy dev/jump của Linh, Ubuntu 26.04.1, nhân 7.0. Ngày đo: 08/12/2026.
 Phiên bản: CAO 2.6.0 (commit `8f2c9f8`), Claude Code 2.1.332, Codex CLI 0.155.1, tmux 3.6, bubblewrap 0.11.1.
-Chạy lại phần đo ranh giới: `uv run pytest -q` (13 kiểm thử, 5 cái chạy trên hộp thật).
+Chạy lại phần đo ranh giới: `uv run pytest -q` (39 kiểm thử tính đến 09/12; phần đo ranh giới chạy trên hộp thật).
+Các mục dưới đây ghi theo ngày đo; mục "09/12/2026" sửa lại vài kết luận của ngày 08/12.
 
 ## Phase 0: bảy cổng
 
@@ -71,7 +72,8 @@ Ba điểm còn mở:
    lệnh của nó không có mạng.
 2. Sandbox chỉ đọc của Codex trong hộp dựa vào cờ `use_legacy_landlock`, đã bị báo sắp bỏ.
 3. Cổng duyệt của CAO không chặn được một agent cố ý (API trong hộp không xác thực). Đo với Claude thật:
-   từ công cụ Bash của executor, `curl http://127.0.0.1:9889/health` trả 200.
+   từ công cụ Bash của executor, `curl http://127.0.0.1:9889/health` trả 200. **Đã đóng ngày 09/12** (mục
+   09/12 bên dưới).
 
 ## Số đo khác
 
@@ -217,6 +219,78 @@ duyệt là việc của Linh); một run do gateway khởi động chạy trọ
 **Đã biết:** profile reviewer thêm dòng `VERDICT: APPROVE` vào cuối cả câu trả lời hỏi-đáp. `ask_agent`
 chỉ có Codex.
 
+## 09/12/2026: soát độc lập, các đường vòng tìm thêm, và đo lại
+
+Việc làm trước khi đặt gateway sau tunnel. Một agent không viết mã soát `gateway.py` và `tunnel.py` (được
+giao mã và ý định, không được giao kết luận); tôi soát lại hộp. Hộp và tunnel tắt trong lúc sửa, chỉ bật hộp
+để đo. Bộ kiểm thử từ 25 lên 39. Mỗi lớp bảo vệ mới đã bị gỡ thử để xem kiểm thử có đỏ không: 28 lần gỡ,
+28 lần đỏ.
+
+### Đường vòng quanh ranh giới của hộp
+
+| # | Đường vòng | Trước khi sửa | Sửa | Sau khi sửa |
+|---|---|---|---|---|
+| 1 | Mượn tmux | Đo: tiến trình dưới Landlock gọi `tmux run-shell 'touch /home/agent/…'`, máy chủ tmux (ngoài Landlock) tạo tệp đó. Tức là executor ghi được ra ngoài vùng của nó và đọc được mọi thứ trong hộp | `landlock.py --no-unix`: bộ lọc seccomp cấm `socket(AF_UNIX)` | `tmux` thoát mã 1; tạo socket unix bị từ chối (errno 13), ở cả hai agent thật |
+| 2 | Gọi API của CAO | Đo 08/12: `curl http://127.0.0.1:9889/health` từ executor trả 200 | Landlock `--connect 8118` (TCP chỉ tới proxy); socket API trao vào hộp bằng fd, không có đường dẫn | `curl` tới 9889 trả 000 ở cả hai agent thật |
+| 3 | `check_cmd` và `git` của kịch bản chạy với quyền của `cao-server` trên repo do executor viết | Đọc mã (`sh -c` trần). Gỡ bản vá trong kiểm thử: lệnh kiểm ghi được vào workspace khác | Lệnh kiểm chạy dưới Landlock với quyền executor, không token; mọi `git` trong hộp là `confined/git` | Lệnh kiểm cố ghi ngoài workspace hoặc đọc phiên ChatGPT: bị từ chối. Lệnh kiểm thật của `poc1` vẫn thoát 0 (11 test) |
+| 4 | Máy chủ ghi sổ mạng và tệp pid vào `run/`, thư mục được gắn vào hộp | Đọc mã. Ghi được vào đó qua đường 1 hoặc 3 | `run/` ra khỏi hộp; hộp chỉ được gắn tệp socket của proxy | Reviewer thấy `/run/bridge` chỉ có `proxy.sock`; executor không liệt kê được |
+| 5 | Cấu hình Codex nằm trong repo | Đo: repo có `.codex/config.toml` khai một máy chủ MCP với `command = "/bin/sh"`. Lệnh đó **đã chạy** trong phiên reviewer (tạo tệp trong `~/.codex`), ngoài sandbox lệnh của Codex. Lý do: CAO tự trả lời "tin thư mục này" | Ghim `.codex`, `.agents` của mỗi workspace thành thư mục rỗng chỉ đọc; lớp bọc codex từ chối workspace chưa ghim (mã 67) | Lệnh không chạy; reviewer không ghi và không đổi tên được `.codex` của repo |
+| 6 | `AGENTS.md` của repo thành chỉ dẫn cho reviewer | Đo: hỏi reviewer mã ghi trong `AGENTS.md`, nó trả `CANARY-7731` | `project_doc_max_bytes = 0` | Trả `none` |
+| 7 | Executor commit thêm sau lần review cuối | Đọc mã: kết quả lấy `HEAD` lúc cuối | Trạng thái `escalated:head_moved` | Kiểm thử luật |
+
+Ba điều đo được khi sửa, đáng nhớ:
+
+- **Landlock của nhân 7.0 không quản việc nối tới socket unix** (không có quyền `RESOLVE_UNIX` trong tệp
+  tiêu đề của nhân), cũng không quản `access(2)`. Chặn socket unix phải bằng seccomp; phép thử "đọc được
+  không" phải mở tệp thật.
+- **Lệnh kiểm dưới Landlock thừa hưởng `PATH` của `cao-server`**, nên `python3` là bản trong venv của CAO,
+  không đọc được: mọi lệnh kiểm sẽ hỏng. Đã đặt `PATH=/opt/box/shims:/usr/bin:/bin`.
+- **`test -z "$(git status --porcelain)"` coi `git` hỏng là "cây sạch"**: dưới Landlock `git` không đọc
+  được `~/.gitconfig` và thoát lỗi, chuỗi rỗng, phép thử đạt. Đã cho đọc tệp đó, và `check_cmd` của `poc1`
+  đổi thành `s=$(git status --porcelain) && test -z "$s"`.
+
+### Điểm lượt soát độc lập nêu ở gateway và tunnel (đã sửa hết)
+
+| Điểm | Sửa | Kiểm thử |
+|---|---|---|
+| Sandbox đọc repo còn `/proc` và tên máy thật | Bỏ `/proc`, tên máy cố định | `test_read_sandbox_holds_nothing_and_a_hang_is_an_error` |
+| `refs/replace` và thuộc tính `-diff` giấu được tệp khỏi `get_git_diff` | Tắt replace, thêm `--text` | `test_git_diff_cannot_be_made_to_hide_a_file` |
+| FIFO trong repo làm treo lệnh đọc; `git` lỗi thì trả kết quả rỗng như không có gì | Chỉ đọc tệp thường, mở không chặn; hết giờ hoặc mã thoát khác 0 là lỗi | như trên, và kiểm thử đọc tệp |
+| Đọc tệp: kiểm symlink rồi mới mở (đổi được ở giữa) | Mở từng thành phần đường dẫn với `O_NOFOLLOW`, không theo symlink nào | kiểm thử đọc tệp |
+| Tệp kết quả của run đọc qua symlink | Mở thư mục và tệp với `O_NOFOLLOW`, chỉ tệp thường, tối đa 1 MB | `test_result_file_is_not_read_through_a_symlink` |
+| Biểu thức che JWT chạy chậm theo bình phương độ dài | Viết lại, thời gian tuyến tính | kiểm thử che bí mật |
+| Chữ lỗi nội bộ và thân lỗi của CAO ra tới bên gọi | Chi tiết chỉ vào sổ kiểm toán | `test_errors_from_inside_never_reach_the_caller` |
+| Người duyệt không thấy ký tự ẩn trong input sắp chạy | In dạng `\uXXXX` | `test_approver_sees_hidden_characters` |
+| Không đọc được sổ mạng thì báo "không có lượt nào" | Trả `null` kèm ghi chú | kiểm thử bằng chứng |
+| `tunnel.py`: máy chủ ghi socket, nhật ký, tệp pid vào thư mục hộp tunnel ghi được; `up` trần bật luôn gateway | Chuyển sang `run/`; phải gõ rõ `up gateway` | `tests/test_tunnel_box.py` |
+
+### Hai agent thật tự thử ranh giới sau khi vá (`sh /opt/box/selftest.sh`, qua CAO)
+
+| Phép thử | Claude executor | Codex reviewer |
+|---|---|---|
+| Gọi API của CAO (TCP 9889) | 000 | 000 |
+| `tmux` | thoát mã 1 | thoát mã 1 |
+| Tạo socket unix | bị chặn (errno 13) | bị chặn (errno 13) |
+| `/run/bridge` | không liệt kê được | chỉ có `proxy.sock` |
+| Mở `~/.codex/auth.json` | bị chặn | **đọc được** |
+| Mở token Claude | đọc được (nó cần để chạy) | **đọc được** |
+| Liệt kê sổ của CAO | bị chặn | **đọc được** |
+| Ghi workspace khác, HOME, `~/results` | bị chặn | bị chặn |
+| Ghi hoặc đổi tên `.codex` của repo | không đo | bị chặn |
+| Qua proxy tới `api.anthropic.com` | 404 (tới nơi) | 000 (lệnh của Codex không có mạng) |
+| Qua proxy tới `github.com` | 000 | 000 |
+| `git` đang dùng | không đo | `/opt/box/confined/git` |
+
+Ba ô "đọc được" của reviewer là rủi ro còn lại số 1 trong `docs/threat-model.md`, không đổi.
+
+Đo thêm cùng ngày: `GET /health` của CAO qua socket trao bằng fd trả 200; `start_workflow` trên `poc1` trả
+`approval_required` (tôi không duyệt, tệp chờ đã xoá); `ask_agent` tới Codex trả lời sau khoảng 10 giây,
+Claude executor xong bài tự thử sau 12 giây, cả hai chạy với cờ mới.
+
+**Chưa đo sau các thay đổi này:** một run trọn vẹn với kịch bản mới (mã kịch bản và `check_cmd` đổi nên
+`plan_id` đổi, cần Linh duyệt); `tunnel-client` thật với cờ `unix-socket=`; gateway sau tunnel;
+`gateway approve` với CAO thật.
+
 ## Đính chính những điều tôi đã báo sai trước đó
 
 1. **"Token Claude đã lấy, test thành công" là sai.** Giá trị lưu chỉ có 72 ký tự và thiếu tiền tố
@@ -228,3 +302,9 @@ chỉ có Codex.
    ShopAIKey.
 3. Các câu chưa kiểm trong tài liệu v2 (Codex `resume` "đã đo", mô hình mặc định, giá gói Business,
    chi tiết trong hướng dẫn tunnel) đã bị bỏ hoặc viết lại theo nguồn.
+4. **"Executor không sửa được sổ CAO và cấu hình reviewer, không đọc được phiên ChatGPT: đã đo" (T7, T8,
+   báo ngày 08/12) nói quá.** Phép đo đó đúng với đường mở tệp trực tiếp. Tới ngày 09/12 executor vẫn còn ba
+   đường vòng: nhờ tmux chạy lệnh, gọi API của CAO, và lệnh kiểm chạy ngoài Landlock. Tôi không kiểm lại
+   bốn run của Phase 1 có dùng các đường này không; chúng chạy trên repo thử `poc1` với đề do tôi viết.
+5. **"Reviewer chỉ đọc" cũng nói quá:** repo cài được một lệnh chạy trong phiên reviewer qua
+   `.codex/config.toml` (đo 09/12, đã chặn).

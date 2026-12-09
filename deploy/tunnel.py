@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Hộp chạy tunnel-client của OpenAI: đường để ChatGPT.com gọi vào MỘT máy chủ MCP.
 
-    tunnel.py up              gateway 11 công cụ sau tunnel (tiền cảnh; Ctrl-C hoặc `down` để tắt)
+    tunnel.py up gateway      gateway 11 công cụ sau tunnel (tiền cảnh; Ctrl-C hoặc `down` để tắt)
     tunnel.py up probe        máy chủ thử hai công cụ sau tunnel (cổng 5), không chạm tới CAO
     tunnel.py run -- CMD...   chạy một lệnh trong hộp giống hệt nhưng KHÔNG có mã tunnel và khoá (để đo ranh giới)
     tunnel.py down            tắt
@@ -13,8 +13,10 @@ Ranh giới mà hộp ép (hộp riêng, không chung gì với hộp CAO ở bo
     Không tới được mạng LAN, cụm k3s, loopback của máy chủ hay cao-server.
   - tệp: /usr, tệp chạy tunnel-client, mã của repo này (chỉ đọc); ghi được đúng STATE/tunnel.
     Không có HOME thật, ~/.ssh, ~/.config, tệp bí mật, hay STATE/run (socket của CAO).
-  - gateway chạy NGOÀI hộp này (nó cần socket của CAO); tunnel-client chỉ thấy socket MCP của gateway ở
-    STATE/tunnel/gateway.sock, tức chỉ nói được MCP với 11 công cụ.
+  - gateway chạy NGOÀI hộp này (nó cần socket của CAO); tunnel-client chỉ thấy tệp socket MCP của gateway,
+    tức chỉ nói được MCP với 11 công cụ.
+  - máy chủ không ghi gì vào STATE/tunnel (thư mục hộp ghi được): socket, nhật ký của gateway và tệp pid
+    nằm ở STATE/run, nơi hộp không thấy. Tệp trong STATE/tunnel do tunnel-client viết: đừng tin nội dung.
   - kênh: chỉ `main`. Harpoon (máy khách HTTP mà tunnel-client có thể mở tới địa chỉ nội bộ) và việc dò
     OAuth đều tắt bằng cờ; nếu cờ có sót thì ranh giới mạng ở trên vẫn chặn.
 Mã tunnel và khoá chạy (và mã tổ chức org-... nếu có) được tìm theo mẫu trong tệp SECRET, vào hộp qua
@@ -28,11 +30,13 @@ import box  # proxy CONNECT theo danh sách và thư mục STATE dùng chung v�
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 DIR = box.STATE / "tunnel"                                    # vùng ghi duy nhất của hộp này
+RUN = box.STATE / "run"                                       # của riêng máy chủ; hộp chỉ thấy hai tệp socket trong đó
+GW_SOCK = RUN / "gateway.sock"
 BIN = box.STATE / "tunnel-client" / "tunnel-client-runtime"   # v0.0.22 linux-amd64, xem docs/tunnel-setup.md
 SECRET = Path(os.environ.get("BRIDGE_TUNNEL_SECRET", "~/.config/chalicelab/openai-tunnel.env")).expanduser()
 PY = REPO / ".venv/bin/python"
 PROBE = ["--mcp.command", f"{PY} -m agent_bridge.probe"]  # stdio, chạy trong hộp
-GATEWAY = ["--mcp.server-url", "channel=main,url=http://gateway/mcp,unix-socket=/run/tunnel/gateway.sock"]
+GATEWAY = ["--mcp.server-url", "channel=main,url=http://gateway/mcp,unix-socket=/run/gateway.sock"]
 box.ALLOW = {("api.openai.com", 443)}  # proxy của tiến trình NÀY; hộp CAO chạy tiến trình khác, danh sách khác
 
 
@@ -46,7 +50,7 @@ def secrets():
             **({"CONTROL_PLANE_ORGANIZATION_ID": org.group()} if org else {})}
 
 
-def bwrap():
+def bwrap(proxy_sock):
     ro = lambda src, dst=None: ["--ro-bind", str(src), str(dst or src)]
     pydirs = {Path(os.readlink(PY)).parent.parent, PY.resolve().parent.parent}  # venv trỏ tới CPython của uv
     return ["bwrap", "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try",
@@ -59,7 +63,8 @@ def bwrap():
             "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
             *ro(BIN.parent, "/opt/tunnel-client"), *ro(HERE / "box/init.sh", "/opt/box/init.sh"),
             *ro(REPO / "src"), *ro(REPO / ".venv"), *[x for d in sorted(pydirs) for x in ro(d)],
-            "--bind", str(DIR), "/run/tunnel", "--chdir", "/run/tunnel"]
+            "--bind", str(DIR), "/run/tunnel", "--chdir", "/run/tunnel",
+            *ro(proxy_sock, "/run/proxy.sock"), *(ro(GW_SOCK, "/run/gateway.sock") if GW_SOCK.exists() else [])]
 
 
 CLIENT = ["/opt/tunnel-client/tunnel-client-runtime", "run",
@@ -73,40 +78,43 @@ CLIENT = ["/opt/tunnel-client/tunnel-client-runtime", "run",
 
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
-    pidfile = DIR / "tunnel.pid"
-    DIR.mkdir(parents=True, exist_ok=True)
+    pidfile = RUN / "tunnel.pid"
+    for d in (DIR, RUN):
+        d.mkdir(parents=True, exist_ok=True)
+    os.chmod(box.STATE, 0o700)
     os.chmod(DIR, 0o700)
     if cmd == "down":
         os.kill(int(pidfile.read_text()), signal.SIGTERM)
         return 0
-    if cmd not in ("up", "run"):
-        print(__doc__)
+    mode = sys.argv[2] if cmd == "up" and len(sys.argv) > 2 else ""
+    if cmd not in ("up", "run") or (cmd == "up" and mode not in ("gateway", "probe")):
+        print(__doc__)  # `up` trần không chạy gì: đưa gateway ra ChatGPT phải là việc gõ rõ ra
         return 2
     env = {"HOME": "/run/tunnel", "USER": "agent", "LANG": "C.UTF-8", "PATH": "/usr/bin:/bin",
-           "BOX_PROXY_SOCK": "/run/tunnel/proxy.sock" if cmd == "up" else f"/run/tunnel/proxy-{os.getpid()}.sock",
-           "BRIDGE_PROBE_LOG": "/run/tunnel/probe.log"}
-    sock = DIR / Path(env["BOX_PROXY_SOCK"]).name
-    probe = cmd == "up" and sys.argv[2:3] == ["probe"]
+           "BOX_PROXY_SOCK": "/run/proxy.sock", "BRIDGE_PROBE_LOG": "/run/tunnel/probe.log"}
+    sock = RUN / ("tunnel-proxy.sock" if cmd == "up" else f"tunnel-proxy-{os.getpid()}.sock")
+    probe = mode == "probe"
     inner = CLIENT + (PROBE if probe else GATEWAY) if cmd == "up" else sys.argv[3:] if sys.argv[2:3] == ["--"] else sys.argv[2:]
     gateway = None
     if cmd == "up":
         env |= secrets()
         (DIR / "health.sock").unlink(missing_ok=True)
         if not probe:  # gateway ở ngoài hộp, bằng uid này; hộp chỉ thấy socket của nó
-            gw_sock = DIR / "gateway.sock"
+            gw_sock = GW_SOCK
+            gw_sock.unlink(missing_ok=True)
             gateway = subprocess.Popen([str(PY), "-m", "agent_bridge.gateway", "serve", str(gw_sock)],
                                        env={"PATH": "/usr/bin:/bin", "HOME": os.environ["HOME"], "PYTHONPATH": str(REPO / "src"),
                                             **({"BRIDGE_STATE": os.environ["BRIDGE_STATE"]} if "BRIDGE_STATE" in os.environ else {})},
-                                       stdin=subprocess.DEVNULL, stderr=open(DIR / "gateway.log", "a"))
+                                       stdin=subprocess.DEVNULL, stderr=open(RUN / "gateway.log", "a"))
             for _ in range(100):
                 if gw_sock.exists() or gateway.poll() is not None:
                     break
                 time.sleep(0.1)
             if not gw_sock.exists():
                 gateway.kill()
-                sys.exit("gateway không lên; xem " + str(DIR / "gateway.log"))
+                sys.exit("gateway không lên; xem " + str(RUN / "gateway.log"))
     box.start_proxy(sock)
-    p = subprocess.Popen(bwrap() + ["/opt/box/init.sh"] + inner, env=env, stdin=subprocess.DEVNULL if cmd == "up" else None)
+    p = subprocess.Popen(bwrap(sock) + ["/opt/box/init.sh"] + inner, env=env, stdin=subprocess.DEVNULL if cmd == "up" else None)
     if cmd == "up":
         pidfile.write_text(str(os.getpid()))
         signal.signal(signal.SIGTERM, lambda *_: p.terminate())
@@ -119,7 +127,7 @@ def main():
         sock.unlink(missing_ok=True)
         if gateway:
             gateway.terminate()
-            (DIR / "gateway.sock").unlink(missing_ok=True)
+            GW_SOCK.unlink(missing_ok=True)
         if cmd == "up":
             pidfile.unlink(missing_ok=True)
 

@@ -1,6 +1,8 @@
 # Hồ sơ Codex cho vai reviewer (CAO gọi: codex --profile reviewer).
 sandbox_mode = "read-only"
 approval_policy = "never"
+# Không tự nạp AGENTS.md của repo làm chỉ dẫn: executor ghi được tệp đó. Reviewer vẫn đọc nó như dữ liệu nếu cần.
+project_doc_max_bytes = 0
 
 [features]
 # Sandbox mặc định của Codex dùng bubblewrap, không lồng được vào hộp bwrap ngoài (đo 08/12/2026:

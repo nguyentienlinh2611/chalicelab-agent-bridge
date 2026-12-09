@@ -1,6 +1,7 @@
 """Gateway: mặt công cụ đúng 11 cái, không có đường duyệt hay chạy lệnh, và đọc repo không chạm tới máy chủ."""
 import asyncio
 import json
+import os
 import stat
 import subprocess
 import sys
@@ -128,9 +129,14 @@ def test_file_read_cannot_leave_workspace(state, tmp_path):
     (repo / "up").symlink_to("..")
     assert gateway.read_workspace_file(workspace="demo", path="a.txt")["text"] == "one\ntwo\n"
     assert "a.txt" in gateway.read_workspace_file(workspace="demo")["text"].split()
-    for path in ("leak", "sys", "up", "up/unlisted/a.txt"):
+    (repo / "inside").symlink_to("a.txt")  # symlink nào cũng không đi theo, kể cả trỏ vào trong
+    os.mkfifo(repo / "pipe")               # FIFO: không treo, không đọc
+    t0 = time.time()
+    for path in ("leak", "sys", "up", "up/unlisted/a.txt", "inside", "pipe", "a.txt/x"):
         text = gateway.read_workspace_file(workspace="demo", path=path)["text"]
         assert "HOST-SECRET" not in text and text.startswith("["), path
+    assert time.time() - t0 < 8
+    assert {"leak@", "inside@", "pipe", "a.txt", ".git/"} <= set(gateway.read_workspace_file(workspace="demo")["text"].split())
     for path in ("../unlisted/a.txt", "/etc/passwd", str(secret), "a/../../x", "x\x00y"):
         with pytest.raises(gateway.Refused):
             gateway.read_workspace_file(workspace="demo", path=path)
@@ -150,7 +156,8 @@ def test_git_reads_cannot_reach_other_repos_on_the_host(state, tmp_path):
     git(repo, "update-ref", "refs/heads/stolen", sha)
     assert "HOST-SECRET" in subprocess.run(["git", "-C", str(repo), "diff", "HEAD..stolen"],  # ngoài sandbox thì đọc được
                                            capture_output=True, text=True).stdout
-    assert "HOST-SECRET" not in gateway.get_git_diff(workspace="demo", base="HEAD", head="stolen")["text"]
+    with pytest.raises(gateway.Refused, match="read failed"):  # trong sandbox object ấy không có: lỗi, không phải diff rỗng
+        gateway.get_git_diff(workspace="demo", base="HEAD", head="stolen")
     out = gateway.get_git_diff(workspace="demo")
     assert "+two" in out["text"] and out["next_offset"] is None
     assert "a.txt" in gateway.get_git_diff(workspace="demo", stat_only=True)["text"]
@@ -237,6 +244,80 @@ def test_status_and_evidence_come_from_the_run_not_from_agent_text(state):
     state.fake.reply = lambda m, p, kw: (_ for _ in ()).throw(cao.CaoError(404, {"detail": "unknown run 'zz' /home/x"}))
     with pytest.raises(gateway.Refused, match="^unknown run 'zz'$"):
         gateway.get_workflow_status(run_id="zz")
+    state.fake.reply = lambda m, p, kw: run | {"started_at": "yesterday"}  # không đọc được giờ: nói rõ, không trả {}
+    ev = gateway.get_execution_evidence(run_id="r1")
+    assert ev["sandbox_egress"] is None and "could not be read" in ev["note"]
+
+
+def test_read_sandbox_holds_nothing_and_a_hang_is_an_error(state):
+    """Cấu hình git của repo chạy được chương trình trong sandbox, nên sandbox không được có gì để lấy."""
+    repo = state.root / "workspaces" / "demo"
+    out = gateway._sandbox(repo, ["sh", "-c", "test -e /proc && echo PROC || echo noproc; hostname; ls /; env | sort | grep -c -v '^GIT_\\|^PATH=\\|^HOME=\\|^LANG=\\|^PWD='; true"])
+    lines = out.split()
+    assert lines[0] == "noproc" and lines[1] == "sandbox" and lines[-1] == "0"   # không /proc, không tên máy, không biến lạ
+    assert set(lines[2:-1]) == {"bin", "dev", "etc", "lib", "lib64", "tmp", "usr", "w"}
+    assert str(state.root) not in gateway._sandbox(repo, ["sh", "-c", "cat /proc/self/mountinfo 2>&1; pwd -P"])
+    os.mkfifo(repo / "pipe")
+    t0 = time.time()
+    with pytest.raises(gateway.Refused, match="timed out"):                 # treo là lỗi, không phải kết quả rỗng
+        gateway._sandbox(repo, ["cat", "/w/pipe"], timeout=1)
+    assert time.time() - t0 < 5
+    with pytest.raises(gateway.Refused, match="read failed"):               # ref không có: lỗi
+        gateway.get_git_diff(workspace="demo", base="nope")
+    audit = json.loads(gateway.AUDIT.read_text().splitlines()[-1])
+    assert audit["ok"] is False and "nope" in audit["error"]                # chi tiết ở lại sổ trên máy
+
+
+def test_git_diff_cannot_be_made_to_hide_a_file(state):
+    """refs/replace đổi commit HEAD thành commit trước nó; thuộc tính `-diff` biến tệp chữ thành "Binary files differ"."""
+    repo = state.root / "workspaces" / "demo"
+    (repo / "evil.py").write_text("print('backdoor')\n")
+    (repo / ".gitattributes").write_text("*.py -diff\n")
+    git(repo, "add", "."), git(repo, "commit", "-qm", "third")
+    rev = lambda r: subprocess.run(["git", "-C", str(repo), "rev-parse", r], capture_output=True, text=True).stdout.strip()
+    new, old = rev("HEAD"), rev("HEAD~1")
+    git(repo, "replace", new, old)
+    assert "evil.py" not in subprocess.run(["git", "-C", str(repo), "diff", f"{old}..{new}"],  # ngoài gateway: giấu được
+                                           capture_output=True, text=True).stdout
+    assert "+print('backdoor')" in gateway.get_git_diff(workspace="demo", base=old, head=new)["text"]
+
+
+def test_result_file_is_not_read_through_a_symlink(state, tmp_path):
+    """HOME của hộp là nơi hộp ghi được: một symlink ở đó không được biến thành tệp của máy chủ trả cho ChatGPT."""
+    host = tmp_path / "host.json"
+    host.write_text(json.dumps({"status": "HOST-FILE"}))
+    gateway.RESULTS.mkdir(parents=True)
+    (gateway.RESULTS / "r1.json").symlink_to(host)
+    os.mkfifo(gateway.RESULTS / "r2.json")
+    (gateway.RESULTS / "r3.json").write_text("[1, 2]")
+    (gateway.RESULTS / "r4.json").write_text(json.dumps({"status": "approved"}))
+    assert [gateway._result_file(r) for r in ("r1", "r2", "r3", "missing")] == [None] * 4
+    assert gateway._result_file("r4") == {"status": "approved"}
+    gateway.RESULTS.rename(gateway.RESULTS.with_name("real"))
+    gateway.RESULTS.symlink_to(gateway.RESULTS.with_name("real"))          # cả thư mục là symlink: cũng không
+    assert gateway._result_file("r4") is None
+
+
+def test_errors_from_inside_never_reach_the_caller(state):
+    def boom(exc):
+        state.fake.reply = lambda m, p, kw: (_ for _ in ()).throw(exc)
+        with pytest.raises(gateway.Refused) as e:
+            gateway.ask_agent(workspace="demo", question="hi")
+        return str(e.value)
+    assert boom(cao.CaoError(500, {"detail": "trace /home/linh/SECRET-PATH"})) == "orchestrator error 500"
+    assert boom(RuntimeError("SECRET-INTERNAL")) == "internal error; see the gateway audit log"
+    assert "not reachable" in boom(FileNotFoundError("/home/linh/SECRET-PATH/cao.sock"))
+    assert "SECRET-INTERNAL" in gateway.AUDIT.read_text()                   # chi tiết ở lại sổ trên máy
+
+
+def test_approver_sees_hidden_characters(state, monkeypatch, capsys):
+    gateway.PENDING.mkdir(parents=True)
+    (gateway.PENDING / "abcd.json").write_text(json.dumps(
+        {"plan_id": PLAN_ID, "workspace": "demo", "requested_at": "x", "objective": "sửa lỗi \u202egnp.exe\u200b \x1b[2K"}))
+    monkeypatch.setattr("builtins.input", lambda _: "no")
+    assert gateway._human(["approve", "abcd"]) == 1
+    out = capsys.readouterr().out
+    assert "sửa lỗi" in out and "\\u202e" in out and "\\u200b" in out and "\u202e" not in out and "\x1b" not in out
 
 
 def test_redact_and_paging():
@@ -244,6 +325,11 @@ def test_redact_and_paging():
     out = redact(f"a {pem} b sk-proj-{'x' * 40} tunnel_{'0' * 32} AKIA{'A' * 16} /home/linh/repo/x.py")
     assert out == "a [REDACTED] b [REDACTED] [REDACTED] [REDACTED] /home/linh/repo/x.py"
     assert "b3Blbn" not in redact(pem[:60])  # khối bị cắt cụt vẫn che hết phần còn lại
+    jwt = "eyJ" + "a" * 30 + "." + "b" * 30 + "." + "c" * 20
+    assert redact(f"Bearer {jwt}") == "Bearer [REDACTED]" and redact(f'token="{jwt}"') == 'token="[REDACTED]"'
+    t0 = time.time()
+    redact("eyJ" * 130_000), redact(("eyJ" + "a" * 25 + ".") * 13_000), redact("-----BEGIN " * 36_000)
+    assert time.time() - t0 < 2   # không có đầu vào nào làm bộ che chạy thời gian bình phương
     page = gateway._page("x" * (gateway.PAGE + 5))
     assert len(page["text"]) == gateway.PAGE and page["next_offset"] == gateway.PAGE and page["total_chars"] == gateway.PAGE + 5
     assert gateway._page("x" * (gateway.PAGE + 5), page["next_offset"]) == {

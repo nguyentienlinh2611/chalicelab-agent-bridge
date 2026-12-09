@@ -106,12 +106,12 @@ Hai điều cần biết:
 
 ## 4. Ranh giới (CAO không cung cấp, ta tự dựng)
 
-tmux và git worktree không phải ranh giới. Ba lớp, đều đã đo:
+tmux và git worktree không phải ranh giới. Ba lớp, đều đã đo (lớp 3 được vá thêm ngày 09/12, xem cuối mục):
 
 1. **Hộp bubblewrap** (`deploy/box.py`): toàn bộ `cao-server`, tmux, agent chạy trong một sandbox. HOME
    riêng, chỉ thấy `/usr` (chỉ đọc) và thư mục workspaces. Network namespace riêng chỉ có loopback; đường ra
    duy nhất là proxy CONNECT theo danh sách (`api.anthropic.com`, `chatgpt.com`, `auth.openai.com`), ghi
-   mọi lượt cho/chặn vào `run/egress.log`. PID namespace riêng. `no_new_privs`.
+   mọi lượt cho/chặn vào `run/egress.log` (thư mục `run/` nằm ngoài hộp). PID namespace riêng. `no_new_privs`.
 2. **Lớp bọc** (`deploy/box/shims/`): `claude` và `codex` trên `PATH` là script của ta. Chúng thoát mã 64
    nếu thấy `--dangerously-skip-permissions`, `bypassPermissions`, `--yolo`,
    `--dangerously-bypass-approvals-and-sandbox` hay `danger-full-access`. Profile cấu hình sai thì agent
@@ -127,6 +127,21 @@ Hai điều đo được trái với dự tính:
   and will be removed soon": giữ nguyên Codex 0.155.1 cho tới khi có phương án khác (mục 6).
 - Sandbox của Codex cần quyền đọc thư mục gốc `/`, nên lớp Landlock của reviewer cho đọc cả hộp. Reviewer
   đọc được (không ghi được) token Claude và sổ CAO.
+
+Năm điều về CAO và hai CLI đo được ngày 09/12, đều đã có lớp chặn (`docs/threat-model.md` T19–T23):
+- **Máy chủ tmux của CAO chạy ngoài Landlock của agent**, và nhận lệnh từ bất kỳ tiến trình cùng uid nào nối
+  được vào socket của nó. `tmux run-shell` từ trong phiên agent vì vậy chạy lệnh không bị giới hạn. Landlock của
+  nhân 7.0 không quản việc nối socket unix; lớp bọc thêm bộ lọc seccomp cấm tạo socket `AF_UNIX`.
+- **API của CAO không xác thực** và agent gọi được qua loopback. Lớp bọc chỉ cho nối TCP tới cổng proxy.
+- **CAO tự gọi `git`** trên thư mục làm việc (để tính `plan_id`), thừa hưởng `PATH` của nó. Repo do agent viết
+  có thể khiến `git` chạy chương trình (`core.fsmonitor`, `filter.*`), nên `git` đứng đầu `PATH` trong hộp là bản
+  chạy dưới Landlock.
+- **CAO tự trả lời hộp thoại "tin thư mục này" của Codex**, và Codex khi đã tin thì nạp `.codex/config.toml`
+  và `AGENTS.md` của repo. Máy chủ MCP khai trong tệp đó chạy ngoài sandbox lệnh của Codex. `box.py` ghim
+  `.codex` và `.agents` của mỗi workspace thành thư mục rỗng chỉ đọc; cấu hình reviewer đặt
+  `project_doc_max_bytes = 0`.
+- **Kịch bản workflow chạy trong `cao-server`, ngoài Landlock.** Lệnh nào nó chạy trên repo (`check_cmd`,
+  `git`) phải tự bọc Landlock; `review_loop.py` làm việc đó.
 
 ## 5. Xác thực của hai agent
 

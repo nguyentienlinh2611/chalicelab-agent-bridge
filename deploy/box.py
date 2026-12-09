@@ -11,8 +11,10 @@ Ranh giới mà hộp ép (tmux và git worktree KHÔNG phải ranh giới):
   - mạng: network namespace riêng, không có đường ra nào ngoài proxy CONNECT theo danh sách ALLOW;
   - tiến trình: PID namespace riêng, tắt hộp là chết hết; không root, không sudo (no_new_privs).
 Cổng vào duy nhất: API của cao-server qua unix socket STATE/run/cao.sock (quyền 600).
+STATE/run là của riêng máy chủ: hộp KHÔNG thấy thư mục này (chỉ thấy đúng tệp socket của proxy), nên mọi thứ
+máy chủ ghi ở đó (nhật ký đường ra, tệp pid, socket) không bị thứ gì trong hộp đổi thành symlink hay sửa được.
 """
-import asyncio, ipaddress, json, os, signal, subprocess, sys, threading, time
+import asyncio, ipaddress, json, os, signal, socket, subprocess, sys, threading, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -80,19 +82,48 @@ async def handle(r, w):
         w.close()
 
 
-def start_proxy(path):
+def listen(path):
+    """Socket unix đang nghe ở `path`, quyền 600 ngay từ lúc bind (chmod sau bind sẽ đi theo symlink)."""
     path.unlink(missing_ok=True)
-    loop = asyncio.new_event_loop()
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    old = os.umask(0o177)
+    try:
+        s.bind(str(path))
+    finally:
+        os.umask(old)
+    s.listen(64)
+    return s
+
+
+def start_proxy(path):
+    sock, loop = listen(path), asyncio.new_event_loop()
 
     async def main():
-        srv = await asyncio.start_unix_server(handle, path=str(path))
-        os.chmod(path, 0o600)
-        async with srv:
+        async with await asyncio.start_unix_server(handle, sock=sock) as srv:
             await srv.serve_forever()
 
     threading.Thread(target=lambda: loop.run_until_complete(main()), daemon=True).start()
-    while not path.exists():
-        time.sleep(0.01)
+
+
+PINNED = (".codex", ".agents")
+
+
+def pins():
+    """Ghim .codex và .agents của từng workspace thành thư mục rỗng chỉ-đọc trong hộp.
+    Codex coi workspace là thư mục "tin cậy" (CAO tự trả lời câu hỏi tin cậy) và nạp cấu hình nằm trong repo:
+    máy chủ MCP, hook, sandbox. Repo là thứ executor ghi được. Đo 09/12/2026: một dòng `command` trong
+    .codex/config.toml của repo đã chạy trong phiên reviewer, tức với quyền đọc cả hai token.
+    Mount thì không ai trong hộp gỡ, đổi tên hay ghi đè được; shim của codex từ chối chạy nếu thiếu."""
+    a = []
+    for d in sorted((STATE / "workspaces").iterdir()):
+        if d.is_symlink() or not d.is_dir():
+            continue
+        for n in PINNED:
+            p = d / n
+            if p.is_symlink() or (p.exists() and not p.is_dir()):
+                sys.exit(f"{p}: phải là thư mục thật hoặc không tồn tại. Gỡ nó rồi chạy lại.")
+            a += ["--tmpfs", f"/workspace/{d.name}/{n}", "--remount-ro", f"/workspace/{d.name}/{n}"]
+    return a
 
 
 def bwrap(proxy_sock):
@@ -108,8 +139,8 @@ def bwrap(proxy_sock):
          *ro(CLAUDE, "/opt/claude/claude"), *ro(CODEX_DIR, "/opt/codex"), *ro(TMUX, "/opt/tmux"),
          *ro(HERE / "box", "/opt/box"), *ro(VENV), *[x for d in sorted(PYTHON_DIRS) for x in ro(d)],
          "--bind", str(STATE / "home"), "/home/agent",
-         "--bind", str(STATE / "workspaces"), "/workspace",
-         "--bind", str(STATE / "run"), "/run/bridge",
+         "--bind", str(STATE / "workspaces"), "/workspace", *pins(),
+         *ro(proxy_sock, "/run/bridge/proxy.sock"),  # chỉ tệp socket này, không phải cả STATE/run
          "--chdir", "/workspace"]
     if TOKEN.exists():
         a += ro(TOKEN, "/run/secrets/claude-token")
@@ -118,7 +149,9 @@ def bwrap(proxy_sock):
 
 def env(proxy_sock):
     return {"HOME": "/home/agent", "USER": "agent", "LANG": "C.UTF-8", "TERM": "xterm-256color", "SHELL": "/bin/bash",
-            "PATH": f"/opt/box/shims:{VENV}/bin:/usr/bin:/bin", "BOX_PROXY_SOCK": f"/run/bridge/{proxy_sock.name}"}
+            # /opt/box/confined đứng trước: git mà cao-server và kịch bản workflow gọi là bản bị giới hạn.
+            # Shim của agent tự đặt lại PATH không có thư mục này (agent vốn đã bị giới hạn).
+            "PATH": f"/opt/box/confined:/opt/box/shims:{VENV}/bin:/usr/bin:/bin", "BOX_PROXY_SOCK": "/run/bridge/proxy.sock"}
 
 
 def main():
@@ -136,7 +169,12 @@ def main():
     sock = STATE / "run" / ("proxy.sock" if cmd == "up" else f"proxy-{os.getpid()}.sock")
     start_proxy(sock)
     inner = ["/opt/box/init.sh"] + (["cao-server"] if cmd == "up" else sys.argv[3:] if sys.argv[2:3] == ["--"] else sys.argv[2:])
-    p = subprocess.Popen(bwrap(sock) + inner, env=env(sock), stdin=subprocess.DEVNULL if cmd == "up" else None)
+    e, api = env(sock), None
+    if cmd == "up":
+        api = listen(STATE / "run" / "cao.sock")  # gateway nối vào đây; trong hộp chỉ socat của init.sh cầm fd này
+        e["BOX_API_FD"] = str(api.fileno())
+    p = subprocess.Popen(bwrap(sock) + inner, env=e, stdin=subprocess.DEVNULL if cmd == "up" else None,
+                         pass_fds=[api.fileno()] if api else ())
     if cmd == "up":
         pidfile.write_text(str(os.getpid()))
         signal.signal(signal.SIGTERM, lambda *_: p.terminate())

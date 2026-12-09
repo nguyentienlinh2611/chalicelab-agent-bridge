@@ -91,17 +91,21 @@ chức của tunnel, hoặc thêm một dòng `org-...` vào tệp (đường n�
 
 ```bash
 python3 deploy/tunnel.py up probe   # máy chủ thử hai công cụ (cổng 5 đã đo bằng chế độ này)
-python3 deploy/tunnel.py up         # gateway 11 công cụ sau tunnel (Phase 3; cần Linh duyệt, cần hộp CAO đang chạy)
-python3 deploy/tunnel.py down       # nhật ký ở ~/.local/share/chalicelab-agent-bridge/tunnel/
+python3 deploy/tunnel.py up gateway # gateway 11 công cụ sau tunnel (Phase 3; cần Linh duyệt, cần hộp CAO đang chạy)
+python3 deploy/tunnel.py down       # nhật ký của tunnel-client ở ~/.local/share/chalicelab-agent-bridge/tunnel/
 ```
 
 Ở chế độ gateway, `tunnel.py` chạy gateway **ngoài** hộp tunnel (`python -m agent_bridge.gateway serve`,
-nghe MCP qua HTTP trên unix socket quyền 600 `tunnel/gateway.sock`, nhật ký `tunnel/gateway.log`) rồi cho
+nghe MCP qua HTTP trên unix socket quyền 600 `run/gateway.sock`, nhật ký `run/gateway.log`) rồi cho
 `tunnel-client` nối vào socket đó bằng `--mcp.server-url "channel=main,url=http://gateway/mcp,unix-socket=…"`.
 Binary của bên thứ ba vì vậy chỉ nói được MCP với 11 công cụ; nó không thấy socket của CAO. Đo cục bộ
 08/12: từ trong hộp tunnel (không khoá, không nối OpenAI) `curl` qua socket gọi được `tools/list` (11 công
 cụ) và `list_workspaces`; Host khác `gateway` bị 421, có `Origin` lạ bị 403. **Chưa đo:** `tunnel-client`
-thật nối qua cờ `unix-socket=` (chỉ biết khi chạy `up`).
+thật nối qua cờ `unix-socket=` (chỉ biết khi chạy `up gateway`).
+
+Từ 09/12: `up` trần chỉ in cách dùng, phải gõ rõ `up gateway` hay `up probe`. Socket, nhật ký của gateway và
+tệp pid nằm ở `run/`, thư mục hộp tunnel không thấy; trong hộp chỉ có hai tệp socket (proxy, gateway). Thư mục
+`tunnel/` là vùng ghi của `tunnel-client`: máy chủ không ghi gì vào đó, và đừng tin nội dung tệp trong đó.
 
 **Đã đo 08/12:** `tunnel-client` khởi động trong hộp, chạy được máy chủ thử qua stdio, tới được
 `api.openai.com` qua proxy. Lần chạy đầu bị 401 (khoá tạo nhầm, xem bước 4). Lần hai với khoá mới: lấy

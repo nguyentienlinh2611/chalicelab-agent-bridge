@@ -24,19 +24,33 @@ Gateway MCP (ngoài hộp, cùng máy)                  [Phase 2: xong, chưa n�
         api.anthropic.com · chatgpt.com · auth.openai.com      (mọi đích khác: 403)
 ```
 
+Bốn điều sơ đồ không vẽ được (từ 09/12/2026; lý do và số đo ở `docs/poc-results.md`, mục 09/12):
+
+- **`run/` chỉ máy chủ thấy.** Hộp chỉ được gắn đúng một tệp trong đó: socket của proxy đường ra. Socket API
+  của CAO (`run/cao.sock`) do máy chủ tạo rồi trao vào hộp dưới dạng file descriptor đang nghe; trong hộp không
+  có đường dẫn nào tới nó.
+- **Hai agent chạy dưới Landlock cộng một bộ lọc seccomp** (`landlock.py --connect 8118 --no-unix`): TCP chỉ
+  tới cổng proxy 8118, không tới API của CAO ở 9889; không tạo được socket unix, nên không nói được với tmux.
+- **Mọi `git` trong hộp là `deploy/box/confined/git`** (Landlock: chỉ đọc workspace), kể cả `git` mà
+  `cao-server`, kịch bản và Codex tự gọi. `check_cmd` chạy dưới Landlock với quyền của executor, không token.
+- **`.codex` và `.agents` của mỗi workspace bị ghim** thành thư mục rỗng chỉ đọc: repo không mang được cấu hình
+  Codex (máy chủ MCP, hook) vào phiên của reviewer.
+
 ## Thành phần của ta
 
 | Tệp | Việc | Trạng thái |
 |---|---|---|
-| `deploy/box.py` | Dựng hộp, chạy proxy đường ra, mở API của CAO ra unix socket | chạy, có kiểm thử |
-| `deploy/box/init.sh` | Trong hộp: nối proxy, mở socket, chạy `cao-server` | chạy |
+| `deploy/box.py` | Dựng hộp, chạy proxy đường ra, tạo socket API của CAO và trao fd vào hộp, ghim `.codex`/`.agents` của workspace | chạy, có kiểm thử |
+| `deploy/box/init.sh` | Trong hộp: nối proxy, nối fd API vào `cao-server` rồi đóng fd với mọi tiến trình khác, chạy `cao-server` | chạy |
 | `deploy/box/shims/{claude,codex,tmux}` | Cấm cờ bỏ qua quyền, nạp token, áp Landlock | chạy, có kiểm thử |
-| `deploy/box/landlock.py` | Giới hạn đọc/ghi tệp cho một lệnh và con cháu của nó | chạy, có kiểm thử |
+| `deploy/box/landlock.py` | Cho một lệnh và con cháu của nó: giới hạn đọc/ghi tệp, cổng TCP được nối, và cấm socket unix (seccomp) | chạy, có kiểm thử |
+| `deploy/box/confined/git` | `git` dưới Landlock, đứng đầu `PATH` của `cao-server`, kịch bản và Codex | chạy, có kiểm thử |
+| `deploy/box/selftest.sh` | Bài tự thử ranh giới để một agent chạy bằng công cụ lệnh của nó | đã chạy với cả hai agent (09/12) |
 | `deploy/box/profiles/` | `claude_executor`, `codex_reviewer` | đã cài vào CAO |
 | `deploy/box/seed/` | Cấu hình ban đầu của HOME trong hộp (Codex chỉ đọc, quyền Claude) | đã chép |
-| `deploy/box/workflows/review_loop.py` | Vòng thực thi–review có giới hạn | đã chạy bốn run thật (xem `docs/poc-results.md`) |
+| `deploy/box/workflows/review_loop.py` | Vòng thực thi–review có giới hạn | bản 08/12 đã chạy bốn run thật (xem `docs/poc-results.md`); bản 09/12 (lệnh kiểm và `git` dưới Landlock, luật `head_moved`) có kiểm thử, **chưa chạy run thật** |
 | `src/agent_bridge/cao.py` | Client HTTP tới CAO qua unix socket | chạy |
-| `deploy/tunnel.py` | Hộp riêng cho `tunnel-client` của OpenAI: chỉ ra được `api.openai.com`, Harpoon tắt. `up` = gateway sau tunnel, `up probe` = máy chủ thử | chạy, có kiểm thử; chế độ `probe` đã mang lời gọi từ ChatGPT (08/12); chế độ gateway **chưa bật lần nào** |
+| `deploy/tunnel.py` | Hộp riêng cho `tunnel-client` của OpenAI: chỉ ra được `api.openai.com`, Harpoon tắt. `up gateway` = gateway sau tunnel, `up probe` = máy chủ thử; `up` trần không chạy gì | chạy, có kiểm thử; chế độ `probe` đã mang lời gọi từ ChatGPT (08/12); chế độ gateway **chưa bật lần nào** |
 | `src/agent_bridge/probe.py` | Máy chủ MCP thử cho cổng 5 (một công cụ đọc, một công cụ ghi) | có kiểm thử; ChatGPT đã gọi cả hai công cụ (08/12) |
 | `src/agent_bridge/redact.py` | Che bí mật trong chữ trả về | nối vào gateway, có kiểm thử |
 | `src/agent_bridge/gateway.py` | Mặt công cụ cho ChatGPT: 11 công cụ MCP (stdio), sổ kiểm toán, lệnh duyệt cho người | chạy, có kiểm thử; đã thử với CAO thật (08/12); **chưa nối tunnel** |
@@ -60,9 +74,12 @@ input: objective, criteria (cố định cho cả run), check_cmd, max_rounds �
        VERDICT: APPROVE          → thoát vòng
        VERDICT: REQUEST_CHANGES  → phát hiện chuyển cho implement-(n+1)
        không có dòng VERDICT     → dừng, "escalated:no_verdict"
- kịch bản tự chạy check_cmd
        hai vòng liền không có commit mới mà vẫn REQUEST_CHANGES → dừng, "escalated:stalled"
+ kịch bản tự chạy check_cmd (dưới Landlock, quyền của executor), rồi đọc lại HEAD
+       check_cmd khác 0                                  → "escalated:check_failed"
+       được duyệt nhưng HEAD khác commit reviewer đã soát → "escalated:head_moved"
  kết quả: approved | escalated:max_rounds | escalated:stalled | escalated:no_verdict | escalated:check_failed
+          | escalated:head_moved
 ```
 
 - Chuyển bước là code: biểu thức chính quy trên dòng `VERDICT` cuối cùng và một bộ đếm. Không có mô hình
@@ -102,12 +119,17 @@ Luật của lớp này:
   `… approve <mã>`: lệnh in đúng input sẽ chạy và đòi gõ `duyet`. Không công cụ MCP nào gọi route duyệt.
 - **Repo là dữ liệu lạ.** Agent viết repo, nên `git` và `cat` chạy ngay trên máy là một đường thoát: một
   symlink trong repo, hoặc `objects/info/alternates` trỏ vào repo khác, sẽ cho ChatGPT đọc tệp của máy.
-  Mọi lệnh đọc chạy trong bubblewrap `--unshare-all`, workspace gắn theo file descriptor mở bằng
-  `O_NOFOLLOW`, và đường dẫn sau khi giải symlink phải còn nằm trong workspace.
+  Mọi lệnh đọc chạy trong bubblewrap `--unshare-all` (không `/proc`, tên máy cố định, không HOME), workspace
+  gắn theo file descriptor mở bằng `O_NOFOLLOW`. Đọc tệp là mở từng thành phần đường dẫn với `O_NOFOLLOW`:
+  không theo symlink nào, chỉ đọc tệp thường. `git diff` chạy với replace tắt và `--text`, để repo không giấu
+  được tệp. Lệnh đọc hết giờ hoặc thoát khác 0 là một lỗi báo cho bên gọi, không phải kết quả rỗng. Tối đa
+  ba lệnh đọc cùng lúc.
 - **Lỗi.** Chỉ câu từ chối do gateway tự viết tới được ChatGPT. Thân lỗi của CAO và mọi lỗi khác ở lại
   `gateway/audit.log` trên máy; ra ngoài là một câu chung.
 - **Sổ kiểm toán** `gateway/audit.log`: một dòng JSON mỗi lời gọi (công cụ, tham số đã che và cắt 200 ký
   tự, đạt hay không, thời gian).
+- **Người duyệt thấy đúng thứ sẽ chạy.** `gateway approve` in input với mọi ký tự không in được viết thành
+  `\uXXXX`, để chữ ẩn hay ký tự đổi chiều không lọt qua mắt.
 - **Đường truyền.** MCP qua stdio (thử cục bộ), hoặc `gateway serve <socket>`: HTTP không giữ phiên trên
   một unix socket quyền 600, chỉ nhận Host `gateway`. Sau tunnel, gateway chạy ngoài hộp tunnel và
   `tunnel-client` nối vào socket đó (`--mcp.server-url …,unix-socket=…`): binary của bên thứ ba chỉ nói

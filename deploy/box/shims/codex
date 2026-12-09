@@ -6,12 +6,22 @@ for a in "$@"; do
     --yolo|--dangerously-bypass-approvals-and-sandbox|*danger-full-access*) echo "box: cờ bị cấm: $a" >&2; exit 64;;
   esac
 done
-export PATH=/opt/box/shims:/usr/bin:/bin
+# git mà Codex tự gọi (ngoài sandbox của nó, trên repo do executor viết) là bản bị giới hạn: cấu hình git của
+# repo chạy được chương trình, và tiến trình codex thì đọc được cả hai token.
+export PATH=/opt/box/confined:/opt/box/shims:/usr/bin:/bin
 export HTTPS_PROXY=http://127.0.0.1:8118 HTTP_PROXY=http://127.0.0.1:8118 NO_PROXY=127.0.0.1,localhost
 # 2. Giới hạn tệp: tiến trình codex và mọi lệnh nó chạy chỉ GHI được ~/.codex và /tmp; cả hộp còn lại,
 #    gồm workspace, là chỉ đọc dù cấu hình Codex nói gì. Phải cho đọc từ gốc "/": sandbox riêng của Codex
 #    mở "/" để đặt luật của nó, thiếu quyền này mọi lệnh hỏng với "Failed to execvp /bin/sh" (đo 08/12/2026).
 #    Hệ quả đã biết: reviewer ĐỌC được token Claude và sổ của CAO (không ghi được). Xem docs/threat-model.md.
-case "$PWD/" in /workspace/?*/*) ;; *) echo "box: codex chỉ chạy bên trong /workspace/<tên>" >&2; exit 66;; esac
+case "$PWD/" in /workspace/?*/*) ws=/workspace/$(printf %s "${PWD#/workspace/}" | cut -d/ -f1);;
+  *) echo "box: codex chỉ chạy bên trong /workspace/<tên>" >&2; exit 66;; esac
+# 3. Cấu hình Codex nằm trong repo (.codex, .agents) phải đang bị ghim rỗng (box.py làm lúc dựng hộp).
+#    Workspace thêm sau khi hộp đã chạy thì chưa được ghim: từ chối, không chạy trần.
+for d in .codex .agents; do
+  mountpoint -q "$ws/$d" || { echo "box: $ws/$d chưa được ghim; khởi động lại hộp sau khi thêm workspace" >&2; exit 67; }
+done
 mkdir -p /home/agent/.codex
-exec /opt/box/landlock.py --ro / --rw /dev --rw /tmp --rw /home/agent/.codex -- /opt/codex/bin/codex "$@"
+#    Mạng: như executor, TCP chỉ tới proxy 8118, không unix socket.
+exec /opt/box/landlock.py --ro / --rw /dev --rw /tmp --rw /home/agent/.codex --connect 8118 --no-unix \
+  -- /opt/codex/bin/codex "$@"
