@@ -309,8 +309,10 @@ Một lỗi lộ ra ở lần bật đầu: proxy của tunnel ghi chung `run/eg
 `run/tunnel-egress.log` (có kiểm thử; gỡ bản vá thì đỏ). `egress.log` còn vài dòng `api.openai.com` trong
 khoảng 11:06–11:09 ngày 09/12 từ lần bật đó và từ lượt gỡ thử; không run nào chạy trong khoảng ấy.
 
-Chưa có lời gọi nào từ ChatGPT tới gateway: Linh phải làm mới danh sách công cụ của kết nối trong ChatGPT
-(nó được tạo khi phía sau còn là máy chủ thử hai công cụ).
+Lời gọi đầu tiên từ ChatGPT tới gateway (09/12, 12:10–12:11 giờ Việt Nam): nhật ký `tunnel-client` có ba
+dòng `dispatcher forwarded command to MCP server` (một lượt `openai-mcp-discover` lúc 12:10:28, hai lời gọi
+sau đó); sổ kiểm toán của gateway có đúng một dòng mới, `list_workspaces`, `ok: true`, 20 ms, lúc 12:11:34.
+Không có dòng WARN hay ERROR ở hai nhật ký. Chưa có lời gọi `start_workflow` nào, nên chưa có kế hoạch chờ duyệt.
 
 ## Đính chính những điều tôi đã báo sai trước đó
 
