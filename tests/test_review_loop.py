@@ -22,9 +22,11 @@ def wf(tmp_path, monkeypatch):
     return m
 
 
-def run(wf, monkeypatch, reviews, *, check_exit=0, max_rounds=5, commits=True, late_commit=False):
-    """Chạy main() với reviewer trả lần lượt `reviews` (phần tử đầu là review kế hoạch)."""
-    calls, out, replies = [], {}, iter(reviews)
+def run(wf, monkeypatch, reviews, *, check_exit=0, max_rounds=5, commits=True, late_commit=False, inputs=None,
+        calls=None):
+    """Chạy main() với reviewer trả lần lượt `reviews` (phần tử đầu là review kế hoạch). `inputs` thêm đầu vào
+    của run; `calls` là danh sách của người gọi, để đọc được các bước đã mở cả khi main() ném lỗi."""
+    calls, out, replies = ([] if calls is None else calls), {}, iter(reviews)
 
     def step(provider, agent, prompt, **kw):
         calls.append({"provider": provider, "agent": agent, "prompt": prompt, **kw})
@@ -33,7 +35,7 @@ def run(wf, monkeypatch, reviews, *, check_exit=0, max_rounds=5, commits=True, l
 
     monkeypatch.setattr(wf, "step", step)
     monkeypatch.setattr(wf, "get_inputs", lambda: {"objective": "O", "criteria": "C", "check_cmd": "check",
-                                                    "max_rounds": max_rounds, "step_timeout": 5})
+                                                    "max_rounds": max_rounds, "step_timeout": 5, **(inputs or {})})
     cmds = []
 
     def sh(cmd, timeout=300, env=None):  # HEAD đổi sau mỗi lần executor làm, trừ khi commits=False
@@ -114,3 +116,45 @@ def test_every_command_on_the_repo_is_confined(wf, monkeypatch):
         else:                                                           # git: bản chỉ đọc
             assert cmd[:3] == ["/opt/box/confined/git", "--no-optional-locks", "--no-replace-objects"]
     assert sum(c[-1] == "check" for c in out["_cmds"]) == 1
+
+
+OPTS = {"executor_model": "opus", "executor_effort": "high", "reviewer_model": "gpt-6-astra", "reviewer_effort": "xhigh"}
+
+
+def test_default_run_uses_base_profiles_and_passes_no_model(wf, monkeypatch):
+    out, calls = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"])
+    assert {c["agent"] for c in calls} == {"claude_executor", "codex_reviewer"}
+    assert not [c for c in calls if "model" in c]
+    assert out["options"] == {"executor_model": "", "executor_effort": "", "reviewer_model": "", "reviewer_effort": "",
+                              "step_timeout": 5}
+
+
+def test_options_apply_to_every_step_of_a_role(wf, monkeypatch):
+    out, calls = run(wf, monkeypatch, ["VERDICT: APPROVE", "bug\nVERDICT: REQUEST_CHANGES", "VERDICT: APPROVE"], inputs=OPTS)
+    assert len(calls) == 6
+    assert {(c["agent"], c["model"]) for c in calls if c["provider"] == "claude_code"} == {("claude_executor_high", "opus")}
+    assert {(c["agent"], c["model"]) for c in calls if c["provider"] == "codex"} == {("codex_reviewer_xhigh", "gpt-6-astra")}
+    assert out["options"] == {**OPTS, "step_timeout": 5}
+
+
+def test_model_alone_keeps_the_base_profile(wf, monkeypatch):
+    _, calls = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs={"reviewer_model": "gpt-6-astra"})
+    assert {(c["agent"], c.get("model")) for c in calls if c["provider"] == "codex"} == {("codex_reviewer", "gpt-6-astra")}
+
+
+@pytest.mark.parametrize("bad", [{"executor_effort": "high"}, {"executor_model": "opus; rm -rf /"},
+                                 {"executor_model": "a" * 65}, {"reviewer_model": "gpt-6-astra", "reviewer_effort": "X-High"},
+                                 {"reviewer_model": "gpt-6-astra", "reviewer_effort": "../x"}])
+def test_malformed_options_stop_before_the_first_step(wf, monkeypatch, bad):
+    seen = []
+    with pytest.raises(ValueError):
+        run(wf, monkeypatch, [], inputs=bad, calls=seen)
+    assert seen == []
+
+
+def test_script_and_gateway_agree_on_names(wf):
+    from agent_bridge import options
+    assert wf.MODEL.pattern == options.MODEL.pattern
+    assert (wf.EXECUTOR[1], wf.REVIEWER[1]) == (options.BASE["executor"], options.BASE["reviewer"])
+    assert all(wf.EFFORT.fullmatch(e) for levels in options.EFFORTS.values() for e in levels)
+    assert wf.role(wf.REVIEWER, "gpt-6-astra", "xhigh")[0][1] == options.variant_name("reviewer", "xhigh")
