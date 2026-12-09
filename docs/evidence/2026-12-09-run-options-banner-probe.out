@@ -1,0 +1,67 @@
+=== claude []
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Sonnet 5.5 · Claude API
+=== claude [--model khong-co-model-nay]
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  khong-co-model-nay · Claude API
+⚠ Model "khong-co-model-nay" isn't recognized · context assumed to be 1m tokens · update Claude Code, or see the docs
+=== claude [--effort bogus]
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Sonnet 5.5 · Claude API
+=== claude [--model sonnet]
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Sonnet 5.5 · Claude API
+=== claude [--model sonnet --effort low]
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Sonnet 5.5 with low effort · Claude API
+=== claude [--model sonnet --effort medium]
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Sonnet 5.5 with medium effort · Claude API
+=== claude [--model sonnet --effort high]
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Sonnet 5.5 with high effort · Claude API
+=== claude [--model opus --effort medium]
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Opus 5.5 with medium effort · Claude API
+=== claude [--model opus --effort high]
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Opus 5.5 with high effort · Claude API
+=== claude [--model fable]
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Fable 5.2 · Claude API
+=== claude [--model fable --effort medium]
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Fable 5.2 with medium effort · Claude API
+=== claude [--model fable --effort high]
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Fable 5.2 with high effort · Claude API
+=== claude [--model haiku --effort max]
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Haiku 5.5 with max effort · Claude API
+=== codex []
+│ >_ OpenAI Codex (v0.155.1)                │
+│ model:     gpt-6-astra   /model to change │
+│ directory: /workspace/poc1                │
+› Ask Codex to do anything
+=== codex [-m gpt-6-astra -c model_reasoning_effort=high]
+│ >_ OpenAI Codex (v0.155.1)                     │
+│ model:     gpt-6-astra high   /model to change │
+│ directory: /workspace/poc1                     │
+  Tip: Use /permissions to control when Codex asks for confirmation.
+› Ask Codex to do anything
+=== codex [-m gpt-6-astra -c model_reasoning_effort=xhigh]
+│ >_ OpenAI Codex (v0.155.1)                      │
+│ model:     gpt-6-astra xhigh   /model to change │
+│ directory: /workspace/poc1                      │
+› Ask Codex to do anything
+=== codex [-m gpt-6-luna -c model_reasoning_effort=ultra]
+│ >_ OpenAI Codex (v0.155.1)                     │
+│ model:     gpt-6-luna ultra   /model to change │
+│ directory: /workspace/poc1                     │
+» Ask Codex to do anything
+=== codex [-m khong-co-model -c model_reasoning_effort=high]
+│ >_ OpenAI Codex (v0.155.1)                        │
+│ model:     khong-co-model high   /model to change │
+│ directory: /workspace/poc1                        │
+› Ask Codex to do anything
+  khong-co-model high · /workspace/poc1
