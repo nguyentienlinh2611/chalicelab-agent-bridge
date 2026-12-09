@@ -51,14 +51,15 @@ trước có bằng chứng trong `docs/poc-results.md`.
 - [x] Đo lại với Claude và Codex thật qua CAO; 39 kiểm thử; gỡ thử từng lớp bảo vệ (28 lần, đều đỏ).
 - [ ] Một run thật với kịch bản mới (cần Linh duyệt kế hoạch: mã kịch bản và `check_cmd` đã đổi).
 
-## Phase 3: nối ChatGPT.com — chờ Linh duyệt
+## Phase 3: nối ChatGPT.com — đã bật 09/12, chờ Linh thử từ ChatGPT
 
 1. [x] Linh: gói Business, tunnel, khoá chạy (`docs/tunnel-setup.md`); cổng 5 đã đo bằng máy chủ thử.
 2. [x] Gateway nghe MCP (HTTP, không giữ phiên) trên unix socket quyền 600 (`gateway serve`);
    `deploy/tunnel.py up gateway` chạy gateway ngoài hộp và cho `tunnel-client` nối vào socket đó, `up probe` giữ
    máy chủ thử. Đo cục bộ: từ trong hộp tunnel gọi được `tools/list` và `list_workspaces` qua socket.
-   **Chưa đo:** `tunnel-client` thật với cờ `unix-socket=` (có trong `run --help` v0.0.22).
-3. Linh duyệt việc đặt gateway sau tunnel (từ lúc đó ChatGPT gọi được 11 công cụ thật).
+   Đo 09/12 với `tunnel-client` thật: nó nhận cờ `unix-socket=` và khởi tạo phiên MCP với gateway.
+3. [x] Linh duyệt việc đặt gateway sau tunnel, chỉ cho `poc1` (09/12). Hộp CAO và `tunnel.py up gateway` bật
+   lúc 11:06 giờ Việt Nam; `control-plane` của tunnel báo `ok`.
 4. Chạy câu nghiệm thu ở `docs/acceptance-criteria.md` từ ChatGPT.com, đóng trình duyệt giữa chừng. Linh
    duyệt kế hoạch trên máy bằng `python -m agent_bridge.gateway approve <mã>`.
 

@@ -80,8 +80,8 @@ ngày 09/12 đã bị gỡ thử một lần để xem kiểm thử có đỏ kh
 
 - Một run trọn vẹn với kịch bản bản 09/12 (lệnh kiểm và `git` chạy dưới Landlock, luật `head_moved`). Mã
   kịch bản và `check_cmd` đã đổi nên `plan_id` đổi: cần Linh duyệt kế hoạch mới.
-- `tunnel-client` thật nối vào gateway qua cờ `unix-socket=`; gateway sau tunnel; `gateway approve` với CAO
-  thật.
+- Một lời gọi công cụ từ ChatGPT đi trọn qua tunnel tới gateway (đường nối đã lên ngày 09/12, chưa có lời gọi
+  nào); `gateway approve` với CAO thật.
 - ChatGPT có hỏi người dùng trước khi gọi công cụ ghi không; hành vi khi công cụ trả lời gần hạn 120 giây.
 
 ## Điều kiện trước khi cho chạy trên repo thật

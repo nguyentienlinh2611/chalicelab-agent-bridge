@@ -288,8 +288,29 @@ Ba ô "đọc được" của reviewer là rủi ro còn lại số 1 trong `doc
 Claude executor xong bài tự thử sau 12 giây, cả hai chạy với cờ mới.
 
 **Chưa đo sau các thay đổi này:** một run trọn vẹn với kịch bản mới (mã kịch bản và `check_cmd` đổi nên
-`plan_id` đổi, cần Linh duyệt); `tunnel-client` thật với cờ `unix-socket=`; gateway sau tunnel;
-`gateway approve` với CAO thật.
+`plan_id` đổi, cần Linh duyệt); một lời gọi công cụ từ ChatGPT qua tunnel tới gateway; `gateway approve`
+với CAO thật.
+
+### Phase 3: bật gateway sau tunnel (09/12, Linh duyệt)
+
+Bật lúc 11:06 giờ Việt Nam: `python3 deploy/box.py up`, rồi `python3 deploy/tunnel.py up gateway`. `gateway.json`
+chỉ có `poc1`.
+
+| Đo | Kết quả |
+|---|---|
+| `tunnel-client` 0.0.22 với cờ `--mcp.server-url …,unix-socket=/run/gateway.sock` | Nhận. Nhật ký: `mcp session initialized`, `server_name=chalicelab-agent-bridge` (tên máy chủ MCP của gateway) |
+| `/health?details=true` của tunnel | `control-plane`: `status: ok`, `consecutive_failures: 0` sau lần poll đầu; Harpoon `target_count: 0`; OAuth `disabled` |
+| Nhật ký `tunnel-client`, nhật ký gateway | Không có dòng WARN hay ERROR |
+| `tools/list` gọi thẳng vào `run/gateway.sock` | 200, đúng 11 công cụ, 7 cái khai chỉ-đọc |
+| CAO trong hộp | `GET /health` trả `ok`; kịch bản đã cài khớp tệp trong repo |
+
+Một lỗi lộ ra ở lần bật đầu: proxy của tunnel ghi chung `run/egress.log` với proxy của hộp CAO, nên
+`get_execution_evidence` sẽ báo như thể hộp agent gọi `api.openai.com` mỗi 30 giây. Đã tách: tunnel ghi
+`run/tunnel-egress.log` (có kiểm thử; gỡ bản vá thì đỏ). `egress.log` còn vài dòng `api.openai.com` trong
+khoảng 11:06–11:09 ngày 09/12 từ lần bật đó và từ lượt gỡ thử; không run nào chạy trong khoảng ấy.
+
+Chưa có lời gọi nào từ ChatGPT tới gateway: Linh phải làm mới danh sách công cụ của kết nối trong ChatGPT
+(nó được tạo khi phía sau còn là máy chủ thử hai công cụ).
 
 ## Đính chính những điều tôi đã báo sai trước đó
 

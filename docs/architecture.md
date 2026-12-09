@@ -10,7 +10,7 @@ số đo: `docs/cao-integration.md`, `docs/poc-results.md`.
 ChatGPT.com (Linh; gói Business)                                   [Phase 3]
    │  Secure MCP Tunnel: tunnel-client gọi RA api.openai.com:443, không mở cổng vào
    ▼
-Gateway MCP (ngoài hộp, cùng máy)                  [Phase 2: xong, chưa nối tunnel]
+Gateway MCP (ngoài hộp, cùng máy)                  [Phase 2: xong; sau tunnel từ 09/12]
    │  11 công cụ, kiểm workspace + quyền trước khi chuyển tiếp, che bí mật, ghi sổ kiểm toán
    │  unix socket (quyền 600)  ~/.local/share/chalicelab-agent-bridge/run/cao.sock
    ▼
@@ -50,10 +50,10 @@ Bốn điều sơ đồ không vẽ được (từ 09/12/2026; lý do và số �
 | `deploy/box/seed/` | Cấu hình ban đầu của HOME trong hộp (Codex chỉ đọc, quyền Claude) | đã chép |
 | `deploy/box/workflows/review_loop.py` | Vòng thực thi–review có giới hạn | bản 08/12 đã chạy bốn run thật (xem `docs/poc-results.md`); bản 09/12 (lệnh kiểm và `git` dưới Landlock, luật `head_moved`) có kiểm thử, **chưa chạy run thật** |
 | `src/agent_bridge/cao.py` | Client HTTP tới CAO qua unix socket | chạy |
-| `deploy/tunnel.py` | Hộp riêng cho `tunnel-client` của OpenAI: chỉ ra được `api.openai.com`, Harpoon tắt. `up gateway` = gateway sau tunnel, `up probe` = máy chủ thử; `up` trần không chạy gì | chạy, có kiểm thử; chế độ `probe` đã mang lời gọi từ ChatGPT (08/12); chế độ gateway **chưa bật lần nào** |
+| `deploy/tunnel.py` | Hộp riêng cho `tunnel-client` của OpenAI: chỉ ra được `api.openai.com`, Harpoon tắt. `up gateway` = gateway sau tunnel, `up probe` = máy chủ thử; `up` trần không chạy gì | chạy, có kiểm thử; chế độ `probe` đã mang lời gọi từ ChatGPT (08/12); chế độ gateway bật lần đầu 09/12 (`tunnel-client` nhận socket của gateway), chưa có lời gọi nào từ ChatGPT |
 | `src/agent_bridge/probe.py` | Máy chủ MCP thử cho cổng 5 (một công cụ đọc, một công cụ ghi) | có kiểm thử; ChatGPT đã gọi cả hai công cụ (08/12) |
 | `src/agent_bridge/redact.py` | Che bí mật trong chữ trả về | nối vào gateway, có kiểm thử |
-| `src/agent_bridge/gateway.py` | Mặt công cụ cho ChatGPT: 11 công cụ MCP (stdio), sổ kiểm toán, lệnh duyệt cho người | chạy, có kiểm thử; đã thử với CAO thật (08/12); **chưa nối tunnel** |
+| `src/agent_bridge/gateway.py` | Mặt công cụ cho ChatGPT: 11 công cụ MCP (stdio), sổ kiểm toán, lệnh duyệt cho người | chạy, có kiểm thử; đã thử với CAO thật (08/12); đặt sau tunnel 09/12 |
 
 ## Hai vai
 

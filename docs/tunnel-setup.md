@@ -100,8 +100,9 @@ nghe MCP qua HTTP trên unix socket quyền 600 `run/gateway.sock`, nhật ký `
 `tunnel-client` nối vào socket đó bằng `--mcp.server-url "channel=main,url=http://gateway/mcp,unix-socket=…"`.
 Binary của bên thứ ba vì vậy chỉ nói được MCP với 11 công cụ; nó không thấy socket của CAO. Đo cục bộ
 08/12: từ trong hộp tunnel (không khoá, không nối OpenAI) `curl` qua socket gọi được `tools/list` (11 công
-cụ) và `list_workspaces`; Host khác `gateway` bị 421, có `Origin` lạ bị 403. **Chưa đo:** `tunnel-client`
-thật nối qua cờ `unix-socket=` (chỉ biết khi chạy `up gateway`).
+cụ) và `list_workspaces`; Host khác `gateway` bị 421, có `Origin` lạ bị 403. Đo 09/12 khi chạy `up gateway` (Linh duyệt): `tunnel-client` 0.0.22 nhận cờ `unix-socket=`, nhật ký ghi
+`mcp session initialized … server_name=chalicelab-agent-bridge`, và `/health?details=true` báo `control-plane`
+`status: ok` sau lần poll đầu.
 
 Từ 09/12: `up` trần chỉ in cách dùng, phải gõ rõ `up gateway` hay `up probe`. Socket, nhật ký của gateway và
 tệp pid nằm ở `run/`, thư mục hộp tunnel không thấy; trong hộp chỉ có hai tệp socket (proxy, gateway). Thư mục

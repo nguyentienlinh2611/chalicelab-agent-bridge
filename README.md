@@ -6,8 +6,8 @@ giao việc cho Claude Code (làm) và Codex (soát độc lập) trên máy hom
 Trạng thái 09/12/2026: Phase 0 đạt cả bảy cổng (ChatGPT Business đã gọi được công cụ qua tunnel), Phase 1 đã chạy
 bốn run trên repo thử, Phase 2 (gateway 11 công cụ) xong và đã thử cục bộ. Ngày 09/12 một lượt soát độc lập và việc
 đo lại hộp tìm ra các đường vòng quanh ranh giới (tmux, API của CAO, lệnh kiểm, cấu hình Codex trong repo); tất cả
-đã vá và đo lại (`docs/poc-results.md`, mục 09/12). Gateway **chưa** nối vào tunnel, và kịch bản bản 09/12 chưa chạy
-trọn một run thật.
+đã vá và đo lại (`docs/poc-results.md`, mục 09/12). Gateway đã đặt sau tunnel ngày 09/12 (Linh duyệt, chỉ workspace `poc1`); chưa có lời gọi nào từ ChatGPT, và kịch
+bản bản 09/12 chưa chạy trọn một run thật. Tắt: `python3 deploy/tunnel.py down`, `python3 deploy/box.py down`.
 Đọc theo thứ tự: `docs/poc-results.md` → `docs/architecture.md` → `docs/cao-integration.md` →
 `docs/threat-model.md` → `docs/implementation-plan.md`.
 
@@ -61,7 +61,7 @@ tail ~/.local/share/chalicelab-agent-bridge/gateway/audit.log   # mỗi lời g�
 ```
 
 Sau khi duyệt, bên gọi phải gọi lại `start_workflow` với đúng tham số cũ. Nối với ChatGPT: `docs/tunnel-setup.md`
-(`python3 deploy/tunnel.py up gateway`; chưa bật lần nào, cần Linh duyệt).
+(`python3 deploy/tunnel.py up gateway`; bật lần đầu 09/12 sau khi Linh duyệt).
 
 ## Khi có trục trặc
 
