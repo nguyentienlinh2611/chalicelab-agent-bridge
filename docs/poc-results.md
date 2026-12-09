@@ -437,6 +437,33 @@ trong hai hàm đó.
    `satisfies`: lời gọi cuối 14:20:02, run xong 14:22:08). Run không cần ChatGPT hỏi thăm để chạy tới cuối. Việc
    tab có đóng hay không thì chỉ Linh biết.
 
+### Sửa điều 1 và 2 (09/12, 14:30–14:50)
+
+Hai điều trên có chung một gốc. Claude Code 2.1.332 trong hộp dùng trình vẽ toàn màn hình: nó chuyển terminal
+sang màn hình phụ (`\x1b[?1049h` có 1 lần trong log thô CAO ghi cho bước của Claude, 0 lần ở bước của Codex).
+Màn hình phụ không để lại lịch sử cuộn trong tmux, mà CAO lấy cả bản ghi lẫn câu trả lời từ lịch sử đó. Câu trả
+lời vừa một màn hình thì CAO còn đọc được; dài hơn thì mất phần đầu.
+
+| Sửa | Đo |
+|---|---|
+| `deploy/box/shims/claude` đặt `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1` (công tắc có trong tài liệu Claude Code; phải đặt trong lớp bọc vì CAO xoá mọi biến `CLAUDE*` trước khi gọi `claude`) | Trong một hộp thử: `?1049h` từ 1 xuống 0. Với câu trả lời 151 dòng trên khung 50 dòng: tmux báo không ở màn hình phụ, giữ 117 dòng lịch sử; hàm tách câu trả lời của chính CAO trả đủ 151 dòng và trạng thái `COMPLETED` (`docs/evidence/2026-12-09-claude-main-screen-*`) |
+| `get_agent_conversation(run_id, step)` trả câu trả lời cuối của bước (`result.text` của CAO) trước bản ghi terminal, đã bỏ mã điều khiển terminal và đã che bí mật | Kiểm thử mới; hai đột biến (không bỏ mã màu, không trả câu trả lời cuối) đều làm nó đỏ. Đọc lại run `satisfies` bằng mã mới: cả bốn bước có câu trả lời cuối, không còn mã ESC |
+
+Gateway sau tunnel được khởi động lại lúc 14:48 (Linh yêu cầu); hộp CAO không cần khởi động lại vì lớp bọc được
+gắn từ repo. **Chưa đo:** một run thật đi qua CAO với bản sửa (cần người duyệt kế hoạch). Câu trả lời đã lưu của
+các run cũ không đổi: bước `propose` của run `satisfies` vẫn mở đầu bằng `[NO RESPONSE …]`.
+
+Hai việc hỏng trong lúc sửa, ghi lại để lần sau tránh:
+
+- **Bytecode đệm của bản đột biến.** Script đột biến ghi lại `gateway.py` gốc trong cùng một giây với bản đột
+  biến cùng kích thước (`final` → `False`), nên Python coi tệp `.pyc` của bản đột biến là còn hợp lệ. Mã nguồn
+  đúng, kiểm thử đỏ. Gateway sau tunnel chạy bằng đúng trình thông dịch đó: khởi động lại lúc ấy có thể đã nạp
+  bản đột biến. Bộ kiểm thử đầy đủ bắt được trước khi khởi động lại. Đột biến mã thì chạy với
+  `PYTHONDONTWRITEBYTECODE=1` và xoá `__pycache__` của tệp bị đột biến.
+- **Chữ lọt vào ô nhập của Claude.** Lần đo đầu đưa script qua stdin của hộp thử; `script` đọc tiếp stdin đó và
+  gõ nội dung script vào ô nhập của Claude (hai lần). Không có gì được gửi đi: không có tệp phiên mới,
+  `history.jsonl` không đổi, workspace sạch ở `02f8c7e`. Bản đo dùng lại đóng stdin (`</dev/null`).
+
 ## Đính chính những điều tôi đã báo sai trước đó
 
 1. **"Token Claude đã lấy, test thành công" là sai.** Giá trị lưu chỉ có 72 ký tự và thiếu tiền tố
@@ -460,3 +487,4 @@ trong hai hàm đó.
 7. **"A6, giữ lịch sử: đã đo trên run `poc1`" nói quá.** Đường `…/transcript` trả lời cho mọi bước, nhưng
    với bước của Claude nó chỉ trả dòng lệnh khởi động (967 ký tự), ở mọi run từ 08/12. Lịch sử đọc được là
    của reviewer; lời của executor chỉ còn câu trả lời cuối trong `result.text` của CAO, gateway chưa trả ra.
+   (Sửa cùng ngày, xem "Sửa điều 1 và 2"; chờ một run thật để đo lại.)
