@@ -336,7 +336,7 @@ Tiêu chí A1 (workflow khởi động từ ChatGPT.com) có dòng `start_workfl
 
 | Sự cố | Nguyên nhân đo được | Xử lý |
 |---|---|---|
-| 12:13:53–12:15:16: ChatGPT báo "Kết nối bị gián đoạn"; `tunnel-client` hai lần `poll timed out` | Card mạng dây của máy (`enp0s31f6`) rớt rồi lên lại 8 lần từ 12:13:24 đến 12:14:35 (nhật ký nhân: `NIC Link is Down`/`Up`); cả tuần chỉ có đợt này | Không phải lỗi của cầu nối. Tunnel tự nối lại lúc 12:15:16, không lệnh nào mất |
+| 12:13:53–12:15:16: ChatGPT báo "Kết nối bị gián đoạn"; `tunnel-client` hai lần `poll timed out` | Card mạng dây của máy (`enp0s31f6`) rớt rồi lên lại 6 lần từ 12:13:24 đến 12:14:35 (nhật ký nhân: `NIC Link is Down`/`Up`), sau hai lần lẻ lúc 12:08:50 và 12:10:00; bảy ngày trước đó không lần nào | Không phải lỗi của cầu nối. Tunnel tự nối lại lúc 12:15:16, không lệnh nào mất |
 | 12:17:14–12:17:44: hộp CAO và tunnel tắt; lệnh `gateway approve` của Linh gặp `FileNotFoundError` | Hai tiến trình là con của phiên agent đã bật chúng; phiên đó kết thúc thì chúng bị dừng theo | Bật lại bằng `systemd-run --user` (README); `approve` giờ báo rõ "hộp CAO không chạy" và giữ nguyên tệp chờ |
 
 Chưa giải thích được: nhật ký truy cập của CAO có hai dòng `400 Bad Request` cho `GET /terminals/<id>` và
