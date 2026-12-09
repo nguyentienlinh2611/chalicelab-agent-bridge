@@ -312,7 +312,19 @@ khoảng 11:06–11:09 ngày 09/12 từ lần bật đó và từ lượt gỡ t
 Lời gọi đầu tiên từ ChatGPT tới gateway (09/12, 12:10–12:11 giờ Việt Nam): nhật ký `tunnel-client` có ba
 dòng `dispatcher forwarded command to MCP server` (một lượt `openai-mcp-discover` lúc 12:10:28, hai lời gọi
 sau đó); sổ kiểm toán của gateway có đúng một dòng mới, `list_workspaces`, `ok: true`, 20 ms, lúc 12:11:34.
-Không có dòng WARN hay ERROR ở hai nhật ký. Chưa có lời gọi `start_workflow` nào, nên chưa có kế hoạch chờ duyệt.
+Không có dòng WARN hay ERROR ở hai nhật ký.
+
+`ask_agent` đầu tiên từ ChatGPT (09/12, 12:12): ChatGPT hỏi Codex về repo `poc1`.
+
+| Đo | Kết quả |
+|---|---|
+| `ask_agent` (sổ kiểm toán) | `ok`, 7,8 giây, trả `conversation_id` |
+| `get_agent_conversation`, hai lần (12:12:41, 12:13:36) | `ok`, 60 và 100 ms |
+| Phiên trong CAO | profile `codex_reviewer`, trạng thái `completed`, câu trả lời 4.519 ký tự, tiếng Việt, có số dòng tệp |
+| Mạng của hộp CAO trong lúc đó (`run/egress.log`) | cho qua: 37 lượt `chatgpt.com:443`. Chặn: 14 lượt `sdmntpr*.oaiusercontent.com`, 1 `ab.chatgpt.com`, 1 `raw.githubusercontent.com` |
+| Repo `poc1` sau đó | HEAD vẫn `ea4616f`, cây làm việc sạch, không có worktree mới |
+
+Chưa có lời gọi `start_workflow` nào, nên chưa có kế hoạch chờ duyệt.
 
 ## Đính chính những điều tôi đã báo sai trước đó
 

@@ -8,7 +8,7 @@ Câu thử, gõ từ ChatGPT.com:
 
 | # | Phải đúng | Kiểm bằng | Hôm nay (09/12/2026) |
 |---|---|---|---|
-| A1 | Workflow khởi động từ ChatGPT.com | Sổ kiểm toán của gateway có lời gọi `start_workflow` đi qua tunnel | Chưa: gateway đã đặt sau tunnel (09/12) và ChatGPT đã gọi `list_workspaces` qua tunnel (12:11), chưa có lời gọi `start_workflow` |
+| A1 | Workflow khởi động từ ChatGPT.com | Sổ kiểm toán của gateway có lời gọi `start_workflow` đi qua tunnel | Chưa: gateway đã đặt sau tunnel (09/12) và ChatGPT đã gọi `list_workspaces` và `ask_agent` qua tunnel (12:11–12:13, Codex trả lời xong), chưa có lời gọi `start_workflow` |
 | A2 | Chạy trên homelab | `run_id` có trong `GET /workflows/runs` của CAO trong hộp | Đã đo: bốn run |
 | A3 | Dùng CAO | Như A2; không có vòng lặp nào ngoài kịch bản CAO | Đúng theo thiết kế |
 | A4 | Claude Code và Codex là hai agent riêng | Sổ run có bước của provider `claude_code` và `codex`, mỗi bước một terminal | Đã đo |
