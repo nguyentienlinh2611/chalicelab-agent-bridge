@@ -56,6 +56,23 @@ def state(tmp_path, monkeypatch):
     return types.SimpleNamespace(root=st, calls=calls, fake=fake)
 
 
+RUN_OPTIONS = {"executor": {"models": ["sonnet", "opus", "fable"], "efforts": ["medium", "high"]},
+               "reviewer": {"models": ["gpt-6-astra"], "efforts": ["medium", "high", "xhigh"]}}
+NO_OPTIONS = {"executor_model": "", "executor_effort": "", "reviewer_model": "", "reviewer_effort": ""}
+
+
+def configure(state, demo=None, **top):
+    """Ghi lại gateway.json: thêm khoá ở gốc (`top`), và/hoặc thêm khoá vào workspace `demo`."""
+    cfg = json.loads((state.root / "gateway.json").read_text())
+    cfg.update(top)
+    cfg["workspaces"]["demo"].update(demo or {})
+    (state.root / "gateway.json").write_text(json.dumps(cfg))
+
+
+def start(**kw):
+    return gateway.start_workflow(workspace="demo", objective="x", criteria="y", **kw)
+
+
 def test_tool_surface_over_stdio(tmp_path):
     """Qua MCP thật: đúng 11 công cụ, nhãn chỉ-đọc đúng, và không có STATE thì không lộ workspace nào."""
     server = StdioServerParameters(command=sys.executable, args=["-m", "agent_bridge.gateway"],
@@ -175,7 +192,7 @@ def test_workflow_needs_write_flag_and_fixed_inputs(state):
     assert (method, path) == ("POST", "/workflows/runs:submit") and out["status"] == "started"
     assert kw["body"]["name_or_path"] == "review_loop" and kw["body"]["working_directory"] == "/workspace/demo"
     assert kw["body"]["inputs"] == {"objective": "add f", "criteria": "tests pass", "check_cmd": "pytest -q",
-                                    "max_rounds": 5, "step_timeout": 600}  # lệnh kiểm và hạn giờ từ cấu hình
+                                    "max_rounds": 5, "step_timeout": 600, **NO_OPTIONS}  # lệnh kiểm, hạn giờ từ cấu hình
     state.fake.reply = lambda m, p, kw: [{"run_id": "wf-old", "state": "running"}]
     with pytest.raises(gateway.Refused, match="already running: wf-old"):
         gateway.start_workflow(workspace="demo", objective="x", criteria="y")
@@ -349,3 +366,95 @@ def test_step_conversation_carries_the_final_answer(state):
                    "[terminal transcript]\n-bash-5.3$ claude --session-id 1")
     assert gateway.get_agent_conversation(run_id="r1", step="review-proposal")["text"] == "-bash-5.3$ claude --session-id 1"
 
+
+
+def test_run_options_are_off_until_configured(state):
+    for kw in ({"executor_model": "opus"}, {"reviewer_model": "gpt-6-astra", "reviewer_effort": "high"}):
+        with pytest.raises(gateway.Refused, match="is not enabled on this server"):
+            start(**kw)
+    assert state.calls == []
+    out = start()
+    assert out["status"] == "started" and out["options"] == {**NO_OPTIONS, "step_timeout": 600}
+    assert out["worst_case_minutes"] == 89                              # (2 + 2×3) × 630 + 300 = 5.340 giây
+
+
+def test_only_listed_values_reach_cao(state):
+    configure(state, run_options=RUN_OPTIONS)
+    refused = [({"executor_model": "haiku"}, r"executor_model must be one of \['sonnet', 'opus', 'fable'\]"),
+               ({"executor_model": "Opus"}, "executor_model must be one of"),
+               ({"executor_model": " opus"}, "executor_model must be one of"),
+               ({"executor_model": "opus", "executor_effort": "HIGH"}, "executor_effort must be one of"),
+               ({"executor_model": "opus", "executor_effort": "max"}, "executor_effort must be one of"),
+               ({"reviewer_effort": "high"}, "reviewer_effort needs reviewer_model"),
+               ({"reviewer_model": "gpt-6-astra", "reviewer_effort": "low"}, r"must be one of \['medium', 'high', 'xhigh'\]")]
+    for kw, message in refused:
+        with pytest.raises(gateway.Refused, match=message):
+            start(**kw)
+    assert state.calls == []
+    out = start(executor_model="opus", executor_effort="high", reviewer_model="gpt-6-astra", reviewer_effort="xhigh",
+                step_timeout_seconds=300, max_rounds=2)
+    chosen = {"executor_model": "opus", "executor_effort": "high", "reviewer_model": "gpt-6-astra", "reviewer_effort": "xhigh"}
+    assert state.calls[-1][2]["body"]["inputs"] == {"objective": "x", "criteria": "y", "check_cmd": "pytest -q",
+                                                    "max_rounds": 2, "step_timeout": 300, **chosen}
+    assert out["options"] == {**chosen, "step_timeout": 300} and out["worst_case_minutes"] == 38
+
+
+def test_step_timeout_must_be_inside_the_workspace_range(state):
+    for bad in (-1, 1, 119, 601, 10**9):
+        with pytest.raises(gateway.Refused, match="step_timeout_seconds must be between 120 and 600 for workspace 'demo'"):
+            start(step_timeout_seconds=bad)
+    assert state.calls == []
+    assert start(step_timeout_seconds=0)["options"]["step_timeout"] == 600
+    assert start(step_timeout_seconds=120)["options"]["step_timeout"] == 120
+    configure(state, demo={"step_timeout_max": 1800})
+    assert start(step_timeout_seconds=1800)["options"]["step_timeout"] == 1800
+    with pytest.raises(gateway.Refused, match="between 120 and 1800"):
+        start(step_timeout_seconds=1801)
+
+
+def test_approval_answer_carries_options_too(state):
+    def reply(method, path, kw):
+        if path == "/workflows/runs:submit":
+            raise cao.CaoError(403, {"detail": {"error": "approval_required", "plan_id": PLAN_ID}})
+        return []
+    state.fake.reply = reply
+    configure(state, run_options=RUN_OPTIONS)
+    out = start(executor_model="fable")
+    assert out["status"] == "approval_required" and out["options"]["executor_model"] == "fable" and out["worst_case_minutes"] == 89
+    assert json.loads((gateway.PENDING / f"{out['plan_ref']}.json").read_text())["executor_model"] == "fable"
+
+
+def ended(run_state, seconds_ago, run_id="wf-old"):
+    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - seconds_ago)) if seconds_ago is not None else None
+    return {"run_id": run_id, "state": run_state, "finished_at": at}
+
+
+def test_no_new_run_right_after_an_unfinished_one(state):
+    def runs(*rows):
+        state.fake.reply = lambda m, p, kw: list(rows) if m == "GET" else {}
+    for run_state in ("failed", "cancelled"):
+        runs(ended(run_state, 30))
+        with pytest.raises(gateway.Refused, match=rf"the previous run ended as {run_state}; wait (89|90)s"):
+            start()
+        assert [c[0] for c in state.calls if c[0] == "POST"] == []
+    for rows in ([ended("failed", 121)], [ended("completed", 5)], [ended("failed", None)], [{"run_id": "x", "state": "failed", "finished_at": "hôm qua"}],
+                 [ended("failed", 30, "wf-1"), ended("completed", 10, "wf-2")]):   # run muộn nhất quyết định
+        runs(*rows)
+        assert start()["status"] == "started"
+
+
+def test_list_workspaces_shows_the_choices_and_nothing_else(state):
+    out = gateway.list_workspaces()
+    assert out["run_options"] == {"executor": {"models": [], "efforts": []}, "reviewer": {"models": [], "efforts": []}}
+    by_name = {w["name"]: w for w in out["workspaces"]}
+    assert by_name["demo"]["step_timeout"] == {"default": 600, "min": 120, "max": 600}
+    assert by_name["ro"]["step_timeout"] == {"default": 900, "min": 120, "max": 900}
+    configure(state, demo={"step_timeout_max": 1800}, run_options={**RUN_OPTIONS, "note": "sk-ant-" + "a" * 30})
+    out = gateway.list_workspaces()
+    assert out["run_options"] == RUN_OPTIONS and "pytest -q" not in json.dumps(out) and "sk-ant" not in json.dumps(out)
+    assert {w["name"]: w for w in out["workspaces"]}["demo"]["step_timeout"]["max"] == 1800
+    configure(state, run_options="everything")                          # cấu hình sai dạng: không cho phép gì, không sập
+    out = gateway.list_workspaces()
+    assert out["run_options"]["executor"] == {"models": [], "efforts": []} and len(out["workspaces"]) == 2
+    with pytest.raises(gateway.Refused, match="is not enabled"):
+        start(executor_model="opus")

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import functools
 import json
+import math
 import os
 import re
 import secrets
@@ -34,13 +35,17 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from agent_bridge import cao
+from agent_bridge import cao, options
 from agent_bridge.redact import redact
 
 STATE = cao.STATE
 WS_ROOT = STATE / "workspaces"      # trong hộp là /workspace
 RESULTS = STATE / "home" / "results"  # review_loop.py tự lưu kết quả cấp run ở đây
-CONFIG = STATE / "gateway.json"     # {"workspaces": {"poc1": {"write": true, "check_cmd": "...", "step_timeout": 900}}}
+# {"workspaces": {"poc1": {"write": true, "check_cmd": "...", "step_timeout": 900, "step_timeout_max": 1800}},
+#  "run_options": {"executor": {"models": [...], "efforts": [...]}, "reviewer": {"models": [...], "efforts": [...]}}}
+# Thiếu run_options thì ChatGPT không chọn được model hay mức suy luận; thiếu step_timeout_max thì nó chỉ rút ngắn
+# được hạn bước. Trước khi thêm một giá trị vào run_options: python3 deploy/check_options.py
+CONFIG = STATE / "gateway.json"
 AUDIT = STATE / "gateway" / "audit.log"
 PENDING = STATE / "gateway" / "pending"
 
@@ -76,11 +81,70 @@ def _name(value: str, what: str) -> str:
     return value
 
 
-def _config() -> dict:
+def _raw_config() -> dict:
     try:
-        return json.loads(CONFIG.read_text()).get("workspaces", {})
+        return json.loads(CONFIG.read_text())
     except FileNotFoundError:
         return {}
+
+
+def _config() -> dict:
+    return _raw_config().get("workspaces", {})
+
+
+def _run_options() -> dict:
+    """Model và mức suy luận ChatGPT được chọn cho mỗi vai. Chưa cấu hình thì rỗng: tham số tương ứng bị từ chối."""
+    return options.allowed(_raw_config().get("run_options"))
+
+
+def _timeout_range(cfg: dict) -> dict:
+    """Hạn mỗi bước của một workspace, tính bằng giây. Không đặt step_timeout_max thì trần là mặc định: ChatGPT chỉ
+    rút ngắn được, không kéo dài được."""
+    default = int(cfg.get("step_timeout", 900))
+    return {"default": default, "min": min(options.STEP_TIMEOUT_MIN, default),
+            "max": max(default, int(cfg.get("step_timeout_max", default)))}
+
+
+def _options(workspace: str, cfg: dict, *, executor_model: str, executor_effort: str, reviewer_model: str,
+             reviewer_effort: str, step_timeout_seconds: int) -> dict:
+    """Năm giá trị sẽ chạy, hoặc Refused. So khớp nguyên văn với danh sách của máy: không đổi hoa thường, không cắt
+    khoảng trắng, không kẹp. Thứ chạy phải là thứ được yêu cầu, và là thứ người duyệt thấy."""
+    allow, out = _run_options(), {}
+    for role, model, effort in (("executor", executor_model, executor_effort), ("reviewer", reviewer_model, reviewer_effort)):
+        # Mức phải kèm model: mỗi cặp chạy được là cặp đã qua lệnh kiểm, mà "model mặc định của CLI" không có tên để kiểm.
+        if effort and not model:
+            for_model = allow[role]["models"]  # model sai được báo trước; ở đây model rỗng
+            raise Refused(f"{role}_effort needs {role}_model" + (f" (one of {for_model})" if for_model else ""))
+        for what, value, listed in ((f"{role}_model", model, allow[role]["models"]),
+                                    (f"{role}_effort", effort, allow[role]["efforts"])):
+            if value and value not in listed:
+                raise Refused(f"{what} must be one of {listed}" if listed else f"{what} is not enabled on this server")
+            out[what] = value or ""
+    limit, t = _timeout_range(cfg), step_timeout_seconds
+    if isinstance(t, bool) or not isinstance(t, int) or (t != 0 and not limit["min"] <= t <= limit["max"]):
+        raise Refused(f"step_timeout_seconds must be between {limit['min']} and {limit['max']} for workspace "
+                      f"{workspace!r}, or 0 for its default ({limit['default']})")
+    return {**out, "step_timeout": t or limit["default"]}
+
+
+def _cooldown(runs: list[dict]) -> None:
+    """Từ chối run mới khi run gần nhất kết thúc không trọn vẹn (lỗi, bị huỷ) chưa đủ COOLDOWN_SECONDS. Terminal của
+    một bước quá hạn có thể còn sống sau khi run đã lỗi, và kế hoạch đã duyệt thì chạy lại được ngay: thử lại liền
+    là có hai người làm trên cùng một repo. Sổ run của CAO không ghi workspace nên tính chung mọi workspace.
+    Run không có giờ kết thúc đọc được thì bỏ qua: thà thiếu một khoảng nghỉ còn hơn khoá cầu nối mãi."""
+    ended = []
+    for r in runs:
+        try:
+            at = datetime.fromisoformat(r.get("finished_at") or "")
+        except (TypeError, ValueError):
+            continue
+        if at.tzinfo:
+            ended.append((at.timestamp(), str(r.get("state"))[:20]))
+    if ended:
+        at, state = max(ended, key=lambda e: e[0])
+        wait = math.ceil(options.COOLDOWN_SECONDS - (time.time() - at))
+        if state != "completed" and wait > 0:
+            raise Refused(f"the previous run ended as {state}; wait {wait}s before starting another")
 
 
 def _ws(name: str) -> tuple[Path, dict]:
@@ -227,7 +291,10 @@ def tool(*, read_only: bool, destructive: bool = False, title: str):
 
 @tool(read_only=True, title="List workspaces")
 def list_workspaces() -> dict:
-    """List the repositories this bridge may work on, with their current branch and commit."""
+    """List the repositories this bridge may work on, with their current branch and commit. Also returns what
+    start_workflow may choose: run_options (models and reasoning efforts allowed for the executor and for the
+    reviewer; empty lists mean that choice is not enabled) and, per workspace, step_timeout in seconds
+    (default, min, max of one step)."""
     out = []
     for name, cfg in sorted(_config().items()):
         path = WS_ROOT / name
@@ -239,26 +306,43 @@ def list_workspaces() -> dict:
             except Refused:
                 branch, head = "", "[unreadable]"
             out.append({"name": name, "branch": redact(branch.strip())[:200], "head": redact(head.strip())[:200],
-                        "workflows_enabled": bool(cfg.get("write"))})
-    return {"workspaces": out}
+                        "workflows_enabled": bool(cfg.get("write")), "step_timeout": _timeout_range(cfg)})
+    return {"workspaces": out, "run_options": _run_options()}
 
 
 @tool(read_only=False, title="Start a coding workflow")
-def start_workflow(*, workspace: str, objective: str, criteria: str, max_rounds: int = 3) -> dict:
+def start_workflow(*, workspace: str, objective: str, criteria: str, max_rounds: int = 3,
+                   executor_model: str = "", executor_effort: str = "", reviewer_model: str = "",
+                   reviewer_effort: str = "", step_timeout_seconds: int = 0) -> dict:
     """Start the fixed implement-and-review loop: Claude implements, Codex reviews independently, at most
     max_rounds (1-5) rounds. `criteria` are the acceptance criteria, fixed for the whole run. Returns at once
     with a run_id to poll. May return status "approval_required": a human must approve the plan on the server,
-    then call this tool again with the same arguments."""
+    then call this tool again with the same arguments.
+
+    Optional choices, all empty by default. executor_model and executor_effort set Claude's model and reasoning
+    effort; reviewer_model and reviewer_effort set Codex's. Valid values come from list_workspaces
+    (run_options); any other value is refused, never replaced by a similar one. Empty means the CLI's own
+    default. An effort needs the model of the same role. step_timeout_seconds is the time limit of EACH step,
+    not of the whole run (0 = the workspace default; the allowed range is in list_workspaces). The reply
+    carries the applied options and worst_case_minutes, the longest the whole run can take with them."""
     _, cfg = _ws(workspace)
     if not cfg.get("write"):
         raise Refused(f"workflows are disabled for workspace {workspace!r}")
     if not (objective or "").strip() or not (criteria or "").strip() or len(objective) > 4000 or len(criteria) > 6000:
         raise Refused("objective (max 4000 chars) and criteria (max 6000 chars) are required")
-    busy = [r["run_id"] for r in cao.call("GET", "/workflows/runs") if r.get("state") == "running"]
+    opts = _options(workspace, cfg, executor_model=executor_model, executor_effort=executor_effort,
+                    reviewer_model=reviewer_model, reviewer_effort=reviewer_effort,
+                    step_timeout_seconds=step_timeout_seconds)  # trước mọi lời gọi tới CAO
+    runs = cao.call("GET", "/workflows/runs")
+    busy = [r["run_id"] for r in runs if r.get("state") == "running"]
     if busy:
         raise Refused(f"a workflow is already running: {busy[0]}")  # ponytail: một run một lúc; hạn mức thuê bao
+    _cooldown(runs)
+    # Mọi lựa chọn nằm trong inputs, tức trong mã kế hoạch: người duyệt duyệt đúng model, mức và hạn giờ sẽ chạy.
     inputs = {"objective": objective, "criteria": criteria, "check_cmd": cfg.get("check_cmd", ""),
-              "max_rounds": max(1, min(int(max_rounds), 5)), "step_timeout": int(cfg.get("step_timeout", 900))}
+              "max_rounds": max(1, min(int(max_rounds), 5)), **opts}
+    chosen = {"options": opts, "worst_case_minutes": math.ceil(
+        options.worst_case_seconds(inputs["max_rounds"], opts["step_timeout"]) / 60)}
     run_id = f"wf-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{secrets.token_hex(2)}"
     try:
         cao.call("POST", "/workflows/runs:submit", body={
@@ -273,8 +357,9 @@ def start_workflow(*, workspace: str, objective: str, criteria: str, max_rounds:
              **inputs}, ensure_ascii=False, indent=1))
         return {"status": "approval_required", "plan_ref": plan.group()[8:24],
                 "message": "A human must approve this plan on the server (python -m agent_bridge.gateway approve "
-                           f"{plan.group()[8:24]}). Then call start_workflow again with exactly the same arguments."}
-    return {"status": "started", "run_id": run_id, "max_rounds": inputs["max_rounds"]}
+                           f"{plan.group()[8:24]}). Then call start_workflow again with exactly the same arguments.",
+                **chosen}
+    return {"status": "started", "run_id": run_id, "max_rounds": inputs["max_rounds"], **chosen}
 
 
 def _step_order(step: dict) -> tuple:
