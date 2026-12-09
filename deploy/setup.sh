@@ -24,4 +24,4 @@ cp -r --update=none "$HERE/box/seed/." "$STATE/home/"
 python3 "$HERE/box.py" run -- sh -c '
   git config --global user.name agent; git config --global user.email agent@box.invalid
   for p in /opt/box/profiles/*.md; do cao install "$p" >/dev/null 2>&1 && echo "profile: $(basename "$p" .md)"; done'
-echo "Xong. Chạy hộp: python3 deploy/box.py up   |  Cài kịch bản: xem README.md"
+echo "Xong. Chạy hộp: python3 deploy/box.py up   |  Cài kịch bản: xem README.vi.md"

@@ -1,7 +1,9 @@
 [project]
 name = "chalicelab-agent-bridge"
 version = "0.2.0"
-description = "Lớp mỏng quanh AWS CLI Agent Orchestrator: hộp cách ly, profile, workflow review có giới hạn, client API"
+description = "Thin layer around AWS CLI Agent Orchestrator: sandbox, agent profiles, a bounded review workflow, and an MCP gateway for ChatGPT"
+readme = "README.md"
+license = "Apache-2.0"
 requires-python = ">=3.11"
 dependencies = [
     "mcp>=2,<3",

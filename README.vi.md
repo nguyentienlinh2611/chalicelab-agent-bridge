@@ -1,5 +1,7 @@
 # chalicelab-agent-bridge
 
+Ghi chú vận hành bằng tiếng Việt. Bản giới thiệu tiếng Anh: [`README.md`](README.md).
+
 Lớp mỏng quanh [AWS CLI Agent Orchestrator](https://github.com/awslabs/cli-agent-orchestrator) để ChatGPT.com
 giao việc cho Claude Code (làm) và Codex (soát độc lập) trên máy homelab, trong một hộp cách ly.
 
@@ -7,8 +9,9 @@ Trạng thái 09/12/2026: Phase 0 đạt cả bảy cổng (ChatGPT Business đ�
 bốn run trên repo thử, Phase 2 (gateway 11 công cụ) xong và đã thử cục bộ. Ngày 09/12 một lượt soát độc lập và việc
 đo lại hộp tìm ra các đường vòng quanh ranh giới (tmux, API của CAO, lệnh kiểm, cấu hình Codex trong repo); tất cả
 đã vá và đo lại (`docs/poc-results.md`, mục 09/12). Gateway đã đặt sau tunnel ngày 09/12 (Linh duyệt, chỉ workspace `poc1`); cùng ngày ChatGPT hỏi Codex qua `ask_agent`, gọi `start_workflow`, Linh duyệt kế hoạch trên máy, và run đầu của
-kịch bản bản 09/12 chạy tới `approved` ở vòng 1/3 (`docs/poc-results.md`). Chưa đo: run chạy tiếp khi đóng trình
-duyệt. Tắt: `python3 deploy/tunnel.py down`, `python3 deploy/box.py down`.
+kịch bản bản 09/12 chạy tới `approved` ở vòng 1/3 (`docs/poc-results.md`). Chiều 09/12 thêm hai run từ ChatGPT (đều `approved`), và bản ghi bước của Claude được sửa (Claude vẽ trên
+màn hình chính; gateway trả câu trả lời cuối của từng bước). Chưa đo: run chạy tiếp khi đóng trình duyệt, và một
+run thật sau bản sửa. Tắt: `python3 deploy/tunnel.py down`, `python3 deploy/box.py down`.
 Đọc theo thứ tự: `docs/poc-results.md` → `docs/architecture.md` → `docs/cao-integration.md` →
 `docs/threat-model.md` → `docs/implementation-plan.md`.
 
@@ -25,7 +28,7 @@ from pathlib import Path
 from agent_bridge.cao import call
 print(call("POST", "/workflows", body={"name": "review_loop", "source": Path("../deploy/box/workflows/review_loop.py").read_text()}))
 PY
-uv run pytest -q                   # 39 kiểm thử; phần đo ranh giới chạy trên hộp thật
+uv run pytest -q                   # 40 kiểm thử; phần đo ranh giới chạy trên hộp thật
 ```
 
 Chạy lâu, không chết theo terminal hay phiên agent đã bật nó (dịch vụ tạm của người dùng, mất khi khởi động lại máy):
@@ -84,6 +87,7 @@ Sau khi duyệt, bên gọi phải gọi lại `start_workflow` với đúng tha
 | Codex: `bwrap: No permissions to create a new namespace` | Mất `use_legacy_landlock = true` trong `~/.codex/reviewer.config.toml` của hộp |
 | Codex: `Failed to execvp /bin/sh: Permission denied` | Lớp bọc codex thiếu `--ro /` |
 | Reviewer nói công cụ `fs_read`/`execute_bash` "không có trong phiên" và không chạy lệnh nào | Profile reviewer mất đoạn "Tool names": CAO chèn tên công cụ trừu tượng, Codex hiểu theo nghĩa đen |
+| Bản ghi bước của Claude chỉ có dòng lệnh khởi động; câu trả lời dài mở đầu bằng `[NO RESPONSE …]` | Claude vẽ trên màn hình phụ: lớp bọc claude mất `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1` |
 | `Invalid host header` từ CAO | Gọi API với Host khác loopback; dùng `agent_bridge.cao` |
 | Agent treo, trạng thái `waiting_user_answer` | Claude hỏi quyền cho một công cụ chưa cho phép; xem màn hình qua `GET /terminals/{id}/output?mode=full` |
 | Gọi mạng hỏng trong hộp | Xem `~/.local/share/chalicelab-agent-bridge/run/egress.log`: dòng `deny` cho biết đích bị chặn |
