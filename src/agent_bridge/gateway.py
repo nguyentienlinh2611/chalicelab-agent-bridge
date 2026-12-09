@@ -402,8 +402,10 @@ def get_workflow_result(*, run_id: str) -> dict:
 @tool(read_only=True, title="Read an agent conversation")
 def get_agent_conversation(*, run_id: str = "", step: str = "", conversation_id: str = "", offset: int = 0) -> dict:
     """Read what an agent wrote. Either (run_id and step) for one workflow step: its final answer as kept by
-    the orchestrator, then its terminal transcript (the transcript of an executor step can be empty). Or
-    conversation_id for the latest answer in a conversation started with ask_agent. Paginated by offset."""
+    the orchestrator, then its terminal transcript (the transcript of an executor step can be empty). When
+    transcript_truncated is true the start of that transcript, including the CLI's banner that names the model
+    and reasoning effort, is no longer there. Or conversation_id for the latest answer in a conversation started
+    with ask_agent. Paginated by offset."""
     if conversation_id:
         t = _ask_terminal(conversation_id)
         out = cao.call("GET", f"/terminals/{conversation_id}/output", params={"mode": "last"})
@@ -417,7 +419,8 @@ def get_agent_conversation(*, run_id: str = "", step: str = "", conversation_id:
     # ở cả bảy run). Câu trả lời cuối của bước thì CAO có giữ, nên trả nó trước rồi mới tới bản ghi.
     final = next(((s.get("result") or {}).get("text") or "" for s in r.get("steps") or [] if s.get("id") == step), "")
     text = (f"[final answer of this step]\n{final}\n\n[terminal transcript]\n" if final else "") + (t.get("text") or "")
-    return {"run_id": run_id, "step": step, **_page(_ANSI.sub("", text), offset)}
+    return {"run_id": run_id, "step": step, "transcript_truncated": bool(t.get("truncated")),
+            **_page(_ANSI.sub("", text), offset)}
 
 
 @tool(read_only=False, title="Ask a read-only agent")
@@ -550,7 +553,20 @@ def _human(argv: list[str]) -> int:
         return 0
     f = PENDING / f"{_name(argv[1], 'plan ref')}.json"
     d = json.loads(f.read_text())
-    shown = json.dumps({k: v for k, v in d.items() if k != "plan_id"}, ensure_ascii=False, indent=1)
+    # Ba dòng chữ thường đứng trước khối JSON: thứ người duyệt cần cân nhắc nhất là ai chạy model nào, ở mức nào,
+    # và cả run có thể kéo dài bao lâu. Tệp chờ tạo trước khi có các tham số này thì thiếu trường: nói rõ là thiếu.
+    def say(v: object) -> str:
+        return str(v) if v else "mặc định của CLI"
+
+    t, n = d.get("step_timeout"), d.get("max_rounds")
+    lines = [
+        f"Người làm (Claude): model {say(d.get('executor_model'))}, mức suy luận {say(d.get('executor_effort'))}",
+        f"Người soát (Codex): model {say(d.get('reviewer_model'))}, mức suy luận {say(d.get('reviewer_effort'))}",
+        f"Hạn mỗi bước {t} giây, tối đa {n} vòng: cả run dài nhất khoảng "
+        f"{math.ceil(options.worst_case_seconds(n, t) / 60)} phút"
+        if type(t) is int and type(n) is int else "Hạn mỗi bước và số vòng: không có trong tệp chờ duyệt"]
+    shown = "\n".join(lines) + "\n" + json.dumps(
+        {k: v for k, v in d.items() if k != "plan_id"}, ensure_ascii=False, indent=1)
     # Chữ này tới từ ChatGPT: ký tự điều khiển và ký tự định dạng (đảo chiều chữ, không độ rộng) hiện thành \uXXXX,
     # để người duyệt thấy đúng thứ mình duyệt.
     print("".join(c if c.isprintable() or c == "\n" else f"\\u{ord(c):04x}" for c in shown))

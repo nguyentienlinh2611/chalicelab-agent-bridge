@@ -458,3 +458,45 @@ def test_list_workspaces_shows_the_choices_and_nothing_else(state):
     assert out["run_options"]["executor"] == {"models": [], "efforts": []} and len(out["workspaces"]) == 2
     with pytest.raises(gateway.Refused, match="is not enabled"):
         start(executor_model="opus")
+
+
+def pending(name, **extra):
+    gateway.PENDING.mkdir(parents=True, exist_ok=True)
+    (gateway.PENDING / f"{name}.json").write_text(json.dumps(
+        {"plan_id": PLAN_ID, "workspace": "demo", "requested_at": "x", "objective": "o", "criteria": "c", **extra}))
+
+
+def test_approver_sees_models_efforts_and_worst_case(state, monkeypatch, capsys):
+    """Người duyệt đọc ba dòng chữ thường trước khối JSON: ai chạy model nào, mức nào, cả run dài nhất bao lâu."""
+    monkeypatch.setattr("builtins.input", lambda _: "no")
+    pending("full", check_cmd="", max_rounds=3, step_timeout=900, executor_model="opus", executor_effort="high",
+            reviewer_model="gpt-6-astra", reviewer_effort="xhigh")
+    assert gateway._human(["approve", "full"]) == 1
+    out = capsys.readouterr().out
+    assert "Người làm (Claude): model opus, mức suy luận high\n" in out
+    assert "Người soát (Codex): model gpt-6-astra, mức suy luận xhigh\n" in out
+    assert "Hạn mỗi bước 900 giây, tối đa 3 vòng: cả run dài nhất khoảng 129 phút\n" in out
+    assert out.index("Người làm") < out.index('"objective"') and '"executor_model": "opus"' in out
+    pending("plain", check_cmd="", max_rounds=2, step_timeout=600, executor_model="", executor_effort="",
+            reviewer_model="", reviewer_effort="")
+    gateway._human(["approve", "plain"])
+    out = capsys.readouterr().out
+    assert "Người làm (Claude): model mặc định của CLI, mức suy luận mặc định của CLI\n" in out
+    assert "Hạn mỗi bước 600 giây, tối đa 2 vòng: cả run dài nhất khoảng 68 phút\n" in out
+    pending("old")                                                      # tệp tạo trước khi nâng cấp
+    gateway._human(["approve", "old"])
+    out = capsys.readouterr().out
+    assert "Người soát (Codex): model mặc định của CLI, mức suy luận mặc định của CLI\n" in out
+    assert "Hạn mỗi bước và số vòng: không có trong tệp chờ duyệt\n" in out
+    pending("odd", max_rounds=3, step_timeout=900, executor_model="opus‮")
+    gateway._human(["approve", "odd"])
+    out = capsys.readouterr().out
+    assert "model opus\\u202e," in out and "‮" not in out
+
+
+def test_step_conversation_says_when_the_transcript_lost_its_start(state):
+    run = {"run_id": "r1", "state": "completed", "steps": [{"id": "propose", "state": "completed", "result": None}]}
+    for flag, expected in ((True, True), (False, False), (None, False)):
+        body = {"text": "tail"} if flag is None else {"text": "tail", "truncated": flag}
+        state.fake.reply = lambda m, p, kw: body if p.endswith("/transcript") else run
+        assert gateway.get_agent_conversation(run_id="r1", step="propose")["transcript_truncated"] is expected
