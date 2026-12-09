@@ -49,9 +49,10 @@ trước có bằng chứng trong `docs/poc-results.md`.
 - [x] Repo không mang được cấu hình Codex và `AGENTS.md` vào phiên reviewer.
 - [x] Luật `escalated:head_moved`.
 - [x] Đo lại với Claude và Codex thật qua CAO; 39 kiểm thử; gỡ thử từng lớp bảo vệ (28 lần, đều đỏ).
-- [ ] Một run thật với kịch bản mới (cần Linh duyệt kế hoạch: mã kịch bản và `check_cmd` đã đổi).
+- [x] Một run thật với kịch bản mới: `wf-20261209-052209-4e60`, Linh duyệt kế hoạch trên máy, ChatGPT khởi động, `approved` ở
+      vòng 1/3 sau 154 giây (`docs/poc-results.md`).
 
-## Phase 3: nối ChatGPT.com — đã bật 09/12, chờ Linh thử từ ChatGPT
+## Phase 3: nối ChatGPT.com — đã bật 09/12; run đầu từ ChatGPT đã xong, còn đo A5
 
 1. [x] Linh: gói Business, tunnel, khoá chạy (`docs/tunnel-setup.md`); cổng 5 đã đo bằng máy chủ thử.
 2. [x] Gateway nghe MCP (HTTP, không giữ phiên) trên unix socket quyền 600 (`gateway serve`);
@@ -62,6 +63,8 @@ trước có bằng chứng trong `docs/poc-results.md`.
    lúc 11:06 giờ Việt Nam; `control-plane` của tunnel báo `ok`.
 4. Chạy câu nghiệm thu ở `docs/acceptance-criteria.md` từ ChatGPT.com, đóng trình duyệt giữa chừng. Linh
    duyệt kế hoạch trên máy bằng `python -m agent_bridge.gateway approve <mã>`.
+   Đã làm 09/12, trừ phần đóng trình duyệt: ChatGPT gọi `start_workflow`, Linh duyệt, run `wf-20261209-052209-4e60` tới
+   `approved`, ChatGPT đọc kết quả và bằng chứng. Còn lại: một run nữa, đóng trình duyệt sau `start_workflow` (A5).
 
 ## Phase 4: an ninh và độ bền
 

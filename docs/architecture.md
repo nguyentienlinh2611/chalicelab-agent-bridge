@@ -48,7 +48,7 @@ Bốn điều sơ đồ không vẽ được (từ 09/12/2026; lý do và số �
 | `deploy/box/selftest.sh` | Bài tự thử ranh giới để một agent chạy bằng công cụ lệnh của nó | đã chạy với cả hai agent (09/12) |
 | `deploy/box/profiles/` | `claude_executor`, `codex_reviewer` | đã cài vào CAO |
 | `deploy/box/seed/` | Cấu hình ban đầu của HOME trong hộp (Codex chỉ đọc, quyền Claude) | đã chép |
-| `deploy/box/workflows/review_loop.py` | Vòng thực thi–review có giới hạn | bản 08/12 đã chạy bốn run thật (xem `docs/poc-results.md`); bản 09/12 (lệnh kiểm và `git` dưới Landlock, luật `head_moved`) có kiểm thử, **chưa chạy run thật** |
+| `deploy/box/workflows/review_loop.py` | Vòng thực thi–review có giới hạn | bản 08/12 đã chạy bốn run thật (xem `docs/poc-results.md`); bản 09/12 (lệnh kiểm và `git` dưới Landlock, luật `head_moved`) có kiểm thử và một run thật do ChatGPT khởi động (`approved` ở vòng 1) |
 | `src/agent_bridge/cao.py` | Client HTTP tới CAO qua unix socket | chạy |
 | `deploy/tunnel.py` | Hộp riêng cho `tunnel-client` của OpenAI: chỉ ra được `api.openai.com`, Harpoon tắt. `up gateway` = gateway sau tunnel, `up probe` = máy chủ thử; `up` trần không chạy gì | chạy, có kiểm thử; chế độ `probe` đã mang lời gọi từ ChatGPT (08/12); chế độ gateway bật lần đầu 09/12 (`tunnel-client` nhận socket của gateway), chưa có lời gọi nào từ ChatGPT |
 | `src/agent_bridge/probe.py` | Máy chủ MCP thử cho cổng 5 (một công cụ đọc, một công cụ ghi) | có kiểm thử; ChatGPT đã gọi cả hai công cụ (08/12) |

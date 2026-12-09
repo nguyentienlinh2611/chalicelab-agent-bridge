@@ -6,8 +6,9 @@ giao việc cho Claude Code (làm) và Codex (soát độc lập) trên máy hom
 Trạng thái 09/12/2026: Phase 0 đạt cả bảy cổng (ChatGPT Business đã gọi được công cụ qua tunnel), Phase 1 đã chạy
 bốn run trên repo thử, Phase 2 (gateway 11 công cụ) xong và đã thử cục bộ. Ngày 09/12 một lượt soát độc lập và việc
 đo lại hộp tìm ra các đường vòng quanh ranh giới (tmux, API của CAO, lệnh kiểm, cấu hình Codex trong repo); tất cả
-đã vá và đo lại (`docs/poc-results.md`, mục 09/12). Gateway đã đặt sau tunnel ngày 09/12 (Linh duyệt, chỉ workspace `poc1`); ChatGPT đã gọi được `list_workspaces` và `ask_agent` qua tunnel (12:11–12:13), chưa gọi `start_workflow`, và kịch
-bản bản 09/12 chưa chạy trọn một run thật. Tắt: `python3 deploy/tunnel.py down`, `python3 deploy/box.py down`.
+đã vá và đo lại (`docs/poc-results.md`, mục 09/12). Gateway đã đặt sau tunnel ngày 09/12 (Linh duyệt, chỉ workspace `poc1`); cùng ngày ChatGPT hỏi Codex qua `ask_agent`, gọi `start_workflow`, Linh duyệt kế hoạch trên máy, và run đầu của
+kịch bản bản 09/12 chạy tới `approved` ở vòng 1/3 (`docs/poc-results.md`). Chưa đo: run chạy tiếp khi đóng trình
+duyệt. Tắt: `python3 deploy/tunnel.py down`, `python3 deploy/box.py down`.
 Đọc theo thứ tự: `docs/poc-results.md` → `docs/architecture.md` → `docs/cao-integration.md` →
 `docs/threat-model.md` → `docs/implementation-plan.md`.
 

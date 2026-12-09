@@ -328,10 +328,12 @@ Chưa có lời gọi `start_workflow` nào, nên chưa có kế hoạch chờ d
 
 ### Lời gọi đầu tiên từ ChatGPT và hai sự cố (09/12, 12:11–12:20)
 
-Linh làm mới danh sách công cụ trong ChatGPT rồi giao việc. Từ 12:11 đến 12:16 gateway nhận 20 lời gọi qua
-tunnel: `list_workspaces`, `ask_agent` (Codex phân tích `poc1`, trả lời 4.519 ký tự sau 88 giây),
-`get_agent_conversation`, `read_workspace_file`, và lúc 12:16:43 `start_workflow`, trả `approval_required`
-kèm mã như thiết kế. Số của `tunnel-client`: 20 lệnh nhận, 20 trả lời được OpenAI nhận, 0 hỏng, 0 quá hạn.
+Linh làm mới danh sách công cụ trong ChatGPT rồi giao việc. Từ 12:11:34 đến 12:16:43 sổ kiểm toán của gateway
+ghi 17 lời gọi công cụ qua tunnel, không lời nào hỏng: `list_workspaces` (3), `ask_agent` (1; Codex phân tích
+`poc1`, trả lời 4.519 ký tự sau 88 giây), `get_agent_conversation` (4), `read_workspace_file` (8), và lúc
+12:16:43 `start_workflow`, trả `approval_required` kèm mã như thiết kế. `tunnel-client` đếm 20 lệnh nhận, 20
+trả lời được OpenAI nhận, 0 hỏng, 0 quá hạn: nó đếm mọi yêu cầu MCP chuyển qua, không riêng lời gọi công cụ;
+ba lệnh chênh tôi chưa tách ra từng cái.
 Tiêu chí A1 (workflow khởi động từ ChatGPT.com) có dòng `start_workflow` trong sổ kiểm toán.
 
 | Sự cố | Nguyên nhân đo được | Xử lý |
@@ -339,8 +341,46 @@ Tiêu chí A1 (workflow khởi động từ ChatGPT.com) có dòng `start_workfl
 | 12:13:53–12:15:16: ChatGPT báo "Kết nối bị gián đoạn"; `tunnel-client` hai lần `poll timed out` | Card mạng dây của máy (`enp0s31f6`) rớt rồi lên lại 6 lần từ 12:13:24 đến 12:14:35 (nhật ký nhân: `NIC Link is Down`/`Up`), sau hai lần lẻ lúc 12:08:50 và 12:10:00; bảy ngày trước đó không lần nào | Không phải lỗi của cầu nối. Tunnel tự nối lại lúc 12:15:16, không lệnh nào mất |
 | 12:17:14–12:17:44: hộp CAO và tunnel tắt; lệnh `gateway approve` của Linh gặp `FileNotFoundError` | Hai tiến trình là con của phiên agent đã bật chúng; phiên đó kết thúc thì chúng bị dừng theo | Bật lại bằng `systemd-run --user` (README); `approve` giờ báo rõ "hộp CAO không chạy" và giữ nguyên tệp chờ |
 
-Chưa giải thích được: nhật ký truy cập của CAO có hai dòng `400 Bad Request` cho `GET /terminals/<id>` và
-`…/output` trong khoảng 12:13:53–12:15:41, trong khi sổ kiểm toán của gateway không có lời gọi hỏng nào.
+Hai dòng `400 Bad Request` trong nhật ký truy cập của CAO (`GET /terminals/<id>` và `…/output`) không phải lời
+gọi của gateway hay ChatGPT. Đó là lần tôi đọc thẳng cuộc hội thoại qua `cao.sock` lúc 12:13:54 để tìm nguyên
+nhân sự cố, bằng một tệp lệnh gửi tiêu đề `Host: cao`. CAO từ chối tên máy lạ (`Invalid host header`; thử lại
+với `/health`: `Host: cao` trả 400, `Host: 127.0.0.1:9889` trả 200). Bốn lời gọi `get_agent_conversation`
+trong sổ kiểm toán khớp bốn cặp `200` của gateway.
+
+### Run đầu của kịch bản bản 09/12, do ChatGPT khởi động (`wf-20261209-052209-4e60`, 12:22–12:25)
+
+Sau khi hộp bật lại, Linh tự chạy `gateway approve 2568167b10d5bf3c` trên máy và gõ `duyet`. ChatGPT gọi lại
+`start_workflow` lúc 12:22:09 và CAO nhận kế hoạch. Việc được giao: sửa hai điểm Codex nêu khi ChatGPT hỏi nó
+qua `ask_agent` (`_to_int` phụ thuộc giới hạn đổi chuỗi sang số của trình thông dịch; test số lớn thiếu đối
+chứng độc lập).
+
+| Mục | Đo được |
+|---|---|
+| Thời gian | 05:22:09Z → 05:24:43Z, 154 giây |
+| Các bước | `propose` (Claude), `review-proposal` (Codex, `VERDICT: APPROVE`), `implement-1` (Claude), `review-1` (Codex, `VERDICT: APPROVE`) |
+| Kết quả | `status: approved`, 1/3 vòng; `ea4616f` → `e044805`, hai tệp, +85 −2 |
+| Lệnh kiểm (kịch bản chạy, không phải agent) | thoát 0, `Ran 12 tests`, cây làm việc sạch |
+| Luật `head_moved` | `HEAD` lúc kết thúc bằng commit reviewer đã soát ở `review-1` |
+| Reviewer tự chạy lệnh | `review-proposal`: 2 dòng lệnh (đọc mã, chạy test, chạy `python3 -X int_max_str_digits…`); `review-1`: 3 dòng lệnh (`git diff ea4616f..HEAD`, đọc tệp, chạy test) |
+| Mạng của hộp trong lúc run | cho qua: `api.anthropic.com:443` 6 lượt, `chatgpt.com:443` 68 lượt. Chặn: `raw.githubusercontent.com:443` 2 lượt, `sdmntpr*.oaiusercontent.com:443` 28 lượt. Không có `api.openai.com`: sổ của tunnel đã tách riêng |
+| Phía ChatGPT | `get_workflow_status` 12:22:15 và 12:25:16, `get_workflow_result` và `get_execution_evidence` 12:25:47; cả năm lời gọi đều xong, chậm nhất 187 ms |
+
+Hai agent đồng ý chưa phải bằng chứng, nên tôi kiểm lại trong sandbox đọc của gateway (không mạng, bản sao
+trong `/tmp` của sandbox):
+
+| Phép thử | Kết quả |
+|---|---|
+| Chạy đúng lệnh kiểm trên `e044805` | 12 test xanh |
+| Đổi `_CHUNK` về 1000 (bản cũ) | 1 test đỏ |
+| Cho `_to_int` lệch 1 đơn vị với số dài hơn 640 chữ số | 4 test đỏ |
+| Bản cũ `ea4616f` với `-X int_max_str_digits=640`, số 900 chữ số | `Exceeds the limit (640 digits)`: lỗi Codex nêu là có thật |
+
+Test mới chạy `parse` trong một trình thông dịch con ở ba mức giới hạn (640, mặc định, 0) và đối chứng bằng
+số dựng từ phép tính, không qua đổi chuỗi.
+
+Chưa đo trong run này: đóng trình duyệt giữa chừng (A5); ChatGPT có hỏi Linh trước khi gọi `start_workflow`
+không (chỉ Linh thấy được); các nhánh `escalated:*` của kịch bản bản 09/12 với agent thật (run này duyệt ngay
+vòng 1, các nhánh kia mới có kiểm thử).
 
 ## Đính chính những điều tôi đã báo sai trước đó
 
@@ -359,3 +399,6 @@ Chưa giải thích được: nhật ký truy cập của CAO có hai dòng `400
    bốn run của Phase 1 có dùng các đường này không; chúng chạy trên repo thử `poc1` với đề do tôi viết.
 5. **"Reviewer chỉ đọc" cũng nói quá:** repo cài được một lệnh chạy trong phiên reviewer qua
    `.codex/config.toml` (đo 09/12, đã chặn).
+6. **"Gateway nhận 20 lời gọi" (12:11–12:16 ngày 09/12) là số của `tunnel-client`, không phải của gateway.**
+   Sổ kiểm toán của gateway có 17 lời gọi công cụ trong khoảng đó. Tôi cũng ghi hai dòng `400` của CAO là
+   "chưa giải thích được" trong khi chính tôi gây ra chúng (đọc qua socket với tiêu đề `Host` sai).

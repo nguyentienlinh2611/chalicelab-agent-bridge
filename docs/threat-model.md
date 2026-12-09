@@ -78,10 +78,10 @@ ngày 09/12 đã bị gỡ thử một lần để xem kiểm thử có đỏ kh
 
 ## Chưa đo
 
-- Một run trọn vẹn với kịch bản bản 09/12 (lệnh kiểm và `git` chạy dưới Landlock, luật `head_moved`). Mã
-  kịch bản và `check_cmd` đã đổi nên `plan_id` đổi: cần Linh duyệt kế hoạch mới.
-- Một lời gọi công cụ từ ChatGPT đi trọn qua tunnel tới gateway (đường nối đã lên ngày 09/12, chưa có lời gọi
-  nào); `gateway approve` với CAO thật.
+- Các nhánh dừng `escalated:*` của kịch bản bản 09/12 với agent thật. Run thật duy nhất của nó (`wf-20261209-052209-4e60`,
+  09/12, do ChatGPT khởi động sau khi Linh duyệt bằng `gateway approve`) duyệt ngay vòng 1; các nhánh kia mới
+  có kiểm thử.
+- Run chạy tiếp khi đóng trình duyệt ChatGPT giữa chừng (A5).
 - ChatGPT có hỏi người dùng trước khi gọi công cụ ghi không; hành vi khi công cụ trả lời gần hạn 120 giây.
 
 ## Điều kiện trước khi cho chạy trên repo thật
@@ -90,6 +90,6 @@ ngày 09/12 đã bị gỡ thử một lần để xem kiểm thử có đỏ kh
 - [x] Một run PoC hoàn chỉnh, gồm cả một lần huỷ giữa chừng (`poc1-semver`, `poc1-cancel`, 08/12/2026).
 - [x] Chặn agent gọi API của CAO (09/12/2026, T20).
 - [x] Gateway có danh sách workspace và bộ che bí mật (Phase 2, 08/12/2026) trước khi nối ChatGPT.
-- [ ] Một run PoC trọn vẹn với kịch bản bản 09/12.
+- [x] Một run PoC trọn vẹn với kịch bản bản 09/12 (`wf-20261209-052209-4e60`, 09/12/2026, do ChatGPT khởi động).
 - [ ] Repo thật vào hộp dưới dạng bản sao hoặc worktree **không có remote ghi được** và không có `.codex/`,
       `.agents/` riêng; kết quả lấy ra bằng `git fetch` từ bên ngoài, người xem rồi mới đẩy.
