@@ -3,6 +3,8 @@
 Chỉ dùng thư viện chuẩn: bước cài chạy tệp này bằng Python của hệ thống, ngoài venv của gateway.
 """
 import re
+import sys
+from pathlib import Path
 
 BASE = {"executor": "claude_executor", "reviewer": "codex_reviewer"}
 # Mức nào có ở đây thì có biến thể profile `<gốc>_<mức>`; gateway chỉ nhận mức nằm trong tập này.
@@ -30,3 +32,41 @@ def worst_case_seconds(max_rounds: int, step_timeout: int) -> int:
     """Thời lượng dài nhất của cả run: hai bước kế hoạch và hai bước mỗi vòng, mỗi bước kịch bản chờ thêm 30 giây,
     cộng 300 giây của lệnh kiểm cuối run."""
     return (2 + 2 * max_rounds) * (step_timeout + 30) + 300
+
+
+def variant_name(role: str, effort: str) -> str:
+    return f"{BASE[role]}_{effort}"
+
+
+def variant_text(base_text: str, role: str, effort: str) -> str:
+    """Profile gốc cộng một mức suy luận: chỉ đổi dòng `name` và thêm đúng một trường vào cuối phần đầu tệp.
+    Công cụ được phép, chế độ quyền, codexProfile và lời dặn giữ nguyên từng ký tự."""
+    key, field = EFFORT_FIELD[role]
+    lines = base_text.split("\n")
+    if effort not in EFFORTS[role] or lines[0] != "---" or "---" not in lines[1:]:
+        raise ValueError(f"cannot make a {role} variant for effort {effort!r}")
+    end = lines.index("---", 1)
+    head, name = lines[1:end], f"name: {BASE[role]}"
+    if head.count(name) != 1 or any(line.split(":")[0] == key for line in head):
+        raise ValueError(f"base profile of {role} must have one {name!r} line and no {key}")
+    head = [f"{line}_{effort}" if line == name else line for line in head]
+    return "\n".join(["---", *head, f"{key}:", f"  {field}: {effort}", *lines[end:]])
+
+
+def write_variants(src_dir: Path, out_dir: Path) -> list[str]:
+    """Ghi mọi biến thể vào out_dir, bỏ tệp .md cũ ở đó, và trả tên các biến thể."""
+    texts = {variant_name(role, effort): variant_text((Path(src_dir) / f"{BASE[role]}.md").read_text(), role, effort)
+             for role in BASE for effort in EFFORTS[role]}  # dựng hết trước: profile gốc hỏng thì không xoá gì
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for old in out_dir.glob("*.md"):
+        old.unlink()
+    for name, text in texts.items():
+        (out_dir / f"{name}.md").write_text(text)
+    return list(texts)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 4 or sys.argv[1] != "variants":
+        sys.exit("usage: python3 -m agent_bridge.options variants <profiles dir> <out dir>")
+    print("\n".join(write_variants(Path(sys.argv[2]), Path(sys.argv[3]))))
