@@ -76,6 +76,20 @@ ngày 09/12 đã bị gỡ thử một lần để xem kiểm thử có đỏ kh
 12. **Cổng duyệt của CAO ghi người duyệt là `agent`** (tên người dùng trong hộp). Ai duyệt thật là do sổ
     kiểm toán của gateway ghi. Từ 09/12 agent không còn gọi được route duyệt (T20).
 
+## Mặt tham số mới: model, mức suy luận, hạn bước (spec 09/12, workspace#530)
+
+ChatGPT chọn được model và mức suy luận cho từng vai, và hạn mỗi bước. Ba rủi ro đầu của mục 7 trong spec:
+
+| Rủi ro | Chặn bằng | Trạng thái |
+|---|---|---|
+| Người soát yếu đi: ChatGPT chọn model nhỏ hoặc mức thấp cho Codex | Chỉ giá trị trong `run_options` của `gateway.json` (đừng liệt kê mức thấp cho người soát); dòng "Người soát (Codex)" trên màn duyệt | `tests/test_gateway.py`, `tests/test_options.py` |
+| Hết hạn mức thuê bao nhanh: model lớn, mức cao, nhiều vòng | Danh sách cho phép; "cả run dài nhất khoảng N phút" trên màn duyệt và trong câu trả lời của `start_workflow`; nghỉ 120 giây sau một run không trọn vẹn | Đã có test; con số 120 giây chờ phép đo 6 ở nghiệm thu |
+| CLI im lặng với giá trị sai (đo 09/12: Claude nhận model lạ kèm cảnh báo, bỏ qua mức lạ; Codex khởi động với cả hai) | Chỉ giá trị đã qua `deploy/check_options.py` mới vào danh sách. Cầu nối không tự so banner lúc chạy: chuỗi banner đổi theo bản CLI và có khi không còn trong bản ghi (`transcript_truncated`) | Lệnh kiểm có test trên chính kết quả đo 09/12 |
+
+Tên model và mức tới từ ChatGPT: so khớp nguyên văn (không `lower()`, không cắt khoảng trắng), dạng bị giới hạn bởi
+biểu thức chính quy ở cả gateway và kịch bản, và màn duyệt đổi ký tự không in được thành `\uXXXX`. Mọi lựa chọn nằm
+trong input của run, tức trong `plan_id`: đổi một giá trị là một kế hoạch mới phải có người duyệt.
+
 ## Chưa đo
 
 - Các nhánh dừng `escalated:*` của kịch bản bản 09/12 với agent thật. Run thật duy nhất của nó (`wf-20261209-052209-4e60`,

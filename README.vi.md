@@ -28,7 +28,7 @@ from pathlib import Path
 from agent_bridge.cao import call
 print(call("POST", "/workflows", body={"name": "review_loop", "source": Path("../deploy/box/workflows/review_loop.py").read_text()}))
 PY
-uv run pytest -q                   # 40 kiểm thử; phần đo ranh giới chạy trên hộp thật
+uv run pytest -q                   # 71 kiểm thử; phần đo ranh giới chạy trên hộp thật
 ```
 
 Chạy lâu, không chết theo terminal hay phiên agent đã bật nó (dịch vụ tạm của người dùng, mất khi khởi động lại máy):
@@ -73,7 +73,34 @@ uv run python -m agent_bridge.gateway approve <mã> # in input sẽ chạy, gõ 
 tail ~/.local/share/chalicelab-agent-bridge/gateway/audit.log   # mỗi lời gọi công cụ một dòng
 ```
 
-Sau khi duyệt, bên gọi phải gọi lại `start_workflow` với đúng tham số cũ. Nối với ChatGPT: `docs/tunnel-setup.md`
+Sau khi duyệt, bên gọi phải gọi lại `start_workflow` với đúng tham số cũ.
+
+### Model, mức suy luận, hạn bước
+
+ChatGPT chỉ chọn được thứ có trong `gateway.json`; sai một ký tự là bị từ chối, không đổi sang giá trị gần đúng.
+Thiếu `run_options` thì không chọn được gì; thiếu `step_timeout_max` thì chỉ rút ngắn được hạn bước (tới 120 giây).
+Mọi lựa chọn nằm trong input của run, nên mỗi tổ hợp là một kế hoạch mới phải duyệt; màn duyệt in ba dòng: model
+và mức của từng vai, hạn bước, số vòng và thời lượng dài nhất của cả run.
+
+```json
+{"workspaces": {"<tên>": {"write": true, "check_cmd": "…", "step_timeout": 900, "step_timeout_max": 1800}},
+ "run_options": {"executor": {"models": ["sonnet", "opus", "fable"], "efforts": ["medium", "high"]},
+                 "reviewer": {"models": ["gpt-6-astra"], "efforts": ["medium", "high", "xhigh"]}}}
+```
+
+Mức suy luận đi qua biến thể profile `claude_executor_<mức>` / `codex_reviewer_<mức>` do `sh deploy/setup.sh` sinh
+từ hai profile gốc (11 biến thể). Hai CLI không từ chối model hay mức sai, nên **trước khi thêm một giá trị vào
+`run_options`** chạy `python3 deploy/check_options.py` (đọc banner của Claude trong một hộp thử, tra danh mục model
+của Codex; không gửi câu nào, nên không chứng minh gói thuê bao gọi được model: model mới của người làm cần thêm
+một câu hỏi thật). Sửa `gateway.json` có hiệu lực ở lời gọi kế tiếp, không cần khởi động lại gateway.
+
+Quay lui: bỏ `run_options` và `step_timeout_max` khỏi `gateway.json` là xong; gateway cũ bỏ qua các khối này. Kịch
+bản cũ không biết bốn input mới, nên trước khi cài lại kịch bản cũ phải chắc không run nào đang chờ duyệt với input
+mới. Gỡ các biến thể profile:
+
+```bash
+python3 deploy/box.py run -- sh -c 'for f in ~/.aws/cli-agent-orchestrator/agent-store/claude_executor_*.md ~/.aws/cli-agent-orchestrator/agent-store/codex_reviewer_*.md; do [ -e "$f" ] && cao profile remove "$(basename "$f" .md)" --yes; done'
+``` Nối với ChatGPT: `docs/tunnel-setup.md`
 (`python3 deploy/tunnel.py up gateway`; bật lần đầu 09/12 sau khi Linh duyệt).
 
 ## Khi có trục trặc
@@ -96,4 +123,7 @@ Sau khi duyệt, bên gọi phải gọi lại `start_workflow` với đúng tha
 | Codex thoát mã 67, `box: … chưa được ghim` | Workspace được thêm khi hộp đang chạy, hoặc `.codex`/`.agents` của nó không phải thư mục: khởi động lại hộp |
 | Lệnh kiểm hỏng với `Permission denied` dù chạy tay thì được | `check_cmd` chạy với quyền của executor: chỉ ghi workspace và `/tmp`; `python3` là `/usr/bin/python3` |
 | `escalated:head_moved` | `HEAD` sau lệnh kiểm khác commit reviewer vừa duyệt: executor (hoặc lệnh kiểm) đã commit thêm |
+| `start_workflow` trả `… is not enabled on this server` | `gateway.json` chưa có `run_options` cho vai đó |
+| `the previous run ended as …; wait Ns` | Run trước không trọn vẹn: chờ 120 giây để terminal của bước quá hạn kịp tắt |
+| Bản ghi bước không thấy banner, `transcript_truncated: true` | CAO đã cắt đầu bản ghi dài; banner nằm ở phần bị cắt, không phải dấu hiệu sai model |
 | `403 approval_required` sau khi đã duyệt | Input, repo, **mã kịch bản** hoặc **bất kỳ profile nào** đã đổi: `plan_id` mới, duyệt lại |

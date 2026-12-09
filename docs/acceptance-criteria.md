@@ -21,3 +21,21 @@ Câu thử, gõ từ ChatGPT.com:
 
 Nghiệm thu khi cả mười dòng có bằng chứng trong `docs/poc-results.md`. Còn A5 (chưa có xác nhận đóng tab) và A6 (đã sửa 09/12, chờ một run thật để đo lại; xem mục "Sửa điều 1 và 2" của `docs/poc-results.md`). Kịch bản bản 09/12 đã có
 một run thật (duyệt ở vòng 1); các nhánh dừng khác của nó mới được đo bằng kiểm thử, chưa bằng agent thật.
+
+## Tham số model, mức suy luận, hạn bước (spec 09/12, workspace#530)
+
+| # | Phải đúng | Kiểm bằng | Kết quả |
+|---|---|---|---|
+| N1 | Chưa có `run_options`: gọi kèm bất kỳ tham số model hay mức nào đều bị từ chối; gọi không kèm thì chạy như trước | test, và một lời gọi thật | Test đạt (`test_run_options_are_off_until_configured`); lời gọi thật: |
+| N2 | Giá trị ngoài danh sách, hoặc mức không kèm model, bị từ chối trước khi có lời gọi nào tới CAO | test | Đạt (`test_only_listed_values_reach_cao`) |
+| N3 | Hai lời gọi chỉ khác một trong năm tham số cho hai `plan_id` khác nhau | đo trên CAO thật trong hộp | |
+| N4 | Màn duyệt in đúng ba dòng cho kế hoạch đủ năm tham số và cho kế hoạch bỏ trống hết | test | Đạt (`test_approver_sees_models_efforts_and_worst_case`) |
+| N5 | Run thật trên `poc1` với model và mức khác mặc định cho cả hai vai: banner của `implement-1`, `review-1` khớp; tệp kết quả có `options` | run thật do Linh duyệt | |
+| N6 | Biến thể profile chỉ khác gốc ở tên và trường mức; tập đã cài đúng bằng gốc cộng biến thể hiện hành | test so tệp; `cao profile list` | Đạt (test; 13 profile trong hộp sau `setup.sh`, biến thể thừa bị gỡ) |
+| N7 | `step_timeout_seconds` ngoài khoảng bị từ chối; trong khoảng thì tới CAO đúng số đó | test, và đầu vào của run thật | Test đạt (`test_step_timeout_must_be_inside_the_workspace_range`); run thật: |
+| N8 | `list_workspaces` trả `run_options` và khoảng hạn giờ, không lộ thêm gì | test | Đạt (`test_list_workspaces_shows_the_choices_and_nothing_else`) |
+| N9 | Ba câu tự nhiên từ ChatGPT ra đúng tham số | Linh thử, chép từ sổ kiểm toán | |
+| N10 | Vẫn 11 công cụ; bộ test cũ vẫn xanh | bộ test | Đạt (`test_tool_surface_over_stdio`) |
+| N11 | Lệnh kiểm chạy trên cấu hình thật, kết quả lưu vào `docs/evidence/` | chạy lệnh | |
+| N12 | Run mới bị từ chối trong 120 giây sau một run lỗi hoặc bị huỷ, chạy được sau đó | test | Test đạt (`test_no_new_run_right_after_an_unfinished_one`); thời gian sống của terminal quá hạn: chờ phép đo 6 |
+| N13 | `get_agent_conversation` trả `transcript_truncated` đúng với cờ của CAO | test | Đạt (`test_step_conversation_says_when_the_transcript_lost_its_start`) |

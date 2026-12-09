@@ -52,7 +52,8 @@ sequenceDiagram
 In words:
 
 1. **You talk to ChatGPT.com.** It is the only chat interface. It turns your request into a call to
-   `start_workflow(workspace, objective, criteria, max_rounds)`.
+   `start_workflow(workspace, objective, criteria, max_rounds)`, optionally with a model and reasoning effort
+   for each agent and a shorter per-step timeout, chosen from lists the machine publishes.
 2. **The call travels through OpenAI's Secure MCP Tunnel.** A `tunnel-client` process on your machine
    connects *out* to `api.openai.com`. Nothing listens on a public port, and neither CAO nor SSH is exposed.
 3. **The gateway checks the call.** It only accepts workspaces on its allow-list, only starts one fixed
@@ -107,8 +108,8 @@ MCP gateway (outside the sandbox, same machine)
 
 | Tool | Writes? | What it does |
 |---|---|---|
-| `list_workspaces` | no | Workspaces on the gateway's allow-list |
-| `start_workflow` | yes | Start the fixed implement-and-review loop; may return `approval_required` |
+| `list_workspaces` | no | Workspaces on the gateway's allow-list, each with its step-timeout range, and the models and efforts a run may choose (`run_options`) |
+| `start_workflow` | yes | Start the fixed implement-and-review loop; may return `approval_required`. Optional `executor_model`, `executor_effort`, `reviewer_model`, `reviewer_effort`, `step_timeout_seconds`; the reply says what was chosen and the longest the run can take |
 | `get_workflow_status`, `get_workflow_result` | no | State, verdicts, final result of a run |
 | `get_agent_conversation` | no | What an agent wrote in a step, or in an `ask_agent` conversation (paginated) |
 | `cancel_workflow` | yes | Stop a running workflow |
@@ -136,6 +137,10 @@ agent can be steered by what it reads. What stands between that agent and the re
 - **Secrets are redacted** from everything returned to ChatGPT, and only the gateway's own refusal messages
   leave the machine; upstream error bodies stay in the local audit log.
 - **Every tool call is one line in an audit log.**
+- **ChatGPT can only pick models and efforts the machine lists.** Values are matched exactly against
+  `run_options` in `gateway.json` and refused otherwise, never mapped to something close. They are part of
+  the run's inputs, so each combination is a new plan a human must approve, and the approval screen shows
+  them in plain words with the longest the run can take.
 
 The boundaries are measured by tests that run against the real sandbox (`tests/test_box.py`,
 `tests/test_tunnel_box.py`), and were re-measured with the real agents after an independent review found
@@ -180,7 +185,7 @@ and the per-step timeout.
 ```bash
 sh deploy/setup.sh            # tmux and CAO into your user directory, sandbox config, the two agent profiles
 python3 deploy/box.py up      # run cao-server in the sandbox (foreground); stop: python3 deploy/box.py down
-uv run pytest -q              # 40 tests; the boundary tests run against the real sandbox
+uv run pytest -q              # 71 tests; the boundary tests run against the real sandbox
 ```
 
 Put a repository in `~/.local/share/chalicelab-agent-bridge/workspaces/<name>`, restart the sandbox, then
@@ -195,6 +200,19 @@ uv run python -m agent_bridge.gateway              # speak MCP over stdio, for a
 uv run python -m agent_bridge.gateway pending      # plans waiting for a human
 uv run python -m agent_bridge.gateway approve <code>
 tail ~/.local/share/chalicelab-agent-bridge/gateway/audit.log
+```
+
+To let ChatGPT choose models, reasoning efforts or a longer step timeout, add them to the same file. Without
+`run_options` nothing can be chosen; without `step_timeout_max` a run can only shorten its step timeout
+(down to 120 seconds). `sh deploy/setup.sh` installs one profile per reasoning effort
+(`claude_executor_<effort>`, `codex_reviewer_<effort>`). Neither CLI refuses a wrong model or effort, so check
+every value first: `python3 deploy/check_options.py` reads the reviewer's model catalogue and the executor's
+start-up banner, without sending a prompt (so it does not prove your subscription can call the model).
+
+```json
+{"workspaces": {"<name>": {"write": true, "check_cmd": "…", "step_timeout": 900, "step_timeout_max": 1800}},
+ "run_options": {"executor": {"models": ["sonnet", "opus"], "efforts": ["medium", "high"]},
+                 "reviewer": {"models": ["gpt-6-astra"], "efforts": ["medium", "high", "xhigh"]}}}
 ```
 
 Installing the workflow script, running a workflow without ChatGPT, keeping the services alive with
