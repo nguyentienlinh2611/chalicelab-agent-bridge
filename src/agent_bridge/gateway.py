@@ -464,7 +464,11 @@ def _human(argv: list[str]) -> int:
     print("".join(c if c.isprintable() or c == "\n" else f"\\u{ord(c):04x}" for c in shown))
     if input("Duyệt kế hoạch này? gõ 'duyet' để đồng ý: ").strip() != "duyet":
         return 1
-    cao.call("POST", "/workflows/plans/approve", body={"plan_id": d["plan_id"]})
+    try:
+        cao.call("POST", "/workflows/plans/approve", body={"plan_id": d["plan_id"]})
+    except OSError:  # không có socket: hộp CAO chưa chạy. Tệp chờ còn nguyên, bật hộp rồi duyệt lại.
+        print("Chưa duyệt được: hộp CAO không chạy (python3 deploy/box.py up). Kế hoạch vẫn đang chờ.", file=sys.stderr)
+        return 1
     f.unlink()
     print("Đã duyệt. Gọi lại start_workflow với đúng các tham số cũ.")
     return 0
