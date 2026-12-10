@@ -23,17 +23,20 @@ cp -r --update=none "$HERE/box/seed/." "$STATE/home/"
 [ -f "$STATE/home/.codex/auth.json" ] || install -m 600 "$HOME/.codex/auth.json" "$STATE/home/.codex/auth.json"
 # Mỗi profile gốc có một biến thể cho mỗi mức suy luận (claude_executor_high, ...), sinh ở đây chứ không commit:
 # CAO chỉ nhận mức suy luận qua trường tĩnh của profile. Tập mức nằm ở src/agent_bridge/options.py.
-PYTHONPATH="$HERE/../src" python3 -m agent_bridge.options variants "$HERE/box/profiles" "$STATE/home/profile-variants" >/dev/null
+# Sinh vào deploy/box/profile-variants (không commit): hộp thấy thư mục này ở /opt/box, chỉ đọc. Không sinh vào HOME
+# của hộp: thứ trong hộp đổi được thư mục đó thành symlink, và lệnh này chạy trên máy với quyền của người dùng.
+PYTHONPATH="$HERE/../src" python3 -m agent_bridge.options variants "$HERE/box/profiles" "$HERE/box/profile-variants" >/dev/null
+rm -rf "$STATE/home/profile-variants"  # chỗ cũ (bản đầu ngày 09/12); xoá symlink chỉ xoá chính nó
 python3 "$HERE/box.py" run -- sh -c '
   git config --global user.name agent; git config --global user.email agent@box.invalid
-  for p in /opt/box/profiles/*.md "$HOME"/profile-variants/*.md; do
+  for p in /opt/box/profiles/*.md /opt/box/profile-variants/*.md; do
     cao install "$p" >/dev/null 2>&1 && echo "profile: $(basename "$p" .md)"; done
   # Biến thể của một mức đã bỏ khỏi tập thì gỡ: tập profile đã cài phải đúng bằng gốc cộng biến thể hiện hành,
   # vì mọi profile đã cài đều nằm trong mã kế hoạch.
   store="$HOME/.aws/cli-agent-orchestrator/agent-store"
   for f in "$store"/claude_executor_*.md "$store"/codex_reviewer_*.md; do
     n=$(basename "$f" .md)
-    if [ -e "$f" ] && [ ! -e "$HOME/profile-variants/$n.md" ]; then
+    if [ -e "$f" ] && [ ! -e "/opt/box/profile-variants/$n.md" ]; then
       cao profile remove "$n" --yes >/dev/null 2>&1 && echo "removed: $n"; fi
   done'
 echo "Xong. Chạy hộp: python3 deploy/box.py up   |  Cài kịch bản: xem README.vi.md"

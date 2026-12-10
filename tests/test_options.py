@@ -90,3 +90,19 @@ def test_cases_cover_each_model_alone_and_each_pair():
     assert options.cases(allow) == [("executor", "sonnet", ""), ("executor", "sonnet", "high"), ("executor", "opus", ""),
                                     ("executor", "opus", "high"), ("reviewer", "gpt-6-astra", ""),
                                     ("reviewer", "gpt-6-astra", "medium"), ("reviewer", "gpt-6-astra", "xhigh")]
+
+
+def test_variants_are_never_written_through_a_symlink(tmp_path):
+    """Thư mục đích nằm ở chỗ trong hộp ghi được thì một symlink biến lần cài trên máy thành lệnh xoá tệp tuỳ ý."""
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "notes.md").write_text("keep")
+    (tmp_path / "out").symlink_to(victim)
+    with pytest.raises(ValueError):
+        options.write_variants(PROFILES, tmp_path / "out")
+    assert (victim / "notes.md").read_text() == "keep" and sorted(p.name for p in victim.iterdir()) == ["notes.md"]
+
+
+def test_setup_generates_variants_where_the_box_cannot_write():
+    setup = (Path(__file__).parents[1] / "deploy/setup.sh").read_text()
+    assert 'variants "$HERE/box/profiles" "$HERE/box/profile-variants"' in setup and '"$HOME"/profile-variants' not in setup

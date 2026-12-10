@@ -500,3 +500,12 @@ def test_step_conversation_says_when_the_transcript_lost_its_start(state):
         body = {"text": "tail"} if flag is None else {"text": "tail", "truncated": flag}
         state.fake.reply = lambda m, p, kw: body if p.endswith("/transcript") else run
         assert gateway.get_agent_conversation(run_id="r1", step="propose")["transcript_truncated"] is expected
+
+
+def test_a_bad_timeout_in_one_workspace_does_not_break_the_others(state):
+    configure(state, demo={"write": True, "check_cmd": "true", "step_timeout": None, "step_timeout_max": "abc"})
+    cfg = json.loads(gateway.CONFIG.read_text())
+    cfg["workspaces"]["ro"].update(step_timeout=[1], step_timeout_max=-5)
+    gateway.CONFIG.write_text(json.dumps(cfg))
+    out = {w["name"]: w["step_timeout"] for w in gateway.list_workspaces()["workspaces"]}
+    assert out == {"demo": {"default": 900, "min": 120, "max": 900}, "ro": {"default": 900, "min": 120, "max": 900}}

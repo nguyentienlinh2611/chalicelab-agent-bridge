@@ -100,9 +100,12 @@ def _run_options() -> dict:
 def _timeout_range(cfg: dict) -> dict:
     """Hạn mỗi bước của một workspace, tính bằng giây. Không đặt step_timeout_max thì trần là mặc định: ChatGPT chỉ
     rút ngắn được, không kéo dài được."""
-    default = int(cfg.get("step_timeout", 900))
+    def seconds(v: object, fallback: int) -> int:  # một giá trị gõ sai chỉ hỏng workspace đó, không hỏng list_workspaces
+        return v if type(v) is int and v > 0 else fallback
+
+    default = seconds(cfg.get("step_timeout"), 900)
     return {"default": default, "min": min(options.STEP_TIMEOUT_MIN, default),
-            "max": max(default, int(cfg.get("step_timeout_max", default)))}
+            "max": max(default, seconds(cfg.get("step_timeout_max"), default))}
 
 
 def _options(workspace: str, cfg: dict, *, executor_model: str, executor_effort: str, reviewer_model: str,

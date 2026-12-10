@@ -2,6 +2,7 @@
 
 Chỉ dùng thư viện chuẩn: bước cài chạy tệp này bằng Python của hệ thống, ngoài venv của gateway.
 """
+import os
 import re
 import sys
 from pathlib import Path
@@ -58,11 +59,15 @@ def write_variants(src_dir: Path, out_dir: Path) -> list[str]:
     texts = {variant_name(role, effort): variant_text((Path(src_dir) / f"{BASE[role]}.md").read_text(), role, effort)
              for role in BASE for effort in EFFORTS[role]}  # dựng hết trước: profile gốc hỏng thì không xoá gì
     out_dir = Path(out_dir)
+    if out_dir.is_symlink():  # tệp chạy trên máy: không bao giờ xoá hay ghi qua một symlink
+        raise ValueError(f"{out_dir} is a symlink")
     out_dir.mkdir(parents=True, exist_ok=True)
     for old in out_dir.glob("*.md"):
         old.unlink()
     for name, text in texts.items():
-        (out_dir / f"{name}.md").write_text(text)
+        fd = os.open(out_dir / f"{name}.md", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
     return list(texts)
 
 

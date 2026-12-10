@@ -16,3 +16,4 @@ config/*.token
 !.env.example
 dist/
 *.egg-info/
+deploy/box/profile-variants/
