@@ -415,10 +415,16 @@ def start_workflow(*, workspace: str, objective: str, criteria: str, max_rounds:
              "continue_run": "", "question": "", "answer": "", "abandons": ""}
     # Mỗi lần duyệt mua đúng một run: nonce mới cho mỗi kế hoạch, nên kế hoạch đã duyệt không chạy lần thứ hai.
     # Nonce và mã kế hoạch của CAO chỉ nằm trong tệp chờ duyệt trên máy, không vào câu trả lời hay sổ.
-    with _START:  # tìm tệp chờ duyệt, nộp, xoá tệp: hai lời gọi cùng lúc không chạy chung một lượt duyệt
+    with _START:  # tìm tệp chờ duyệt, xoá tệp, nộp: hai lời gọi cùng lúc không chạy chung một lượt duyệt
         request = {"workspace": workspace, **fixed}
         pend, note = runs.pending_find(PENDING, request, _now()), {}
         while True:
+            if pend:  # tiêu lượt duyệt TRƯỚC khi nộp: nộp không rõ kết quả (hết giờ, 5xx) không bao giờ mua run thứ hai
+                try:
+                    runs.pending_drop(PENDING, pend["plan_ref"])
+                except OSError as e:
+                    raise Refused("the plan waiting on the server could not be cleared, so nothing was submitted; "
+                                  "see the gateway audit log", detail=type(e).__name__) from None
             inputs = pend["inputs"] if pend else {**fixed, "nonce": secrets.token_hex(16)}
             run_id = f"wf-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{secrets.token_hex(2)}"
             try:
@@ -430,19 +436,18 @@ def start_workflow(*, workspace: str, objective: str, criteria: str, max_rounds:
                 if not plan:
                     raise
                 if pend and plan.group() == pend["plan_id"]:  # vẫn chờ duyệt (hoặc CAO không còn lượt duyệt đó)
-                    runs.pending_mark(PENDING, pend["plan_ref"], None)
+                    # CAO chắc chắn không chạy gì: trả tệp về, giữ giờ yêu cầu, bỏ dấu đã duyệt
+                    runs.pending_write(PENDING, pend["plan_id"], request=pend["request"], inputs=pend["inputs"],
+                                       show=pend["show"], now=pend["requested_at"])
                     return {"status": "approval_required", "plan_ref": pend["plan_ref"], "approve_arguments": pend["show"],
                             "message": APPROVE_MESSAGE, **chosen}
-                if pend:  # repo đã đổi từ lúc kế hoạch được trình: bỏ, lập kế hoạch mới
-                    runs.pending_drop(PENDING, pend["plan_ref"])
+                if pend:  # repo đã đổi từ lúc kế hoạch được trình: tệp đã xoá, lập kế hoạch mới
                     pend, note = None, {"note": CHANGED_NOTE}
                     continue
                 show = {"plan_ref": plan.group()[8:24], **shown}
                 ref = runs.pending_write(PENDING, plan.group(), request=request, inputs=inputs, show=show, now=_now())
                 return {"status": "approval_required", "plan_ref": ref, "approve_arguments": show,
                         "message": APPROVE_MESSAGE, **chosen, **note}
-            if pend:
-                runs.pending_drop(PENDING, pend["plan_ref"])
             return {"status": "started", "run_id": run_id, "max_rounds": rounds, **chosen}
 
 

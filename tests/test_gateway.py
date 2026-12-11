@@ -731,6 +731,56 @@ def test_an_approval_the_orchestrator_lost_is_asked_for_again(state, clock, monk
     monkeypatch.setattr("builtins.input", lambda _: "duyet")
     gateway._human(["approve", ref])
     c.approved.clear()                                        # CAO không còn lượt duyệt đó
+    clock.now += 600
     out = start()
-    assert out["status"] == "approval_required" and out["plan_ref"] == ref and waiting(ref)["approved_at"] is None
-    assert c.submitted == []
+    assert out["status"] == "approval_required" and out["plan_ref"] == ref and c.submitted == []
+    assert waiting(ref)["approved_at"] is None and waiting(ref)["requested_at"] == NOW   # hạn vẫn tính từ lần đầu
+    clock.now = NOW + gateway.runs.PENDING_TTL + 1
+    assert start()["plan_ref"] != ref                         # quá 30 phút từ lần đầu: kế hoạch mới
+
+
+@pytest.mark.parametrize("lost", [TimeoutError("timed out"), cao.CaoError(500, {"detail": "x"})])
+def test_a_submit_with_an_unknown_result_never_buys_a_second_run(state, clock, monkeypatch, lost):
+    c = plans(state)
+    ref = start()["plan_ref"]
+    monkeypatch.setattr("builtins.input", lambda _: "duyet")
+    gateway._human(["approve", ref])
+    inner, once = state.fake.reply, {"on": True}
+
+    def reply(method, path, kw):
+        out = inner(method, path, kw)                         # CAO nhận run ...
+        if path == "/workflows/runs:submit" and once.pop("on", False):
+            raise lost                                        # ... nhưng câu trả lời không về được
+        return out
+    state.fake.reply = reply
+    with pytest.raises(gateway.Refused):
+        start()
+    assert len(c.submitted) == 1 and not list(gateway.PENDING.glob("*.json"))
+    clock.now += 600
+    again = start()                                           # gọi lại y hệt: phải duyệt lại, không chạy lần hai
+    assert again["status"] == "approval_required" and again["plan_ref"] != ref and len(c.submitted) == 1
+
+
+def test_an_approved_plan_that_cannot_be_consumed_is_not_submitted(state, clock, monkeypatch):
+    c = plans(state)
+    ref = start()["plan_ref"]
+    monkeypatch.setattr("builtins.input", lambda _: "duyet")
+    gateway._human(["approve", ref])
+    posts = len([x for x in state.calls if x[0] == "POST"])
+    gateway.PENDING.chmod(0o500)                              # tệp chờ duyệt không xoá được
+    try:
+        with pytest.raises(gateway.Refused, match="nothing was submitted"):
+            start()
+    finally:
+        gateway.PENDING.chmod(0o700)
+    assert len([x for x in state.calls if x[0] == "POST"]) == posts and c.submitted == []
+    assert waiting(ref)["approved_at"] == NOW
+
+
+def test_pending_skips_a_file_with_an_impossible_request_time(state, clock):
+    plans(state)
+    ref = start()["plan_ref"]
+    kept = waiting(ref)
+    for requested in (float("nan"), 1e300):
+        (gateway.PENDING / f"{ref}.json").write_text(json.dumps({**kept, "requested_at": requested, "approved_at": NOW}))
+        assert gateway._human(["pending"]) == 0 and not (gateway.PENDING / f"{ref}.json").exists()

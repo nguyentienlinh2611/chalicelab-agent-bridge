@@ -1,6 +1,8 @@
 """Tệp chờ duyệt và cỡ input của một run: hàm thuần trên một thư mục, không gọi CAO."""
 import json
 
+import pytest
+
 from agent_bridge import runs
 
 PLAN = "plan-v2:" + "0123456789abcdef" * 4
@@ -66,3 +68,28 @@ def test_files_not_in_the_right_shape_are_dropped(tmp_path):
         assert runs.pending_load(root, name, T0) is None
         runs.pending_drop(root, name)
     assert json.loads(outside.read_text()) == good
+
+
+def test_timestamps_must_be_real_times_near_now(tmp_path):
+    ref = write(tmp_path)
+    path = tmp_path / f"{ref}.json"
+    good = json.loads(path.read_text())
+    path.write_text(json.dumps({**good, "requested_at": T0 - 3600, "approved_at": T0}))
+    assert runs.pending_load(tmp_path, ref, T0)["approved_at"] == T0               # yêu cầu 60 phút trước: vẫn còn
+    for requested in (float("nan"), float("inf"), 1e300, -1e300, T0 - 3601):       # duyệt hợp lệ, giờ yêu cầu thì không
+        path.write_text(json.dumps({**good, "requested_at": requested, "approved_at": T0}))
+        assert runs.pending_find(tmp_path, REQUEST, T0) is None and not path.exists(), requested
+    path.write_text(json.dumps({**good, "requested_at": 0.0, "approved_at": True}))
+    assert runs.pending_load(tmp_path, ref, 1.0) is None                           # True không phải một mốc giờ
+
+
+def test_a_file_that_cannot_be_deleted_is_skipped_but_never_consumed(tmp_path):
+    ref = write(tmp_path)
+    (tmp_path / "ffffffffffffffff.json").write_text("{")
+    tmp_path.chmod(0o500)
+    try:
+        assert runs.pending_find(tmp_path, REQUEST, T0)["plan_ref"] == ref         # tệp hỏng không xoá được: bỏ qua
+        with pytest.raises(PermissionError):
+            runs.pending_drop(tmp_path, ref)                                       # không lấy được tệp: báo, không im
+    finally:
+        tmp_path.chmod(0o700)

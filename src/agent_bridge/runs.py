@@ -11,6 +11,7 @@ Tệp chờ duyệt giữ nonce đó (và mã kế hoạch của CAO) trên máy
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import secrets
@@ -44,7 +45,7 @@ def _file(root: Path, ref: str) -> Path | None:
 
 
 def _time(v: object) -> bool:
-    return isinstance(v, (int, float))  # NaN và vô cực không bao giờ qua phép kiểm hạn: tệp bị xoá
+    return type(v) in (int, float) and math.isfinite(v)  # không bool, không NaN, không vô cực
 
 
 def _read(path: Path) -> dict | None:
@@ -96,9 +97,14 @@ def pending_load(root: Path, ref: str, now: float) -> dict | None:
     d = _read(path)
     if d is not None:
         since = d["requested_at"] if d["approved_at"] is None else d["approved_at"]
-        if abs(now - since) <= PENDING_TTL:  # đồng hồ lùi xa cũng là hết hạn: không tệp nào sống mãi
+        # đồng hồ lùi xa cũng là hết hạn: không tệp nào sống mãi. Duyệt chỉ được trong 30 phút sau yêu cầu và
+        # sống thêm 30 phút, nên yêu cầu cũ hơn 60 phút là tệp giả (giờ quá xa làm hỏng cả lệnh pending)
+        if abs(now - since) <= PENDING_TTL and abs(now - d["requested_at"]) <= 2 * PENDING_TTL:
             return d
-    pending_drop(root, ref)
+    try:
+        pending_drop(root, ref)
+    except OSError:  # tệp hỏng không xoá được: bỏ qua, nó không bao giờ được đọc thành kế hoạch
+        pass
     return None
 
 
@@ -121,9 +127,7 @@ def pending_mark(root: Path, ref: str, at: float | None) -> None:
 
 
 def pending_drop(root: Path, ref: str) -> None:
+    """Xoá tệp; không còn thì thôi. Không xoá được thì ném OSError: người gọi cần biết tệp còn đó."""
     path = _file(root, ref)
     if path is not None:
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        path.unlink(missing_ok=True)
