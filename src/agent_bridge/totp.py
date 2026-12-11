@@ -42,26 +42,45 @@ def code(secret: str, step: int) -> str:
     return str((struct.unpack(">I", mac[o:o + 4])[0] & 0x7FFFFFFF) % 10 ** DIGITS).zfill(DIGITS)
 
 
-def enrolled() -> bool:
+def _read_key() -> str | None:
+    """Đọc khoá MỘT lần, ở MỘT chỗ. Chỉ nhận tệp thường của đúng người dùng này, không ai khác đọc được,
+    và nội dung là đúng 20 byte base32; còn lại (kể cả liên kết, tệp rỗng, lỗi giải mã) là chưa ghi danh."""
     try:
-        st = KEY.lstat()
+        fd = os.open(KEY, os.O_RDONLY | os.O_NOFOLLOW)
     except OSError:
-        return False
-    return stat.S_ISREG(st.st_mode) and not st.st_mode & 0o077
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+            return None
+        text = os.read(fd, 256).decode("ascii").strip().upper()
+        return text if len(base64.b32decode(text)) == 20 else None
+    except (OSError, ValueError):  # binascii.Error và UnicodeDecodeError đều là ValueError
+        return None
+    finally:
+        os.close(fd)
+
+
+def enrolled() -> bool:
+    return _read_key() is not None
 
 
 def _load() -> dict | None:
-    """Tệp chưa có: ba số 0. Không đọc được thành đúng ba trường kiểu số: None (đóng cửa)."""
+    """Tệp chưa có: ba số 0. Không đọc được thành đúng ba trường hợp lệ: None (đóng cửa)."""
     try:
         d = json.loads(STATE_FILE.read_text())
     except FileNotFoundError:
         return {"fails": 0, "locked_until": 0.0, "last_step": 0}
     except (OSError, ValueError):
         return None
-    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
-    if isinstance(d, dict) and all(num(d.get(k)) for k in ("fails", "locked_until", "last_step")):
-        return {"fails": int(d["fails"]), "locked_until": float(d["locked_until"]), "last_step": int(d["last_step"])}
-    return None
+    if not (isinstance(d, dict) and set(d) == {"fails", "locked_until", "last_step"}):
+        return None
+    f, u, l = d["fails"], d["locked_until"], d["last_step"]
+    isint = lambda v: isinstance(v, int) and not isinstance(v, bool)
+    if not (isint(f) and 0 <= f < MAX_FAILS and isint(l) and l >= 0
+            and isinstance(u, (int, float)) and not isinstance(u, bool) and math.isfinite(u) and u >= 0):
+        return None
+    return {"fails": f, "locked_until": float(u), "last_step": l}
 
 
 def _save(s: dict) -> None:
@@ -85,7 +104,8 @@ def _fail(s: dict, reason: str, now: float) -> Rejected:
 
 def check(candidate: str, *, now: float) -> None:
     with _LOCK:
-        if not enrolled():
+        secret = _read_key()
+        if secret is None:
             raise Rejected("not_enrolled")
         s = _load()
         if s is None:  # tệp hỏng: khoá, không mở cửa
@@ -95,7 +115,7 @@ def check(candidate: str, *, now: float) -> None:
             raise Rejected("locked", wait=math.ceil(s["locked_until"] - now))
         if not (isinstance(candidate, str) and re.fullmatch(r"[0-9]{6}", candidate)):
             raise _fail(s, "wrong", now)
-        secret, base = KEY.read_text().strip(), int(now // STEP)
+        base = int(now // STEP)
         hit = None
         for step in range(base - WINDOW, base + WINDOW + 1):  # không dừng sớm: so đủ ba bước
             if hmac.compare_digest(code(secret, step), candidate):
@@ -108,7 +128,7 @@ def check(candidate: str, *, now: float) -> None:
 
 
 def enroll(*, ask=input, say=print, now=time.time) -> int:
-    if KEY.exists() or KEY.is_symlink():
+    if os.path.lexists(KEY):
         say(f"Đã ghi danh. Muốn ghi danh lại: xoá tệp {KEY} rồi chạy lại.")
         return 1
     secret = base64.b32encode(secrets.token_bytes(20)).decode()
@@ -125,9 +145,23 @@ def enroll(*, ask=input, say=print, now=time.time) -> int:
         say("Mã không khớp. Chưa lưu gì.")
         return 1
     KEY.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(KEY, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(secret + "\n")
+    tmp = KEY.with_name(KEY.name + f".{secrets.token_hex(4)}.tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(secret + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.link(tmp, KEY)  # tạo-một-lần như O_EXCL (lỗi nếu KEY đã có), mà không bao giờ để lộ tệp dở dang
+        except FileExistsError:
+            say(f"Đã ghi danh. Muốn ghi danh lại: xoá tệp {KEY} rồi chạy lại.")
+            return 1
+    finally:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
     _save({"fails": 0, "locked_until": 0.0, "last_step": hit})  # mã ghi danh không dùng lại được
     say("Đã lưu. Từ giờ duyệt kế hoạch bằng mã sáu số.")
     return 0

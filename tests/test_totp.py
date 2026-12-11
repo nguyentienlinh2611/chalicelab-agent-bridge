@@ -121,3 +121,47 @@ def test_enroll_saves_only_after_one_correct_code(tmp_path, monkeypatch):
 def test_key_lives_where_the_box_cannot_see():
     for path in (totp.KEY, totp.STATE_FILE):                    # hộp chỉ gắn STATE/home và STATE/workspaces
         assert cao.STATE / "gateway" in path.parents
+
+
+@pytest.mark.parametrize("content", ["", "\n", "AAAA", "not base32 !!"])
+def test_bad_key_content_is_not_enrolled(keyed, content):
+    totp.KEY.write_text(content)
+    totp.KEY.chmod(0o600)
+    assert not totp.enrolled()
+    assert reason(totp.code("", NOW // 30) if content != "not base32 !!" else "081804").reason == "not_enrolled"
+
+
+def test_symlinked_key_is_not_enrolled(keyed):
+    real = keyed / "real.key"
+    real.write_text(SECRET)
+    real.chmod(0o600)
+    totp.KEY.unlink()
+    totp.KEY.symlink_to(real)
+    assert not totp.enrolled() and reason("081804").reason == "not_enrolled"
+
+
+def test_failed_enroll_write_leaves_no_key(tmp_path, monkeypatch):
+    monkeypatch.setattr(totp, "KEY", tmp_path / "g" / "totp.key")
+    monkeypatch.setattr(totp, "STATE_FILE", tmp_path / "g" / "totp-state.json")
+    said = []
+    ask = lambda _: totp.code(next(w for line in said for w in line.split() if len(w) == 32 and w.isalnum()), NOW // 30)
+    with monkeypatch.context() as m:
+        m.setattr(totp.os, "fsync", lambda fd: (_ for _ in ()).throw(OSError(28, "full")))
+        with pytest.raises(OSError):
+            totp.enroll(ask=ask, say=said.append, now=lambda: NOW)
+    assert not totp.KEY.exists() and list(totp.KEY.parent.glob("*")) == []
+    said.clear()
+    assert totp.enroll(ask=ask, say=said.append, now=lambda: NOW) == 0
+
+
+@pytest.mark.parametrize("garbage", [
+    '{"fails": -1, "locked_until": 0, "last_step": 0}',
+    '{"fails": 0, "locked_until": 0, "last_step": 0, "x": 1}',
+    '{"fails": 1.5, "locked_until": 0, "last_step": 0}',
+    '{"fails": 5, "locked_until": 0, "last_step": 0}',
+    '{"fails": 0, "locked_until": -1, "last_step": 0}',
+    '{"fails": 0, "locked_until": 0, "last_step": -1}',
+    '{"fails": true, "locked_until": 0, "last_step": 0}'])
+def test_strict_state_shape_fails_closed(keyed, garbage):
+    totp.STATE_FILE.write_text(garbage)
+    assert reason(totp.code(SECRET, NOW // 30)).reason == "locked"
