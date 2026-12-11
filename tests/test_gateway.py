@@ -22,7 +22,7 @@ SRC = str(Path(__file__).parents[1] / "src")
 TOOLS = {"list_workspaces": True, "ask_agent": False, "start_workflow": False, "get_workflow_status": True,
          "get_workflow_result": True, "get_agent_conversation": True, "send_agent_message": False,
          "cancel_workflow": False, "get_git_diff": True, "read_workspace_file": True,
-         "get_execution_evidence": True}  # tên → chỉ đọc?
+         "get_execution_evidence": True, "approve_plan": False}  # tên → chỉ đọc?
 PLAN_ID = "plan-v2:" + "ab" * 32
 
 
@@ -119,7 +119,7 @@ def waiting(ref):
 
 
 def test_tool_surface_over_stdio(tmp_path):
-    """Qua MCP thật: đúng 11 công cụ, nhãn chỉ-đọc đúng, và không có STATE thì không lộ workspace nào."""
+    """Qua MCP thật: đúng 12 công cụ, nhãn chỉ-đọc đúng, và không có STATE thì không lộ workspace nào."""
     server = StdioServerParameters(command=sys.executable, args=["-m", "agent_bridge.gateway"],
                                    env={"PYTHONPATH": SRC, "BRIDGE_STATE": str(tmp_path)})
 
@@ -130,9 +130,11 @@ def test_tool_surface_over_stdio(tmp_path):
 
     tools, listed, denied = asyncio.run(go())
     assert {t.name: t.annotations.read_only_hint for t in tools} == TOOLS
-    assert [t.name for t in tools if t.annotations.destructive_hint] == ["cancel_workflow"]
-    forbidden = ("approve", "shell", "command", "profile", "install", "terminal", "push", "merge")
+    assert {t.name for t in tools if t.annotations.destructive_hint} == {"cancel_workflow", "approve_plan"}
+    forbidden = ("shell", "command", "profile", "install", "terminal", "push", "merge")
     assert not [t.name for t in tools if any(w in t.name for w in forbidden)]
+    approvers = [t for t in tools if "approve" in t.name]
+    assert [t.name for t in approvers] == ["approve_plan"] and "code" in approvers[0].input_schema["required"]
     assert not listed.is_error and "poc1" not in str(listed.content)
     assert denied.is_error and "unknown workspace" in denied.content[0].text
     line = json.loads((tmp_path / "gateway" / "audit.log").read_text().splitlines()[-1])
@@ -884,3 +886,125 @@ def test_the_lock_file_is_not_a_plan(state, clock, capsys):
     assert gateway._human(["pending"]) == 0
     assert capsys.readouterr().out.splitlines()[0].startswith(ref + " ") and len(list(gateway.PENDING.iterdir())) == 2
     assert start()["plan_ref"] == ref and (gateway.PENDING / ".lock").is_file()
+
+
+SECRET = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+
+
+def enroll(state):
+    totp.KEY.parent.mkdir(parents=True, exist_ok=True)
+    totp.KEY.write_text(SECRET)
+    totp.KEY.chmod(0o600)
+
+
+def code_at(clock, offset=0):
+    return totp.code(SECRET, int(clock.now) // 30 + offset)
+
+
+def audit():
+    return [json.loads(row) for row in gateway.AUDIT.read_text().splitlines()]
+
+
+def test_approve_with_a_code_then_the_run_starts(state, clock):                  # H1
+    c = plans(state)
+    enroll(state)
+    args = start()["approve_arguments"]
+    out = gateway.approve_plan(code=code_at(clock), **args)
+    assert out["status"] == "approved" and len(c.approved) == 1 and "start_workflow" in out["next"]
+    assert start()["status"] == "started"
+    line = next(row for row in audit() if row["tool"] == "approve_plan")
+    assert line["ok"] is True and line["args"]["code"] == "[hidden]" and line["args"]["plan_ref"] == args["plan_ref"]
+
+
+def test_wrong_used_locked_and_expired_are_each_refused(state, clock):           # H2
+    c = plans(state)
+    enroll(state)
+    args = start()["approve_arguments"]
+    with pytest.raises(gateway.Refused, match=r"wrong code \(4 attempts left"):
+        gateway.approve_plan(code="000000", **args)
+    gateway.approve_plan(code=code_at(clock), **args)
+    assert start()["status"] == "started"
+    args2 = start()["approve_arguments"]
+    with pytest.raises(gateway.Refused, match="already used"):
+        gateway.approve_plan(code=code_at(clock), **args2)
+    for _ in range(3):
+        with pytest.raises(gateway.Refused, match="wrong code"):
+            gateway.approve_plan(code="000000", **args2)
+    with pytest.raises(gateway.Refused, match="locked for 900s"):
+        gateway.approve_plan(code="000000", **args2)
+    with pytest.raises(gateway.Refused, match="locked for"):
+        gateway.approve_plan(code=code_at(clock, 1), **args2)                    # mã đúng cũng không qua khi đang khoá
+    clock.now += 1801
+    with pytest.raises(gateway.Refused, match="no plan .* is waiting"):
+        gateway.approve_plan(code=code_at(clock), **args2)                       # kế hoạch đã hết hạn
+    rows = [row for row in audit() if row["tool"] == "approve_plan"]
+    assert len(c.approved) == 1 and len(rows) == 9 and {row["args"]["code"] for row in rows} == {"[hidden]"}
+    assert not [row for row in rows if "000000" in row.get("error", "")]         # mã không vào cả câu lỗi
+
+
+def test_one_changed_character_is_refused_before_the_code_counts(state, clock):  # H3
+    c = plans(state)
+    enroll(state)
+    args = start()["approve_arguments"]
+    for key, value in args.items():
+        if key == "plan_ref":
+            continue
+        changed = {**args, key: value + 1 if isinstance(value, int) else value + "x"}
+        with pytest.raises(gateway.Refused, match=rf"differ from the plan waiting on the server: \['{key}'\]"):
+            gateway.approve_plan(code="000000", **changed)                       # mã sai, nhưng chưa tới lượt xét mã
+    with pytest.raises(gateway.Refused, match="differ"):
+        gateway.approve_plan(code="000000", **{**args, "max_rounds": float(args["max_rounds"])})   # 3.0 không phải 3
+    assert not c.approved and not totp.STATE_FILE.exists()                       # không tính lần sai nào
+    gateway.approve_plan(code=code_at(clock), **args)
+
+
+def test_only_the_question_is_compared_after_normalising(state, clock):
+    plans(state)
+    enroll(state)
+    args = start()["approve_arguments"]
+    f = gateway.PENDING / f"{args['plan_ref']}.json"
+    kept = json.loads(f.read_text())
+    kept["show"]["question"] = "Giữ tên cũ hay đổi?"
+    f.write_text(json.dumps(kept))
+    assert gateway.approve_plan(code=code_at(clock), **{**args, "question": "Giữ  tên cũ\n hay đổi? "})["status"] == "approved"
+
+
+def test_approve_plan_is_off_until_enrolled_and_safe_to_repeat(state, clock):
+    c = plans(state)
+    args = start()["approve_arguments"]
+    with pytest.raises(gateway.Refused, match="not enabled on this server"):
+        gateway.approve_plan(code="081804", **args)
+    enroll(state)
+    for ref in ("../x", "zz", "0" * 16):
+        with pytest.raises(gateway.Refused, match="no plan .* is waiting|invalid"):
+            gateway.approve_plan(code=code_at(clock), **{**args, "plan_ref": ref})
+    assert not totp.STATE_FILE.exists()
+    gateway.approve_plan(code=code_at(clock), **args)
+    used = totp.STATE_FILE.read_text()
+    assert gateway.approve_plan(code="000000", **args)["status"] == "already_approved"   # không xét mã, không đếm lần sai
+    assert totp.STATE_FILE.read_text() == used and len(c.approved) == 1
+
+
+def test_orchestrator_down_keeps_the_plan_waiting(state, clock):
+    c = plans(state)
+    enroll(state)
+    args = start()["approve_arguments"]
+    state.fake.reply = lambda m, p, kw: (_ for _ in ()).throw(ConnectionRefusedError())
+    with pytest.raises(gateway.Refused, match="not reachable"):
+        gateway.approve_plan(code=code_at(clock), **args)
+    assert waiting(args["plan_ref"])["approved_at"] is None
+
+
+def test_a_broken_code_check_is_a_refusal_never_an_approval(state, clock, monkeypatch):
+    c = plans(state)
+    enroll(state)
+    args = start()["approve_arguments"]
+
+    def broken(candidate, *, now):
+        raise OSError("disk 123456")
+    monkeypatch.setattr(totp, "check", broken)
+    with pytest.raises(gateway.Refused, match="approval by code failed on the server") as e:
+        gateway.approve_plan(code="123456", **args)
+    assert "123456" not in str(e.value) and "not reachable" not in str(e.value)
+    assert not c.approved and waiting(args["plan_ref"])["approved_at"] is None
+    assert "123456" not in gateway.AUDIT.read_text().replace("disk 123456", "")
