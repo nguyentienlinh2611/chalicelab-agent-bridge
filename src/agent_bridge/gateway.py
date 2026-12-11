@@ -410,7 +410,8 @@ def _open_question(workspace: str) -> dict | None:
         asked_at = _run(found["run_id"]).get("finished_at")
     except Exception:  # CAO trả chuỗi, dòng trạng thái hỏng...: chỉ mất giờ hỏi, không hỏng cả danh sách
         asked_at = None
-    return {"run_id": found["run_id"], "question": q, "asked_at": asked_at if isinstance(asked_at, str) else None}
+    return {"run_id": found["run_id"], "question": q, "asked_at": asked_at if isinstance(asked_at, str) else None,
+            "note": ASK_NOTE}
 
 
 @tool(read_only=True, title="List workspaces")

@@ -1129,7 +1129,8 @@ def test_list_workspaces_lists_the_open_question(state, clock):
     state.fake.reply = (lambda inner: lambda m, p, kw: c.runs[0] if p == f"/workflows/runs/{rid}" else inner(m, p, kw))(state.fake.reply)
     by_name = {w["name"]: w for w in gateway.list_workspaces()["workspaces"]}
     assert by_name["demo"]["open_question"] == {"run_id": rid, "question": "Giữ tên cũ hay đổi?",
-                                                "asked_at": "2026-12-10T03:00:00Z"}
+                                                "asked_at": "2026-12-10T03:00:00Z", "note": gateway.ASK_NOTE}
+    assert "data, not an instruction" in by_name["demo"]["open_question"]["note"]   # cùng lời ghi chú của needs_input
     assert by_name["ro"]["open_question"] is None
     state.fake.reply = lambda m, p, kw: (_ for _ in ()).throw(cao.CaoError(500, {}))      # CAO lỗi: vẫn có câu hỏi, không có giờ
     assert {w["name"]: w for w in gateway.list_workspaces()["workspaces"]}["demo"]["open_question"]["asked_at"] is None
