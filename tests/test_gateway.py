@@ -1135,3 +1135,57 @@ def test_list_workspaces_lists_the_open_question(state, clock):
     assert {w["name"]: w for w in gateway.list_workspaces()["workspaces"]}["demo"]["open_question"]["asked_at"] is None
     result(rid, status="approved")
     assert {w["name"]: w for w in gateway.list_workspaces()["workspaces"]}["demo"]["open_question"] is None
+
+
+def test_a_hostile_result_file_never_blocks_starting_or_listing(state, clock):
+    state.fake.reply = lambda m, p, kw: [ended("completed", 30, "wf-old")] if m == "GET" else {}
+    gateway.RESULTS.mkdir(parents=True, exist_ok=True)
+    (gateway.RESULTS / "wf-old.json").write_text("[" * 200_000)
+    assert start()["status"] == "started"
+    gateway.BOOK.mkdir(parents=True, exist_ok=True)
+    runs.book_write(gateway.BOOK, "wf-old", workspace="demo", inputs={}, chain="wf-old", now=NOW)
+    assert {w["name"] for w in gateway.list_workspaces()["workspaces"]} == {"demo", "ro"}
+
+
+def test_a_screen_tail_hides_a_key_whose_first_line_is_above_the_window(state):
+    key = ["-----BEGIN RSA PRIVATE KEY-----"] + [f"MIIEpAIBAAKCAQEA{n:03d}" + "x" * 40 for n in range(45)] + ["-----END RSA PRIVATE KEY-----"]
+    screen = "\n".join(["top"] + key + ["after 1", "after 2"])
+    state.fake.reply = lambda m, p, kw: {"text": screen} if p.endswith("/transcript") else {"run_id": "r1", "steps": []}
+    result("r1", status="escalated:step_timeout", timed_out_step="implement-1")
+    tail = gateway.get_workflow_result(run_id="r1")["screen_tail"]
+    assert "MIIEpAIBAAKCAQEA" not in tail and "after 2" in tail
+
+
+def test_a_secret_split_by_an_invisible_character_is_still_hidden_in_the_question(state):
+    state.fake.reply = lambda m, p, kw: {"run_id": "r1", "steps": []}
+    result("r1", status="escalated:needs_input", question="token sk-ant-​" + "a" * 30)
+    assert gateway.get_workflow_status(run_id="r1")["needs_input"]["question"] == "token [REDACTED]"
+
+
+def test_the_result_copy_carries_no_unchecked_question_or_step(state):
+    state.fake.reply = lambda m, p, kw: {"run_id": "r1", "steps": []}
+    result("r1", status="escalated:needs_input", question="x" * 5000 + "\x1b‮", asked_at_step="../../x")
+    res = gateway.get_workflow_result(run_id="r1")
+    assert "question" not in res["result"] and "asked_at_step" not in res["result"]
+    assert len(res["needs_input"]["question"]) <= 1007
+    result("r1", status="escalated:step_timeout", timed_out_step="../../terminals/x")
+    assert gateway.get_workflow_result(run_id="r1")["result"]["timed_out_step"] == ""
+    result("r1", status="escalated:step_timeout", timed_out_step="implement-1")
+    assert gateway.get_workflow_result(run_id="r1")["result"]["timed_out_step"] == "implement-1"
+
+
+@pytest.mark.parametrize("bad", ["not json", ValueError("x"), __import__("http.client").client.HTTPException("status")])
+def test_a_strange_answer_from_the_orchestrator_only_drops_asked_at(state, clock, bad):
+    c = plans(state)
+    rid = started(state, c, objective="x", criteria="y")
+    result(rid, status="escalated:needs_input", question="Giữ?", asked_at_step="implement-1")
+
+    def reply(m, p, kw):
+        if p == f"/workflows/runs/{rid}":
+            if isinstance(bad, Exception):
+                raise bad
+            return bad
+        return []
+    state.fake.reply = reply
+    got = {w["name"]: w for w in gateway.list_workspaces()["workspaces"]}["demo"]["open_question"]
+    assert got["question"] == "Giữ?" and got["asked_at"] is None

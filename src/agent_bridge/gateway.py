@@ -303,7 +303,7 @@ def _result_file(run_id: str) -> dict | None:
             os.close(d)
         with os.fdopen(fd, "rb") as f:
             res = json.loads(f.read(1_000_000)) if stat.S_ISREG(os.fstat(fd).st_mode) else None
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):  # JSON lồng sâu từ hộp: RecursionError, không được chặn mọi run
         return None
     return res if isinstance(res, dict) else None
 
@@ -312,7 +312,7 @@ def _question(res: dict | None) -> str:
     """Câu hỏi của người làm trong tệp kết quả, đã che bí mật rồi chuẩn hoá; rỗng nếu không có hay sai kiểu.
     Chữ này do agent trong hộp viết: chỉ là dữ liệu."""
     q = res.get("question") if isinstance(res, dict) else None
-    return runs.normalise(redact(q[:20_000])).strip() if isinstance(q, str) else ""
+    return runs.normalise(redact(runs.normalise(q[:20_000]))).strip() if isinstance(q, str) else ""
 
 
 def _needs_input(run_id: str, res: dict | None) -> dict:
@@ -336,10 +336,11 @@ def _screen_tail(run_id: str, res: dict) -> dict:
         except (cao.CaoError, OSError, AttributeError):
             pass
     text = "".join(c for c in _ANSI.sub("", text).replace("\r", "") if c.isprintable() or c in "\n\t")
-    lines = text.rstrip().split("\n")[-SCREEN_LINES:]
+    # che bí mật trên TOÀN BỘ chữ rồi mới cắt: khối khoá riêng bắt đầu phía trên cửa sổ vẫn bị che cả thân
+    lines = redact(text.rstrip()).split("\n")[-SCREEN_LINES:]
     if sum(1 for ln in lines if ln.strip()) < 3:
         return {"screen_tail": None, "screen_note": NO_SCREEN}
-    return {"screen_tail": redact("\n".join(lines))[-8000:]}
+    return {"screen_tail": "\n".join(lines)[-8000:]}
 
 
 def _ask_terminal(conversation_id: str) -> dict:
@@ -407,7 +408,7 @@ def _open_question(workspace: str) -> dict | None:
         return None
     try:
         asked_at = _run(found["run_id"]).get("finished_at")
-    except (Refused, OSError):
+    except Exception:  # CAO trả chuỗi, dòng trạng thái hỏng...: chỉ mất giờ hỏi, không hỏng cả danh sách
         asked_at = None
     return {"run_id": found["run_id"], "question": q, "asked_at": asked_at if isinstance(asked_at, str) else None}
 
@@ -626,13 +627,18 @@ def get_workflow_result(*, run_id: str) -> dict:
     """Final outcome of a finished run: approved or escalated:<why>, rounds used, base and head commits,
     commit list, diff stat, and the exit code of the check command the workflow ran itself. needs_input carries the
     coding agent's question for the user when it stopped to ask one: show it word for word and never answer it
-    yourself. For a step that timed out, screen_tail is the last 40 lines of its screen (or null with a screen_note)."""
+    yourself. For a step that timed out, screen_tail is at most the last 40 lines of its screen (or null with a screen_note)."""
     r, res = _run(run_id), _result_file(run_id)
     if res is None:
         return {"run_id": run_id, "state": r.get("state"), "result": None,
                 "note": "no result yet (still running, cancelled, or failed before the end)"}
     tail = _screen_tail(run_id, res) if res.get("status") == "escalated:step_timeout" else {}
-    return {"run_id": run_id, "state": r.get("state"), "result": _clean(res), **_needs_input(run_id, res), **tail}
+    # câu hỏi và tên bước từ hộp chỉ ra ngoài qua khối đã kiểm; bản sao kết quả không mang chữ thô của chúng
+    shown = {k: v for k, v in res.items() if k not in ("question", "asked_at_step")}
+    if "timed_out_step" in shown:
+        step = shown["timed_out_step"]
+        shown["timed_out_step"] = step if isinstance(step, str) and STEP.fullmatch(step) else ""
+    return {"run_id": run_id, "state": r.get("state"), "result": _clean(shown), **_needs_input(run_id, res), **tail}
 
 
 @tool(read_only=True, title="Read an agent conversation")
