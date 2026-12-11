@@ -11,7 +11,7 @@ ChatGPT.com (Linh; gói Business)                                   [Phase 3]
    │  Secure MCP Tunnel: tunnel-client gọi RA api.openai.com:443, không mở cổng vào
    ▼
 Gateway MCP (ngoài hộp, cùng máy)                  [Phase 2: xong; sau tunnel từ 09/12]
-   │  11 công cụ, kiểm workspace + quyền trước khi chuyển tiếp, che bí mật, ghi sổ kiểm toán
+   │  12 công cụ, kiểm workspace + quyền trước khi chuyển tiếp, che bí mật, ghi sổ kiểm toán
    │  unix socket (quyền 600)  ~/.local/share/chalicelab-agent-bridge/run/cao.sock
    ▼
 ╔═ HỘP (bubblewrap: HOME riêng, chỉ loopback, PID riêng, no_new_privs) ════════════╗   [Phase 0-1: xong]
@@ -53,7 +53,7 @@ Bốn điều sơ đồ không vẽ được (từ 09/12/2026; lý do và số �
 | `deploy/tunnel.py` | Hộp riêng cho `tunnel-client` của OpenAI: chỉ ra được `api.openai.com`, Harpoon tắt. `up gateway` = gateway sau tunnel, `up probe` = máy chủ thử; `up` trần không chạy gì | chạy, có kiểm thử; chế độ `probe` đã mang lời gọi từ ChatGPT (08/12); chế độ gateway bật lần đầu 09/12 (`tunnel-client` nhận socket của gateway) và đã mang 22 lời gọi công cụ từ ChatGPT trong ngày, không lời nào hỏng |
 | `src/agent_bridge/probe.py` | Máy chủ MCP thử cho cổng 5 (một công cụ đọc, một công cụ ghi) | có kiểm thử; ChatGPT đã gọi cả hai công cụ (08/12) |
 | `src/agent_bridge/redact.py` | Che bí mật trong chữ trả về | nối vào gateway, có kiểm thử |
-| `src/agent_bridge/gateway.py` | Mặt công cụ cho ChatGPT: 11 công cụ MCP (stdio), sổ kiểm toán, lệnh duyệt cho người | chạy, có kiểm thử; đã thử với CAO thật (08/12); đặt sau tunnel 09/12 |
+| `src/agent_bridge/gateway.py` | Mặt công cụ cho ChatGPT: 12 công cụ MCP (stdio), sổ kiểm toán, lệnh duyệt cho người, `totp-enroll` | chạy, có kiểm thử; đã thử với CAO thật (08/12); đặt sau tunnel 09/12 |
 
 ## Hai vai
 
@@ -79,7 +79,7 @@ input: objective, criteria (cố định cho cả run), check_cmd, max_rounds �
        check_cmd khác 0                                  → "escalated:check_failed"
        được duyệt nhưng HEAD khác commit reviewer đã soát → "escalated:head_moved"
  kết quả: approved | escalated:max_rounds | escalated:stalled | escalated:no_verdict | escalated:check_failed
-          | escalated:head_moved
+          | escalated:head_moved | escalated:step_timeout | escalated:needs_input
 ```
 
 - Chuyển bước là code: biểu thức chính quy trên dòng `VERDICT` cuối cùng và một bộ đếm. Không có mô hình
@@ -93,12 +93,13 @@ input: objective, criteria (cố định cho cả run), check_cmd, max_rounds �
 
 ## Mặt công cụ cho ChatGPT (`src/agent_bridge/gateway.py`)
 
-Mười một công cụ theo mục 7 của quyết định. Số đo: `docs/poc-results.md`, mục "Phase 2".
+Mười hai công cụ (mười một theo mục 7 của quyết định, cộng `approve_plan` từ chặng 1). Số đo: `docs/poc-results.md`, mục "Phase 2".
 
 | Công cụ | Dựa trên |
 |---|---|
 | `list_workspaces` | danh sách cho phép của gateway (không phải của CAO) |
 | `start_workflow` | `POST /workflows/runs:submit` với kịch bản **cố định** `review_loop`; `check_cmd` và hạn mỗi bước lấy từ cấu hình workspace, không nhận từ ChatGPT; một run một lúc |
+| `approve_plan` | `POST /workflows/plans/approve`, chỉ sau khi mã sáu số đúng và mọi tham số khớp tệp chờ duyệt của gateway |
 | `get_workflow_status`, `get_workflow_result` | `GET /workflows/runs/{id}`, cộng `~/results/<id>.json` do kịch bản ghi; run bị huỷ không có tệp kết quả |
 | `get_agent_conversation` | `…/steps/{step}/transcript`, hoặc câu trả lời mới nhất của một cuộc hỏi-đáp; gateway tự cắt trang 12.000 ký tự |
 | `cancel_workflow` | `POST …/cancel`, chỉ khi run đang chạy |
@@ -106,17 +107,27 @@ Mười một công cụ theo mục 7 của quyết định. Số đo: `docs/poc
 | `get_execution_evidence` | `~/results/<id>.json` (mã thoát của lệnh kiểm, verdict kèm commit) + `run/egress.log` trong khoảng giờ của run |
 | `ask_agent`, `send_agent_message` | `POST /sessions`, `POST /terminals/{id}/input` với profile chỉ đọc `codex_reviewer`; chỉ tới được phiên do `ask_agent` mở, không tới terminal của workflow |
 
-Không đưa ra: chạy lệnh tuỳ ý, thư mục tuỳ ý, cài profile, tạo/sửa kịch bản, **duyệt kế hoạch**, bộ công cụ
-của `cao-ops-mcp`. Mọi công cụ trả lời ngay (hạn 120 giây của tunnel).
+Không đưa ra: chạy lệnh tuỳ ý, thư mục tuỳ ý, cài profile, tạo/sửa kịch bản, duyệt kế hoạch **mà không có mã
+sáu số của Linh**, bộ công cụ của `cao-ops-mcp`. Mọi công cụ trả lời ngay (hạn 120 giây của tunnel).
 
 Luật của lớp này:
 
 - **Cấu hình** ở `~/.local/share/chalicelab-agent-bridge/gateway.json`:
   `{"workspaces": {"<tên>": {"write": true, "check_cmd": "…", "step_timeout": 900}}}`. Thiếu tệp thì mọi
   công cụ từ chối. Thiếu `"write": true` thì workspace chỉ đọc được, không chạy workflow.
-- **Duyệt là việc của người, trên máy.** Khi CAO đòi duyệt, `start_workflow` trả `approval_required` kèm một
-  mã ngắn và ghi input vào `gateway/pending/`. Người chạy `python -m agent_bridge.gateway pending`, rồi
-  `… approve <mã>`: lệnh in đúng input sẽ chạy và đòi gõ `duyet`. Không công cụ MCP nào gọi route duyệt.
+- **Duyệt là việc của người, bằng mã hoặc ở máy.** Khi CAO đòi duyệt, `start_workflow` trả `approval_required`
+  kèm `approve_arguments` và ghi input (cùng nonce và mã kế hoạch của CAO) vào `gateway/pending/`, nơi hộp không
+  thấy. Hai đường: (1) Linh đọc `approve_arguments` trên ChatGPT và gõ mã sáu số từ ứng dụng xác thực, ChatGPT gọi
+  `approve_plan`, gateway so từng tham số với tệp chờ duyệt rồi gọi route duyệt của CAO (`totp.py`; ghi danh một
+  lần bằng `totp-enroll`); (2) ở máy, `python -m agent_bridge.gateway pending` rồi `… approve <plan_ref>`: lệnh in
+  đúng input sẽ chạy và đòi gõ `duyet`. Không có đường nào khác tới route duyệt.
+- **Mỗi lần duyệt một run.** Mỗi kế hoạch có nonce riêng, nên mã kế hoạch đổi sau mỗi run; gọi lại y hệt sau khi
+  run đã nộp thì phải duyệt lại. Gateway ghi sổ các run đã nộp ở `gateway/runs/` (`runs.py`) để chạy nối tiếp.
+  Tệp chờ duyệt hết hạn sau 30 phút.
+- **Trần 8.400 giây** cho một run (`options.worst_case_seconds`); vượt thì từ chối.
+- **Run dừng để hỏi.** Kịch bản nhận ra đoạn cuối `NEEDS_INPUT:` ở bước của người làm và dừng với
+  `escalated:needs_input`; gateway trả câu hỏi trong khối `needs_input`, và `start_workflow` với `continue_run` +
+  `answer` chạy nối tiếp từ gốc cũ (cũng cần duyệt bằng mã). Hết hạn một bước thì `escalated:step_timeout`.
 - **Repo là dữ liệu lạ.** Agent viết repo, nên `git` và `cat` chạy ngay trên máy là một đường thoát: một
   symlink trong repo, hoặc `objects/info/alternates` trỏ vào repo khác, sẽ cho ChatGPT đọc tệp của máy.
   Mọi lệnh đọc chạy trong bubblewrap `--unshare-all` (không `/proc`, tên máy cố định, không HOME), workspace
@@ -133,7 +144,7 @@ Luật của lớp này:
 - **Đường truyền.** MCP qua stdio (thử cục bộ), hoặc `gateway serve <socket>`: HTTP không giữ phiên trên
   một unix socket quyền 600, chỉ nhận Host `gateway`. Sau tunnel, gateway chạy ngoài hộp tunnel và
   `tunnel-client` nối vào socket đó (`--mcp.server-url …,unix-socket=…`): binary của bên thứ ba chỉ nói
-  được MCP với 11 công cụ, không chạm được `cao.sock`. Không có cổng TCP nào nghe, nên không cần Bearer.
+  được MCP với 12 công cụ, không chạm được `cao.sock`. Không có cổng TCP nào nghe, nên không cần Bearer.
 
 Đã biết: `ask_agent` chỉ có Codex (Claude chưa có profile chỉ đọc), và profile reviewer luôn thêm một dòng
 `VERDICT` vào cuối câu trả lời, kể cả khi chỉ được hỏi một câu.

@@ -35,7 +35,33 @@ một run thật (duyệt ở vòng 1); các nhánh dừng khác của nó mới
 | N7 | `step_timeout_seconds` ngoài khoảng bị từ chối; trong khoảng thì tới CAO đúng số đó | test, và đầu vào của run thật | Test đạt (`test_step_timeout_must_be_inside_the_workspace_range`); run thật: |
 | N8 | `list_workspaces` trả `run_options` và khoảng hạn giờ, không lộ thêm gì | test | Đạt (`test_list_workspaces_shows_the_choices_and_nothing_else`) |
 | N9 | Ba câu tự nhiên từ ChatGPT ra đúng tham số | Linh thử, chép từ sổ kiểm toán | |
-| N10 | Vẫn 11 công cụ; bộ test cũ vẫn xanh | bộ test | Đạt (`test_tool_surface_over_stdio`) |
+| N10 | Vẫn 11 công cụ; bộ test cũ vẫn xanh | bộ test | Đạt (`test_tool_surface_over_stdio`); từ chặng 1 là 12 công cụ (thêm `approve_plan`), cùng test đó đã cập nhật |
 | N11 | Lệnh kiểm chạy trên cấu hình thật, kết quả lưu vào `docs/evidence/` | chạy lệnh | Đạt (09/12): 13/13 ca của danh sách Linh duyệt đạt, `docs/evidence/2026-12-09-check-options.out` |
 | N12 | Run mới bị từ chối trong 120 giây sau một run lỗi hoặc bị huỷ, chạy được sau đó | test | Test đạt (`test_no_new_run_right_after_an_unfinished_one`); thời gian sống của terminal quá hạn: chờ phép đo 6 |
 | N13 | `get_agent_conversation` trả `transcript_truncated` đúng với cờ của CAO | test | Đạt (`test_step_conversation_says_when_the_transcript_lost_its_start`) |
+
+## Chặng 1: duyệt bằng mã, mỗi lần duyệt một run, hỏi Linh rồi chạy nối tiếp (spec 10/12, mục 8)
+
+Chỉ các dòng của chặng 1 trên workspace `box` (`poc1`). Các dòng còn lại của mục 8 trong spec thuộc chặng sau và
+không có ở đây. Cột kết quả để trống cho tới khi chạy thật; mã run và điều đã thấy ghi ở
+`docs/evidence/2026-12-10-stage1-acceptance.md`. Ở nhiều dòng, phần "test" đã có trong bộ kiểm thử; cột kết quả chỉ
+điền khi có bằng chứng.
+
+| # | Phép thử | Đạt khi | Kết quả |
+|---|---|---|---|
+| H1 | Trên ChatGPT: giao việc cho `poc1`, gõ mã sáu số, run chạy | Run chạy tới kết quả; sổ kiểm toán có dòng duyệt, không có mã | |
+| H2 | Mã sai; mã vừa dùng (sai 5 lần thì khoá 15 phút, kế hoạch quá 30 phút hết hạn: đã có test, không thử thật) | Từ chối từng trường hợp, đúng lý do | |
+| H3 | Gọi `approve_plan` với một tham số khác tệp chờ duyệt một ký tự | Từ chối, nêu tên tham số lệch | |
+| H4 | Gọi lại `start_workflow` y hệt sau khi run đã chạy | Trả `approval_required` với kế hoạch mới | |
+| H5 | Tổ hợp vòng và hạn bước vượt 8.400 giây | Từ chối kèm số vòng lớn nhất chạy được; run mặc định được nhận | |
+| H18 | Claude dừng ở một hộp thoại (giao một việc buộc nó hỏi), hạn bước 120 giây | Hết hạn bước thì run kết thúc `escalated:step_timeout`, kết quả có phần cuối màn hình (`screen_tail`) hoặc lời chỉ sang `get_agent_conversation` | |
+| H19 | Bộ kiểm thử cách ly của hộp (`tests/test_box.py`, `tests/test_tunnel_box.py`) | Đạt như trước | |
+| H22 | Duyệt bằng lệnh ở terminal rồi gọi lại `start_workflow` | Run chạy với đúng số đã duyệt; gọi lần nữa thì đòi duyệt lại | |
+| H23 | Giao một việc thiếu một quyết định chỉ Linh có; câu hỏi dài hơn 400 ký tự, có dấu tiếng Việt | Run dừng ngay ở bước đó với `escalated:needs_input`, không đợi hết hạn; câu hỏi lưu được đủ ý dù màn hình đã ngắt dòng; commit đã làm còn trên nhánh | |
+| H24 | Chạy nối tiếp với `continue_run` và `answer` | Màn duyệt hiện câu hỏi, câu trả lời, commit và số tệp chưa commit; sau khi duyệt, run chạy tiếp trên đúng repo với mục tiêu và tiêu chí không đổi; cả người làm và người soát nhận chuỗi hỏi–đáp; người soát nhận diff tính từ gốc ban đầu | |
+| H25 | Nối tiếp một run chưa từng hỏi; nối tiếp câu hỏi cũ khi chuỗi đã có câu hỏi mới hoặc đã `approved`; gọi nối tiếp kèm `objective`; nối tiếp sau khi đã có run khác ngoài chuỗi | Từ chối cả bốn, mỗi cái kèm lý do (dòng "mức giao" của spec thuộc chặng sau). Có test từng ca; thử thật một ca | |
+| H26 | Người làm trích một đoạn có chữ `NEEDS_INPUT:` ở giữa câu trả lời | Run không dừng | |
+| H27 | Đổi `answer` giữa lúc duyệt và lúc gọi lại | Không chạy; trả `approval_required` với câu trả lời mới | |
+| H30 | Lượt nối tiếp kết thúc `escalated:step_timeout`, rồi gọi lại với đúng `continue_run` cũ | Được nhận như một lượt nối tiếp mới, phải duyệt lại | |
+| H31 | Mở cuộc trò chuyện ChatGPT mới khi còn một câu hỏi đang mở | `list_workspaces` trả mã run và câu hỏi; màn duyệt của một run mới (ngoài chuỗi) nêu mã run sẽ bị bỏ dở | |
+| H32 | Nối tiếp với chuỗi hỏi–đáp làm input vượt 32.768 byte | Gateway từ chối trước khi nộp và nói phải ngắn đi bao nhiêu | |

@@ -91,14 +91,14 @@ chức của tunnel, hoặc thêm một dòng `org-...` vào tệp (đường n�
 
 ```bash
 python3 deploy/tunnel.py up probe   # máy chủ thử hai công cụ (cổng 5 đã đo bằng chế độ này)
-python3 deploy/tunnel.py up gateway # gateway 11 công cụ sau tunnel (Phase 3; cần Linh duyệt, cần hộp CAO đang chạy)
+python3 deploy/tunnel.py up gateway # gateway 12 công cụ sau tunnel (Phase 3; cần Linh duyệt, cần hộp CAO đang chạy)
 python3 deploy/tunnel.py down       # nhật ký của tunnel-client ở ~/.local/share/chalicelab-agent-bridge/tunnel/
 ```
 
 Ở chế độ gateway, `tunnel.py` chạy gateway **ngoài** hộp tunnel (`python -m agent_bridge.gateway serve`,
 nghe MCP qua HTTP trên unix socket quyền 600 `run/gateway.sock`, nhật ký `run/gateway.log`) rồi cho
 `tunnel-client` nối vào socket đó bằng `--mcp.server-url "channel=main,url=http://gateway/mcp,unix-socket=…"`.
-Binary của bên thứ ba vì vậy chỉ nói được MCP với 11 công cụ; nó không thấy socket của CAO. Đo cục bộ
+Binary của bên thứ ba vì vậy chỉ nói được MCP với 12 công cụ; nó không thấy socket của CAO. Đo cục bộ
 08/12: từ trong hộp tunnel (không khoá, không nối OpenAI) `curl` qua socket gọi được `tools/list` (11 công
 cụ) và `list_workspaces`; Host khác `gateway` bị 421, có `Origin` lạ bị 403. Đo 09/12 khi chạy `up gateway` (Linh duyệt): `tunnel-client` 0.0.22 nhận cờ `unix-socket=`, nhật ký ghi
 `mcp session initialized … server_name=chalicelab-agent-bridge`, và `/health?details=true` báo `control-plane`
@@ -235,6 +235,18 @@ Hai điều lúc đó chưa kiểm (giữ lại để biết đường nếu g�
 
 Người thêm máy chủ trong ChatGPT cũng cần quyền Tunnels Read + Use; "Allow up to 30 minutes for a new
 role assignment to propagate."
+
+## Sau khi gateway khởi động lại, và hộp thoại của `approve_plan` (chặng 1)
+
+- **Làm mới kết nối trên ChatGPT sau mỗi lần gateway khởi động lại với danh sách công cụ đổi** (chặng 1 thêm công
+  cụ thứ mười hai, `approve_plan`). ChatGPT có thể giữ danh sách công cụ đã đọc lúc kết nối; chưa làm mới thì nó có
+  thể không thấy công cụ mới hoặc gọi theo lược đồ cũ (chưa đo cách ChatGPT xử lý). Gateway chạy không giữ phiên (`stateless_http`), nên khởi động lại
+  không làm mất kế hoạch đang chờ duyệt: chúng nằm trong tệp ở `gateway/pending/`.
+- **Không bấm "nhớ lựa chọn" (hoặc bất kỳ ô tương tự) cho `approve_plan`.** Mã sáu số vẫn chặn vì mỗi mã dùng
+  một lần, nhưng ô đó sẽ khiến ChatGPT không còn hỏi Linh trước khi gọi, đúng lúc nó cần hỏi để lấy mã. Hộp thoại
+  của công cụ này khai là công cụ ghi có thể gây hại để ChatGPT nghiêng về phía hỏi. Ở lần đầu, xem hộp thoại có hiện
+  đủ mười bảy tham số không, tiêu chí dài có bị cắt không, và có ô nhớ lựa chọn không; ghi vào
+  `docs/evidence/2026-12-10-stage1-acceptance.md`.
 
 ## Giới hạn ảnh hưởng tới thiết kế
 

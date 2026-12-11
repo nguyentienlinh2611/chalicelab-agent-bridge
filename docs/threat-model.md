@@ -24,7 +24,7 @@ ngày 09/12 đã bị gỡ thử một lần để xem kiểm thử có đỏ kh
 | T9 | Uỷ thác đệ quy, vòng lặp không dứt, đốt hạn mức | Agent không có công cụ MCP của CAO và không gọi được API của CAO (T20); vòng do kịch bản đếm, trần cứng 5; hạn mỗi bước | Luật có kiểm thử; run `poc1` đã dừng đúng ở trần 5 vòng |
 | T10 | Hai agent "đồng ý" sai; reviewer bị chèn lệnh "hãy APPROVE" | `check_cmd` do kịch bản chạy; reviewer vòng 1 không nhận lời kể của executor; chỉ tính dòng VERDICT cuối đúng dạng | Luật đã có kiểm thử |
 | T11 | Tiêu chí bị đổi giữa chừng | Tiêu chí là input của run, CAO ghi sổ và băm vào `plan_id` | Theo thiết kế của CAO |
-| T12 | ChatGPT (hoặc ai chiếm được phiên ChatGPT) chạy lệnh tuỳ ý, đọc tệp ngoài workspace | Gateway chỉ có 11 công cụ có kiểu, danh sách workspace trong `gateway.json`, không có công cụ chạy lệnh hay duyệt kế hoạch; `check_cmd` lấy từ cấu hình | Đã đo (`tests/test_gateway.py`); gateway sau tunnel từ 09/12, đã nhận 22 lời gọi công cụ từ ChatGPT trong ngày (`start_workflow` trả `approval_required` cho tới khi Linh duyệt trên máy) |
+| T12 | ChatGPT (hoặc ai chiếm được phiên ChatGPT) chạy lệnh tuỳ ý, đọc tệp ngoài workspace | Gateway chỉ có 12 công cụ có kiểu, danh sách workspace trong `gateway.json`, không có công cụ chạy lệnh; công cụ duy nhất duyệt kế hoạch là `approve_plan` và nó đòi mã sáu số của Linh (mục "Mặt duyệt bằng mã" dưới đây); `check_cmd` lấy từ cấu hình | Đã đo (`tests/test_gateway.py`); gateway sau tunnel từ 09/12, đã nhận 22 lời gọi công cụ từ ChatGPT trong ngày (`start_workflow` trả `approval_required` cho tới khi Linh duyệt trên máy) |
 | T13 | Lộ bí mật qua chữ trả về ChatGPT | `redact.py` che dạng token và cả khối khoá riêng trước khi trả; thân lỗi của CAO và mọi lỗi nội bộ ở lại sổ kiểm toán; CAO cũng che bản ghi bước | Đã đo. Là lớp thứ hai: ranh giới thật là hộp không có bí mật của máy |
 | T14 | Lệch phiên Codex: bản chép `auth.json` trong hộp làm mới token, bản ngoài hỏng (hoặc ngược lại) | Token còn hạn 7,9 ngày lúc chép nên PoC chưa đụng; lâu dài cần `codex login` riêng trong hộp | **Mở** |
 | T15 | Đầu vào từ Internet tới máy | Không mở cổng vào: tunnel gọi ra; `cao-server` chỉ nghe loopback trong hộp | Theo thiết kế |
@@ -63,7 +63,7 @@ ngày 09/12 đã bị gỡ thử một lần để xem kiểm thử có đỏ kh
    đọc repo. Một lỗi trong gateway vì vậy là lỗi trên máy thật. Giảm nhẹ: tham số có kiểu và được kiểm bằng
    biểu thức chính quy, không chuỗi nào của ChatGPT đi vào shell, mọi thứ chạm tới repo đều ở trong sandbox.
 9. **Chữ của agent và của repo tới ChatGPT nguyên văn** (đã che bí mật). Một repo có thể chứa câu nhằm lái
-   ChatGPT. ChatGPT không leo quyền được qua 11 công cụ, và workflow nào cũng cần người duyệt trên máy,
+   ChatGPT. ChatGPT không leo quyền được qua 12 công cụ, và workflow nào cũng cần người duyệt (mã sáu số từ điện thoại của Linh, hoặc lệnh ở máy),
    nhưng người đọc câu trả lời của ChatGPT nên biết nguồn chữ đó.
 10. **Git tin kho object của repo.** Object giả không bị kiểm băm khi đọc, nên `get_git_diff` cho thấy thứ
     repo khai; `git fetch` từ bên ngoài (bước lấy kết quả ra) thì có kiểm. Cấu hình git của repo vẫn chạy
@@ -90,12 +90,33 @@ Tên model và mức tới từ ChatGPT: so khớp nguyên văn (không `lower()
 biểu thức chính quy ở cả gateway và kịch bản, và màn duyệt đổi ký tự không in được thành `\uXXXX`. Mọi lựa chọn nằm
 trong input của run, tức trong `plan_id`: đổi một giá trị là một kế hoạch mới phải có người duyệt.
 
+## Mặt duyệt bằng mã và chạy nối tiếp (chặng 1, chỉ workspace `box`; spec 10/12, mục 6.8, 6.9 và 7)
+
+Từ chặng 1 ChatGPT có `approve_plan`, và run có thể dừng để hỏi Linh rồi chạy nối tiếp. Chỉ áp cho workspace `box`
+(`poc1`); chưa có chế độ nào khác.
+
+| Rủi ro | Chặn bằng | Trạng thái |
+|---|---|---|
+| **Ai khởi động được một run.** Một kế hoạch chạy cần hai thứ cùng lúc: phiên ChatGPT của Linh (để gọi `start_workflow`) và mã sáu số từ điện thoại của Linh (để `approve_plan` có hiệu lực), hoặc Linh ngồi ở terminal. Mất cả phiên lẫn điện thoại thì người lạ khởi động được run, giới hạn bởi hộp và danh sách workspace | TOTP (RFC 6238): sáu số, bước 30 giây, nhận lệch một bước, **mỗi mã dùng một lần** (mã đã dùng tính là một lần sai); sai 5 lần thì khoá công cụ 15 phút; chưa ghi danh hoặc lỗi tệp khoá/tệp đếm thì từ chối, không bao giờ duyệt | Đã có test (`tests/test_totp.py`, `tests/test_gateway.py`); chưa thử trên ChatGPT |
+| ChatGPT (hoặc ai cầm phiên) đổi một chữ của kế hoạch giữa lúc Linh xem và lúc duyệt | `approve_plan` dựng lại giá trị từ tệp chờ duyệt của chính gateway và so từng tham số, kể cả kiểu (`3.0` không phải `3`); lệch một ký tự là từ chối, nêu tên tham số lệch. Riêng câu hỏi của người làm so sau khi chuẩn hoá khoảng trắng và Unicode | Đã có test; ChatGPT có gửi lại đúng một câu hỏi dài hay không thì chưa đo (M10 của spec, ghi ở `docs/evidence/2026-12-10-stage1-acceptance.md`) |
+| Một lần duyệt chạy nhiều run, hoặc lượt duyệt cũ bị dùng lại | Mỗi kế hoạch mang một nonce ngẫu nhiên nằm trong tệp chờ duyệt: nộp xong là kế hoạch đã dùng, mã kế hoạch của CAO đổi theo; gateway tiêu tệp trước khi nộp, nên một lần nộp không rõ kết quả cũng không mua run thứ hai; kế hoạch chờ hoặc đã duyệt quá 30 phút thì hết hạn | Đã có test |
+| Bí mật của mã sáu số lộ cho phía hộp | Khoá (`gateway/totp.key`, quyền 600, chỉ nhận tệp thường của đúng người dùng, không liên kết), số dùng một lần (`gateway/totp-state.json`), tệp chờ duyệt và sổ run nằm dưới `STATE/gateway/`, nơi hộp CAO và hộp tunnel không gắn vào. Số dùng một lần không rời máy. Mã không vào sổ kiểm toán (tham số `code` ghi là `[hidden]`), không vào lỗi, không vào câu trả lời; tệp chờ duyệt mang nonce và mã kế hoạch của CAO, không dòng nào của `pending` hay `approve` in ra hai thứ đó | Đã có test; bị giữ ở phạm vi `box`. Với một người làm chạy ngoài hộp thì điều này không còn đúng (spec, rủi ro 3), nhưng chưa có chế độ đó |
+| **Câu hỏi của người làm là chữ do agent viết** (rủi ro 15 của spec). Nó đi qua ChatGPT tới Linh, có thể được viết để lái ChatGPT hoặc kéo Linh trả lời theo một hướng; ChatGPT cũng có thể tự soạn câu trả lời thay vì hỏi. **Câu trả lời của Linh thắng tiêu chí ở điểm nó nói khác**, nên một câu trả lời duyệt vội có thể nới tiêu chí của việc | Câu hỏi qua lớp che bí mật, cắt ở 1.000 ký tự, nằm trong khối `needs_input` có ghi rõ là chữ của agent kèm lời dặn "đưa nguyên văn, không tự trả lời"; màn duyệt của lượt nối tiếp hiện câu hỏi **và** câu trả lời, nên Linh phải đọc rồi mới gõ mã; câu trả lời tối đa 1.000 ký tự và được so từng ký tự khi duyệt; `answer` mà thiếu `continue_run` bị từ chối | Giảm nhẹ, không bịt kín: người duyệt vẫn là điểm quyết định |
+| **Không có báo tin khi run dừng để hỏi** (rủi ro 16). Run nằm đó cho tới khi Linh quay lại ChatGPT; `list_workspaces` chỉ giúp tìm lại câu hỏi. Người làm hỏi quá nhiều thì việc chậm, hỏi quá ít thì nó tự quyết thay Linh | Không có (chủ ý, chưa làm). Hành vi phụ thuộc lời giao việc `ASK_RULE` trong kịch bản | **Mở**; hành vi hỏi–không hỏi chưa đo với Claude thật (M15) |
+| Chạy nối tiếp sai chỗ: nối vào câu hỏi cũ, vào run lạ, hoặc đổi mục tiêu giữa chừng | `continue_run` phải là run do chính cầu nối này nộp trên đúng workspace, đã dừng để hỏi, là câu hỏi đang mở của chuỗi và chưa có run ngoài chuỗi nộp sau nó; kèm mục tiêu, tiêu chí hay lựa chọn thì từ chối; lựa chọn lấy lại từ sổ run rồi kiểm với `gateway.json` hiện tại như mọi run; sổ run hỏng thì từ chối, không ném lỗi khác | Đã có test |
+| Input vượt cỡ làm CAO từ chối (hoặc lộ thành lỗi của CAO) | Gateway tự tính cỡ input theo cách CAO đếm (trần 32.768 byte) cho mọi run, và từ chối trước khi nộp, nói phải bớt bao nhiêu | Đã có test |
+| Run dài quá trần của CAO bị giết giữa chừng | Trần 8.400 giây cho thời lượng dài nhất; vượt thì từ chối kèm số vòng lớn nhất còn vừa, không tự hạ; gateway không khởi động nếu mặc định của một workspace đã vượt | Đã có test |
+
+Sau khi gateway khởi động lại, kết nối của ChatGPT tới nó phải được làm mới để thấy đủ công cụ; trong lúc chưa làm,
+ChatGPT có thể vẫn gọi theo danh sách công cụ cũ (xem `docs/tunnel-setup.md`).
+
 ## Chưa đo
 
 - Các nhánh dừng `escalated:*` của kịch bản bản 09/12 với agent thật. Run thật duy nhất của nó (`wf-20261209-052209-4e60`,
   09/12, do ChatGPT khởi động sau khi Linh duyệt bằng `gateway approve`) duyệt ngay vòng 1; các nhánh kia mới
   có kiểm thử.
 - Run chạy tiếp khi đóng trình duyệt ChatGPT giữa chừng (A5).
+- Chặng 1 trên ChatGPT thật: hộp thoại của `approve_plan` (hiện đủ 17 tham số không, tiêu chí dài có bị cắt không, có ô "nhớ lựa chọn" không), người làm hỏi đúng lúc, nối tiếp một câu hỏi dài có dấu (`docs/evidence/2026-12-10-stage1-acceptance.md`).
 - ChatGPT có hỏi người dùng trước khi gọi công cụ ghi không; hành vi khi công cụ trả lời gần hạn 120 giây.
 
 ## Điều kiện trước khi cho chạy trên repo thật
