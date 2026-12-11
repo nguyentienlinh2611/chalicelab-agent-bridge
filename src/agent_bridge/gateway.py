@@ -628,8 +628,9 @@ def approve_plan(*, code: str, plan_ref: str, workspace: str, head: str, uncommi
     """Approve the plan that start_workflow returned as approval_required. Only the user can supply `code`: the current
     six-digit code from the authenticator app on their phone. Ask for it every time; never guess, reuse or
     remember one, and do not tick any "remember this choice" option for this tool. Pass every field of approve_arguments
-    unchanged: the server compares them with the plan it holds and refuses on any difference, so what the user saw is
-    what gets approved. Then call start_workflow again with the same arguments as before."""
+    unchanged: every argument must equal the plan the server holds, or the call is refused. The user should check the
+    arguments in the confirmation card for this call before giving the code. Then call start_workflow again with the
+    same arguments as before."""
     if not totp.enrolled():
         raise Refused("approval by code is not enabled on this server; the plan can be approved at the server terminal")
     given = dict(zip(_ARGS, (plan_ref, workspace, head, uncommitted_files, objective, criteria, max_rounds,
@@ -647,7 +648,9 @@ def approve_plan(*, code: str, plan_ref: str, workspace: str, head: str, uncommi
             a, b = given.get(key, _MISSING), shown.get(key, _MISSING)
             if key == "question" and isinstance(a, str) and isinstance(b, str):
                 a, b = runs.normalise(a), runs.normalise(b)
-            if type(a) is not type(b) or a != b:  # 3.0 không phải 3, True không phải 1
+            # gọi thẳng hàm thì so cả kiểu (3.0 khác 3); qua MCP giá trị tới nơi đã bị ép kiểu. Thứ được duyệt luôn là
+            # kế hoạch đã lưu, không phải giá trị trong lời gọi
+            if type(a) is not type(b) or a != b:
                 bad.append(key)
         if bad:
             raise Refused(f"these arguments differ from the plan waiting on the server: {bad}. "

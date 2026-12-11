@@ -119,7 +119,9 @@ Luật của lớp này:
   kèm `approve_arguments` và ghi input (cùng nonce và mã kế hoạch của CAO) vào `gateway/pending/`, nơi hộp không
   thấy. Hai đường: (1) Linh đọc `approve_arguments` trên ChatGPT và gõ mã sáu số từ ứng dụng xác thực, ChatGPT gọi
   `approve_plan`, gateway so từng tham số với tệp chờ duyệt rồi gọi route duyệt của CAO (`totp.py`; ghi danh một
-  lần bằng `totp-enroll`); (2) ở máy, `python -m agent_bridge.gateway pending` rồi `… approve <plan_ref>`: lệnh in
+  lần bằng `totp-enroll`). Mã không gắn với kế hoạch nào và gateway so lời gọi của ChatGPT, không so thứ Linh đọc
+  trong khung chat, nên Linh đọc tham số trong hộp thoại xác nhận của ChatGPT cho `approve_plan`, không đọc lời
+  ChatGPT kể; không thấy hộp thoại, hoặc nó bị cắt, thì duyệt ở máy; (2) ở máy, `python -m agent_bridge.gateway pending` rồi `… approve <plan_ref>`: lệnh in
   đúng input sẽ chạy và đòi gõ `duyet`. Không có đường nào khác tới route duyệt.
 - **Mỗi lần duyệt một run.** Mỗi kế hoạch có nonce riêng, nên mã kế hoạch đổi sau mỗi run; gọi lại y hệt sau khi
   run đã nộp thì phải duyệt lại. Gateway ghi sổ các run đã nộp ở `gateway/runs/` (`runs.py`) để chạy nối tiếp.
