@@ -512,6 +512,8 @@ def start_workflow(*, workspace: str, objective: str = "", criteria: str = "", m
     answer yourself. The objective, criteria and options stay those of the original run; the answer wins where it
     differs from a criterion. A continuation is a new plan: the user approves it with a code like any run."""
     cont = None
+    if answer and not continue_run:  # quên continue_run: Linh sẽ duyệt một run mới tưởng là nối tiếp, câu trả lời mất
+        raise Refused("answer is only used together with continue_run")
     if continue_run:  # thứ tự kiểm của lượt nối tiếp: tham số, câu trả lời, workspace, sổ run, câu hỏi, lựa chọn
         if any((objective, criteria, max_rounds, step_timeout_seconds, executor_model, executor_effort,
                 reviewer_model, reviewer_effort)):

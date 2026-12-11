@@ -1392,3 +1392,14 @@ def test_a_continuation_is_checked_against_todays_configuration(state, clock):
     assert out["approve_arguments"]["answer"] == answer and out["options"]["executor_model"] == "fable"
     assert kept["decisions"] == json.dumps([["Giữ tên cũ hay đổi?", answer]], ensure_ascii=False)
     assert (kept["check_cmd"], kept["max_rounds"], kept["step_timeout"]) == ("make test", 5, 600)
+
+
+@pytest.mark.parametrize("answer", ["Giữ.", "   "])
+def test_an_answer_without_continue_run_is_refused(state, clock, answer):
+    """ChatGPT quên continue_run: không để Linh duyệt một run mới tưởng là lượt nối tiếp, câu trả lời mất lặng lẽ."""
+    c = plans(state)
+    asking(state, c)
+    calls = len(state.calls)
+    with pytest.raises(gateway.Refused, match="answer is only used together with continue_run"):
+        gateway.start_workflow(workspace="demo", objective="x", criteria="y", answer=answer)
+    assert state.calls[calls:] == [] and len(c.submitted) == 1                   # trước mọi lời gọi tới CAO
