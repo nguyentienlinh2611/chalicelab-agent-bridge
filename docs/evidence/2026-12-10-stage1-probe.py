@@ -15,6 +15,7 @@ import re
 import sys
 import time
 import unicodedata
+from datetime import datetime
 
 from agent_bridge import cao, gateway, options
 from agent_bridge.redact import redact
@@ -58,6 +59,27 @@ def question(text: str | None) -> str | None:
         return None
     return normalise(" ".join([ASK.match(rows[k]).group(1), *rows[k + 1:j]]))
 # --- hết phần chép ---
+
+
+POLL = 15  # giây giữa hai lần hỏi terminal: sai số của phép đo
+
+
+def lifetime_line(finished_at: str | None, first_poll: float | None, gone_at: float | None) -> str:
+    """Thời gian terminal sống kể từ `finished_at` của run, đúng mốc `gateway._cooldown` tính khoảng nghỉ."""
+    try:
+        end = datetime.fromisoformat(finished_at or "")
+    except (TypeError, ValueError):
+        return "- Run không có giờ kết thúc đọc được: không đo được so với COOLDOWN_SECONDS."
+    if not end.tzinfo or first_poll is None:
+        return "- Run không có giờ kết thúc đọc được: không đo được so với COOLDOWN_SECONDS."
+    limit = f"COOLDOWN_SECONDS = {options.COOLDOWN_SECONDS}"
+    if gone_at is None:
+        return f"- Còn sống {time.time() - end.timestamp():.0f} giây sau khi run kết thúc, chưa thấy 404 (so với {limit})."
+    if gone_at == first_poll:
+        return (f"- Terminal đã mất ngay lần hỏi đầu: sống không quá {gone_at - end.timestamp():.0f} giây sau khi run "
+                f"kết thúc (cận trên, không phải số đo; so với {limit}).")
+    return (f"- Terminal mất (404) sau {gone_at - end.timestamp():.0f} giây kể từ khi run kết thúc, "
+            f"sai số {POLL} giây (so với {limit}).")
 
 
 def shape(text: str) -> str:
@@ -147,17 +169,18 @@ def phase_measure(run_id: str = "") -> int:
     if not m:
         out += ["- Không tìm thấy terminal_id trong bước (chưa đo)."]
     else:
-        tid, t0, alive = m.group(1), time.time(), None
+        tid, t0, first, gone = m.group(1), time.time(), None, None
         while time.time() - t0 < 600:
+            now = time.time()
+            first = first if first is not None else now
             try:
                 cao.call("GET", f"/terminals/{tid}")
             except cao.CaoError as e:
                 if e.status == 404:
-                    alive = time.time() - t0
+                    gone = now
                     break
-            time.sleep(15)
-        out += [f"- Sống thêm khoảng {alive:.0f} giây kể từ lúc bắt đầu hỏi (so với COOLDOWN_SECONDS = {options.COOLDOWN_SECONDS})"
-                if alive is not None else "- Còn sống sau 600 giây hỏi (chưa thấy 404)"]
+            time.sleep(POLL)
+        out += [lifetime_line(run.get("finished_at"), first, gone)]
     print("\n".join(out))
     return 0
 
