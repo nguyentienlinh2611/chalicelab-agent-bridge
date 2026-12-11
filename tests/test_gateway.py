@@ -777,10 +777,110 @@ def test_an_approved_plan_that_cannot_be_consumed_is_not_submitted(state, clock,
     assert waiting(ref)["approved_at"] == NOW
 
 
-def test_pending_skips_a_file_with_an_impossible_request_time(state, clock):
+def test_a_file_with_an_impossible_time_is_dropped_everywhere(state, clock, monkeypatch):
     plans(state)
     ref = start()["plan_ref"]
-    kept = waiting(ref)
-    for requested in (float("nan"), 1e300):
-        (gateway.PENDING / f"{ref}.json").write_text(json.dumps({**kept, "requested_at": requested, "approved_at": NOW}))
-        assert gateway._human(["pending"]) == 0 and not (gateway.PENDING / f"{ref}.json").exists()
+    kept, path = waiting(ref), gateway.PENDING / f"{ref}.json"
+    monkeypatch.setattr("builtins.input", lambda _: "duyet")
+    for bad in (float("nan"), 1e300, 10**400, -1):
+        for field in ("requested_at", "approved_at"):
+            path.write_text(json.dumps({**kept, "approved_at": NOW, field: bad}))
+            assert gateway._human(["pending"]) == 0 and not path.exists(), (field, bad)
+            path.write_text(json.dumps({**kept, "approved_at": NOW, field: bad}))
+            assert gateway._human(["approve", ref]) == 1 and not path.exists(), (field, bad)
+            path.write_text(json.dumps({**kept, "approved_at": NOW, field: bad}))
+            assert start()["status"] == "approval_required" and not path.exists(), (field, bad)
+
+
+def test_an_approval_that_lands_late_still_buys_its_run(state, clock, monkeypatch):
+    c = plans(state)
+    ref = start()["plan_ref"]
+    inner = state.fake.reply
+
+    def reply(method, path, kw):
+        if path == "/workflows/plans/approve":
+            clock.now += 2                                    # CAO mất 2 giây để nhận lượt duyệt
+        return inner(method, path, kw)
+    state.fake.reply = reply
+    clock.now = NOW + 1800                                    # duyệt ở giây cuối của 30 phút chờ
+    monkeypatch.setattr("builtins.input", lambda _: "duyet")
+    assert gateway._human(["approve", ref]) == 0 and waiting(ref)["approved_at"] == NOW + 1802
+    clock.now = NOW + 1802 + 1799                             # còn 1 giây trong 30 phút sau lúc duyệt
+    assert start()["status"] == "started" and len(c.submitted) == 1
+
+
+def test_the_terminal_cannot_bring_back_a_plan_that_already_ran(state, clock, monkeypatch):
+    """Người bấm duyệt: CAO đã nhận lượt duyệt, terminal vừa đọc tệp để đánh dấu. Đúng lúc đó ChatGPT gọi lại
+    start_workflow. Không có khoá, start nộp và xoá tệp, rồi terminal ghi lại tệp cũ (nonce đã dùng): lần gọi sau
+    chạy run thứ hai."""
+    c = plans(state)
+    ref = start()["plan_ref"]
+    inner, flag, out, threads = state.fake.reply, {}, [], []
+
+    def reply(method, path, kw):
+        if path == "/workflows/plans/approve":
+            flag["approved"] = True
+        return inner(method, path, kw)
+    state.fake.reply = reply
+    read = runs._read
+
+    def read_then_race(path):
+        d = read(path)
+        if flag.pop("approved", False):                       # lần đọc của pending_mark
+            th = threading.Thread(target=lambda: out.append(start()["status"]))
+            th.start()
+            th.join(0.3)
+            threads.append(th)
+        return d
+    monkeypatch.setattr(runs, "_read", read_then_race)
+    monkeypatch.setattr("builtins.input", lambda _: "duyet")
+    assert gateway._human(["approve", ref]) == 0
+    threads[0].join(5)
+    out.append(start()["status"])
+    assert out == ["started", "approval_required"] and len(c.submitted) == 1
+
+
+def test_a_plan_another_process_already_took_is_not_submitted(state, clock, monkeypatch):
+    c = plans(state)
+    ref = start()["plan_ref"]
+    monkeypatch.setattr("builtins.input", lambda _: "duyet")
+    gateway._human(["approve", ref])
+    find = runs.pending_find
+
+    def find_then_lose(*a):
+        d = find(*a)
+        (gateway.PENDING / f"{ref}.json").unlink()            # một tiến trình gateway khác vừa lấy tệp này
+        return d
+    monkeypatch.setattr(runs, "pending_find", find_then_lose)
+    with pytest.raises(gateway.Refused, match="nothing was submitted"):
+        start()
+    assert c.submitted == []
+
+
+def test_the_terminal_says_gone_when_the_plan_vanished_during_approval(state, clock, monkeypatch, capsys):
+    plans(state)
+    ref = start()["plan_ref"]
+    inner = state.fake.reply
+
+    def reply(method, path, kw):
+        if path == "/workflows/plans/approve":
+            (gateway.PENDING / f"{ref}.json").unlink()        # đã chạy hoặc hết hạn trong lúc CAO nhận lượt duyệt
+        return inner(method, path, kw)
+    state.fake.reply = reply
+    monkeypatch.setattr("builtins.input", lambda _: "duyet")
+    capsys.readouterr()
+    assert gateway._human(["approve", ref]) == 1
+    io = capsys.readouterr()
+    assert gateway.GONE in io.err and "Đã duyệt" not in io.out and not list(gateway.PENDING.glob("*.json"))
+    line = json.loads(gateway.AUDIT.read_text().splitlines()[-1])
+    assert line["tool"] == "approve@terminal" and line["ok"] is False and line["error"] == "gone"
+
+
+def test_the_lock_file_is_not_a_plan(state, clock, capsys):
+    plans(state)
+    ref = start()["plan_ref"]
+    assert (gateway.PENDING / ".lock").is_file()
+    capsys.readouterr()
+    assert gateway._human(["pending"]) == 0
+    assert capsys.readouterr().out.splitlines()[0].startswith(ref + " ") and len(list(gateway.PENDING.iterdir())) == 2
+    assert start()["plan_ref"] == ref and (gateway.PENDING / ".lock").is_file()

@@ -1,5 +1,8 @@
 """Tệp chờ duyệt và cỡ input của một run: hàm thuần trên một thư mục, không gọi CAO."""
+import fcntl
 import json
+import os
+import stat
 
 import pytest
 
@@ -70,17 +73,16 @@ def test_files_not_in_the_right_shape_are_dropped(tmp_path):
     assert json.loads(outside.read_text()) == good
 
 
-def test_timestamps_must_be_real_times_near_now(tmp_path):
+def test_timestamps_must_be_plain_times_in_range(tmp_path):
     ref = write(tmp_path)
     path = tmp_path / f"{ref}.json"
     good = json.loads(path.read_text())
-    path.write_text(json.dumps({**good, "requested_at": T0 - 3600, "approved_at": T0}))
-    assert runs.pending_load(tmp_path, ref, T0)["approved_at"] == T0               # yêu cầu 60 phút trước: vẫn còn
-    for requested in (float("nan"), float("inf"), 1e300, -1e300, T0 - 3601):       # duyệt hợp lệ, giờ yêu cầu thì không
-        path.write_text(json.dumps({**good, "requested_at": requested, "approved_at": T0}))
-        assert runs.pending_find(tmp_path, REQUEST, T0) is None and not path.exists(), requested
-    path.write_text(json.dumps({**good, "requested_at": 0.0, "approved_at": True}))
-    assert runs.pending_load(tmp_path, ref, 1.0) is None                           # True không phải một mốc giờ
+    path.write_text(json.dumps({**good, "requested_at": T0 - 7200, "approved_at": T0}))
+    assert runs.pending_load(tmp_path, ref, T0)["approved_at"] == T0               # đã duyệt: hạn chỉ tính từ lúc duyệt
+    for bad in (float("nan"), float("inf"), 1e300, -1e300, 10**400, -1, True, "1"):
+        for field in ("requested_at", "approved_at"):                              # số nguyên quá cỡ float không làm sập
+            path.write_text(json.dumps({**good, "requested_at": T0, "approved_at": T0, field: bad}))
+            assert runs.pending_find(tmp_path, REQUEST, T0) is None and not path.exists(), (field, bad)
 
 
 def test_a_file_that_cannot_be_deleted_is_skipped_but_never_consumed(tmp_path):
@@ -93,3 +95,36 @@ def test_a_file_that_cannot_be_deleted_is_skipped_but_never_consumed(tmp_path):
             runs.pending_drop(tmp_path, ref)                                       # không lấy được tệp: báo, không im
     finally:
         tmp_path.chmod(0o700)
+
+
+def test_one_file_one_consumer(tmp_path):
+    ref = write(tmp_path)
+    assert runs.pending_mark(tmp_path, ref, T0) is True
+    runs.pending_drop(tmp_path, ref)                                               # tiến trình thứ nhất lấy được
+    with pytest.raises(FileNotFoundError):
+        runs.pending_drop(tmp_path, ref)                                           # tiến trình thứ hai: không
+    assert runs.pending_mark(tmp_path, ref, T0) is False and not list(tmp_path.iterdir())  # đánh dấu không hồi sinh
+
+
+def test_the_lock_is_exclusive_and_never_follows_a_link(tmp_path):
+    root = tmp_path / "pending"
+    with runs.lock(root):
+        lock = root / ".lock"
+        assert stat.S_IMODE(lock.stat().st_mode) == 0o600 and stat.S_IMODE(root.stat().st_mode) == 0o700
+        fd = os.open(lock, os.O_RDWR)                                              # như một tiến trình khác
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd)
+    fd = os.open(lock, os.O_RDWR)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)                                 # đã nhả
+    os.close(fd)
+    ref = write(root)
+    assert runs.pending_find(root, REQUEST, T0)["plan_ref"] == ref and lock.exists()   # .lock không phải kế hoạch
+    lock.unlink()
+    lock.symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(OSError):
+        with runs.lock(root):
+            pass
+    assert not (tmp_path / "elsewhere").exists()

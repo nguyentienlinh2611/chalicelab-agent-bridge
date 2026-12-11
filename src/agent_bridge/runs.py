@@ -7,11 +7,13 @@ Tệp chờ duyệt giữ nonce đó (và mã kế hoạch của CAO) trên máy
                               "request": mọi input trừ nonce, kèm workspace,
                               "inputs": đúng thứ nộp cho CAO, có nonce,
                               "show": đúng approve_arguments đã trả cho ChatGPT}
+    PENDING/.lock               khoá flock chung của mọi tiến trình đọc rồi ghi hay xoá các tệp trên
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
-import math
 import os
 import re
 import secrets
@@ -45,7 +47,8 @@ def _file(root: Path, ref: str) -> Path | None:
 
 
 def _time(v: object) -> bool:
-    return type(v) in (int, float) and math.isfinite(v)  # không bool, không NaN, không vô cực
+    # so sánh int với float là chính xác, không tràn: 10**400, NaN, vô cực, bool đều trượt
+    return type(v) in (int, float) and 0 <= v < 1e11
 
 
 def _read(path: Path) -> dict | None:
@@ -97,9 +100,7 @@ def pending_load(root: Path, ref: str, now: float) -> dict | None:
     d = _read(path)
     if d is not None:
         since = d["requested_at"] if d["approved_at"] is None else d["approved_at"]
-        # đồng hồ lùi xa cũng là hết hạn: không tệp nào sống mãi. Duyệt chỉ được trong 30 phút sau yêu cầu và
-        # sống thêm 30 phút, nên yêu cầu cũ hơn 60 phút là tệp giả (giờ quá xa làm hỏng cả lệnh pending)
-        if abs(now - since) <= PENDING_TTL and abs(now - d["requested_at"]) <= 2 * PENDING_TTL:
+        if abs(now - since) <= PENDING_TTL:  # đồng hồ lùi xa cũng là hết hạn: không tệp nào sống mãi
             return d
     try:
         pending_drop(root, ref)
@@ -118,16 +119,33 @@ def pending_find(root: Path, request: dict, now: float) -> dict | None:
     return found
 
 
-def pending_mark(root: Path, ref: str, at: float | None) -> None:
-    """Đặt (lúc CAO nhận lượt duyệt) hoặc xoá "approved_at". Tệp không còn thì không làm gì."""
+def pending_mark(root: Path, ref: str, at: float | None) -> bool:
+    """Đặt (lúc CAO nhận lượt duyệt) hoặc xoá "approved_at". Tệp không còn thì False, không tạo lại.
+    Đọc rồi ghi: người gọi giữ lock(root), nếu không tệp đã dùng có thể sống lại."""
     path = _file(root, ref)
     d = None if path is None else _read(path)
-    if d is not None:
-        _write(path, {**d, "approved_at": at})
+    if d is None:
+        return False
+    _write(path, {**d, "approved_at": at})
+    return True
 
 
 def pending_drop(root: Path, ref: str) -> None:
-    """Xoá tệp; không còn thì thôi. Không xoá được thì ném OSError: người gọi cần biết tệp còn đó."""
+    """Lấy tệp bằng cách xoá nó: chỉ một người lấy được. Tệp đã mất thì FileNotFoundError (người khác đã lấy),
+    không xoá được thì OSError khác: người gọi cần biết."""
     path = _file(root, ref)
     if path is not None:
-        path.unlink(missing_ok=True)
+        path.unlink()
+
+
+@contextlib.contextmanager
+def lock(root: Path):
+    """Khoá loại trừ giữa các tiến trình dùng chung thư mục chờ duyệt (gateway serve, gateway stdio, terminal).
+    ponytail: một khoá cho cả thư mục, giữ tối đa một lời gọi CAO; khoá theo tệp nếu có lúc phải chờ lâu."""
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(root / ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)  # đóng là nhả

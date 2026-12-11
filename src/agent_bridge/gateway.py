@@ -415,15 +415,17 @@ def start_workflow(*, workspace: str, objective: str, criteria: str, max_rounds:
              "continue_run": "", "question": "", "answer": "", "abandons": ""}
     # Mỗi lần duyệt mua đúng một run: nonce mới cho mỗi kế hoạch, nên kế hoạch đã duyệt không chạy lần thứ hai.
     # Nonce và mã kế hoạch của CAO chỉ nằm trong tệp chờ duyệt trên máy, không vào câu trả lời hay sổ.
-    with _START:  # tìm tệp chờ duyệt, xoá tệp, nộp: hai lời gọi cùng lúc không chạy chung một lượt duyệt
+    # tìm tệp chờ duyệt, lấy tệp, nộp, ghi lại: hai lời gọi (hai luồng hay hai tiến trình, kể cả terminal đang đánh
+    # dấu duyệt) không bao giờ chạy chung một lượt duyệt
+    with _START, runs.lock(PENDING):
         request = {"workspace": workspace, **fixed}
         pend, note = runs.pending_find(PENDING, request, _now()), {}
         while True:
             if pend:  # tiêu lượt duyệt TRƯỚC khi nộp: nộp không rõ kết quả (hết giờ, 5xx) không bao giờ mua run thứ hai
                 try:
                     runs.pending_drop(PENDING, pend["plan_ref"])
-                except OSError as e:
-                    raise Refused("the plan waiting on the server could not be cleared, so nothing was submitted; "
+                except OSError as e:  # FileNotFoundError: tiến trình khác đã lấy tệp này. Từ chối, không nộp
+                    raise Refused("the plan waiting on the server could not be claimed, so nothing was submitted; "
                                   "see the gateway audit log", detail=type(e).__name__) from None
             inputs = pend["inputs"] if pend else {**fixed, "nonce": secrets.token_hex(16)}
             run_id = f"wf-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{secrets.token_hex(2)}"
@@ -675,19 +677,25 @@ def _human(argv: list[str]) -> int:
     if input("Duyệt kế hoạch này? gõ 'duyet' để đồng ý: ").strip() != "duyet":
         return 1
     t0 = time.time()
-    if runs.pending_load(PENDING, ref, _now()) is None:  # hết hạn hoặc đã chạy trong lúc người đọc
+    with runs.lock(PENDING):  # chờ người gõ ở ngoài khoá; kiểm lại, duyệt, đánh dấu ở trong: start_workflow không chen
+        d = runs.pending_load(PENDING, ref, _now())
+        if d is None:  # hết hạn hoặc đã chạy trong lúc người đọc
+            print(GONE, file=sys.stderr)
+            return 1
+        try:
+            cao.call("POST", "/workflows/plans/approve", body={"plan_id": d["plan_id"]})
+        except OSError:  # không có socket: hộp CAO chưa chạy. Tệp chờ còn nguyên, bật hộp rồi duyệt lại.
+            print("Chưa duyệt được: hộp CAO không chạy (python3 deploy/box.py up). Kế hoạch vẫn đang chờ.",
+                  file=sys.stderr)
+            return 1
+        except cao.CaoError as e:  # không in thân lỗi: nó có thể nhắc lại mã kế hoạch
+            print(f"Chưa duyệt được: CAO trả lỗi {e.status}. Kế hoạch vẫn đang chờ.", file=sys.stderr)
+            return 1
+        marked = runs.pending_mark(PENDING, ref, _now())  # đánh dấu, không xoá: start_workflow sau đó nộp input này
+    _audit("approve@terminal", {"plan_ref": ref, "workspace": d["request"]["workspace"]}, t0, None if marked else "gone")
+    if not marked:  # tệp mất giữa chừng: không báo đã duyệt cho một kế hoạch không còn chạy được
         print(GONE, file=sys.stderr)
         return 1
-    try:
-        cao.call("POST", "/workflows/plans/approve", body={"plan_id": d["plan_id"]})
-    except OSError:  # không có socket: hộp CAO chưa chạy. Tệp chờ còn nguyên, bật hộp rồi duyệt lại.
-        print("Chưa duyệt được: hộp CAO không chạy (python3 deploy/box.py up). Kế hoạch vẫn đang chờ.", file=sys.stderr)
-        return 1
-    except cao.CaoError as e:  # không in thân lỗi: nó có thể nhắc lại mã kế hoạch
-        print(f"Chưa duyệt được: CAO trả lỗi {e.status}. Kế hoạch vẫn đang chờ.", file=sys.stderr)
-        return 1
-    runs.pending_mark(PENDING, ref, _now())  # đánh dấu, không xoá: start_workflow sau đó nộp đúng input này
-    _audit("approve@terminal", {"plan_ref": ref, "workspace": d["request"]["workspace"]}, t0, None)
     print("Đã duyệt. Gọi lại start_workflow với đúng các tham số cũ trong 30 phút.")
     return 0
 
