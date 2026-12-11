@@ -1008,3 +1008,130 @@ def test_a_broken_code_check_is_a_refusal_never_an_approval(state, clock, monkey
     assert "123456" not in str(e.value) and "not reachable" not in str(e.value)
     assert not c.approved and waiting(args["plan_ref"])["approved_at"] is None
     assert "123456" not in gateway.AUDIT.read_text().replace("disk 123456", "")
+
+
+def result(run_id, **fields):
+    gateway.RESULTS.mkdir(parents=True, exist_ok=True)
+    (gateway.RESULTS / f"{run_id}.json").write_text(json.dumps(fields))
+
+
+def started(state, c, **kw):
+    """Một run đã được duyệt và CAO đã nhận; trả mã run."""
+    first = gateway.start_workflow(workspace="demo", **kw)
+    c.approved.add(waiting(first["plan_ref"])["plan_id"])
+    gateway.PENDING.joinpath(f"{first['plan_ref']}.json").write_text(json.dumps(
+        {**waiting(first["plan_ref"]), "approved_at": gateway._now()}))
+    return gateway.start_workflow(workspace="demo", **kw)["run_id"]
+
+
+def test_each_started_run_is_written_to_the_run_book(state, clock):
+    c = plans(state)
+    rid = started(state, c, objective="x", criteria="y")
+    kept = json.loads((gateway.BOOK / f"{rid}.json").read_text())
+    assert kept["workspace"] == "demo" and kept["chain"] == rid and kept["submitted_at"] == NOW
+    assert kept["inputs"] == {k: v for k, v in c.submitted[-1].items() if k != "nonce"} and kept["inputs"]["base"] == head(state)
+    assert stat.S_IMODE((gateway.BOOK / f"{rid}.json").stat().st_mode) == 0o600
+    assert c.submitted[-1]["nonce"] not in (gateway.BOOK / f"{rid}.json").read_text() + gateway.AUDIT.read_text()
+
+
+def test_a_run_book_that_cannot_be_written_does_not_hide_that_the_run_started(state, clock):
+    c = plans(state)
+    gateway.BOOK.parent.mkdir(parents=True, exist_ok=True)
+    gateway.BOOK.write_text("a file where the directory should be")
+    first = start()
+    c.approved.add(waiting(first["plan_ref"])["plan_id"])
+    gateway.PENDING.joinpath(f"{first['plan_ref']}.json").write_text(json.dumps(
+        {**waiting(first["plan_ref"]), "approved_at": gateway._now()}))
+    out = start()
+    assert out["status"] == "started" and out["run_id"] and "cannot be continued with continue_run" in out["note"]
+    assert len(c.submitted) == 1
+    line = [json.loads(x) for x in gateway.AUDIT.read_text().splitlines()][-2]
+    assert line["ok"] is False and out["run_id"] in json.dumps(line)
+    assert c.submitted[0]["nonce"] not in gateway.AUDIT.read_text()
+
+
+def test_a_garbled_run_book_does_not_break_the_tools(state, clock):
+    gateway.BOOK.mkdir(parents=True)
+    (gateway.BOOK / "wf-x.json").write_text("{nope")
+    assert {w["name"] for w in gateway.list_workspaces()["workspaces"]} == {"demo", "ro"}
+    plans(state)
+    assert start()["status"] == "approval_required"
+
+
+def test_cooldown_also_follows_a_step_timeout(state):
+    state.fake.reply = lambda m, p, kw: [ended("completed", 30)] if m == "GET" else {}
+    result("wf-old", status="escalated:step_timeout")
+    with pytest.raises(gateway.Refused, match=r"the previous run ended as step_timeout; wait (89|90)s"):
+        start()
+    result("wf-old", status="approved")
+    assert start()["status"] == "started"
+
+
+def test_question_reaches_the_caller_as_data_with_fixed_instructions(state):
+    state.fake.reply = lambda m, p, kw: {"run_id": "r1", "state": "completed", "steps": []}
+    result("r1", status="escalated:needs_input", asked_at_step="implement-1",
+           question="Giữ tên cũ   hay đổi? token sk-ant-" + "a" * 30)
+    for out in (gateway.get_workflow_status(run_id="r1"), gateway.get_workflow_result(run_id="r1")):
+        block = out["needs_input"]
+        assert block["question"] == "Giữ tên cũ hay đổi? token [REDACTED]" and block["asked_at_step"] == "implement-1"
+        assert "written by the coding agent" in block["note"] and "do not answer it yourself" in block["note"]
+        assert "continue_run='r1'" in block["how_to_continue"] and "not been reviewed" in block["note"]
+    for fields in ({"status": "approved", "question": "x?"}, {"status": "escalated:needs_input", "question": ["x"]},
+                   {"status": "escalated:needs_input", "question": "  "}):
+        result("r1", **fields)
+        assert "needs_input" not in gateway.get_workflow_status(run_id="r1")
+        assert "needs_input" not in gateway.get_workflow_result(run_id="r1")
+    result("r1", status="escalated:needs_input", question="x?", asked_at_step="../../x")   # tên bước từ hộp: không tin
+    assert gateway.get_workflow_status(run_id="r1")["needs_input"]["asked_at_step"] == ""
+    result("r1", status="escalated:needs_input", question="x?", asked_at_step=["implement-1"])
+    assert gateway.get_workflow_status(run_id="r1")["needs_input"]["asked_at_step"] == ""
+
+
+def test_timed_out_step_shows_the_end_of_its_screen(state):
+    screen = "\n".join(f"\x1b[2mrow {n}\x1b[0m" for n in range(60)) + "\nDo you want to proceed? sk-ant-" + "a" * 30
+
+    def reply(method, path, kw):
+        return {"text": screen} if path.endswith("/steps/implement-1/transcript") else {"run_id": "r1", "state": "completed", "steps": []}
+    state.fake.reply = reply
+    result("r1", status="escalated:step_timeout", timed_out_step="implement-1", terminal_id="ab12cd34")
+    tail = gateway.get_workflow_result(run_id="r1")["screen_tail"]
+    assert tail.count("\n") == 39 and tail.endswith("Do you want to proceed? [REDACTED]")
+    assert "row 20" not in tail and "row 21" in tail and "\x1b" not in tail
+    screen = "-bash-5.3$ claude --session-id 1"                               # màn hình phụ đã mất: nói rõ, không trả rỗng
+    out = gateway.get_workflow_result(run_id="r1")
+    assert out["screen_tail"] is None and "get_agent_conversation" in out["screen_note"]
+    result("r1", status="escalated:step_timeout", timed_out_step="../../terminals/x")
+    state.calls.clear()
+    assert gateway.get_workflow_result(run_id="r1")["screen_tail"] is None
+    assert not [c for c in state.calls if "transcript" in c[1]]              # tên bước từ tệp trong hộp: kiểm trước khi dùng
+    result("r1", status="approved", timed_out_step="implement-1")           # chỉ bước hết hạn mới có màn hình
+    assert "screen_tail" not in gateway.get_workflow_result(run_id="r1")
+
+
+def test_a_screen_the_orchestrator_cannot_give_is_said_so(state):
+    def reply(method, path, kw):
+        if path.endswith("/transcript"):
+            raise cao.CaoError(500, {})
+        return {"run_id": "r1", "state": "completed", "steps": []}
+    state.fake.reply = reply
+    result("r1", status="escalated:step_timeout", timed_out_step="implement-1")
+    out = gateway.get_workflow_result(run_id="r1")
+    assert out["screen_tail"] is None and "was not captured" in out["screen_note"]
+    state.fake.reply = lambda m, p, kw: {"text": ["not", "text"]} if p.endswith("/transcript") else {"run_id": "r1", "steps": []}
+    assert gateway.get_workflow_result(run_id="r1")["screen_tail"] is None
+
+
+def test_list_workspaces_lists_the_open_question(state, clock):
+    c = plans(state)
+    rid = started(state, c, objective="x", criteria="y")
+    result(rid, status="escalated:needs_input", question="Giữ tên cũ hay đổi?", asked_at_step="implement-1")
+    c.runs = [{"run_id": rid, "state": "completed", "finished_at": "2026-12-10T03:00:00Z"}]
+    state.fake.reply = (lambda inner: lambda m, p, kw: c.runs[0] if p == f"/workflows/runs/{rid}" else inner(m, p, kw))(state.fake.reply)
+    by_name = {w["name"]: w for w in gateway.list_workspaces()["workspaces"]}
+    assert by_name["demo"]["open_question"] == {"run_id": rid, "question": "Giữ tên cũ hay đổi?",
+                                                "asked_at": "2026-12-10T03:00:00Z"}
+    assert by_name["ro"]["open_question"] is None
+    state.fake.reply = lambda m, p, kw: (_ for _ in ()).throw(cao.CaoError(500, {}))      # CAO lỗi: vẫn có câu hỏi, không có giờ
+    assert {w["name"]: w for w in gateway.list_workspaces()["workspaces"]}["demo"]["open_question"]["asked_at"] is None
+    result(rid, status="approved")
+    assert {w["name"]: w for w in gateway.list_workspaces()["workspaces"]}["demo"]["open_question"] is None

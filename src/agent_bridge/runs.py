@@ -19,6 +19,7 @@ import re
 import secrets
 import stat
 import unicodedata
+from collections.abc import Callable
 from pathlib import Path
 
 PENDING_TTL = 1800              # giây: chờ duyệt quá 30 phút, hoặc đã duyệt mà 30 phút không chạy
@@ -51,8 +52,8 @@ def _time(v: object) -> bool:
     return type(v) in (int, float) and 0 <= v < 1e11
 
 
-def _read(path: Path) -> dict | None:
-    """Tệp đúng khuôn, hoặc None. Không đi theo liên kết, chỉ tệp thường, có trần."""
+def _load(path: Path) -> object:
+    """JSON của một tệp, hoặc None. Không đi theo liên kết, chỉ tệp thường, có trần; chưa kiểm khuôn."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
@@ -62,6 +63,12 @@ def _read(path: Path) -> dict | None:
             d = json.loads(f.read(_MAX_FILE)) if stat.S_ISREG(os.fstat(fd).st_mode) else None
     except (OSError, ValueError, RecursionError):  # UnicodeDecodeError và JSON hỏng đều là ValueError
         return None
+    return d
+
+
+def _read(path: Path) -> dict | None:
+    """Tệp chờ duyệt đúng khuôn, hoặc None."""
+    d = _load(path)
     ok = (isinstance(d, dict) and isinstance(d.get("plan_id"), str) and _PLAN.fullmatch(d["plan_id"])
           and d.get("plan_ref") == path.stem and _time(d.get("requested_at"))
           and (d.get("approved_at") is None or _time(d["approved_at"]))
@@ -136,6 +143,64 @@ def pending_drop(root: Path, ref: str) -> None:
     path = _file(root, ref)
     if path is not None:
         path.unlink()
+
+
+def _book_ok(d: object, stem: str) -> bool:
+    return (isinstance(d, dict) and d.get("run_id") == stem and isinstance(d.get("workspace"), str)
+            and _time(d.get("submitted_at")) and isinstance(d.get("chain"), str) and bool(_REF.fullmatch(d["chain"]))
+            and isinstance(d.get("inputs"), dict))
+
+
+def book_write(root: Path, run_id: str, *, workspace: str, inputs: dict, chain: str, now: float) -> None:
+    """Một dòng sổ cho một run đã nộp: workspace, giờ nộp, chuỗi (mã run đầu; run thường là chính nó) và input đã nộp.
+    Không bao giờ giữ `nonce`. Ném OSError nếu không ghi được, ValueError nếu mã run không phải tên tệp hợp lệ."""
+    path = _file(root, run_id)
+    if path is None or _file(root, chain) is None:
+        raise ValueError("invalid run id")
+    _write(path, {"run_id": run_id, "workspace": workspace, "submitted_at": now, "chain": chain,
+                  "inputs": {k: v for k, v in inputs.items() if k != "nonce"}})
+
+
+def book_read(root: Path, run_id: str) -> dict | None:
+    path = _file(root, run_id)
+    d = None if path is None else _load(path)
+    return d if _book_ok(d, run_id) else None
+
+
+def book_of(root: Path, workspace: str) -> list[dict]:
+    """Mọi run của workspace, sắp theo (giờ nộp, mã run). Tệp hỏng hoặc sai dạng bị bỏ qua: không bao giờ làm gãy
+    người gọi. Thư mục không có thì rỗng."""
+    out = []
+    try:
+        names = sorted(root.glob("*.json"))
+    except OSError:
+        return []
+    for f in names:
+        d = book_read(root, f.stem)
+        if d is not None and d["workspace"] == workspace:
+            out.append(d)
+    return sorted(out, key=lambda d: (d["submitted_at"], d["run_id"]))
+
+
+def open_question(entries: list[dict], result_of: Callable[[str], dict | None]) -> dict | None:
+    """Câu hỏi đang mở của chuỗi mà run nộp gần nhất thuộc về. Đi qua các run của chuỗi theo thứ tự nộp:
+    `escalated:needs_input` kèm câu hỏi là chuỗi không rỗng thì mở (hoặc thay) câu hỏi; `approved` thì đóng; mọi
+    trạng thái khác (hết hạn bước, lượt nối tiếp bị giết, không có kết quả) giữ nguyên. Tệp kết quả do hộp ghi: kiểu
+    sai thì không phải câu hỏi."""
+    if not entries:
+        return None
+    chain, found = entries[-1]["chain"], None
+    for e in entries:
+        if e["chain"] != chain:
+            continue
+        res = result_of(e["run_id"])
+        status = res.get("status") if isinstance(res, dict) else None
+        q = res.get("question") if isinstance(res, dict) else None
+        if status == "escalated:needs_input" and isinstance(q, str) and normalise(q[:20_000]).strip():
+            found = {"run_id": e["run_id"], "question": q, "asked_at_step": res.get("asked_at_step")}
+        elif status == "approved":
+            found = None
+    return found
 
 
 @contextlib.contextmanager

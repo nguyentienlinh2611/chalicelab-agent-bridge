@@ -128,3 +128,58 @@ def test_the_lock_is_exclusive_and_never_follows_a_link(tmp_path):
         with runs.lock(root):
             pass
     assert not (tmp_path / "elsewhere").exists()
+
+
+def entry(run_id, chain, at, workspace="demo"):
+    return {"run_id": run_id, "workspace": workspace, "submitted_at": at, "chain": chain, "inputs": {}}
+
+
+def asked(q="Giữ tên cũ hay đổi?", step="implement-1"):
+    return {"status": "escalated:needs_input", "question": q, "asked_at_step": step}
+
+
+@pytest.mark.parametrize("results, want", [
+    ({"a": asked()}, "a"),
+    ({"a": asked(), "b": {"status": "escalated:step_timeout"}}, "a"),      # lượt nối tiếp hỏng không đóng câu hỏi (H30)
+    ({"a": asked(), "b": None}, "a"),                                      # lượt nối tiếp bị giết, không có kết quả
+    ({"a": asked(), "b": asked("Câu mới?")}, "b"),                         # câu hỏi mới thay câu cũ
+    ({"a": asked(), "b": {"status": "approved"}}, None),                   # duyệt xong thì đóng
+    ({"a": {"status": "escalated:needs_input", "question": 7}}, None),     # tệp kết quả sai dạng: không phải câu hỏi
+    ({"a": {"status": "escalated:needs_input", "question": " \n "}}, None),
+    ({"a": {"status": ["escalated:needs_input"], "question": "x?"}}, None),
+    ({"a": {"status": "approved"}}, None), ({}, None)])
+def test_open_question_of_a_chain(results, want):
+    entries = [entry(r, "a", n) for n, r in enumerate(results)]
+    got = runs.open_question(entries, results.get)
+    assert (got or {}).get("run_id") == want
+
+
+def test_only_the_latest_chain_on_a_workspace_can_have_an_open_question():
+    entries = [entry("a", "a", 1), entry("z", "z", 2)]                     # run z ngoài chuỗi, nộp sau
+    assert runs.open_question(entries, {"a": asked(), "z": {"status": "approved"}}.get) is None
+    assert runs.open_question(entries[:1], {"a": asked()}.get)["question"] == "Giữ tên cũ hay đổi?"
+
+
+def test_book_roundtrip_skips_garbage_and_other_workspaces(tmp_path):
+    root = tmp_path / "book"
+    runs.book_write(root, "wf-1", workspace="demo", inputs={"objective": "x", "nonce": "f" * 32}, chain="wf-1", now=T0 + 2)
+    runs.book_write(root, "wf-0", workspace="demo", inputs={"objective": "y"}, chain="wf-0", now=T0 + 1)
+    runs.book_write(root, "wf-2", workspace="other", inputs={}, chain="wf-2", now=T0)
+    assert stat.S_IMODE((root / "wf-1.json").stat().st_mode) == 0o600
+    assert runs.book_read(root, "wf-1") == {"run_id": "wf-1", "workspace": "demo", "submitted_at": T0 + 2,
+                                            "chain": "wf-1", "inputs": {"objective": "x"}}   # không có nonce
+    assert "f" * 32 not in (root / "wf-1.json").read_text()
+    assert [d["run_id"] for d in runs.book_of(root, "demo")] == ["wf-0", "wf-1"]               # sắp theo giờ nộp
+    good = json.loads((root / "wf-1.json").read_text())
+    for name, content in {"junk": "{not json", "list": "[]", "wf-3": json.dumps({**good, "run_id": "wf-9"}),
+                          "wf-4": json.dumps({**good, "run_id": "wf-4", "submitted_at": float("nan")}),
+                          "wf-5": json.dumps({**good, "run_id": "wf-5", "submitted_at": True}),
+                          "wf-6": json.dumps({**good, "run_id": "wf-6", "chain": "../x"}),
+                          "wf-7": json.dumps({**good, "run_id": "wf-7", "inputs": []}),
+                          "wf-8": json.dumps({**good, "run_id": "wf-8", "workspace": 3})}.items():
+        (root / f"{name}.json").write_text(content)
+    (root / "wf-link.json").symlink_to(root / "wf-1.json")
+    assert [d["run_id"] for d in runs.book_of(root, "demo")] == ["wf-0", "wf-1"]
+    assert runs.book_of(tmp_path / "missing", "demo") == [] and runs.book_read(root, "../wf-1") is None
+    with pytest.raises(ValueError):
+        runs.book_write(root, "../evil", workspace="demo", inputs={}, chain="wf-1", now=T0)
