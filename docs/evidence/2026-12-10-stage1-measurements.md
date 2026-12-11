@@ -97,10 +97,14 @@ Với công thức hiện tại `(2 + 2 × vòng) × (hạn bước + 30) + 300`
 
 ## 6. Chạy đo trên `poc1` (Bước 3): chưa đo — chờ chạy cùng Linh
 
-Script: `docs/evidence/2026-12-10-stage1-probe.py` (hai pha `submit` rồi `measure`; cần một lần Linh duyệt ở terminal). Cần ghi vào đây:
+Script: `docs/evidence/2026-12-10-stage1-probe.py` (hai pha `submit` rồi `measure`; cần một lần Linh duyệt ở terminal).
+
+**Thứ tự bắt buộc:** chạy cả hai pha trên bản đang chạy dịch vụ (chép script vào cùng đường dẫn trong bản đó rồi chạy từ đó), **trước** khi đưa mã của nhánh chặng 1 lên, và Linh duyệt bằng lệnh `approve` **cũ** ở terminal. Script ghi tệp chờ duyệt theo khuôn phẳng của bản cũ; `approve` (và `pending`) của chặng 1 coi tệp đó là hỏng và xoá nó, nên lượt duyệt mất và phải nộp lại từ đầu (nộp lại trên mã mới vẫn gặp đúng chuyện đó).
+
+Cần ghi vào đây:
 
 1. Chữ của bước `propose` thuộc dạng nào trong ba dạng; `question()` có trả đúng `normalise(QUESTION)` không. — chưa đo
-2. Sau khi `implement-1` hết hạn: trạng thái run và bước, trường `error`, số hàng có chữ của bản ghi, 5 hàng cuối (qua `redact`). — chưa đo
+2. Sau khi một bước hết hạn: trạng thái run và bước, trường `error`, số hàng có chữ của bản ghi, 5 hàng cuối (qua `redact`). Với 120 giây mỗi bước, bước hết hạn trước có thể là `review-proposal` (hay bước khác) chứ không chỉ `implement-1`: script đọc bước đầu tiên mà trạng thái hoặc trường `error` nói hết hạn, không có bước nào như thế mới dùng `implement-1`, và in tên bước đã đọc. — chưa đo
 3. Terminal của bước hết hạn sống thêm bao lâu, so với `COOLDOWN_SECONDS = 120`. — chưa đo
 
 Cách đọc kết quả:

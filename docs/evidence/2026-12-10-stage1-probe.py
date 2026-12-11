@@ -4,6 +4,11 @@
     (Linh chạy lệnh duyệt in ra ở pha 1 và gõ duyet)
     uv run python docs/evidence/2026-12-10-stage1-probe.py measure [run_id]  # pha 2: nộp lại (hoặc theo run_id), đợi, đo, in khối Markdown
 
+THỨ TỰ BẮT BUỘC: chạy cả hai pha trên bản đang chạy dịch vụ (chép tệp này vào cùng đường dẫn trong bản đó rồi chạy
+từ thư mục của bản đó), TRƯỚC khi đưa mã của nhánh chặng 1 lên, và Linh duyệt bằng lệnh `approve` CŨ ở terminal.
+Script ghi tệp chờ duyệt theo khuôn phẳng của bản cũ; lệnh `approve` (và `pending`) của chặng 1 coi tệp đó là hỏng và
+xoá nó, nên lượt duyệt mất và phải nộp lại từ đầu (mà nộp lại trên mã mới vẫn gặp đúng chuyện đó).
+
 Chỉ nói chuyện với CAO qua agent_bridge.cao.call. Không in nguyên câu trả lời của agent, không in bí mật:
 mọi chữ lấy từ CAO đi qua redact, và chỉ in những thứ sau: dạng màn hình của bước propose, kết quả so khớp câu hỏi,
 trạng thái run/bước, trường error của bước, số hàng bản ghi, 5 hàng cuối bản ghi, thời gian sống của terminal.
@@ -62,6 +67,19 @@ def question(text: str | None) -> str | None:
 
 
 POLL = 15  # giây giữa hai lần hỏi terminal: sai số của phép đo
+STEP_ID = re.compile(r"propose|review-proposal|(?:implement|review)-[0-9]{1,2}")  # kiểm trước khi thành một phần của URL
+TIMED_OUT = re.compile(r"timed?[ _-]?out", re.I)
+
+
+def timed_out_step(run: dict) -> tuple[str, str]:
+    """(bước hết hạn, cách tìm ra). Với 120 giây mỗi bước, bước hết hạn trước có thể là `review-proposal` hay bước
+    khác, không chỉ `implement-1`: lấy bước đầu tiên mà trạng thái hoặc trường error trong bản ghi run của CAO nói hết
+    hạn; không bước nào nói thế thì mới dùng `implement-1`."""
+    for s in run.get("steps") or []:
+        sid = str(s.get("id") or "")
+        if STEP_ID.fullmatch(sid) and TIMED_OUT.search(f"{s.get('state') or ''} {s.get('error') or ''}"):
+            return sid, "trạng thái hoặc trường error của bước nói hết hạn"
+    return "implement-1", "không bước nào có trạng thái hay trường error nói hết hạn; dùng mặc định `implement-1`"
 
 
 def lifetime_line(finished_at: str | None, first_poll: float | None, gone_at: float | None) -> str:
@@ -154,11 +172,13 @@ def phase_measure(run_id: str = "") -> int:
             f"bề rộng lớn nhất {max((len(l) for l in text.split(chr(10))), default=0)})",
             f"- `question()` trả đúng `normalise(QUESTION)`: {'có' if got == normalise(QUESTION) else 'KHÔNG'}"
             + ("" if got is not None else " (trả None)")]
-    imp = steps.get("implement-1") or {}
+    sid, how = timed_out_step(run)
+    imp = steps.get(sid) or {}
     err = redact(str(imp.get("error") or ""))[:300]
-    out += ["", "**2. Bước `implement-1` hết hạn**", f"- Trạng thái bước: `{redact(str(imp.get('state')))}`", f"- Trường error: `{err}`"]
+    out += ["", f"**2. Bước `{sid}` hết hạn**", f"- Bước đã đọc: `{sid}` ({how})",
+            f"- Trạng thái bước: `{redact(str(imp.get('state')))}`", f"- Trường error: `{err}`"]
     try:
-        tr = cao.call("GET", f"/workflows/runs/{run_id}/steps/implement-1/transcript")
+        tr = cao.call("GET", f"/workflows/runs/{run_id}/steps/{sid}/transcript")
         rows = [r for r in (tr.get("text") or "").split("\n") if r.strip()] if isinstance(tr, dict) else []
         out += [f"- Bản ghi: {len(rows)} hàng có chữ; 5 hàng cuối (đã qua redact):", "", "```"]
         out += [redact(ANSI.sub("", r))[:200] for r in rows[-5:]] + ["```"]

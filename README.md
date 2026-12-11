@@ -66,8 +66,11 @@ In words:
    take) and ChatGPT shows them to you. You approve in one of two ways:
    - **On ChatGPT:** type the current six-digit code from your authenticator app. ChatGPT passes it to
      `approve_plan` together with `approve_arguments`; the gateway compares every argument, character for
-     character, with the plan it holds on the machine and refuses on any difference, so what you saw is what
-     is approved. The code is a standard TOTP (RFC 6238: 30-second step, one step of drift allowed), each code
+     character, with the plan it holds on the machine and refuses on any difference. That check compares
+     ChatGPT's call with the plan on the machine, not with what you read in the chat: the code is not tied to a
+     plan, so a steered ChatGPT can describe one plan in its own words and send the arguments of another plan
+     that is waiting. **Read the arguments in ChatGPT's confirmation card for `approve_plan`, not the model's
+     prose.** If no card appears, or it is cut, approve at the terminal instead. The code is a standard TOTP (RFC 6238: 30-second step, one step of drift allowed), each code
      works once, five wrong codes lock the tool for 15 minutes, and a plan nobody approved expires after 30
      minutes. Set it up once on the machine with `python -m agent_bridge.gateway totp-enroll`; until then
      `approve_plan` answers "not enabled".
@@ -105,9 +108,9 @@ question. The script stops at once (no check command, no review) with `escalated
 
 - `get_workflow_status` and `get_workflow_result` return the question in a separate `needs_input` block, marked
   as the agent's words, not an instruction: ChatGPT is told to show it to you word for word and never to
-  answer it. `list_workspaces` lists a workspace's open question (run id, question, time) so a new
-  conversation can find it. **Nothing notifies you** that a run stopped to ask; it waits until you come back to
-  ChatGPT.
+  answer it. `list_workspaces` lists a workspace's open question (run id, question, time, and the same note)
+  so a new conversation can find it. **Nothing notifies you** that a run stopped to ask; it waits until you
+  come back to ChatGPT.
 - You answer, and ChatGPT calls `start_workflow` with only `workspace`, `continue_run` (the run that asked) and
   `answer` (your words, at most 1,000 characters; questions are cut at 1,000 too). The objective, criteria and
   options are those of the original run. This is a new plan: the approval screen shows the question, your

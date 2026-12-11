@@ -242,11 +242,14 @@ role assignment to propagate."
   cụ thứ mười hai, `approve_plan`). ChatGPT có thể giữ danh sách công cụ đã đọc lúc kết nối; chưa làm mới thì nó có
   thể không thấy công cụ mới hoặc gọi theo lược đồ cũ (chưa đo cách ChatGPT xử lý). Gateway chạy không giữ phiên (`stateless_http`), nên khởi động lại
   không làm mất kế hoạch đang chờ duyệt: chúng nằm trong tệp ở `gateway/pending/`.
-- **Không bấm "nhớ lựa chọn" (hoặc bất kỳ ô tương tự) cho `approve_plan`.** Mã sáu số vẫn chặn vì mỗi mã dùng
-  một lần, nhưng ô đó sẽ khiến ChatGPT không còn hỏi Linh trước khi gọi, đúng lúc nó cần hỏi để lấy mã. Hộp thoại
-  của công cụ này khai là công cụ ghi có thể gây hại để ChatGPT nghiêng về phía hỏi. Ở lần đầu, xem hộp thoại có hiện
-  đủ mười bảy tham số không, tiêu chí dài có bị cắt không, và có ô nhớ lựa chọn không; ghi vào
-  `docs/evidence/2026-12-10-stage1-acceptance.md`.
+- **Không bao giờ bấm "nhớ lựa chọn" (hoặc bất kỳ ô tương tự) cho `approve_plan`.** Hộp thoại xác nhận là chỗ duy
+  nhất Linh thấy đúng tham số ChatGPT sắp gửi: mã sáu số không gắn với kế hoạch nào, và gateway chỉ so lời gọi với
+  tệp chờ duyệt trên máy, không so với thứ Linh đọc trong khung chat. Khi ô đó đã bấm và hộp thoại không còn hiện,
+  mã không còn chặn được một lời gọi bị lái gửi tham số của một kế hoạch khác đang chờ (mỗi mã dùng một lần không
+  giúp gì: đó chính là mã Linh vừa đưa). Đọc tham số trong hộp thoại, không đọc lời ChatGPT kể; không thấy hộp
+  thoại, hoặc nó bị cắt, thì duyệt ở terminal. Hộp thoại của công cụ này khai là công cụ ghi có thể gây hại để
+  ChatGPT nghiêng về phía hỏi. Ở lần đầu, xem hộp thoại có hiện đủ mười bảy tham số không, tiêu chí dài có bị cắt
+  không, và có ô nhớ lựa chọn không; ghi vào `docs/evidence/2026-12-10-stage1-acceptance.md`.
 
 ## Giới hạn ảnh hưởng tới thiết kế
 

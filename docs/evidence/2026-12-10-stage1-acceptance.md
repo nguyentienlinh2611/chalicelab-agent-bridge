@@ -11,6 +11,8 @@ Giao một việc cho `poc1` với tiêu chí dài khoảng 3.000 ký tự, rồ
 
 | Điều cần ghi | Thấy gì |
 |---|---|
+| Hộp thoại có hiện ra ở mọi lần gọi `approve_plan` không | |
+| Hộp thoại có hiện trọn mục tiêu và tiêu chí không | |
 | Hộp thoại có hiện đủ 17 tham số của `approve_arguments` không | |
 | Tiêu chí dài có bị cắt hoặc ẩn không | |
 | Có ô "nhớ lựa chọn" (hoặc tương tự) không | |

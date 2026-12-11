@@ -88,6 +88,11 @@ phút dài nhất); ChatGPT trình cho Linh, Linh gõ mã sáu số đang hiện
 `approve_plan` với mã đó và `approve_arguments` giữ nguyên. Gateway so từng tham số, từng ký tự, với tệp chờ duyệt
 của nó trên máy; lệch một ký tự là từ chối. Sau đó ChatGPT gọi lại `start_workflow`.
 
+Phép so đó là giữa lời gọi của ChatGPT và tệp trên máy, không phải giữa tệp và thứ Linh đọc trong khung chat: mã
+không gắn với kế hoạch nào, nên một ChatGPT bị lái có thể tả kế hoạch này bằng lời mà gửi tham số của một kế hoạch
+khác đang chờ. **Linh đọc tham số trong hộp thoại xác nhận của ChatGPT cho `approve_plan`, không đọc lời ChatGPT
+kể.** Không thấy hộp thoại, hoặc hộp thoại bị cắt, thì duyệt ở terminal.
+
 - Ghi danh một lần, ở máy: `python -m agent_bridge.gateway totp-enroll` in khoá (và đường `otpauth://`) cho ứng dụng
   xác thực, rồi đòi gõ một mã đúng mới lưu. Khoá nằm ở `gateway/totp.key` (quyền 600). Chưa ghi danh thì
   `approve_plan` trả "chưa bật". Xoá tệp đó là tắt duyệt bằng mã; duyệt ở terminal vẫn dùng được.
@@ -117,8 +122,8 @@ dòng cuối của màn hình bước đó, đã che bí mật), hoặc chỉ sa
 
 - Câu hỏi hiện trong khối `needs_input` của `get_workflow_status` và `get_workflow_result`, ghi rõ là chữ của
   agent chứ không phải chỉ dẫn; `list_workspaces` trả câu hỏi đang mở của từng workspace (`open_question`: mã
-  run, câu hỏi, lúc hỏi) để cuộc trò chuyện ChatGPT mới vẫn tìm lại được. ChatGPT được dặn đưa nguyên văn cho Linh
-  và không tự trả lời. Câu hỏi lưu tối đa 1.000 ký tự.
+  run, câu hỏi, lúc hỏi, cùng lời ghi chú ấy) để cuộc trò chuyện ChatGPT mới vẫn tìm lại được. ChatGPT được dặn
+  đưa nguyên văn cho Linh và không tự trả lời. Câu hỏi lưu tối đa 1.000 ký tự.
 - **Không có báo tin nào khi run dừng để hỏi.** Run nằm đó tới khi Linh quay lại ChatGPT.
 - Trả lời: ChatGPT gọi `start_workflow` chỉ với `workspace`, `continue_run` (mã run đã hỏi) và `answer` (câu trả lời
   của Linh, tối đa 1.000 ký tự). Mục tiêu, tiêu chí và các lựa chọn là của run đầu; kèm bất kỳ tham số nào khác thì
