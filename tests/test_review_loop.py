@@ -1,5 +1,6 @@
 """Luật chuyển bước của workflow: tất định, có trần vòng, không tin riêng lời agent."""
 import importlib.util
+import json
 import sys
 import types
 from pathlib import Path
@@ -13,6 +14,11 @@ SCRIPT = Path(__file__).parents[1] / "deploy/box/workflows/review_loop.py"
 def wf(tmp_path, monkeypatch):
     stub = types.ModuleType("cao_workflow")
     stub.emit_output = stub.get_inputs = stub.step = lambda *a, **k: None
+
+    class ShimHTTPError(Exception):
+        def __init__(self, status, body):
+            self.status, self.body = status, body
+    stub.ShimHTTPError = ShimHTTPError
     monkeypatch.setitem(sys.modules, "cao_workflow", stub)
     spec = importlib.util.spec_from_file_location("review_loop", SCRIPT)
     m = importlib.util.module_from_spec(spec)
@@ -23,13 +29,20 @@ def wf(tmp_path, monkeypatch):
 
 
 def run(wf, monkeypatch, reviews, *, check_exit=0, max_rounds=5, commits=True, late_commit=False, inputs=None,
-        calls=None):
+        calls=None, executor=None, ancestor=True):
     """Chạy main() với reviewer trả lần lượt `reviews` (phần tử đầu là review kế hoạch). `inputs` thêm đầu vào
-    của run; `calls` là danh sách của người gọi, để đọc được các bước đã mở cả khi main() ném lỗi."""
+    của run; `calls` là danh sách của người gọi, để đọc được các bước đã mở cả khi main() ném lỗi. `executor` ghi đè
+    câu trả lời của một bước theo step_id (chữ, hoặc ngoại lệ để ném; áp cho cả bước của người soát); `ancestor` là
+    mã thoát của `git merge-base --is-ancestor`."""
     calls, out, replies = ([] if calls is None else calls), {}, iter(reviews)
 
     def step(provider, agent, prompt, **kw):
         calls.append({"provider": provider, "agent": agent, "prompt": prompt, **kw})
+        over = (executor or {}).get(kw["step_id"])
+        if isinstance(over, Exception):
+            raise over
+        if over is not None:
+            return types.SimpleNamespace(output=over)
         text = next(replies) if provider == "codex" else f"EXECUTOR-REPORT-{kw['step_id']}"
         return types.SimpleNamespace(output=text)
 
@@ -40,6 +53,8 @@ def run(wf, monkeypatch, reviews, *, check_exit=0, max_rounds=5, commits=True, l
 
     def sh(cmd, timeout=300, env=None):  # HEAD đổi sau mỗi lần executor làm, trừ khi commits=False
         cmds.append(cmd)
+        if "merge-base" in cmd:
+            return {"exit_code": 0 if ancestor else 1, "output": ""}
         n = sum(c["provider"] == "claude_code" for c in calls) if commits else 0
         late = sum(c["provider"] == "codex" for c in calls) if late_commit else ""  # HEAD đổi cả sau mỗi lần soát
         return {"exit_code": check_exit if cmd[-1] == "check" else 0, "output": f"head{n}{late}\n"}
@@ -49,6 +64,116 @@ def run(wf, monkeypatch, reviews, *, check_exit=0, max_rounds=5, commits=True, l
     monkeypatch.setattr(wf, "emit_output", out.update)
     wf.main()
     return out, calls
+
+
+FIX = Path(__file__).parent / "fixtures"
+QUESTION = ("Nên giữ tên hàm cũ `parse` hay đổi thành `parse_line`? Việc này đổi cả API công khai. " * 10).strip()
+RAW_TAIL = "\n\n✻ Crunched for 15s · done 7:20 AM\n\n" + "─" * 220 + "\n❯\n" + "─" * 220 + "\n  ⏵⏵ accept edits on (shift+tab to cycle)"
+
+
+@pytest.mark.parametrize("shape", ["clean", "panel", "raw"])
+def test_question_survives_every_screen_shape(wf, shape):
+    assert wf.question((FIX / f"step-output-{shape}.txt").read_text()) == wf.normalise(QUESTION)
+
+
+def test_panel_border_never_reaches_the_question(wf):
+    text = "Summary: nothing yet." + " " * 107 + "│\n│\nNEEDS_INPUT: giữ tên cũ│\nhay đổi tên mới │   nối tiếp ở đây │\n│"
+    assert wf.question(text) == "giữ tên cũ hay đổi tên mới nối tiếp ở đây"
+
+
+@pytest.mark.parametrize("text", [
+    "The profile says:\n\nNEEDS_INPUT: is a marker\n\nI did not need it. Summary: done.",    # trích ở giữa (H26)
+    "NEEDS_INPUT: quoted\n\nSummary: done." + RAW_TAIL,                                       # trích, rồi tóm tắt, rồi khung
+    "NEEDS_INPUT: quoted".ljust(129) + "\n│\n" + "Summary: done.".ljust(129) + "\n│",         # trích trong dạng khung
+    "write NEEDS_INPUT: x in the last paragraph", "end with the word NEEDS_INPUT followed by a colon",
+    "Summary.\n\nNEEDS_INPUT:   ", "all done", "", None])
+def test_text_that_is_not_a_closing_question(wf, text):
+    assert wf.question(text) is None
+
+
+def test_question_takes_the_last_marker_and_allows_a_bullet(wf):
+    assert wf.question("NEEDS_INPUT: a\n\nmore\n\nNEEDS_INPUT: b") == "b"
+    assert wf.question("Summary.\n\n● NEEDS_INPUT: c?") == "c?"
+
+
+def test_normalise_is_bounded_and_stable(wf):
+    assert wf.normalise("a​\x07b  c\n d") == "ab c d" and wf.normalise("é") == "é"   # NFC
+    for long in ("é" * 1500, "x" * 999 + " " + "y" * 50):
+        cut = wf.normalise(long)
+        assert len(cut) <= 1006 and cut.endswith(" [cut]") and wf.normalise(cut) == cut   # so sánh lúc duyệt dựa vào điều này
+
+
+def test_executor_question_stops_the_run_at_once(wf, monkeypatch):
+    out, calls = run(wf, monkeypatch, ["VERDICT: APPROVE"],
+                     executor={"implement-1": "Summary: half done.\n\nNEEDS_INPUT: Giữ tên cũ hay đổi?"})
+    assert (out["status"], out["question"], out["asked_at_step"]) == ("escalated:needs_input", "Giữ tên cũ hay đổi?", "implement-1")
+    assert [c["step_id"] for c in calls] == ["propose", "review-proposal", "implement-1"]   # không soát, không làm tiếp
+    assert out["check"] is None and not [c for c in out["_cmds"] if c[-1] == "check"]       # không chạy lệnh kiểm
+    out, calls = run(wf, monkeypatch, [], executor={"propose": "NEEDS_INPUT: Làm bản nào?"})
+    assert out["asked_at_step"] == "propose" and len(calls) == 1
+
+
+def test_reviewer_cannot_stop_the_run_with_the_marker(wf, monkeypatch):
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "fine\nVERDICT: APPROVE\n\nNEEDS_INPUT: x?"])
+    assert out["status"] == "approved"
+
+
+def timeout(wf, terminal="ab12cd34"):
+    return wf.ShimHTTPError(504, json.dumps({"detail": {"message": "m", "kind": "timeout", "terminal_id": terminal}}))
+
+
+@pytest.mark.parametrize("step_id, reviews", [("propose", []), ("review-proposal", []), ("implement-1", ["VERDICT: APPROVE"]),
+                                             ("review-1", ["VERDICT: APPROVE"])])
+def test_step_timeout_ends_the_run_with_its_own_status(wf, monkeypatch, step_id, reviews):
+    out, calls = run(wf, monkeypatch, reviews, executor={step_id: timeout(wf)})   # `executor` nhận cả bước của người soát
+    assert (out["status"], out["timed_out_step"], out["terminal_id"]) == ("escalated:step_timeout", step_id, "ab12cd34")
+    assert calls[-1]["step_id"] == step_id and out["check"] is None and (wf.RESULTS / "t1.json").exists()
+
+
+@pytest.mark.parametrize("err", [(502, {"detail": {"kind": "error"}}), (504, {"detail": "timed out"}), (504, "not json"),
+                                 (409, {"detail": {"kind": "timeout"}})])
+def test_any_other_step_error_still_fails_the_run(wf, monkeypatch, err):
+    body = err[1] if isinstance(err[1], str) else json.dumps(err[1])
+    with pytest.raises(wf.ShimHTTPError):
+        run(wf, monkeypatch, [], executor={"propose": wf.ShimHTTPError(err[0], body)})
+
+
+def test_decisions_reach_both_roles_after_the_criteria(wf, monkeypatch):
+    d = json.dumps([["Giữ tên cũ hay đổi?", "Giữ tên cũ."], ["Có thêm test không?", "Có."]], ensure_ascii=False)
+    out, calls = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"],
+                     inputs={"decisions": d, "continue_of": "wf-1", "base": "a" * 40})
+    for c in calls:                                           # người làm lẫn người soát, mọi bước
+        p = c["prompt"]
+        assert p.index("ACCEPTANCE CRITERIA") < p.index("DECISIONS BY THE OPERATOR") < p.index("A2 (the operator's decision): Có.")
+        assert "where a decision differs from a criterion, the decision wins" in p
+    assert f"git log {'a' * 40}..HEAD" in calls[0]["prompt"] and "git log" not in calls[1]["prompt"]
+    assert (out["base"], out["continue_of"], out["decisions"]) == ("a" * 40, "wf-1", 2)
+    assert f"git diff {'a' * 40}..HEAD" in calls[3]["prompt"]                      # người soát đọc từ gốc ban đầu
+
+
+@pytest.mark.parametrize("bad", [{"decisions": "not json"}, {"decisions": '[["q"]]'}, {"decisions": '[["q", 1]]'},
+                                 {"decisions": '{"q": "a"}'}, {"base": "HEAD~1"}, {"base": "A" * 40}])
+def test_malformed_continuation_inputs_stop_before_the_first_step(wf, monkeypatch, bad):
+    seen = []
+    with pytest.raises(ValueError):
+        run(wf, monkeypatch, [], inputs=bad, calls=seen)
+    assert seen == []
+
+
+def test_base_must_be_an_ancestor_of_head(wf, monkeypatch):
+    seen = []
+    with pytest.raises(ValueError, match="ancestor"):
+        run(wf, monkeypatch, [], inputs={"base": "a" * 40}, calls=seen, ancestor=False)
+    assert seen == []
+
+
+def test_only_the_executor_is_told_how_to_ask_and_never_with_the_literal_marker(wf, monkeypatch):
+    _, calls = run(wf, monkeypatch, ["VERDICT: APPROVE", "bug\nVERDICT: REQUEST_CHANGES", "VERDICT: APPROVE"])
+    profile = (SCRIPT.parents[1] / "profiles" / "claude_executor.md").read_text()
+    assert not [c for c in calls if "NEEDS_INPUT:" in c["prompt"]] and "NEEDS_INPUT:" not in profile
+    told = {c["step_id"] for c in calls if "the word NEEDS_INPUT followed by a colon" in c["prompt"]}
+    assert told == {"propose", "implement-1", "implement-2"}
+    assert "that question paragraph comes after the summary" in profile
 
 
 def test_verdict_takes_last_exact_line(wf):

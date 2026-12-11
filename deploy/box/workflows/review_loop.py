@@ -2,9 +2,13 @@
 Mỗi vai chạy model và mức suy luận mà run chọn (bỏ trống là mặc định của CLI), như nhau ở mọi bước của vai đó.
 
 Không có mô hình nào quyết định luồng. Mọi chuyển bước là code dưới đây: nó đọc dòng VERDICT
-cuối cùng của reviewer, đếm vòng, và tự chạy lệnh kiểm tra `check_cmd`. Hai agent đồng ý với nhau
+cuối cùng của reviewer, đọc một dấu cố định ở đoạn cuối câu trả lời của executor (không phải của reviewer), đếm vòng, và tự chạy lệnh kiểm tra `check_cmd`. Hai agent đồng ý với nhau
 chưa phải là bằng chứng: kết quả chỉ là "approved" khi reviewer APPROVE, lệnh kiểm tra trả 0, và HEAD
 vẫn là commit mà reviewer đã soát.
+
+Hai trạng thái dừng thêm, đều bỏ qua lệnh kiểm: `escalated:step_timeout` (CAO báo một bước hết hạn: HTTP 504 với
+kind "timeout") và `escalated:needs_input` (executor kết thúc câu trả lời bằng một đoạn hỏi người; run dừng để người
+trả lời rồi chạy nối tiếp với `continue_of`, `base` và `decisions`).
 
 Kịch bản này chạy NGOÀI lớp Landlock của agent (nó phải ghi được ~/results). Vì vậy mọi lệnh nó chạy trên
 repo đều bị giới hạn riêng: repo do executor viết, lệnh kiểm chạy mã của executor, và cấu hình git của repo
@@ -19,9 +23,10 @@ import json
 import os
 import re
 import subprocess
+import unicodedata
 from pathlib import Path
 
-from cao_workflow import emit_output, get_inputs, step
+from cao_workflow import ShimHTTPError, emit_output, get_inputs, step
 
 INPUTS = {
     "objective": {"type": "string", "required": True},
@@ -33,6 +38,10 @@ INPUTS = {
     "executor_effort": {"type": "string", "required": False, "default": ""},
     "reviewer_model": {"type": "string", "required": False, "default": ""},
     "reviewer_effort": {"type": "string", "required": False, "default": ""},
+    "nonce": {"type": "string", "required": False, "default": ""},
+    "base": {"type": "string", "required": False, "default": ""},
+    "decisions": {"type": "string", "required": False, "default": ""},
+    "continue_of": {"type": "string", "required": False, "default": ""},
 }
 
 EXECUTOR = ("claude_code", "claude_executor")
@@ -47,6 +56,93 @@ GIT = ["/opt/box/confined/git", "--no-optional-locks", "--no-replace-objects"]  
 AS_EXECUTOR = ["/opt/box/landlock.py", "--ro", "/usr", "--ro", "/etc", "--ro", "/opt", "--ro", "/proc",
                "--ro", "/home/agent/.gitconfig",  # thiếu dòng này git thoát "fatal", và `test -z "$(git status)"` coi lỗi là sạch
                "--rw", "/dev", "--rw", "/tmp", "--connect", "8118", "--no-unix"]  # + --rw <workspace>; không có token
+ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")  # như gateway._ANSI
+ASK = re.compile(r"^\W*NEEDS_INPUT:\s*(\S.*)$")
+RULE = re.compile(r"^[─━═-]{20,}$")
+WORD = re.compile(r"\w")
+# ponytail: màn hình thô của Claude Code 2.x để lại đúng hai hàng có chữ quanh khung nhập (dòng "✻ … for 15s" và
+# dòng "⏵⏵ accept edits…"). Bản CLI mới đổi khung thì câu hỏi ở dạng thô bị bỏ qua (run chạy tiếp, không dừng nhầm):
+# đo lại bằng docs/evidence/2026-12-10-stage1-probe.py khi nâng bản.
+CHROME_TEXT_ROWS = 2
+QUESTION_MAX = 1000
+SHA = re.compile(r"[0-9a-f]{40}")
+TERMINAL = re.compile(r"[0-9a-f]{1,32}")
+
+ASK_RULE = (
+    "\n\nIf you cannot continue correctly without a decision that only the operator can make, do not guess. First "
+    "commit all work in progress with git (the next session only knows what is committed). Then end your reply with "
+    "one final paragraph that begins with the word NEEDS_INPUT followed by a colon, and then your question. Write "
+    "the question as a single paragraph with no blank line in it, and make it self-contained: the operator reads it "
+    "without this conversation. Do not ask about anything you can look up yourself. In every other case never begin "
+    "a paragraph with that word.")
+DECISIONS_HEAD = ("DECISIONS BY THE OPERATOR (made after the criteria were written; where a decision differs from a "
+                  "criterion, the decision wins):\n")
+CONTINUES = ("This run continues earlier work on this branch, done by a session you do not remember. Before planning, "
+             "read `git log {base}..HEAD` and `git diff {base}..HEAD`. Uncommitted files left in the worktree:\n{dirty}\n\n")
+
+
+class Halt(Exception):
+    """Run dừng sớm với một trạng thái riêng; `extra` được gộp vào kết quả."""
+
+    def __init__(self, status: str, **extra):
+        super().__init__(status)
+        self.status, self.extra = status, extra
+
+
+def normalise(s: str) -> str:
+    """Một dạng duy nhất của câu hỏi: thứ được lưu, thứ Linh thấy, thứ đem so lúc duyệt. Gọi hai lần vẫn ra một."""
+    s = unicodedata.normalize("NFC", " ".join((s or "").split()))
+    s = "".join(c for c in s if c.isprintable())
+    return s[:QUESTION_MAX].rstrip() + " [cut]" if len(s) > QUESTION_MAX else s
+
+
+def question(text: str | None) -> str | None:
+    """Câu hỏi ở đoạn cuối câu trả lời của người làm, hoặc None. Tính theo đoạn vì CAO trả mỗi hàng màn hình một
+    dòng. Hàng phân cách đoạn là hàng không có chữ hay số (dòng trống, hoặc hàng `│` của dạng khung). Nét viền `│`
+    coi như khoảng trắng vì dạng khung thật kết thúc mọi hàng chữ bằng nó. Sau đoạn câu hỏi chỉ được có khung nhập
+    của Claude Code; có đoạn chữ nào khác thì đó là trích dẫn, không phải câu hỏi."""
+    rows = [ANSI.sub("", r).replace("│", " ").strip() for r in (text or "").split("\n")]
+    hits = [k for k, r in enumerate(rows) if ASK.match(r)]
+    if not hits:
+        return None
+    k = j = hits[-1]
+    while j < len(rows) and WORD.search(rows[j]):
+        j += 1
+    after = rows[j:]
+    tail = [r for r in after if WORD.search(r)]
+    if tail and not (len(tail) <= CHROME_TEXT_ROWS and any(RULE.match(r) for r in after)):
+        return None
+    return normalise(" ".join([ASK.match(rows[k]).group(1), *rows[k + 1:j]]))
+
+
+def run_step(*args, **kw):
+    """`step` của CAO; một bước hết hạn (504, kind "timeout") thành trạng thái riêng, mọi lỗi khác ném lại nguyên."""
+    try:
+        return step(*args, **kw)
+    except ShimHTTPError as e:
+        try:
+            detail = json.loads(e.body)["detail"]
+            timed_out = e.status == 504 and detail["kind"] == "timeout"
+            tid = str(detail.get("terminal_id", ""))
+        except (ValueError, TypeError, KeyError, AttributeError):
+            raise e from None
+        if not timed_out:
+            raise
+        raise Halt("escalated:step_timeout", timed_out_step=kw["step_id"],
+                   terminal_id=tid if TERMINAL.fullmatch(tid) else "") from None
+
+
+def parse_decisions(raw: str) -> list[list[str]]:
+    if not raw:
+        return []
+    try:
+        pairs = json.loads(raw)
+    except ValueError:
+        raise ValueError("decisions is not JSON") from None
+    if not isinstance(pairs, list) or not all(
+            isinstance(p, list) and len(p) == 2 and all(isinstance(x, str) for x in p) for p in pairs):
+        raise ValueError("decisions must be a list of [question, answer] pairs")
+    return pairs
 
 
 def verdict(text: str) -> str | None:
@@ -87,60 +183,84 @@ def main() -> None:
     opts = {k: str(i.get(k) or "") for k in ("executor_model", "executor_effort", "reviewer_model", "reviewer_effort")}
     executor, ex_kw = role(EXECUTOR, opts["executor_model"], opts["executor_effort"])  # sai dạng: dừng trước bước đầu
     reviewer, rv_kw = role(REVIEWER, opts["reviewer_model"], opts["reviewer_effort"])
-    base = git("rev-parse", "HEAD").strip()
+    decisions = parse_decisions(str(i.get("decisions") or ""))
+    continue_of = str(i.get("continue_of") or "")
+    base = str(i.get("base") or "")
+    if base and (not SHA.fullmatch(base) or sh([*GIT, "merge-base", "--is-ancestor", base, "HEAD"])["exit_code"] != 0):
+        raise ValueError("base is not an ancestor of HEAD")  # cũng chặn dạng không phải 40 chữ số hex
+    base = base or git("rev-parse", "HEAD").strip()
     task = (
         f"OBJECTIVE:\n{i['objective']}\n\n"
         f"ACCEPTANCE CRITERIA (fixed for this run; do not change or reinterpret them):\n{i['criteria']}\n\n"
     )
+    if decisions:
+        task += DECISIONS_HEAD + "".join(
+            f"Q{n} (asked by the executor): {q}\nA{n} (the operator's decision): {a}\n"
+            for n, (q, a) in enumerate(decisions, 1)) + "\n"
     log: list[dict] = []
+    status, findings, prev_head, extra = "escalated:max_rounds", "", base, {}
+    checked = None
 
-    plan = step(*executor, task + "Do NOT change any file yet. Investigate the repository and reply with a short "
-                "implementation plan: files to touch, approach, and how each criterion will be verified.",
-                recovery="idempotent", step_id="propose", timeout=t, **ex_kw)
-    plan_review = step(*reviewer, task + "The executor proposes the plan below. It is a claim, not a fact: check it "
-                       "against the repository yourself.\n---\n" + plan.output + "\n---\n"
-                       "Review the PLAN only (nothing is implemented yet): would it meet every criterion?",
-                       recovery="idempotent", step_id="review-proposal", timeout=t, **rv_kw)
-    log.append({"step": "review-proposal", "verdict": verdict(plan_review.output)})
-    feedback = "" if verdict(plan_review.output) == "APPROVE" else plan_review.output
+    def asked(out, at):
+        q = question(out.output)
+        if q:
+            raise Halt("escalated:needs_input", question=q, asked_at_step=at)
 
-    status, findings, prev_head = "escalated:max_rounds", "", base
-    for n in range(1, rounds + 1):
-        if n == 1:
-            prompt = task + "Your plan:\n---\n" + plan.output + "\n---\n"
-            if feedback:
-                prompt += ("An independent reviewer commented on the plan. Address each point or rebut it with "
-                           "evidence:\n---\n" + feedback + "\n---\n")
-            prompt += "Implement it now, run the tests, and commit your work with git."
-        else:
-            prompt = (task + "An independent reviewer inspected the repository and requests changes:\n---\n"
-                      + findings + "\n---\nFor each finding either fix it or dispute it with evidence "
-                      "(file, line, command output). Run the tests and commit your work with git.")
-        impl = step(*executor, prompt, recovery="manual", step_id=f"implement-{n}", timeout=t, **ex_kw)
-        head = git("rev-parse", "HEAD").strip()
-        prompt = task + f"Base commit: {base}\nCurrent HEAD: {head}\n"
-        if n > 1:  # ở vòng 1 reviewer không được đọc báo cáo của executor: chỉ có repo
-            prompt += ("The executor's reply to your earlier findings follows. These are claims to verify, "
-                       "not facts:\n---\n" + impl.output + "\n---\n")
-        prompt += ("Inspect the repository yourself: `git log`, `git diff " + base + "..HEAD`, read the changed "
-                   "files and tests, run read-only checks. Decide whether every acceptance criterion is met.")
-        review = step(*reviewer, prompt, recovery="idempotent", step_id=f"review-{n}", timeout=t, **rv_kw)
-        v = verdict(review.output)
-        log.append({"step": f"review-{n}", "head": head, "verdict": v})
-        if v == "APPROVE":
-            status = "approved"
-            break
-        if v is None:
-            status = "escalated:no_verdict"
-            break
-        if n > 1 and head == prev_head:
-            # Executor không commit gì mới (đã phản bác) và reviewer xem lời phản bác rồi vẫn không duyệt:
-            # lặp tiếp chỉ đốt hạn mức, nên chuyển cho người. Đo ở run poc1: 3 vòng thừa.
-            status = "escalated:stalled"
-            break
-        findings, prev_head = review.output, head
+    try:
+        lead = ""
+        if continue_of:
+            lead = CONTINUES.format(base=base, dirty=git("status", "--porcelain").strip() or "(none)")
+        plan = run_step(*executor, lead + task + "Do NOT change any file yet. Investigate the repository and reply "
+                        "with a short implementation plan: files to touch, approach, and how each criterion will be "
+                        "verified." + ASK_RULE, recovery="idempotent", step_id="propose", timeout=t, **ex_kw)
+        asked(plan, "propose")
+        plan_review = run_step(*reviewer, task + "The executor proposes the plan below. It is a claim, not a fact: "
+                               "check it against the repository yourself.\n---\n" + plan.output + "\n---\n"
+                               "Review the PLAN only (nothing is implemented yet): would it meet every criterion?",
+                               recovery="idempotent", step_id="review-proposal", timeout=t, **rv_kw)
+        log.append({"step": "review-proposal", "verdict": verdict(plan_review.output)})
+        feedback = "" if verdict(plan_review.output) == "APPROVE" else plan_review.output
 
-    checked = check(i["check_cmd"]) if i.get("check_cmd") else None
+        for n in range(1, rounds + 1):
+            if n == 1:
+                prompt = task + "Your plan:\n---\n" + plan.output + "\n---\n"
+                if feedback:
+                    prompt += ("An independent reviewer commented on the plan. Address each point or rebut it with "
+                               "evidence:\n---\n" + feedback + "\n---\n")
+                prompt += "Implement it now, run the tests, and commit your work with git."
+            else:
+                prompt = (task + "An independent reviewer inspected the repository and requests changes:\n---\n"
+                          + findings + "\n---\nFor each finding either fix it or dispute it with evidence "
+                          "(file, line, command output). Run the tests and commit your work with git.")
+            impl = run_step(*executor, prompt + ASK_RULE, recovery="manual", step_id=f"implement-{n}", timeout=t,
+                            **ex_kw)
+            asked(impl, f"implement-{n}")
+            head = git("rev-parse", "HEAD").strip()
+            prompt = task + f"Base commit: {base}\nCurrent HEAD: {head}\n"
+            if n > 1:  # ở vòng 1 reviewer không được đọc báo cáo của executor: chỉ có repo
+                prompt += ("The executor's reply to your earlier findings follows. These are claims to verify, "
+                           "not facts:\n---\n" + impl.output + "\n---\n")
+            prompt += ("Inspect the repository yourself: `git log`, `git diff " + base + "..HEAD`, read the changed "
+                       "files and tests, run read-only checks. Decide whether every acceptance criterion is met.")
+            review = run_step(*reviewer, prompt, recovery="idempotent", step_id=f"review-{n}", timeout=t, **rv_kw)
+            v = verdict(review.output)
+            log.append({"step": f"review-{n}", "head": head, "verdict": v})
+            if v == "APPROVE":
+                status = "approved"
+                break
+            if v is None:
+                status = "escalated:no_verdict"
+                break
+            if n > 1 and head == prev_head:
+                # Executor không commit gì mới (đã phản bác) và reviewer xem lời phản bác rồi vẫn không duyệt:
+                # lặp tiếp chỉ đốt hạn mức, nên chuyển cho người. Đo ở run poc1: 3 vòng thừa.
+                status = "escalated:stalled"
+                break
+            findings, prev_head = review.output, head
+        checked = check(i["check_cmd"]) if i.get("check_cmd") else None
+    except Halt as h:  # dừng sớm: không chạy lệnh kiểm, kết quả vẫn được ghi như mọi run
+        status, extra = h.status, h.extra
+
     head = git("rev-parse", "HEAD").strip()
     if status == "approved" and checked and checked["exit_code"] != 0:
         status = "escalated:check_failed"
@@ -160,6 +280,9 @@ def main() -> None:
         "check": checked,
         "log": log,
         "options": {**opts, "step_timeout": t},  # thứ kịch bản đã yêu cầu CAO mở, để đối chiếu với kế hoạch đã duyệt
+        "continue_of": continue_of,
+        "decisions": len(decisions),
+        **extra,
     }
     run_id = os.environ.get("CAO_WORKFLOW_RUN_ID", "")
     if re.fullmatch(r"[A-Za-z0-9._-]{1,80}", run_id):  # kết quả cấp run không được CAO ghi sổ: tự lưu
