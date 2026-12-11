@@ -95,7 +95,7 @@ Với công thức hiện tại `(2 + 2 × vòng) × (hạn bước + 30) + 300`
 - **Lỗ có sẵn.** `_cooldown` chỉ chặn khi run trước có trạng thái khác `completed`. Một run kết thúc bằng `escalated:step_timeout` sẽ là `completed` trong khi terminal của bước hết hạn còn sống khoảng 90 giây. Sổ kiểm toán ghi mọi tham số của mọi công cụ, nên tham số `code` phải được che.
 - **M10** (hộp thoại của ChatGPT cho `approve_plan`) chỉ đo được khi công cụ đã có mặt; phần quan sát được hôm nay là mục 7.
 
-## 6. Chạy đo trên `poc1` (Bước 3): chưa đo — chờ chạy cùng Linh
+## 6. Chạy đo trên `poc1` (Bước 3): đo 11/12/2026, run `wf-20261211-054806-probe`
 
 Script: `docs/evidence/2026-12-10-stage1-probe.py` (hai pha `submit` rồi `measure`; cần một lần Linh duyệt ở terminal).
 
@@ -103,9 +103,9 @@ Script: `docs/evidence/2026-12-10-stage1-probe.py` (hai pha `submit` rồi `meas
 
 Cần ghi vào đây:
 
-1. Chữ của bước `propose` thuộc dạng nào trong ba dạng; `question()` có trả đúng `normalise(QUESTION)` không. — chưa đo
-2. Sau khi một bước hết hạn: trạng thái run và bước, trường `error`, số hàng có chữ của bản ghi, 5 hàng cuối (qua `redact`). Với 120 giây mỗi bước, bước hết hạn trước có thể là `review-proposal` (hay bước khác) chứ không chỉ `implement-1`: script đọc bước đầu tiên mà trạng thái hoặc trường `error` nói hết hạn, không có bước nào như thế mới dùng `implement-1`, và in tên bước đã đọc. — chưa đo
-3. Terminal của bước hết hạn sống thêm bao lâu, so với `COOLDOWN_SECONDS = 120`. — chưa đo
+1. Chữ của bước `propose` thuộc dạng nào trong ba dạng; `question()` có trả đúng `normalise(QUESTION)` không. — **dạng sạch** (6 hàng, 946 ký tự). `question()` (cả bản của kịch bản) **lấy được cả câu hỏi**; script báo "không khớp" chỉ vì người làm chép luôn hai dấu `<<<`/`>>>` của đề đo và bỏ dấu `` ` `` quanh tên hàm — lỗi chữ của đề đo, không phải của luật nhận. Câu hỏi 900 ký tự có dấu tới nguyên vẹn qua chỗ màn hình ngắt dòng.
+2. Sau khi một bước hết hạn: trạng thái run và bước, trường `error`, số hàng có chữ của bản ghi, 5 hàng cuối (qua `redact`). Với 120 giây mỗi bước, bước hết hạn trước có thể là `review-proposal` (hay bước khác) chứ không chỉ `implement-1`: script đọc bước đầu tiên mà trạng thái hoặc trường `error` nói hết hạn, không có bước nào như thế mới dùng `implement-1`, và in tên bước đã đọc. — **không đo được: không bước nào hết hạn.** Run kết thúc `completed`. Claude Code tự đẩy `sleep 400` ra chạy nền rồi kết thúc lượt ("sleep 400 is running in the background…"), nên `implement-1` xong trước 120 giây. Bản ghi của bước (`GET …/steps/implement-1/transcript`) vẫn đọc được sau khi run kết thúc: 50 hàng có chữ, có màn hình. Gateway đọc phần cuối màn hình từ chính bản ghi đó, nên Task 7 giữ nguyên; hết hạn bước thật được thử ở nghiệm thu H18/H30 (bước bị kẹt ở hộp thoại). Điều mới thấy: **một bước có thể "xong" trong khi lệnh của người làm vẫn chạy nền** — người soát phải đọc kết quả thật, không tin lời người làm.
+3. Terminal của bước hết hạn sống thêm bao lâu, so với `COOLDOWN_SECONDS = 120`. — terminal đã mất ngay lần hỏi đầu, không quá 2 giây sau khi run kết thúc (cận trên). Giữ 120.
 
 Cách đọc kết quả:
 
