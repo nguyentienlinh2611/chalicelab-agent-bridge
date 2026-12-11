@@ -43,3 +43,9 @@ Nếu hỏng thì làm lối lùi của spec (mục 9, M10) trước các bướ
 
 Nếu người làm không hỏi khi lẽ ra phải hỏi, hoặc hỏi việc tự tra được (M15), ghi từng lần sửa `ASK_RULE` ở đây
 (ngày, sửa gì, kết quả thử lại). Chưa có lần nào.
+
+## M10 — 11/12/2026: ChatGPT từ chối chuyển mã sáu số (chặn)
+
+- 16:27: ChatGPT gọi `start_workflow` cho `poc1` (việc slugify, tiêu chí 2.654 ký tự); gateway trả `approval_required`, kế hoạch `383199ac09a12142` nằm trong `pending/`.
+- Linh đưa mã sáu số cho ChatGPT. Sổ kiểm toán: **không có lời gọi `approve_plan` nào**. ChatGPT trả lời nguyên văn: "Tôi không thể sử dụng mã xác thực một lần thay bạn. Bạn có thể phê duyệt trực tiếp trên server bằng lệnh: python -m agent_bridge.gateway approve 383199ac09a12142".
+- Kết luận: cách duyệt của spec 6.8 (mã sáu số đi qua ChatGPT) không dùng được với ChatGPT hiện tại; hộp xác nhận của `approve_plan` chưa bao giờ hiện nên ba câu hỏi của M10 chưa đo được. Không đổi tên hay che mã để lách quy định của ChatGPT. Đường duyệt ở terminal vẫn chạy. Hướng thay thế chờ Linh chọn.
