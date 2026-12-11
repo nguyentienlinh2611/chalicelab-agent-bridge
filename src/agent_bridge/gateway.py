@@ -628,9 +628,9 @@ def approve_plan(*, code: str, plan_ref: str, workspace: str, head: str, uncommi
     """Approve the plan that start_workflow returned as approval_required. Only the user can supply `code`: the current
     six-digit code from the authenticator app on their phone. Ask for it every time; never guess, reuse or
     remember one, and do not tick any "remember this choice" option for this tool. Pass every field of approve_arguments
-    unchanged: every argument must equal the plan the server holds, or the call is refused. The user should check the
-    arguments in the confirmation card for this call before giving the code. Then call start_workflow again with the
-    same arguments as before."""
+    unchanged: every argument must equal the plan the server holds, or the call is refused. The user checks the
+    arguments in the confirmation card for this call and denies it if any differ. Then call start_workflow again with
+    the same arguments as before."""
     if not totp.enrolled():
         raise Refused("approval by code is not enabled on this server; the plan can be approved at the server terminal")
     given = dict(zip(_ARGS, (plan_ref, workspace, head, uncommitted_files, objective, criteria, max_rounds,
