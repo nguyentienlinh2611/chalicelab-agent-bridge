@@ -1,10 +1,13 @@
 """Gateway: mặt công cụ đúng 11 cái, không có đường duyệt hay chạy lệnh, và đọc repo không chạm tới máy chủ."""
 import asyncio
+import hashlib
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
+import threading
 import time
 import types
 from pathlib import Path
@@ -12,7 +15,7 @@ from pathlib import Path
 import pytest
 from mcp import Client, StdioServerParameters
 
-from agent_bridge import cao, gateway
+from agent_bridge import cao, gateway, runs, totp
 from agent_bridge.redact import redact
 
 SRC = str(Path(__file__).parents[1] / "src")
@@ -34,8 +37,10 @@ def state(tmp_path, monkeypatch):
     st = tmp_path / "state"
     for name, value in {"STATE": st, "WS_ROOT": st / "workspaces", "RESULTS": st / "home" / "results",
                         "CONFIG": st / "gateway.json", "AUDIT": st / "gateway" / "audit.log",
-                        "PENDING": st / "gateway" / "pending"}.items():
+                        "PENDING": st / "gateway" / "pending", "BOOK": st / "gateway" / "runs"}.items():
         monkeypatch.setattr(gateway, name, value)
+    monkeypatch.setattr(totp, "KEY", st / "gateway" / "totp.key")
+    monkeypatch.setattr(totp, "STATE_FILE", st / "gateway" / "totp-state.json")
     for name in ("demo", "ro", "unlisted"):
         repo = st / "workspaces" / name
         repo.mkdir(parents=True)
@@ -71,6 +76,46 @@ def configure(state, demo=None, **top):
 
 def start(**kw):
     return gateway.start_workflow(workspace="demo", objective="x", criteria="y", **kw)
+
+
+NOW = 1111111109
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    t = types.SimpleNamespace(now=float(NOW))
+    monkeypatch.setattr(gateway, "_now", lambda: t.now)
+    return t
+
+
+def plans(state):
+    """CAO giả có kho kế hoạch như thật: mã kế hoạch là băm của input và trạng thái repo; duyệt là vĩnh viễn; nộp
+    kế hoạch chưa duyệt thì 403. Đổi `baseline` để giả một thay đổi trong thư mục repo."""
+    c = types.SimpleNamespace(approved=set(), submitted=[], baseline="b0", runs=[], seen=[])
+
+    def reply(method, path, kw):
+        if path == "/workflows/runs:submit":
+            pid = "plan-v2:" + hashlib.sha256(json.dumps([kw["body"]["inputs"], c.baseline], sort_keys=True).encode()).hexdigest()
+            c.seen.append(pid)
+            if pid not in c.approved:
+                raise cao.CaoError(403, {"detail": {"error": "approval_required", "plan_id": pid, "cwd": "/home/x"}})
+            c.submitted.append(kw["body"]["inputs"])
+            return {}
+        if path == "/workflows/plans/approve":
+            c.approved.add(kw["body"]["plan_id"])
+            return {}
+        return c.runs if path == "/workflows/runs" else {}
+    state.fake.reply = reply
+    return c
+
+
+def head(state, name="demo"):
+    return subprocess.run(["git", "-C", str(state.root / "workspaces" / name), "rev-parse", "HEAD"],
+                          capture_output=True, text=True, check=True).stdout.strip()
+
+
+def waiting(ref):
+    return json.loads((gateway.PENDING / f"{ref}.json").read_text())
 
 
 def test_tool_surface_over_stdio(tmp_path):
@@ -191,30 +236,30 @@ def test_workflow_needs_write_flag_and_fixed_inputs(state):
     method, path, kw = state.calls[-1]
     assert (method, path) == ("POST", "/workflows/runs:submit") and out["status"] == "started"
     assert kw["body"]["name_or_path"] == "review_loop" and kw["body"]["working_directory"] == "/workspace/demo"
-    assert kw["body"]["inputs"] == {"objective": "add f", "criteria": "tests pass", "check_cmd": "pytest -q",
-                                    "max_rounds": 5, "step_timeout": 600, **NO_OPTIONS}  # lệnh kiểm, hạn giờ từ cấu hình
+    sent = {k: v for k, v in kw["body"]["inputs"].items() if k != "nonce"}
+    assert sent == {"objective": "add f", "criteria": "tests pass", "check_cmd": "pytest -q",
+                    "max_rounds": 5, "step_timeout": 600, **NO_OPTIONS,  # lệnh kiểm, hạn giờ từ cấu hình
+                    "base": head(state), "decisions": "", "continue_of": ""}
     state.fake.reply = lambda m, p, kw: [{"run_id": "wf-old", "state": "running"}]
     with pytest.raises(gateway.Refused, match="already running: wf-old"):
         gateway.start_workflow(workspace="demo", objective="x", criteria="y")
 
 
-def test_approval_is_a_human_step_on_the_server(state, monkeypatch, capsys):
-    def reply(method, path, kw):
-        if path == "/workflows/runs:submit":
-            raise cao.CaoError(403, {"detail": {"error": "approval_required", "plan_id": PLAN_ID, "cwd": "/home/x"}})
-        return []
-    state.fake.reply = reply
-    out = gateway.start_workflow(workspace="demo", objective="add f", criteria="tests pass")
-    assert out["status"] == "approval_required" and PLAN_ID not in json.dumps(out) and "/home/x" not in json.dumps(out)
-    pending = json.loads((gateway.PENDING / f"{out['plan_ref']}.json").read_text())
-    assert pending["plan_id"] == PLAN_ID and pending["objective"] == "add f" and pending["workspace"] == "demo"
-    assert not [c for c in state.calls if "approve" in c[1]]  # không công cụ nào tự duyệt
-    monkeypatch.setattr("builtins.input", lambda _: "ok")     # người gõ sai chữ: không duyệt
-    assert gateway._human(["approve", out["plan_ref"]]) == 1 and not [c for c in state.calls if "approve" in c[1]]
+def test_one_approval_buys_exactly_one_run(state, clock, monkeypatch, capsys):   # H4, H22
+    c = plans(state)
+    first = start()
+    assert first["status"] == "approval_required" and "/home/x" not in json.dumps(first)
+    assert waiting(first["plan_ref"])["plan_id"] not in json.dumps(first)          # mã kế hoạch của CAO không rời máy
+    assert start()["plan_ref"] == first["plan_ref"] and len(set(c.seen)) == 1     # chưa duyệt: vẫn kế hoạch đó
+    monkeypatch.setattr("builtins.input", lambda _: "ok")                         # gõ sai chữ: không duyệt
+    assert gateway._human(["approve", first["plan_ref"]]) == 1 and not c.approved
     monkeypatch.setattr("builtins.input", lambda _: "duyet")
-    assert gateway._human(["approve", out["plan_ref"]]) == 0
-    assert state.calls[-1][:2] == ("POST", "/workflows/plans/approve") and state.calls[-1][2]["body"] == {"plan_id": PLAN_ID}
-    assert "add f" in capsys.readouterr().out and not list(gateway.PENDING.glob("*.json"))
+    assert gateway._human(["approve", first["plan_ref"]]) == 0
+    assert waiting(first["plan_ref"])["approved_at"] == NOW                        # đánh dấu, không xoá
+    assert start()["status"] == "started" and not list(gateway.PENDING.glob("*.json"))
+    again = start()                                                                # y hệt lần nữa: kế hoạch mới
+    assert again["status"] == "approval_required" and again["plan_ref"] != first["plan_ref"]
+    assert len(set(c.seen)) == 2 and len(c.submitted) == 1
 
 
 def test_messages_reach_only_ask_conversations(state):
@@ -328,9 +373,7 @@ def test_errors_from_inside_never_reach_the_caller(state):
 
 
 def test_approver_sees_hidden_characters(state, monkeypatch, capsys):
-    gateway.PENDING.mkdir(parents=True)
-    (gateway.PENDING / "abcd.json").write_text(json.dumps(
-        {"plan_id": PLAN_ID, "workspace": "demo", "requested_at": "x", "objective": "sửa lỗi \u202egnp.exe\u200b \x1b[2K"}))
+    pending("abcd", objective="sửa lỗi \u202egnp.exe\u200b \x1b[2K")
     monkeypatch.setattr("builtins.input", lambda _: "no")
     assert gateway._human(["approve", "abcd"]) == 1
     out = capsys.readouterr().out
@@ -394,8 +437,9 @@ def test_only_listed_values_reach_cao(state):
     out = start(executor_model="opus", executor_effort="high", reviewer_model="gpt-6-astra", reviewer_effort="xhigh",
                 step_timeout_seconds=300, max_rounds=2)
     chosen = {"executor_model": "opus", "executor_effort": "high", "reviewer_model": "gpt-6-astra", "reviewer_effort": "xhigh"}
-    assert state.calls[-1][2]["body"]["inputs"] == {"objective": "x", "criteria": "y", "check_cmd": "pytest -q",
-                                                    "max_rounds": 2, "step_timeout": 300, **chosen}
+    sent = {k: v for k, v in state.calls[-1][2]["body"]["inputs"].items() if k != "nonce"}
+    assert sent == {"objective": "x", "criteria": "y", "check_cmd": "pytest -q", "max_rounds": 2, "step_timeout": 300,
+                    **chosen, "base": head(state), "decisions": "", "continue_of": ""}
     assert out["options"] == {**chosen, "step_timeout": 300} and out["worst_case_minutes"] == 38
 
 
@@ -421,7 +465,7 @@ def test_approval_answer_carries_options_too(state):
     configure(state, run_options=RUN_OPTIONS)
     out = start(executor_model="fable")
     assert out["status"] == "approval_required" and out["options"]["executor_model"] == "fable" and out["worst_case_minutes"] == 89
-    assert json.loads((gateway.PENDING / f"{out['plan_ref']}.json").read_text())["executor_model"] == "fable"
+    assert json.loads((gateway.PENDING / f"{out['plan_ref']}.json").read_text())["inputs"]["executor_model"] == "fable"
 
 
 def ended(run_state, seconds_ago, run_id="wf-old"):
@@ -461,9 +505,13 @@ def test_list_workspaces_shows_the_choices_and_nothing_else(state):
 
 
 def pending(name, **extra):
+    """Một tệp chờ duyệt theo khuôn request/inputs/show, vừa yêu cầu; `extra` là các input của run."""
+    inputs = {"objective": "o", "criteria": "c", **extra}
     gateway.PENDING.mkdir(parents=True, exist_ok=True)
     (gateway.PENDING / f"{name}.json").write_text(json.dumps(
-        {"plan_id": PLAN_ID, "workspace": "demo", "requested_at": "x", "objective": "o", "criteria": "c", **extra}))
+        {"plan_id": PLAN_ID, "plan_ref": name, "requested_at": time.time(), "approved_at": None,
+         "request": {"workspace": "demo", **inputs}, "inputs": inputs,
+         "show": {"plan_ref": name, "workspace": "demo", **inputs}}))
 
 
 def test_approver_sees_models_efforts_and_worst_case(state, monkeypatch, capsys):
@@ -483,7 +531,7 @@ def test_approver_sees_models_efforts_and_worst_case(state, monkeypatch, capsys)
     out = capsys.readouterr().out
     assert "Người làm (Claude): model mặc định của CLI, mức suy luận mặc định của CLI\n" in out
     assert "Hạn mỗi bước 600 giây, tối đa 2 vòng: cả run dài nhất khoảng 68 phút\n" in out
-    pending("old")                                                      # tệp tạo trước khi nâng cấp
+    pending("old")                                                      # tệp chờ duyệt thiếu các input đó
     gateway._human(["approve", "old"])
     out = capsys.readouterr().out
     assert "Người soát (Codex): model mặc định của CLI, mức suy luận mặc định của CLI\n" in out
@@ -534,3 +582,155 @@ def test_gateway_refuses_to_start_when_a_default_exceeds_the_ceiling(state, tmp_
     p = subprocess.run([sys.executable, "-m", "agent_bridge.gateway", "serve", str(tmp_path / "s.sock")],
                        env={"PYTHONPATH": SRC, "BRIDGE_STATE": str(bad)}, capture_output=True, text=True, timeout=30)
     assert p.returncode != 0 and "8400" in p.stderr and not (tmp_path / "s.sock").exists()
+
+
+def test_fixed_inputs_and_a_nonce_that_never_leaves_the_server(state, clock):
+    c = plans(state)
+    out = start(max_rounds=99)
+    kept = waiting(out["plan_ref"])
+    nonce = kept["inputs"].pop("nonce")
+    assert re.fullmatch("[0-9a-f]{32}", nonce) and nonce not in json.dumps(out)
+    assert nonce not in gateway.AUDIT.read_text()
+    assert kept["inputs"] == {"objective": "x", "criteria": "y", "check_cmd": "pytest -q", "max_rounds": 5,
+                              "step_timeout": 600, **NO_OPTIONS, "base": head(state), "decisions": "", "continue_of": ""}
+    assert kept["request"] == {"workspace": "demo", **kept["inputs"]}
+    assert stat.S_IMODE((gateway.PENDING / f"{out['plan_ref']}.json").stat().st_mode) == 0o600
+
+
+def test_approve_arguments_show_what_will_run(state, clock):
+    plans(state)
+    configure(state, run_options=RUN_OPTIONS)
+    (state.root / "workspaces" / "demo" / "new.txt").write_text("x")
+    out = start(executor_model="fable", max_rounds=2)
+    assert out["approve_arguments"] == {
+        "plan_ref": out["plan_ref"], "workspace": "demo", "head": head(state), "uncommitted_files": 1,
+        "objective": "x", "criteria": "y", "max_rounds": 2, "executor_model": "fable", "executor_effort": "",
+        "reviewer_model": "", "reviewer_effort": "", "step_timeout_seconds": 600, "worst_case_minutes": 68,
+        "continue_run": "", "question": "", "answer": "", "abandons": ""}
+    assert waiting(out["plan_ref"])["show"] == out["approve_arguments"]
+    assert "six-digit code" in out["message"] and "approve_plan" in out["message"] and out["options"]["executor_model"] == "fable"
+
+
+def test_plans_expire_after_thirty_minutes(state, clock, monkeypatch, capsys):
+    c = plans(state)
+    first = start()
+    clock.now += 1801                                         # chờ duyệt quá 30 phút
+    monkeypatch.setattr("builtins.input", lambda _: "duyet")
+    assert gateway._human(["approve", first["plan_ref"]]) == 1 and "hết hạn" in capsys.readouterr().err and not c.approved
+    second = start()
+    assert second["plan_ref"] != first["plan_ref"]
+    assert gateway._human(["approve", second["plan_ref"]]) == 0
+    clock.now += 1801                                         # đã duyệt mà 30 phút không chạy
+    third = start()
+    assert third["status"] == "approval_required" and third["plan_ref"] not in (first["plan_ref"], second["plan_ref"])
+    assert c.submitted == []
+
+
+def test_changed_worktree_after_approval_needs_a_new_plan(state, clock, monkeypatch):
+    c = plans(state)
+    first = start()
+    monkeypatch.setattr("builtins.input", lambda _: "duyet")
+    gateway._human(["approve", first["plan_ref"]])
+    c.baseline = "b1"                                         # CAO ghim trạng thái thư mục: mã kế hoạch đổi
+    out = start()
+    assert out["status"] == "approval_required" and out["plan_ref"] != first["plan_ref"] and c.submitted == []
+    assert "changed since" in out["note"] and [f.stem for f in gateway.PENDING.glob("*.json")] == [out["plan_ref"]]
+
+
+def test_a_garbled_pending_file_does_not_break_the_tool(state, clock, monkeypatch, capsys):
+    plans(state)
+    gateway.PENDING.mkdir(parents=True)
+    (gateway.PENDING / "0123456789abcdef.json").write_text("{")
+    assert start()["status"] == "approval_required"
+    assert gateway._human(["pending"]) == 0 and gateway._human(["approve", "0123456789abcdef"]) == 1
+
+
+def test_inputs_too_large_for_the_orchestrator_are_refused_with_the_size(state, clock):
+    with pytest.raises(gateway.Refused, match=r"too large for one run by \d+ bytes"):
+        gateway.start_workflow(workspace="demo", objective="ố" * 4000, criteria="ế" * 6000)
+    assert not [c for c in state.calls if c[0] == "POST"]
+
+
+def test_terminal_approval_leaves_an_audit_line(state, clock, monkeypatch):
+    plans(state)
+    ref = start()["plan_ref"]
+    monkeypatch.setattr("builtins.input", lambda _: "duyet")
+    gateway._human(["approve", ref])
+    line = json.loads(gateway.AUDIT.read_text().splitlines()[-1])
+    assert line["tool"] == "approve@terminal" and line["ok"] is True and line["args"] == {"plan_ref": ref, "workspace": "demo"}
+
+
+def test_terminal_lines_never_carry_the_nonce_or_the_plan_id(state, clock, monkeypatch, capsys):
+    plans(state)
+    first, second = start(), gateway.start_workflow(workspace="demo", objective="z" * 100, criteria="y")
+    monkeypatch.setattr("builtins.input", lambda _: "duyet")
+    assert gateway._human(["approve", first["plan_ref"]]) == 0
+    approve = capsys.readouterr()
+    assert gateway._human(["pending"]) == 0
+    listed = capsys.readouterr().out.splitlines()
+    by_ref = {row.split()[0]: row for row in listed}
+    assert len(listed) == 2 and set(by_ref) == {first["plan_ref"], second["plan_ref"]}
+    assert by_ref[first["plan_ref"]].endswith("  demo  'x'  đã duyệt")
+    assert by_ref[second["plan_ref"]].endswith("  demo  '" + "z" * 70 + "'")          # 70 ký tự đầu, chưa duyệt
+    assert time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(NOW)) in by_ref[second["plan_ref"]]   # giờ máy
+    printed = approve.out + approve.err + "\n".join(listed) + gateway.AUDIT.read_text()
+    for ref in (first["plan_ref"], second["plan_ref"]):
+        kept = waiting(ref)
+        assert kept["plan_id"][8:] not in printed and kept["inputs"]["nonce"] not in printed
+
+
+def test_a_workspace_without_a_commit_is_refused(state, clock):
+    plans(state)
+    repo = state.root / "workspaces" / "fresh"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "a.txt").write_text("x")
+    cfg = json.loads(gateway.CONFIG.read_text())
+    cfg["workspaces"]["fresh"] = {"write": True, "step_timeout": 600}
+    gateway.CONFIG.write_text(json.dumps(cfg))
+    with pytest.raises(gateway.Refused, match="the workspace has no commit to start from"):
+        gateway.start_workflow(workspace="fresh", objective="x", criteria="y")
+    assert not [c for c in state.calls if c[0] == "POST"]
+
+
+def test_a_plan_that_expires_while_the_operator_reads_is_not_approved(state, clock, monkeypatch, capsys):
+    c = plans(state)
+    ref = start()["plan_ref"]
+
+    def slow(_):
+        clock.now += 1801                                     # người đọc màn duyệt quá 30 phút
+        return "duyet"
+    monkeypatch.setattr("builtins.input", slow)
+    assert gateway._human(["approve", ref]) == 1 and "hết hạn" in capsys.readouterr().err and not c.approved
+
+
+def test_two_calls_at_once_still_buy_one_run(state, clock, monkeypatch):
+    c = plans(state)
+    ref = start()["plan_ref"]
+    monkeypatch.setattr("builtins.input", lambda _: "duyet")
+    gateway._human(["approve", ref])
+    inner = state.fake.reply
+
+    def slow(method, path, kw):                               # CAO chậm: lời gọi thứ hai tới khi lời đầu còn đang nộp
+        if path == "/workflows/runs:submit":
+            time.sleep(0.3)
+        return inner(method, path, kw)
+    state.fake.reply = slow
+    out = []
+    calls = [threading.Thread(target=lambda: out.append(start())) for _ in range(2)]
+    for t in calls:
+        t.start()
+    for t in calls:
+        t.join()
+    assert sorted(o["status"] for o in out) == ["approval_required", "started"] and len(c.submitted) == 1
+
+
+def test_an_approval_the_orchestrator_lost_is_asked_for_again(state, clock, monkeypatch):
+    c = plans(state)
+    ref = start()["plan_ref"]
+    monkeypatch.setattr("builtins.input", lambda _: "duyet")
+    gateway._human(["approve", ref])
+    c.approved.clear()                                        # CAO không còn lượt duyệt đó
+    out = start()
+    assert out["status"] == "approval_required" and out["plan_ref"] == ref and waiting(ref)["approved_at"] is None
+    assert c.submitted == []

@@ -36,7 +36,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from agent_bridge import cao, options
+from agent_bridge import cao, options, runs
 from agent_bridge.redact import redact
 
 STATE = cao.STATE
@@ -48,7 +48,9 @@ RESULTS = STATE / "home" / "results"  # review_loop.py tự lưu kết quả c�
 # được hạn bước. Trước khi thêm một giá trị vào run_options: python3 deploy/check_options.py
 CONFIG = STATE / "gateway.json"
 AUDIT = STATE / "gateway" / "audit.log"
-PENDING = STATE / "gateway" / "pending"
+PENDING = STATE / "gateway" / "pending"  # tệp chờ duyệt (agent_bridge.runs): giữ nonce và mã kế hoạch của CAO
+BOOK = STATE / "gateway" / "runs"        # sổ run do gateway nộp
+_now = time.time                        # đồng hồ của tệp chờ duyệt; test thay hàm này
 
 WORKFLOW = "review_loop"            # kịch bản cố định; ChatGPT không chọn được kịch bản khác
 ASK_AGENTS = {"codex": ("codex", "codex_reviewer")}  # chỉ profile chỉ-đọc. Claude chưa có profile chỉ-đọc.
@@ -58,6 +60,13 @@ _ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
 REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/~^-]{0,99}")
 PLAN = re.compile(r"plan-v2:[0-9a-f]{64}")
+SHA = re.compile(r"[0-9a-f]{40}")
+APPROVE_MESSAGE = (
+    "Show approve_arguments to the user exactly as they are and ask for the current six-digit code from their "
+    "authenticator app. Then call approve_plan with that code and exactly these arguments. Never guess, reuse or "
+    "remember a code. Without a phone the user can approve on the server (python -m agent_bridge.gateway approve "
+    "<plan_ref>). After approval, call start_workflow again with exactly the same arguments within 30 minutes.")
+CHANGED_NOTE = "the workspace changed since the earlier plan was shown; this is a new plan to approve"
 
 mcp = MCPServer("chalicelab-agent-bridge", instructions=(
     "ChaliceLab Agent Bridge. Start coding workflows (Claude implements, Codex reviews independently) on "
@@ -229,6 +238,16 @@ def _sandbox(ws: Path, argv: list[str], limit: int = 400_000, timeout: int = 10)
     return text + ("\n[...cut at %d bytes]" % limit if len(out) > limit else "")
 
 
+def _repo_state(path: Path) -> tuple[str, int]:
+    """Commit đầy đủ của HEAD và số tệp chưa commit (kể cả tệp chưa theo dõi), một lời gọi sandbox. Run bắt đầu từ
+    commit này (input `base`); người duyệt thấy cả hai số, vì CAO ghim cả tệp đang sửa vào mã kế hoạch."""
+    head, _, rest = _sandbox(path, ["sh", "-c", "git rev-parse --verify -q HEAD; git --no-pager status --porcelain"
+                                    " 2>/dev/null"]).partition("\n")
+    if not SHA.fullmatch(head):
+        raise Refused("the workspace has no commit to start from")
+    return head, len([line for line in rest.splitlines() if line.strip()])
+
+
 def _page(text: str, offset: int = 0) -> dict:
     text = redact(text or "")
     offset = max(0, int(offset))
@@ -284,6 +303,16 @@ def _ask_terminal(conversation_id: str) -> dict:
     return t
 
 
+def _audit(tool: str, args: dict, t0: float, error: str | None) -> None:
+    """Một dòng sổ kiểm toán trên máy: công cụ (hoặc việc của người ở terminal), tham số đã che và cắt, kết quả."""
+    AUDIT.parent.mkdir(parents=True, exist_ok=True)
+    with AUDIT.open("a") as f:
+        brief = {k: (redact(v[:400])[:200] if isinstance(v, str) else v) for k, v in args.items()}
+        f.write(json.dumps({"ts": round(t0, 3), "tool": tool, "args": brief, "ok": error is None,
+                            "ms": round((time.time() - t0) * 1000), **({"error": error} if error else {})},
+                           ensure_ascii=False) + "\n")
+
+
 def tool(*, read_only: bool, destructive: bool = False, title: str):
     """Đăng ký một công cụ MCP và ghi sổ kiểm toán cho mỗi lời gọi."""
     def wrap(fn):
@@ -305,12 +334,7 @@ def tool(*, read_only: bool, destructive: bool = False, title: str):
                 err = f"{type(e).__name__}: {e}"[:300]  # chi tiết ở lại sổ trên máy
                 raise Refused("internal error; see the gateway audit log") from None
             finally:
-                AUDIT.parent.mkdir(parents=True, exist_ok=True)
-                with AUDIT.open("a") as f:
-                    brief = {k: (redact(v[:400])[:200] if isinstance(v, str) else v) for k, v in kwargs.items()}
-                    f.write(json.dumps({"ts": round(t0, 3), "tool": fn.__name__, "args": brief, "ok": err is None,
-                                        "ms": round((time.time() - t0) * 1000), **({"error": err} if err else {})},
-                                       ensure_ascii=False) + "\n")
+                _audit(fn.__name__, kwargs, t0, err)
         mcp.tool(title=title, annotations=ToolAnnotations(read_only_hint=read_only, destructive_hint=destructive,
                                                           idempotent_hint=read_only, open_world_hint=False))(audited)
         return audited
@@ -340,6 +364,9 @@ def list_workspaces() -> dict:
     return {"workspaces": out, "run_options": _run_options()}
 
 
+_START = threading.Lock()  # ponytail: gateway là một tiến trình; nhiều tiến trình thì khoá tệp
+
+
 @tool(read_only=False, title="Start a coding workflow")
 def start_workflow(*, workspace: str, objective: str, criteria: str, max_rounds: int = 0,
                    executor_model: str = "", executor_effort: str = "", reviewer_model: str = "",
@@ -356,7 +383,7 @@ def start_workflow(*, workspace: str, objective: str, criteria: str, max_rounds:
     not of the whole run (0 = the workspace default; the allowed range is in list_workspaces). The reply
     carries the applied options and worst_case_minutes, the longest the whole run can take with them. A run that
     could take longer than 8400 seconds is refused; the answer names the most rounds that still fit."""
-    _, cfg = _ws(workspace)
+    path, cfg = _ws(workspace)
     if not cfg.get("write"):
         raise Refused(f"workflows are disabled for workspace {workspace!r}")
     if not (objective or "").strip() or not (criteria or "").strip() or len(objective) > 4000 or len(criteria) > 6000:
@@ -365,33 +392,58 @@ def start_workflow(*, workspace: str, objective: str, criteria: str, max_rounds:
                     reviewer_model=reviewer_model, reviewer_effort=reviewer_effort,
                     step_timeout_seconds=step_timeout_seconds)  # trước mọi lời gọi tới CAO
     rounds = _rounds(max_rounds, opts["step_timeout"])
-    runs = cao.call("GET", "/workflows/runs")
-    busy = [r["run_id"] for r in runs if r.get("state") == "running"]
+    listed = cao.call("GET", "/workflows/runs")
+    busy = [r["run_id"] for r in listed if r.get("state") == "running"]
     if busy:
         raise Refused(f"a workflow is already running: {busy[0]}")  # ponytail: một run một lúc; hạn mức thuê bao
-    _cooldown(runs)
+    _cooldown(listed)
+    base, dirty = _repo_state(path)
     # Mọi lựa chọn nằm trong inputs, tức trong mã kế hoạch: người duyệt duyệt đúng model, mức và hạn giờ sẽ chạy.
-    inputs = {"objective": objective, "criteria": criteria, "check_cmd": cfg.get("check_cmd", ""),
-              "max_rounds": rounds, **opts}
-    chosen = {"options": opts, "worst_case_minutes": math.ceil(
-        options.worst_case_seconds(inputs["max_rounds"], opts["step_timeout"]) / 60)}
-    run_id = f"wf-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{secrets.token_hex(2)}"
-    try:
-        cao.call("POST", "/workflows/runs:submit", body={
-            "name_or_path": WORKFLOW, "inputs": inputs, "run_id": run_id, "working_directory": f"/workspace/{workspace}"})
-    except cao.CaoError as e:
-        plan = PLAN.search(json.dumps(e.body)) if e.status == 403 else None
-        if not plan:
-            raise
-        PENDING.mkdir(parents=True, exist_ok=True)  # để người duyệt thấy mình duyệt cái gì
-        (PENDING / (plan.group()[8:24] + ".json")).write_text(json.dumps(
-            {"plan_id": plan.group(), "workspace": workspace, "requested_at": time.strftime("%Y-%m-%d %H:%M:%S %z"),
-             **inputs}, ensure_ascii=False, indent=1))
-        return {"status": "approval_required", "plan_ref": plan.group()[8:24],
-                "message": "A human must approve this plan on the server (python -m agent_bridge.gateway approve "
-                           f"{plan.group()[8:24]}). Then call start_workflow again with exactly the same arguments.",
-                **chosen}
-    return {"status": "started", "run_id": run_id, "max_rounds": inputs["max_rounds"], **chosen}
+    fixed = {"objective": objective, "criteria": criteria, "check_cmd": cfg.get("check_cmd", ""),
+             "max_rounds": rounds, **opts, "base": base, "decisions": "", "continue_of": ""}
+    over = runs.input_bytes({**fixed, "nonce": "0" * 32}) - runs.INPUT_BUDGET
+    if over > 0:
+        raise Refused(f"objective and criteria are too large for one run by {over} bytes (accented letters "
+                      "count six bytes each); shorten them")
+    worst = math.ceil(options.worst_case_seconds(rounds, opts["step_timeout"]) / 60)
+    chosen = {"options": opts, "worst_case_minutes": worst}
+    # Đúng thứ người duyệt thấy, trên ChatGPT hay ở terminal; approve_plan so từng khoá với bản giữ trên máy.
+    shown = {"workspace": workspace, "head": base, "uncommitted_files": dirty, "objective": objective,
+             "criteria": criteria, "max_rounds": rounds,
+             **{k: opts[k] for k in ("executor_model", "executor_effort", "reviewer_model", "reviewer_effort")},
+             "step_timeout_seconds": opts["step_timeout"], "worst_case_minutes": worst,
+             "continue_run": "", "question": "", "answer": "", "abandons": ""}
+    # Mỗi lần duyệt mua đúng một run: nonce mới cho mỗi kế hoạch, nên kế hoạch đã duyệt không chạy lần thứ hai.
+    # Nonce và mã kế hoạch của CAO chỉ nằm trong tệp chờ duyệt trên máy, không vào câu trả lời hay sổ.
+    with _START:  # tìm tệp chờ duyệt, nộp, xoá tệp: hai lời gọi cùng lúc không chạy chung một lượt duyệt
+        request = {"workspace": workspace, **fixed}
+        pend, note = runs.pending_find(PENDING, request, _now()), {}
+        while True:
+            inputs = pend["inputs"] if pend else {**fixed, "nonce": secrets.token_hex(16)}
+            run_id = f"wf-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{secrets.token_hex(2)}"
+            try:
+                cao.call("POST", "/workflows/runs:submit", body={
+                    "name_or_path": WORKFLOW, "inputs": inputs, "run_id": run_id,
+                    "working_directory": f"/workspace/{workspace}"})
+            except cao.CaoError as e:
+                plan = PLAN.search(json.dumps(e.body)) if e.status == 403 else None
+                if not plan:
+                    raise
+                if pend and plan.group() == pend["plan_id"]:  # vẫn chờ duyệt (hoặc CAO không còn lượt duyệt đó)
+                    runs.pending_mark(PENDING, pend["plan_ref"], None)
+                    return {"status": "approval_required", "plan_ref": pend["plan_ref"], "approve_arguments": pend["show"],
+                            "message": APPROVE_MESSAGE, **chosen}
+                if pend:  # repo đã đổi từ lúc kế hoạch được trình: bỏ, lập kế hoạch mới
+                    runs.pending_drop(PENDING, pend["plan_ref"])
+                    pend, note = None, {"note": CHANGED_NOTE}
+                    continue
+                show = {"plan_ref": plan.group()[8:24], **shown}
+                ref = runs.pending_write(PENDING, plan.group(), request=request, inputs=inputs, show=show, now=_now())
+                return {"status": "approval_required", "plan_ref": ref, "approve_arguments": show,
+                        "message": APPROVE_MESSAGE, **chosen, **note}
+            if pend:
+                runs.pending_drop(PENDING, pend["plan_ref"])
+            return {"status": "started", "run_id": run_id, "max_rounds": rounds, **chosen}
 
 
 def _step_order(step: dict) -> tuple:
@@ -576,41 +628,62 @@ def get_execution_evidence(*, run_id: str) -> dict:
 
 # ---------------------------------------------------------------- phần của người, trên máy
 
+GONE = "Kế hoạch không còn (không có hoặc đã hết hạn 30 phút). Gọi lại start_workflow."
+
+
+def _plain(text: str) -> str:
+    """Chữ tới từ ChatGPT: ký tự điều khiển và ký tự định dạng (đảo chiều chữ, không độ rộng) hiện thành \\uXXXX,
+    để người duyệt thấy đúng thứ mình duyệt."""
+    return "".join(c if c.isprintable() or c == "\n" else f"\\u{ord(c):04x}" for c in text)
+
+
 def _human(argv: list[str]) -> int:
-    files = sorted(PENDING.glob("*.json")) if PENDING.is_dir() else []
+    """Lệnh của người trên máy. Tệp chờ duyệt mang nonce và mã kế hoạch của CAO: không dòng nào in ra hai thứ đó."""
     if argv[0] == "pending":
-        for f in files:
-            d = json.loads(f.read_text())
-            print(f"{f.stem}  {d['requested_at']}  {d['workspace']}  {d['objective'][:70]!r}")
+        for ref in sorted(f.stem for f in PENDING.glob("*.json")) if PENDING.is_dir() else []:
+            d = runs.pending_load(PENDING, ref, _now())  # tệp hết hạn hay hỏng: xoá, không liệt kê
+            if d is not None:
+                at = time.strftime("%Y-%m-%d %H:%M:%S %z", time.localtime(d["requested_at"]))  # giờ máy
+                goal = str(d["request"].get("objective", ""))[:70]
+                print(_plain(f"{ref}  {at}  {d['request']['workspace']}  {goal!r}"
+                             + ("  đã duyệt" if d["approved_at"] is not None else "")))
         return 0
-    f = PENDING / f"{_name(argv[1], 'plan ref')}.json"
-    d = json.loads(f.read_text())
+    ref = _name(argv[1], "plan ref")
+    d = runs.pending_load(PENDING, ref, _now())
+    if d is None:
+        print(GONE, file=sys.stderr)
+        return 1
     # Ba dòng chữ thường đứng trước khối JSON: thứ người duyệt cần cân nhắc nhất là ai chạy model nào, ở mức nào,
-    # và cả run có thể kéo dài bao lâu. Tệp chờ tạo trước khi có các tham số này thì thiếu trường: nói rõ là thiếu.
+    # và cả run có thể kéo dài bao lâu. Đọc từ input sẽ nộp cho CAO; thiếu trường thì nói rõ là thiếu.
     def say(v: object) -> str:
         return str(v) if v else "mặc định của CLI"
 
-    t, n = d.get("step_timeout"), d.get("max_rounds")
+    i = d["inputs"]
+    t, n = i.get("step_timeout"), i.get("max_rounds")
     lines = [
-        f"Người làm (Claude): model {say(d.get('executor_model'))}, mức suy luận {say(d.get('executor_effort'))}",
-        f"Người soát (Codex): model {say(d.get('reviewer_model'))}, mức suy luận {say(d.get('reviewer_effort'))}",
+        f"Người làm (Claude): model {say(i.get('executor_model'))}, mức suy luận {say(i.get('executor_effort'))}",
+        f"Người soát (Codex): model {say(i.get('reviewer_model'))}, mức suy luận {say(i.get('reviewer_effort'))}",
         f"Hạn mỗi bước {t} giây, tối đa {n} vòng: cả run dài nhất khoảng "
         f"{math.ceil(options.worst_case_seconds(n, t) / 60)} phút"
         if type(t) is int and type(n) is int else "Hạn mỗi bước và số vòng: không có trong tệp chờ duyệt"]
-    shown = "\n".join(lines) + "\n" + json.dumps(
-        {k: v for k, v in d.items() if k != "plan_id"}, ensure_ascii=False, indent=1)
-    # Chữ này tới từ ChatGPT: ký tự điều khiển và ký tự định dạng (đảo chiều chữ, không độ rộng) hiện thành \uXXXX,
-    # để người duyệt thấy đúng thứ mình duyệt.
-    print("".join(c if c.isprintable() or c == "\n" else f"\\u{ord(c):04x}" for c in shown))
+    print(_plain("\n".join(lines) + "\n" + json.dumps(d["show"], ensure_ascii=False, indent=1)))
     if input("Duyệt kế hoạch này? gõ 'duyet' để đồng ý: ").strip() != "duyet":
+        return 1
+    t0 = time.time()
+    if runs.pending_load(PENDING, ref, _now()) is None:  # hết hạn hoặc đã chạy trong lúc người đọc
+        print(GONE, file=sys.stderr)
         return 1
     try:
         cao.call("POST", "/workflows/plans/approve", body={"plan_id": d["plan_id"]})
     except OSError:  # không có socket: hộp CAO chưa chạy. Tệp chờ còn nguyên, bật hộp rồi duyệt lại.
         print("Chưa duyệt được: hộp CAO không chạy (python3 deploy/box.py up). Kế hoạch vẫn đang chờ.", file=sys.stderr)
         return 1
-    f.unlink()
-    print("Đã duyệt. Gọi lại start_workflow với đúng các tham số cũ.")
+    except cao.CaoError as e:  # không in thân lỗi: nó có thể nhắc lại mã kế hoạch
+        print(f"Chưa duyệt được: CAO trả lỗi {e.status}. Kế hoạch vẫn đang chờ.", file=sys.stderr)
+        return 1
+    runs.pending_mark(PENDING, ref, _now())  # đánh dấu, không xoá: start_workflow sau đó nộp đúng input này
+    _audit("approve@terminal", {"plan_ref": ref, "workspace": d["request"]["workspace"]}, t0, None)
+    print("Đã duyệt. Gọi lại start_workflow với đúng các tham số cũ trong 30 phút.")
     return 0
 
 

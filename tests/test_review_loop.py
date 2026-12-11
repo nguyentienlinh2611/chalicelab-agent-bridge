@@ -290,3 +290,9 @@ def test_script_and_gateway_agree_on_names(wf):
     assert (wf.EXECUTOR[1], wf.REVIEWER[1]) == (options.BASE["executor"], options.BASE["reviewer"])
     assert all(wf.EFFORT.fullmatch(e) for levels in options.EFFORTS.values() for e in levels)
     assert wf.role(wf.REVIEWER, "gpt-6-astra", "xhigh")[0][1] == options.variant_name("reviewer", "xhigh")
+    from agent_bridge import runs
+    for s in ("a\u200b\x07b  c\n d", "e\u0301", "é" * 1500, "x" * 999 + " " + "y" * 50, "",
+              "a \u200b b", "a \x07 b", "a \ufeff b", "a \u00ad b", "e\u200b\u0301",
+              "x" * 999 + " \u200b" + "y" * 50):
+        assert wf.normalise(s) == runs.normalise(s)
+    assert {"nonce", "base", "decisions", "continue_of"} <= set(wf.INPUTS)
