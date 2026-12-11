@@ -91,8 +91,8 @@ class Halt(Exception):
 
 def normalise(s: str) -> str:
     """Một dạng duy nhất của câu hỏi: thứ được lưu, thứ Linh thấy, thứ đem so lúc duyệt. Gọi hai lần vẫn ra một."""
-    s = unicodedata.normalize("NFC", " ".join((s or "").split()))
-    s = "".join(c for c in s if c.isprintable())
+    s = "".join(c for c in (s or "") if c.isprintable() or c.isspace())  # lọc trước, gộp khoảng trắng sau
+    s = unicodedata.normalize("NFC", " ".join(s.split()))
     return s[:QUESTION_MAX].rstrip() + " [cut]" if len(s) > QUESTION_MAX else s
 
 

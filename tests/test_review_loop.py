@@ -97,10 +97,17 @@ def test_question_takes_the_last_marker_and_allows_a_bullet(wf):
 
 
 def test_normalise_is_bounded_and_stable(wf):
-    assert wf.normalise("a​\x07b  c\n d") == "ab c d" and wf.normalise("é") == "é"   # NFC
+    assert wf.normalise("a\u200b\x07b  c\n d") == "ab c d" and wf.normalise("e\u0301") == "\u00e9"   # NFC
     for long in ("é" * 1500, "x" * 999 + " " + "y" * 50):
         cut = wf.normalise(long)
         assert len(cut) <= 1006 and cut.endswith(" [cut]") and wf.normalise(cut) == cut   # so sánh lúc duyệt dựa vào điều này
+
+
+@pytest.mark.parametrize("s", ["a \u200b b", "a \x07 b", "a \ufeff b", "a \u00ad b", "e\u200b\u0301", "x" * 999 + " \u200b" + "y" * 50])
+def test_normalise_gives_the_same_text_when_run_twice(wf, s):
+    once = wf.normalise(s)
+    assert wf.normalise(once) == once and "  " not in once
+
 
 
 def test_executor_question_stops_the_run_at_once(wf, monkeypatch):
