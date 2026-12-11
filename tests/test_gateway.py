@@ -1189,3 +1189,206 @@ def test_a_strange_answer_from_the_orchestrator_only_drops_asked_at(state, clock
     state.fake.reply = reply
     got = {w["name"]: w for w in gateway.list_workspaces()["workspaces"]}["demo"]["open_question"]
     assert got["question"] == "Giữ?" and got["asked_at"] is None
+
+
+def asking(state, c, question="Giữ tên cũ hay đổi?", **kw):
+    """Một run đã chạy và dừng để hỏi; trả mã run."""
+    rid = started(state, c, **(kw or {"objective": "x", "criteria": "y"}))
+    result(rid, status="escalated:needs_input", question=question, asked_at_step="implement-1")
+    return rid
+
+
+def continuation(state, c, clock, rid, answer):
+    """Một lượt nối tiếp đã được duyệt và CAO đã nhận; trả mã run của lượt đó."""
+    clock.now += 10
+    return started(state, c, continue_run=rid, answer=answer)
+
+
+def asking_continuation(state, c, clock, rid, question, answer="a"):
+    new = continuation(state, c, clock, rid, answer)
+    result(new, status="escalated:needs_input", question=question, asked_at_step="propose")
+    return new
+
+
+def test_continuation_runs_the_original_task_with_the_answer(state, clock):       # H24
+    c = plans(state)
+    enroll(state)
+    configure(state, run_options=RUN_OPTIONS)
+    rid = asking(state, c, objective="add f", criteria="tests pass", executor_model="fable", max_rounds=2)
+    base = head(state)
+    git(state.root / "workspaces" / "demo", "commit", "-q", "--allow-empty", "-m", "wip")
+    (state.root / "workspaces" / "demo" / "half.txt").write_text("x")
+    call = dict(workspace="demo", continue_run=rid, answer="Giữ tên cũ.")
+    out = gateway.start_workflow(**call)
+    a = out["approve_arguments"]
+    assert out["status"] == "approval_required"
+    assert (a["continue_run"], a["question"], a["answer"], a["abandons"]) == (rid, "Giữ tên cũ hay đổi?", "Giữ tên cũ.", "")
+    assert (a["objective"], a["criteria"], a["executor_model"], a["max_rounds"]) == ("add f", "tests pass", "fable", 2)
+    assert a["head"] == head(state) != base and a["uncommitted_files"] == 1
+    gateway.approve_plan(code=code_at(clock), **a)
+    new = gateway.start_workflow(**call)["run_id"]
+    sent = c.submitted[-1]
+    assert (sent["objective"], sent["criteria"], sent["base"], sent["continue_of"]) == ("add f", "tests pass", base, rid)
+    assert json.loads(sent["decisions"]) == [["Giữ tên cũ hay đổi?", "Giữ tên cũ."]]
+    assert json.loads((gateway.BOOK / f"{new}.json").read_text())["chain"] == rid
+
+
+def test_continuation_is_refused_with_a_reason(state, clock):                     # H25
+    c = plans(state)
+    with pytest.raises(gateway.Refused, match="was not started through this bridge"):   # run có trước bản này
+        gateway.start_workflow(workspace="demo", continue_run="wf-old", answer="a")
+    plain = started(state, c, objective="x", criteria="y")
+    result(plain, status="escalated:max_rounds")
+    with pytest.raises(gateway.Refused, match="did not stop to ask a question"):
+        gateway.start_workflow(workspace="demo", continue_run=plain, answer="a")
+    clock.now += 10
+    rid = asking(state, c, objective="p", criteria="q")
+    for extra in ({"objective": "new"}, {"criteria": "new"}, {"max_rounds": 2}, {"executor_model": "opus"}, {"step_timeout_seconds": 300}):
+        with pytest.raises(gateway.Refused, match="takes only workspace, continue_run and answer"):
+            gateway.start_workflow(workspace="demo", continue_run=rid, answer="a", **extra)
+    with pytest.raises(gateway.Refused, match="workflows are disabled"):          # `ro` không cho chạy workflow
+        gateway.start_workflow(workspace="ro", continue_run=rid, answer="a")
+    cfg = json.loads((state.root / "gateway.json").read_text())                   # cho `ro` chạy được: vẫn không nối
+    cfg["workspaces"]["ro"]["write"] = True                                       # tiếp được run của workspace khác
+    (state.root / "gateway.json").write_text(json.dumps(cfg))
+    with pytest.raises(gateway.Refused, match="was not started through this bridge on workspace 'ro'"):
+        gateway.start_workflow(workspace="ro", continue_run=rid, answer="a")
+    configure(state, demo={"write": False})                                       # cấu hình không còn cho phép
+    with pytest.raises(gateway.Refused, match="workflows are disabled"):
+        gateway.start_workflow(workspace="demo", continue_run=rid, answer="a")
+    configure(state, demo={"write": True})
+    clock.now += 10
+    newer = asking_continuation(state, c, clock, rid, "Câu mới?")                  # chuỗi có câu hỏi mới
+    with pytest.raises(gateway.Refused, match=f"the open question of this work is now in run {newer}"):
+        gateway.start_workflow(workspace="demo", continue_run=rid, answer="a")
+    done = continuation(state, c, clock, newer, "b")
+    result(done, status="approved")
+    with pytest.raises(gateway.Refused, match="is closed: the work was approved"):
+        gateway.start_workflow(workspace="demo", continue_run=newer, answer="a")
+
+
+def test_a_run_outside_the_chain_ends_the_chance_to_continue(state, clock):       # H25 (poc1), H31
+    c = plans(state)
+    rid = asking(state, c)
+    clock.now += 10
+    out = gateway.start_workflow(workspace="demo", objective="other", criteria="y")
+    assert out["approve_arguments"]["abandons"] == rid                             # màn duyệt nêu run sẽ bị bỏ dở
+    other = started(state, c, objective="other", criteria="y")
+    with pytest.raises(gateway.Refused, match=f"run {other} was started on this workspace after"):
+        gateway.start_workflow(workspace="demo", continue_run=rid, answer="a")
+
+
+def test_a_changed_answer_is_a_different_plan(state, clock):                      # H27
+    c = plans(state)
+    enroll(state)
+    rid = asking(state, c)
+    first = gateway.start_workflow(workspace="demo", continue_run=rid, answer="Giữ.")
+    gateway.approve_plan(code=code_at(clock), **first["approve_arguments"])
+    other = gateway.start_workflow(workspace="demo", continue_run=rid, answer="Đổi.")
+    assert other["status"] == "approval_required" and other["plan_ref"] != first["plan_ref"]
+    assert other["approve_arguments"]["answer"] == "Đổi." and len(c.submitted) == 1
+
+
+def test_a_failed_continuation_can_be_retried_on_the_same_question(state, clock):  # H30
+    c = plans(state)
+    rid = asking(state, c)
+    failed = continuation(state, c, clock, rid, "Giữ.")
+    result(failed, status="escalated:step_timeout", timed_out_step="implement-1")
+    out = gateway.start_workflow(workspace="demo", continue_run=rid, answer="Giữ, và thêm test.")
+    assert out["status"] == "approval_required"
+    assert json.loads(waiting(out["plan_ref"])["inputs"]["decisions"]) == [["Giữ tên cũ hay đổi?", "Giữ, và thêm test."]]
+    with pytest.raises(gateway.Refused, match="did not stop to ask"):
+        gateway.start_workflow(workspace="demo", continue_run=failed, answer="a")
+
+
+def test_a_second_question_carries_both_decisions(state, clock):
+    c = plans(state)
+    rid = asking(state, c)
+    newer = asking_continuation(state, c, clock, rid, "Có thêm test không?", answer="Giữ.")
+    out = gateway.start_workflow(workspace="demo", continue_run=newer, answer="Có.")
+    assert json.loads(waiting(out["plan_ref"])["inputs"]["decisions"]) == [["Giữ tên cũ hay đổi?", "Giữ."],
+                                                                            ["Có thêm test không?", "Có."]]
+    assert waiting(out["plan_ref"])["inputs"]["base"] == json.loads((gateway.BOOK / f"{rid}.json").read_text())["inputs"]["base"]
+
+
+def test_history_too_large_is_refused_with_how_much_to_cut(state, clock):         # H32
+    c = plans(state)
+    rid = asking(state, c, question="ỏ" * 900, objective="ố" * 1500, criteria="ế" * 2000)   # run đầu: 21.295 byte
+    with pytest.raises(gateway.Refused, match=r"\d+ bytes too large; shorten the answer by about \d+ characters, or "
+                                              r"start a new run"):
+        gateway.start_workflow(workspace="demo", continue_run=rid, answer="ờ" * 1000)   # 32.732 byte, vượt 476
+    assert gateway.start_workflow(workspace="demo", continue_run=rid, answer="ok")["status"] == "approval_required"   # 26.734
+
+
+@pytest.mark.parametrize("answer, ok", [("", False), ("   ", False), ("x" * 1001, False), ("a\x1b[2Jb", False),
+                                        ("a\u202eb", False), ("a\x00b", False), ("dòng 1\ndòng 2", True), ("x" * 1000, True)])
+def test_answer_must_be_plain_text(state, clock, answer, ok):
+    c = plans(state)
+    rid = asking(state, c)
+    if ok:
+        assert gateway.start_workflow(workspace="demo", continue_run=rid, answer=answer)["approve_arguments"]["answer"] == answer
+    else:
+        with pytest.raises(gateway.Refused, match="answer is required"):
+            gateway.start_workflow(workspace="demo", continue_run=rid, answer=answer)
+
+
+@pytest.mark.parametrize("change", [
+    {"decisions": "not json"}, {"decisions": '[["q"]]'}, {"decisions": '[["q", 1]]'}, {"decisions": '{"q": "a"}'},
+    {"decisions": 5}, {"decisions": None}, {"decisions": "[" * 100_000}, {"objective": 5}, {"objective": "  "},
+    {"objective": "x" * 4001}, {"criteria": None}, {"executor_model": 3}, {"step_timeout": "600"},
+    {"step_timeout": True}, {"step_timeout": 0}, {"max_rounds": 0}, {"max_rounds": 6}, {"max_rounds": 2.0},
+    {"max_rounds": True}, {"base": "HEAD~1"}, {"base": "A" * 40}, {"base": None},
+    "objective", "criteria", "decisions", "step_timeout", "max_rounds", "base", "reviewer_effort"])
+def test_a_garbled_run_book_entry_is_refused_never_a_crash(state, clock, change):
+    c = plans(state)
+    rid = asking(state, c)
+    f = gateway.BOOK / f"{rid}.json"
+    kept = json.loads(f.read_text())
+    if isinstance(change, str):
+        del kept["inputs"][change]
+    else:
+        kept["inputs"].update(change)
+    f.write_text(json.dumps(kept))
+    calls = len(state.calls)
+    with pytest.raises(gateway.Refused, match=f"damaged entry for run {rid}, so it cannot be continued"):
+        gateway.start_workflow(workspace="demo", continue_run=rid, answer="a")
+    assert len(state.calls) == calls                                              # từ chối trước mọi lời gọi tới CAO
+
+
+def test_a_result_whose_question_is_not_text_cannot_be_continued(state, clock):
+    c = plans(state)
+    rid = started(state, c, objective="x", criteria="y")
+    for fields in ({"status": "escalated:needs_input", "question": ["x"]}, {"status": "escalated:needs_input"},
+                   {"status": "escalated:needs_input", "question": " \x1b "}, {"status": ["escalated:needs_input"]}):
+        result(rid, **fields)
+        with pytest.raises(gateway.Refused, match=f"run {rid} did not stop to ask a question"):
+            gateway.start_workflow(workspace="demo", continue_run=rid, answer="a")
+    (gateway.RESULTS / f"{rid}.json").write_text("[" * 200_000)                    # JSON lồng sâu từ hộp
+    with pytest.raises(gateway.Refused, match=f"run {rid} did not stop to ask a question"):
+        gateway.start_workflow(workspace="demo", continue_run=rid, answer="a")
+    for bad in ("../x", "wf x"):
+        with pytest.raises(gateway.Refused, match="invalid continue_run"):
+            gateway.start_workflow(workspace="demo", continue_run=bad, answer="a")
+
+
+def test_a_continuation_is_checked_against_todays_configuration(state, clock):
+    c = plans(state)
+    configure(state, run_options=RUN_OPTIONS)
+    rid = asking(state, c, objective="x", criteria="y", executor_model="fable", max_rounds=5)
+    configure(state, run_options={**RUN_OPTIONS, "executor": {"models": ["opus"], "efforts": []}})
+    with pytest.raises(gateway.Refused, match=r"executor_model must be one of \['opus'\]"):
+        gateway.start_workflow(workspace="demo", continue_run=rid, answer="a")
+    configure(state, run_options=RUN_OPTIONS, demo={"step_timeout": 300})        # hạn bước cũ (600) nay vượt trần
+    with pytest.raises(gateway.Refused, match="step_timeout_seconds must be between 120 and 300"):
+        gateway.start_workflow(workspace="demo", continue_run=rid, answer="a")
+    configure(state, demo={"step_timeout": 600, "check_cmd": "make test"})
+    with pytest.MonkeyPatch.context() as m:                                       # trần của CAO hạ xuống
+        m.setattr(gateway.options, "RUN_CEILING_SECONDS", 5000)
+        with pytest.raises(gateway.Refused, match="max_rounds 5 with a 600s step limit can take 7860s"):
+            gateway.start_workflow(workspace="demo", continue_run=rid, answer="a")
+    answer = "Giữ  nguyên tên,\nđừng đổi "                                        # nguyên văn: không gộp, không cắt
+    out = gateway.start_workflow(workspace="demo", continue_run=rid, answer=answer)
+    kept = waiting(out["plan_ref"])["inputs"]
+    assert out["approve_arguments"]["answer"] == answer and out["options"]["executor_model"] == "fable"
+    assert kept["decisions"] == json.dumps([["Giữ tên cũ hay đổi?", answer]], ensure_ascii=False)
+    assert (kept["check_cmd"], kept["max_rounds"], kept["step_timeout"]) == ("make test", 5, 600)

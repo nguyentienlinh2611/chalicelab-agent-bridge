@@ -437,12 +437,62 @@ def list_workspaces() -> dict:
 
 
 _START = threading.Lock()  # ponytail: gateway là một tiến trình; nhiều tiến trình thì khoá tệp
+_PICKS = ("executor_model", "executor_effort", "reviewer_model", "reviewer_effort")
+
+
+def _answer_ok(answer: object) -> bool:
+    """Câu trả lời của Linh: chữ thường, có thể nhiều dòng, tối đa 1.000 ký tự. Giữ nguyên văn, không chuẩn hoá:
+    approve_plan so nó từng ký tự."""
+    return (isinstance(answer, str) and bool(answer.strip()) and len(answer) <= 1000
+            and all(c.isprintable() or c == "\n" for c in answer))
+
+
+def _continued(workspace: str, continue_run: str) -> dict:
+    """Việc mà lượt nối tiếp mang tiếp, hoặc Refused: chỉ câu hỏi đang mở mới nhất của một chuỗi do cầu nối này mở,
+    trên đúng workspace đó. Sổ run nằm ngoài hộp, nhưng mỗi giá trị lấy từ sổ vẫn được kiểm dạng: sai thì từ chối,
+    không bao giờ ném lỗi khác."""
+    entry = runs.book_read(BOOK, _name(continue_run, "continue_run"))
+    if entry is None or entry["workspace"] != workspace:
+        raise Refused(f"run {continue_run!r} was not started through this bridge on workspace {workspace!r}, "
+                      "so it cannot be continued")
+    res = _result_file(continue_run)
+    question = _question(res) if isinstance(res, dict) and res.get("status") == "escalated:needs_input" else ""
+    if not question:
+        raise Refused(f"run {continue_run} did not stop to ask a question; start a new run instead")
+    entries = runs.book_of(BOOK, workspace) or [entry]
+    if entries[-1]["chain"] != entry["chain"]:
+        raise Refused(f"run {entries[-1]['run_id']} was started on this workspace after run {continue_run}; "
+                      "its question can no longer be continued")
+    oq = runs.open_question(entries, _result_file)
+    if oq is None:
+        raise Refused(f"the question of run {continue_run} is closed: the work was approved in a later run")
+    if oq["run_id"] != continue_run:
+        raise Refused(f"the open question of this work is now in run {oq['run_id']}")
+    i = entry["inputs"]
+    try:
+        prior = json.loads(i["decisions"]) if i["decisions"] != "" else []
+    except (KeyError, TypeError, ValueError, RecursionError):
+        prior = None
+    ok = (isinstance(prior, list)
+          and all(isinstance(p, list) and len(p) == 2 and all(isinstance(x, str) for x in p) for p in prior)
+          and all(isinstance(i.get(k), str) for k in (*_PICKS, "objective", "criteria", "base"))
+          and i["objective"].strip() and i["criteria"].strip()
+          and len(i["objective"]) <= 4000 and len(i["criteria"]) <= 6000 and SHA.fullmatch(i["base"])
+          and type(i.get("step_timeout")) is int and i["step_timeout"] > 0
+          and type(i.get("max_rounds")) is int and 1 <= i["max_rounds"] <= 5)
+    if not ok:
+        raise Refused(f"the run book on the server has a damaged entry for run {continue_run}, so it cannot be "
+                      "continued; start a new run instead")
+    return {"objective": i["objective"], "criteria": i["criteria"], "picks": {k: i[k] for k in _PICKS},
+            "step_timeout": i["step_timeout"], "max_rounds": i["max_rounds"], "base": i["base"],
+            "decisions": prior, "question": question, "chain": entry["chain"]}
 
 
 @tool(read_only=False, title="Start a coding workflow")
-def start_workflow(*, workspace: str, objective: str, criteria: str, max_rounds: int = 0,
+def start_workflow(*, workspace: str, objective: str = "", criteria: str = "", max_rounds: int = 0,
                    executor_model: str = "", executor_effort: str = "", reviewer_model: str = "",
-                   reviewer_effort: str = "", step_timeout_seconds: int = 0) -> dict:
+                   reviewer_effort: str = "", step_timeout_seconds: int = 0, continue_run: str = "",
+                   answer: str = "") -> dict:
     """Start the fixed implement-and-review loop: Claude implements, Codex reviews independently, at most
     max_rounds (1-5, 0 = 3) rounds. `criteria` are the acceptance criteria, fixed for the whole run. Returns at once
     with a run_id to poll. May return status "approval_required": the user must approve the plan, either by giving
@@ -455,37 +505,62 @@ def start_workflow(*, workspace: str, objective: str, criteria: str, max_rounds:
     default. An effort needs the model of the same role. step_timeout_seconds is the time limit of EACH step,
     not of the whole run (0 = the workspace default; the allowed range is in list_workspaces). The reply
     carries the applied options and worst_case_minutes, the longest the whole run can take with them. A run that
-    could take longer than 8400 seconds is refused; the answer names the most rounds that still fit."""
+    could take longer than 8400 seconds is refused; the answer names the most rounds that still fit.
+
+    To continue a run that stopped with a question for the user (get_workflow_result shows needs_input), pass only
+    workspace, continue_run (that run's id) and answer (the user's own answer, max 1000 chars). Never write the
+    answer yourself. The objective, criteria and options stay those of the original run; the answer wins where it
+    differs from a criterion. A continuation is a new plan: the user approves it with a code like any run."""
+    cont = None
+    if continue_run:  # thứ tự kiểm của lượt nối tiếp: tham số, câu trả lời, workspace, sổ run, câu hỏi, lựa chọn
+        if any((objective, criteria, max_rounds, step_timeout_seconds, executor_model, executor_effort,
+                reviewer_model, reviewer_effort)):
+            raise Refused("a continuation takes only workspace, continue_run and answer; the objective, criteria "
+                          "and options stay those of the run being continued")
+        if not _answer_ok(answer):
+            raise Refused("answer is required (plain text, max 1000 chars)")
     path, cfg = _ws(workspace)
     if not cfg.get("write"):
         raise Refused(f"workflows are disabled for workspace {workspace!r}")
-    if not (objective or "").strip() or not (criteria or "").strip() or len(objective) > 4000 or len(criteria) > 6000:
-        raise Refused("objective (max 4000 chars) and criteria (max 6000 chars) are required")
-    opts = _options(workspace, cfg, executor_model=executor_model, executor_effort=executor_effort,
-                    reviewer_model=reviewer_model, reviewer_effort=reviewer_effort,
-                    step_timeout_seconds=step_timeout_seconds)  # trước mọi lời gọi tới CAO
+    if continue_run:  # lựa chọn của run đầu, kiểm lại với cấu hình hiện tại ngay dưới đây như mọi run
+        cont = _continued(workspace, continue_run)
+        objective, criteria, max_rounds = cont["objective"], cont["criteria"], cont["max_rounds"]
+        picks, step_timeout_seconds = cont["picks"], cont["step_timeout"]
+    else:
+        if not (objective or "").strip() or not (criteria or "").strip() or len(objective) > 4000 or len(criteria) > 6000:
+            raise Refused("objective (max 4000 chars) and criteria (max 6000 chars) are required")
+        picks = dict(zip(_PICKS, (executor_model, executor_effort, reviewer_model, reviewer_effort)))
+    opts = _options(workspace, cfg, **picks, step_timeout_seconds=step_timeout_seconds)  # trước mọi lời gọi tới CAO
     rounds = _rounds(max_rounds, opts["step_timeout"])
     listed = cao.call("GET", "/workflows/runs")
     busy = [r["run_id"] for r in listed if r.get("state") == "running"]
     if busy:
         raise Refused(f"a workflow is already running: {busy[0]}")  # ponytail: một run một lúc; hạn mức thuê bao
     _cooldown(listed)
-    base, dirty = _repo_state(path)
+    head, dirty = _repo_state(path)
     # Mọi lựa chọn nằm trong inputs, tức trong mã kế hoạch: người duyệt duyệt đúng model, mức và hạn giờ sẽ chạy.
+    # Lượt nối tiếp chạy tiếp từ gốc của run đầu chuỗi, mang mọi cặp hỏi–đáp đã có cộng cặp mới (nguyên văn).
     fixed = {"objective": objective, "criteria": criteria, "check_cmd": cfg.get("check_cmd", ""),
-             "max_rounds": rounds, **opts, "base": base, "decisions": "", "continue_of": ""}
+             "max_rounds": rounds, **opts, "base": cont["base"] if cont else head,
+             "decisions": json.dumps([*cont["decisions"], [cont["question"], answer]], ensure_ascii=False)
+             if cont else "", "continue_of": continue_run if cont else ""}
     over = runs.input_bytes({**fixed, "nonce": "0" * 32}) - runs.INPUT_BUDGET
     if over > 0:
-        raise Refused(f"objective and criteria are too large for one run by {over} bytes (accented letters "
+        raise Refused(f"the question-and-answer history makes this run's inputs {over} bytes too large; shorten the "
+                      f"answer by about {math.ceil(over / 6)} characters, or start a new run and copy the decisions "
+                      "so far into its objective" if cont else
+                      f"objective and criteria are too large for one run by {over} bytes (accented letters "
                       "count six bytes each); shorten them")
     worst = math.ceil(options.worst_case_seconds(rounds, opts["step_timeout"]) / 60)
     chosen = {"options": opts, "worst_case_minutes": worst}
+    # Run mới ngoài chuỗi bỏ dở câu hỏi đang mở của workspace: người duyệt thấy mã run đó.
+    abandons = None if cont else runs.open_question(runs.book_of(BOOK, workspace), _result_file)
     # Đúng thứ người duyệt thấy, trên ChatGPT hay ở terminal; approve_plan so từng khoá với bản giữ trên máy.
-    shown = {"workspace": workspace, "head": base, "uncommitted_files": dirty, "objective": objective,
-             "criteria": criteria, "max_rounds": rounds,
-             **{k: opts[k] for k in ("executor_model", "executor_effort", "reviewer_model", "reviewer_effort")},
+    shown = {"workspace": workspace, "head": head, "uncommitted_files": dirty, "objective": objective,
+             "criteria": criteria, "max_rounds": rounds, **{k: opts[k] for k in _PICKS},
              "step_timeout_seconds": opts["step_timeout"], "worst_case_minutes": worst,
-             "continue_run": "", "question": "", "answer": "", "abandons": ""}
+             "continue_run": continue_run if cont else "", "question": cont["question"] if cont else "",
+             "answer": answer if cont else "", "abandons": abandons["run_id"] if abandons else ""}
     # Mỗi lần duyệt mua đúng một run: nonce mới cho mỗi kế hoạch, nên kế hoạch đã duyệt không chạy lần thứ hai.
     # Nonce và mã kế hoạch của CAO chỉ nằm trong tệp chờ duyệt trên máy, không vào câu trả lời hay sổ.
     # tìm tệp chờ duyệt, lấy tệp, nộp, ghi lại: hai lời gọi (hai luồng hay hai tiến trình, kể cả terminal đang đánh
@@ -525,7 +600,8 @@ def start_workflow(*, workspace: str, objective: str, criteria: str, max_rounds:
                         "message": APPROVE_MESSAGE, **chosen, **note}
             started = {"status": "started", "run_id": run_id, "max_rounds": rounds, **chosen}
             try:  # ngay sau khi CAO nhận run; không ghi được thì run vẫn chạy, và ChatGPT phải biết điều đó
-                runs.book_write(BOOK, run_id, workspace=workspace, inputs=inputs, chain=run_id, now=_now())
+                runs.book_write(BOOK, run_id, workspace=workspace, inputs=inputs,
+                                chain=cont["chain"] if cont else run_id, now=_now())
             except (OSError, ValueError) as e:
                 with contextlib.suppress(OSError):
                     _audit("start_workflow:run_book", {"run_id": run_id}, time.time(), f"{type(e).__name__}: {e}"[:300])
