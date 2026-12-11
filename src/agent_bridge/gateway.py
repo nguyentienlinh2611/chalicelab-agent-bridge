@@ -4,6 +4,7 @@
     python -m agent_bridge.gateway serve SOCK  nói MCP (streamable HTTP) trên một unix socket; không mở cổng TCP
     python -m agent_bridge.gateway pending     (người, trên máy) liệt kê kế hoạch đang chờ duyệt
     python -m agent_bridge.gateway approve ID  (người, trên máy) xem rồi duyệt một kế hoạch
+    python -m agent_bridge.gateway totp-enroll (người, trên máy) ghi danh ứng dụng xác thực cho mã sáu số
 
 Luật của lớp này (đầu vào từ ChatGPT là dữ liệu lạ; nội dung repo và lời agent cũng vậy):
   - chỉ workspace có tên trong STATE/gateway.json; thiếu tệp đó thì mọi công cụ đều từ chối;
@@ -634,7 +635,10 @@ def _serve(path: Path) -> None:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] and sys.argv[1] in ("pending", "approve"):  # lệnh của người: không cần cấu hình hợp lệ để duyệt
+    if sys.argv[1:2] and sys.argv[1] in ("pending", "approve", "totp-enroll"):  # lệnh của người: không cần cấu hình hợp lệ để duyệt
+        if sys.argv[1] == "totp-enroll":
+            from agent_bridge import totp
+            sys.exit(totp.enroll())
         sys.exit(_human(sys.argv[1:]))
     _check_config()  # cả hai lối khởi động (serve và stdio)
     sys.exit(_serve(Path(sys.argv[2])) if sys.argv[1:2] == ["serve"] else mcp.run())
