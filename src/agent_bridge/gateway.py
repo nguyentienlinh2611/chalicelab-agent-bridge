@@ -130,6 +130,32 @@ def _options(workspace: str, cfg: dict, *, executor_model: str, executor_effort:
     return {**out, "step_timeout": t or limit["default"]}
 
 
+def _rounds(max_rounds: int, step_timeout: int) -> int:
+    """Số vòng sẽ chạy: 0 là mặc định (3 vòng), còn lại kẹp vào 1-5. Run có thể kéo dài quá trần của CAO thì Refused
+    kèm số vòng lớn nhất còn vừa: không tự hạ, vì thứ chạy phải là thứ được yêu cầu."""
+    n = max(1, min(int(max_rounds), 5)) if max_rounds else options.DEFAULT_ROUNDS
+    worst, ceiling = options.worst_case_seconds(n, step_timeout), options.RUN_CEILING_SECONDS
+    if worst <= ceiling:
+        return n
+    fit = options.max_rounds_within(step_timeout)
+    if not fit:
+        raise Refused(f"with a {step_timeout}s step limit no number of rounds fits the {ceiling}s limit; "
+                      "lower step_timeout_seconds")
+    raise Refused(f"max_rounds {n} with a {step_timeout}s step limit can take {worst}s; the limit is {ceiling}s. "
+                  f"The most rounds that fit: {fit}")
+
+
+def _check_config() -> None:
+    """Gateway không khởi động khi mặc định của một workspace (3 vòng, hạn bước mặc định) đã vượt trần: mọi
+    start_workflow không tham số của workspace đó sẽ bị từ chối. Chỉ xét mặc định; tổ hợp ChatGPT chọn có _rounds chặn."""
+    for name, cfg in _config().items():
+        t = _timeout_range(cfg if isinstance(cfg, dict) else {})["default"]
+        worst = options.worst_case_seconds(options.DEFAULT_ROUNDS, t)
+        if worst > options.RUN_CEILING_SECONDS:
+            sys.exit(f"workspace {name!r}: {options.DEFAULT_ROUNDS} rounds with a {t}s step limit can take {worst}s, "
+                     f"over the {options.RUN_CEILING_SECONDS}s limit; lower step_timeout")
+
+
 def _cooldown(runs: list[dict]) -> None:
     """Từ chối run mới khi run gần nhất kết thúc không trọn vẹn (lỗi, bị huỷ) chưa đủ COOLDOWN_SECONDS. Terminal của
     một bước quá hạn có thể còn sống sau khi run đã lỗi, và kế hoạch đã duyệt thì chạy lại được ngay: thử lại liền
@@ -314,11 +340,11 @@ def list_workspaces() -> dict:
 
 
 @tool(read_only=False, title="Start a coding workflow")
-def start_workflow(*, workspace: str, objective: str, criteria: str, max_rounds: int = 3,
+def start_workflow(*, workspace: str, objective: str, criteria: str, max_rounds: int = 0,
                    executor_model: str = "", executor_effort: str = "", reviewer_model: str = "",
                    reviewer_effort: str = "", step_timeout_seconds: int = 0) -> dict:
     """Start the fixed implement-and-review loop: Claude implements, Codex reviews independently, at most
-    max_rounds (1-5) rounds. `criteria` are the acceptance criteria, fixed for the whole run. Returns at once
+    max_rounds (1-5, 0 = 3) rounds. `criteria` are the acceptance criteria, fixed for the whole run. Returns at once
     with a run_id to poll. May return status "approval_required": a human must approve the plan on the server,
     then call this tool again with the same arguments.
 
@@ -327,7 +353,8 @@ def start_workflow(*, workspace: str, objective: str, criteria: str, max_rounds:
     (run_options); any other value is refused, never replaced by a similar one. Empty means the CLI's own
     default. An effort needs the model of the same role. step_timeout_seconds is the time limit of EACH step,
     not of the whole run (0 = the workspace default; the allowed range is in list_workspaces). The reply
-    carries the applied options and worst_case_minutes, the longest the whole run can take with them."""
+    carries the applied options and worst_case_minutes, the longest the whole run can take with them. A run that
+    could take longer than 8400 seconds is refused; the answer names the most rounds that still fit."""
     _, cfg = _ws(workspace)
     if not cfg.get("write"):
         raise Refused(f"workflows are disabled for workspace {workspace!r}")
@@ -336,6 +363,7 @@ def start_workflow(*, workspace: str, objective: str, criteria: str, max_rounds:
     opts = _options(workspace, cfg, executor_model=executor_model, executor_effort=executor_effort,
                     reviewer_model=reviewer_model, reviewer_effort=reviewer_effort,
                     step_timeout_seconds=step_timeout_seconds)  # trước mọi lời gọi tới CAO
+    rounds = _rounds(max_rounds, opts["step_timeout"])
     runs = cao.call("GET", "/workflows/runs")
     busy = [r["run_id"] for r in runs if r.get("state") == "running"]
     if busy:
@@ -343,7 +371,7 @@ def start_workflow(*, workspace: str, objective: str, criteria: str, max_rounds:
     _cooldown(runs)
     # Mọi lựa chọn nằm trong inputs, tức trong mã kế hoạch: người duyệt duyệt đúng model, mức và hạn giờ sẽ chạy.
     inputs = {"objective": objective, "criteria": criteria, "check_cmd": cfg.get("check_cmd", ""),
-              "max_rounds": max(1, min(int(max_rounds), 5)), **opts}
+              "max_rounds": rounds, **opts}
     chosen = {"options": opts, "worst_case_minutes": math.ceil(
         options.worst_case_seconds(inputs["max_rounds"], opts["step_timeout"]) / 60)}
     run_id = f"wf-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{secrets.token_hex(2)}"
@@ -606,6 +634,7 @@ def _serve(path: Path) -> None:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["serve"]:
-        sys.exit(_serve(Path(sys.argv[2])))
-    sys.exit(_human(sys.argv[1:]) if sys.argv[1:2] and sys.argv[1] in ("pending", "approve") else mcp.run())
+    if sys.argv[1:2] and sys.argv[1] in ("pending", "approve"):  # lệnh của người: không cần cấu hình hợp lệ để duyệt
+        sys.exit(_human(sys.argv[1:]))
+    _check_config()  # cả hai lối khởi động (serve và stdio)
+    sys.exit(_serve(Path(sys.argv[2])) if sys.argv[1:2] == ["serve"] else mcp.run())

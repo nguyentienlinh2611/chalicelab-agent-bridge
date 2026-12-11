@@ -14,6 +14,8 @@ EFFORTS = {"executor": ("low", "medium", "high", "xhigh", "max"),
 EFFORT_FIELD = {"executor": ("claudeConfig", "effort"), "reviewer": ("codexConfig", "model_reasoning_effort")}
 MODEL = re.compile(r"[A-Za-z0-9._-]{1,64}")
 STEP_TIMEOUT_MIN = 120  # giây. Bước ở poc1 mất 19–38 giây (đo 09/12); hạn ngắn hơn vài lần số đó chỉ làm bước chết dở
+RUN_CEILING_SECONDS = 8400  # CAO giết kịch bản ở 8.700 giây; chừa 300 giây. Vượt thì từ chối, không tự hạ
+DEFAULT_ROUNDS = 3
 COOLDOWN_SECONDS = 120  # terminal của bước quá hạn có thể còn sống khoảng 90 giây sau khi run đã lỗi
 
 
@@ -33,6 +35,11 @@ def worst_case_seconds(max_rounds: int, step_timeout: int) -> int:
     """Thời lượng dài nhất của cả run: hai bước kế hoạch và hai bước mỗi vòng, mỗi bước kịch bản chờ thêm 30 giây,
     cộng 300 giây của lệnh kiểm cuối run."""
     return (2 + 2 * max_rounds) * (step_timeout + 30) + 300
+
+
+def max_rounds_within(step_timeout: int, ceiling: int = RUN_CEILING_SECONDS) -> int:
+    """Số vòng lớn nhất trong 1-5 mà thời lượng dài nhất không quá trần; 0 nếu hạn bước này không vòng nào vừa."""
+    return max((n for n in range(1, 6) if worst_case_seconds(n, step_timeout) <= ceiling), default=0)
 
 
 def variant_name(role: str, effort: str) -> str:

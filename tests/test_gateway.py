@@ -407,7 +407,7 @@ def test_step_timeout_must_be_inside_the_workspace_range(state):
     assert start(step_timeout_seconds=0)["options"]["step_timeout"] == 600
     assert start(step_timeout_seconds=120)["options"]["step_timeout"] == 120
     configure(state, demo={"step_timeout_max": 1800})
-    assert start(step_timeout_seconds=1800)["options"]["step_timeout"] == 1800
+    assert start(max_rounds=1, step_timeout_seconds=1800)["options"]["step_timeout"] == 1800
     with pytest.raises(gateway.Refused, match="between 120 and 1800"):
         start(step_timeout_seconds=1801)
 
@@ -509,3 +509,28 @@ def test_a_bad_timeout_in_one_workspace_does_not_break_the_others(state):
     gateway.CONFIG.write_text(json.dumps(cfg))
     out = {w["name"]: w["step_timeout"] for w in gateway.list_workspaces()["workspaces"]}
     assert out == {"demo": {"default": 900, "min": 120, "max": 900}, "ro": {"default": 900, "min": 120, "max": 900}}
+
+
+def test_run_longer_than_the_ceiling_is_refused_not_lowered(state):
+    configure(state, demo={"step_timeout": 900})
+    with pytest.raises(gateway.Refused, match=r"max_rounds 5 with a 900s step limit can take 11460s; the limit is "
+                                              r"8400s\. The most rounds that fit: 3"):
+        start(max_rounds=5)
+    assert state.calls == []                                  # từ chối trước khi chạm CAO
+    assert start(max_rounds=3)["status"] == "started" and start()["max_rounds"] == 3
+    configure(state, demo={"step_timeout": 900, "step_timeout_max": 2400})
+    with pytest.raises(gateway.Refused, match="no number of rounds fits the 8400s limit; lower step_timeout_seconds"):
+        start(max_rounds=1, step_timeout_seconds=2000)
+
+
+def test_gateway_refuses_to_start_when_a_default_exceeds_the_ceiling(state, tmp_path):
+    gateway._check_config()                                   # demo: 8 bước × 630 + 300 = 5.340 giây
+    configure(state, demo={"step_timeout": 983})
+    with pytest.raises(SystemExit, match=r"demo.*8404.*8400"):
+        gateway._check_config()
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    (bad / "gateway.json").write_text(json.dumps({"workspaces": {"w": {"step_timeout": 983}}}))
+    p = subprocess.run([sys.executable, "-m", "agent_bridge.gateway", "serve", str(tmp_path / "s.sock")],
+                       env={"PYTHONPATH": SRC, "BRIDGE_STATE": str(bad)}, capture_output=True, text=True, timeout=30)
+    assert p.returncode != 0 and "8400" in p.stderr and not (tmp_path / "s.sock").exists()
