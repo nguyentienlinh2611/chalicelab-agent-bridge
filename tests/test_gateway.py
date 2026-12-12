@@ -15,14 +15,14 @@ from pathlib import Path
 import pytest
 from mcp import Client, StdioServerParameters
 
-from agent_bridge import cao, gateway, runs, totp
+from agent_bridge import cao, gateway, runs
 from agent_bridge.redact import redact
 
 SRC = str(Path(__file__).parents[1] / "src")
 TOOLS = {"list_workspaces": True, "ask_agent": False, "start_workflow": False, "get_workflow_status": True,
          "get_workflow_result": True, "get_agent_conversation": True, "send_agent_message": False,
          "cancel_workflow": False, "get_git_diff": True, "read_workspace_file": True,
-         "get_execution_evidence": True, "approve_plan": False}  # tên → chỉ đọc?
+         "get_execution_evidence": True}  # tên → chỉ đọc?
 PLAN_ID = "plan-v2:" + "ab" * 32
 
 
@@ -39,8 +39,6 @@ def state(tmp_path, monkeypatch):
                         "CONFIG": st / "gateway.json", "AUDIT": st / "gateway" / "audit.log",
                         "PENDING": st / "gateway" / "pending", "BOOK": st / "gateway" / "runs"}.items():
         monkeypatch.setattr(gateway, name, value)
-    monkeypatch.setattr(totp, "KEY", st / "gateway" / "totp.key")
-    monkeypatch.setattr(totp, "STATE_FILE", st / "gateway" / "totp-state.json")
     for name in ("demo", "ro", "unlisted"):
         repo = st / "workspaces" / name
         repo.mkdir(parents=True)
@@ -119,7 +117,7 @@ def waiting(ref):
 
 
 def test_tool_surface_over_stdio(tmp_path):
-    """Qua MCP thật: đúng 12 công cụ, nhãn chỉ-đọc đúng, và không có STATE thì không lộ workspace nào."""
+    """Qua MCP thật: đúng 11 công cụ, nhãn chỉ-đọc đúng, và không có STATE thì không lộ workspace nào."""
     server = StdioServerParameters(command=sys.executable, args=["-m", "agent_bridge.gateway"],
                                    env={"PYTHONPATH": SRC, "BRIDGE_STATE": str(tmp_path)})
 
@@ -130,11 +128,10 @@ def test_tool_surface_over_stdio(tmp_path):
 
     tools, listed, denied = asyncio.run(go())
     assert {t.name: t.annotations.read_only_hint for t in tools} == TOOLS
-    assert {t.name for t in tools if t.annotations.destructive_hint} == {"cancel_workflow", "approve_plan"}
+    assert {t.name for t in tools if t.annotations.destructive_hint} == {"cancel_workflow"}
     forbidden = ("shell", "command", "profile", "install", "terminal", "push", "merge")
     assert not [t.name for t in tools if any(w in t.name for w in forbidden)]
-    approvers = [t for t in tools if "approve" in t.name]
-    assert [t.name for t in approvers] == ["approve_plan"] and "code" in approvers[0].input_schema["required"]
+    assert len(tools) == 11 and not [t.name for t in tools if "approve" in t.name]
     assert not listed.is_error and "poc1" not in str(listed.content)
     assert denied.is_error and "unknown workspace" in denied.content[0].text
     line = json.loads((tmp_path / "gateway" / "audit.log").read_text().splitlines()[-1])
@@ -604,13 +601,13 @@ def test_approve_arguments_show_what_will_run(state, clock):
     configure(state, run_options=RUN_OPTIONS)
     (state.root / "workspaces" / "demo" / "new.txt").write_text("x")
     out = start(executor_model="fable", max_rounds=2)
-    assert out["approve_arguments"] == {
+    assert out["plan"] == {
         "plan_ref": out["plan_ref"], "workspace": "demo", "head": head(state), "uncommitted_files": 1,
         "objective": "x", "criteria": "y", "max_rounds": 2, "executor_model": "fable", "executor_effort": "",
         "reviewer_model": "", "reviewer_effort": "", "step_timeout_seconds": 600, "worst_case_minutes": 68,
         "continue_run": "", "question": "", "answer": "", "abandons": ""}
-    assert waiting(out["plan_ref"])["show"] == out["approve_arguments"]
-    assert "six-digit code" in out["message"] and "approve_plan" in out["message"] and out["options"]["executor_model"] == "fable"
+    assert waiting(out["plan_ref"])["show"] == out["plan"]
+    assert out["options"]["executor_model"] == "fable"
 
 
 def test_plans_expire_after_thirty_minutes(state, clock, monkeypatch, capsys):
@@ -888,126 +885,70 @@ def test_the_lock_file_is_not_a_plan(state, clock, capsys):
     assert start()["plan_ref"] == ref and (gateway.PENDING / ".lock").is_file()
 
 
-SECRET = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
-
-
-def enroll(state):
-    totp.KEY.parent.mkdir(parents=True, exist_ok=True)
-    totp.KEY.write_text(SECRET)
-    totp.KEY.chmod(0o600)
-
-
-def code_at(clock, offset=0):
-    return totp.code(SECRET, int(clock.now) // 30 + offset)
-
-
 def audit():
     return [json.loads(row) for row in gateway.AUDIT.read_text().splitlines()]
 
 
-def test_approve_with_a_code_then_the_run_starts(state, clock):                  # H1
-    c = plans(state)
-    enroll(state)
-    args = start()["approve_arguments"]
-    out = gateway.approve_plan(code=code_at(clock), **args)
-    assert out["status"] == "approved" and len(c.approved) == 1 and "start_workflow" in out["next"]
-    assert start()["status"] == "started"
-    line = next(row for row in audit() if row["tool"] == "approve_plan")
-    assert line["ok"] is True and line["args"]["code"] == "[hidden]" and line["args"]["plan_ref"] == args["plan_ref"]
+def test_tools_are_eleven_without_approve_plan():
+    names = [t.name for t in asyncio.run(gateway.mcp.list_tools())]
+    assert len(names) == 11 and "approve_plan" not in names
 
 
-def test_wrong_used_locked_and_expired_are_each_refused(state, clock):           # H2
-    c = plans(state)
-    enroll(state)
-    args = start()["approve_arguments"]
-    with pytest.raises(gateway.Refused, match=r"wrong code \(4 attempts left"):
-        gateway.approve_plan(code="000000", **args)
-    gateway.approve_plan(code=code_at(clock), **args)
-    assert start()["status"] == "started"
-    args2 = start()["approve_arguments"]
-    with pytest.raises(gateway.Refused, match="already used"):
-        gateway.approve_plan(code=code_at(clock), **args2)
-    for _ in range(3):
-        with pytest.raises(gateway.Refused, match="wrong code"):
-            gateway.approve_plan(code="000000", **args2)
-    with pytest.raises(gateway.Refused, match="locked for 900s"):
-        gateway.approve_plan(code="000000", **args2)
-    with pytest.raises(gateway.Refused, match="locked for"):
-        gateway.approve_plan(code=code_at(clock, 1), **args2)                    # mã đúng cũng không qua khi đang khoá
-    clock.now += 1801
-    with pytest.raises(gateway.Refused, match="no plan .* is waiting"):
-        gateway.approve_plan(code=code_at(clock), **args2)                       # kế hoạch đã hết hạn
-    rows = [row for row in audit() if row["tool"] == "approve_plan"]
-    assert len(c.approved) == 1 and len(rows) == 9 and {row["args"]["code"] for row in rows} == {"[hidden]"}
-    assert not [row for row in rows if "000000" in row.get("error", "")]         # mã không vào cả câu lỗi
-
-
-def test_one_changed_character_is_refused_before_the_code_counts(state, clock):  # H3
-    c = plans(state)
-    enroll(state)
-    args = start()["approve_arguments"]
-    for key, value in args.items():
-        if key == "plan_ref":
-            continue
-        changed = {**args, key: value + 1 if isinstance(value, int) else value + "x"}
-        with pytest.raises(gateway.Refused, match=rf"differ from the plan waiting on the server: \['{key}'\]"):
-            gateway.approve_plan(code="000000", **changed)                       # mã sai, nhưng chưa tới lượt xét mã
-    with pytest.raises(gateway.Refused, match="differ"):
-        gateway.approve_plan(code="000000", **{**args, "max_rounds": float(args["max_rounds"])})   # 3.0 không phải 3
-    assert not c.approved and not totp.STATE_FILE.exists()                       # không tính lần sai nào
-    gateway.approve_plan(code=code_at(clock), **args)
-
-
-def test_only_the_question_is_compared_after_normalising(state, clock):
+def test_approval_required_reply_has_plan_key(state, clock):
     plans(state)
-    enroll(state)
-    args = start()["approve_arguments"]
-    f = gateway.PENDING / f"{args['plan_ref']}.json"
-    kept = json.loads(f.read_text())
-    kept["show"]["question"] = "Giữ tên cũ hay đổi?"
-    f.write_text(json.dumps(kept))
-    assert gateway.approve_plan(code=code_at(clock), **{**args, "question": "Giữ  tên cũ\n hay đổi? "})["status"] == "approved"
+    r = start()
+    assert r["plan"] == waiting(r["plan_ref"])["show"] and "approve_arguments" not in r
+    assert "approve_plan" not in r["message"] and "Telegram" in r["message"] and "six-digit" not in r["message"]
 
 
-def test_approve_plan_is_off_until_enrolled_and_safe_to_repeat(state, clock):
+def test_approve_ref_marks_and_audits(state, clock):
     c = plans(state)
-    args = start()["approve_arguments"]
-    with pytest.raises(gateway.Refused, match="not enabled on this server"):
-        gateway.approve_plan(code="081804", **args)
-    enroll(state)
-    for ref in ("../x", "zz", "0" * 16):
-        with pytest.raises(gateway.Refused, match="no plan .* is waiting|invalid"):
-            gateway.approve_plan(code=code_at(clock), **{**args, "plan_ref": ref})
-    assert not totp.STATE_FILE.exists()
-    gateway.approve_plan(code=code_at(clock), **args)
-    used = totp.STATE_FILE.read_text()
-    assert gateway.approve_plan(code="000000", **args)["status"] == "already_approved"   # không xét mã, không đếm lần sai
-    assert totp.STATE_FILE.read_text() == used and len(c.approved) == 1
+    ref = start()["plan_ref"]
+    assert gateway.approve_ref(ref, via="telegram") == "approved"
+    assert len(c.approved) == 1 and waiting(ref)["approved_at"] is not None
+    line = next(row for row in audit() if row["tool"] == "approve@telegram")
+    assert line["ok"] is True and line["args"]["plan_ref"] == ref and line["args"]["workspace"] == "demo"
+    assert start()["status"] == "started"
 
 
-def test_orchestrator_down_keeps_the_plan_waiting(state, clock):
+def test_approve_ref_twice_is_already(state, clock):
     c = plans(state)
-    enroll(state)
-    args = start()["approve_arguments"]
-    state.fake.reply = lambda m, p, kw: (_ for _ in ()).throw(ConnectionRefusedError())
-    with pytest.raises(gateway.Refused, match="not reachable"):
-        gateway.approve_plan(code=code_at(clock), **args)
-    assert waiting(args["plan_ref"])["approved_at"] is None
+    ref = start()["plan_ref"]
+    assert gateway.approve_ref(ref, via="telegram") == "approved"
+    posts = [x for x in state.calls if x[1] == "/workflows/plans/approve"]
+    assert gateway.approve_ref(ref, via="telegram") == "already"
+    assert [x for x in state.calls if x[1] == "/workflows/plans/approve"] == posts and len(c.approved) == 1
 
 
-def test_a_broken_code_check_is_a_refusal_never_an_approval(state, clock, monkeypatch):
-    c = plans(state)
-    enroll(state)
-    args = start()["approve_arguments"]
+def test_approve_ref_cao_down_leaves_plan_waiting(state, clock):
+    plans(state)
+    ref = start()["plan_ref"]
+    state.fake.reply = lambda m, p, kw: (_ for _ in ()).throw(OSError("no socket"))
+    assert gateway.approve_ref(ref, via="telegram") == "cao_down"
+    assert waiting(ref)["approved_at"] is None
 
-    def broken(candidate, *, now):
-        raise OSError("disk 123456")
-    monkeypatch.setattr(totp, "check", broken)
-    with pytest.raises(gateway.Refused, match="approval by code failed on the server") as e:
-        gateway.approve_plan(code="123456", **args)
-    assert "123456" not in str(e.value) and "not reachable" not in str(e.value)
-    assert not c.approved and waiting(args["plan_ref"])["approved_at"] is None
-    assert "123456" not in gateway.AUDIT.read_text().replace("disk 123456", "")
+
+def test_approve_ref_cao_error_leaves_plan_waiting(state, clock):
+    plans(state)
+    ref = start()["plan_ref"]
+    state.fake.reply = lambda m, p, kw: (_ for _ in ()).throw(cao.CaoError(500, {}))
+    assert gateway.approve_ref(ref, via="telegram") == "cao_error"
+    assert waiting(ref)["approved_at"] is None
+
+
+def test_approve_ref_unknown_is_gone(state, clock):
+    plans(state)
+    for ref in ("0" * 16, "../x"):
+        assert gateway.approve_ref(ref, via="telegram") == "gone"
+
+
+def test_deny_ref_drops_plan(state, clock):
+    plans(state)
+    ref = start()["plan_ref"]
+    assert gateway.deny_ref(ref, via="telegram") == "denied"
+    assert runs.pending_load(gateway.PENDING, ref, gateway._now()) is None
+    assert gateway.deny_ref(ref, via="telegram") == "gone"
+    assert any(row["tool"] == "deny@telegram" and row["ok"] for row in audit())
 
 
 def result(run_id, **fields):
@@ -1213,7 +1154,6 @@ def asking_continuation(state, c, clock, rid, question, answer="a"):
 
 def test_continuation_runs_the_original_task_with_the_answer(state, clock):       # H24
     c = plans(state)
-    enroll(state)
     configure(state, run_options=RUN_OPTIONS)
     rid = asking(state, c, objective="add f", criteria="tests pass", executor_model="fable", max_rounds=2)
     base = head(state)
@@ -1221,12 +1161,12 @@ def test_continuation_runs_the_original_task_with_the_answer(state, clock):     
     (state.root / "workspaces" / "demo" / "half.txt").write_text("x")
     call = dict(workspace="demo", continue_run=rid, answer="Giữ tên cũ.")
     out = gateway.start_workflow(**call)
-    a = out["approve_arguments"]
+    a = out["plan"]
     assert out["status"] == "approval_required"
     assert (a["continue_run"], a["question"], a["answer"], a["abandons"]) == (rid, "Giữ tên cũ hay đổi?", "Giữ tên cũ.", "")
     assert (a["objective"], a["criteria"], a["executor_model"], a["max_rounds"]) == ("add f", "tests pass", "fable", 2)
     assert a["head"] == head(state) != base and a["uncommitted_files"] == 1
-    gateway.approve_plan(code=code_at(clock), **a)
+    gateway.approve_ref(out["plan_ref"], via="telegram")
     new = gateway.start_workflow(**call)["run_id"]
     sent = c.submitted[-1]
     assert (sent["objective"], sent["criteria"], sent["base"], sent["continue_of"]) == ("add f", "tests pass", base, rid)
@@ -1273,7 +1213,7 @@ def test_a_run_outside_the_chain_ends_the_chance_to_continue(state, clock):     
     rid = asking(state, c)
     clock.now += 10
     out = gateway.start_workflow(workspace="demo", objective="other", criteria="y")
-    assert out["approve_arguments"]["abandons"] == rid                             # màn duyệt nêu run sẽ bị bỏ dở
+    assert out["plan"]["abandons"] == rid                             # màn duyệt nêu run sẽ bị bỏ dở
     other = started(state, c, objective="other", criteria="y")
     with pytest.raises(gateway.Refused, match=f"run {other} was started on this workspace after"):
         gateway.start_workflow(workspace="demo", continue_run=rid, answer="a")
@@ -1281,13 +1221,12 @@ def test_a_run_outside_the_chain_ends_the_chance_to_continue(state, clock):     
 
 def test_a_changed_answer_is_a_different_plan(state, clock):                      # H27
     c = plans(state)
-    enroll(state)
     rid = asking(state, c)
     first = gateway.start_workflow(workspace="demo", continue_run=rid, answer="Giữ.")
-    gateway.approve_plan(code=code_at(clock), **first["approve_arguments"])
+    gateway.approve_ref(first["plan_ref"], via="telegram")
     other = gateway.start_workflow(workspace="demo", continue_run=rid, answer="Đổi.")
     assert other["status"] == "approval_required" and other["plan_ref"] != first["plan_ref"]
-    assert other["approve_arguments"]["answer"] == "Đổi." and len(c.submitted) == 1
+    assert other["plan"]["answer"] == "Đổi." and len(c.submitted) == 1
 
 
 def test_a_failed_continuation_can_be_retried_on_the_same_question(state, clock):  # H30
@@ -1327,7 +1266,7 @@ def test_answer_must_be_plain_text(state, clock, answer, ok):
     c = plans(state)
     rid = asking(state, c)
     if ok:
-        assert gateway.start_workflow(workspace="demo", continue_run=rid, answer=answer)["approve_arguments"]["answer"] == answer
+        assert gateway.start_workflow(workspace="demo", continue_run=rid, answer=answer)["plan"]["answer"] == answer
     else:
         with pytest.raises(gateway.Refused, match="answer is required"):
             gateway.start_workflow(workspace="demo", continue_run=rid, answer=answer)
@@ -1390,7 +1329,7 @@ def test_a_continuation_is_checked_against_todays_configuration(state, clock):
     answer = "Giữ  nguyên tên,\nđừng đổi "                                        # nguyên văn: không gộp, không cắt
     out = gateway.start_workflow(workspace="demo", continue_run=rid, answer=answer)
     kept = waiting(out["plan_ref"])["inputs"]
-    assert out["approve_arguments"]["answer"] == answer and out["options"]["executor_model"] == "fable"
+    assert out["plan"]["answer"] == answer and out["options"]["executor_model"] == "fable"
     assert kept["decisions"] == json.dumps([["Giữ tên cũ hay đổi?", answer]], ensure_ascii=False)
     assert (kept["check_cmd"], kept["max_rounds"], kept["step_timeout"]) == ("make test", 5, 600)
 
@@ -1404,3 +1343,14 @@ def test_an_answer_without_continue_run_is_refused(state, clock, answer):
     with pytest.raises(gateway.Refused, match="answer is only used together with continue_run"):
         gateway.start_workflow(workspace="demo", objective="x", criteria="y", answer=answer)
     assert state.calls[calls:] == [] and len(c.submitted) == 1                   # trước mọi lời gọi tới CAO
+
+
+def test_human_approve_on_an_approved_plan_says_so_and_exits_zero(state, clock, monkeypatch, capsys):
+    plans(state)
+    ref = start()["plan_ref"]
+    monkeypatch.setattr("builtins.input", lambda _: "duyet")
+    assert gateway._human(["approve", ref]) == 0
+    capsys.readouterr()
+    assert gateway._human(["approve", ref]) == 0
+    assert "đã được duyệt từ trước" in capsys.readouterr().out
+    assert [r["tool"] for r in audit()].count("approve@terminal") == 2

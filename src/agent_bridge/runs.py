@@ -6,7 +6,7 @@ Tệp chờ duyệt giữ nonce đó (và mã kế hoạch của CAO) trên máy
     PENDING/<plan_ref>.json  {"plan_id", "plan_ref", "requested_at", "approved_at",
                               "request": mọi input trừ nonce, kèm workspace,
                               "inputs": đúng thứ nộp cho CAO, có nonce,
-                              "show": đúng approve_arguments đã trả cho ChatGPT}
+                              "show": đúng khoá `plan` đã trả cho ChatGPT}
     PENDING/.lock               khoá flock chung của mọi tiến trình đọc rồi ghi hay xoá các tệp trên
 """
 from __future__ import annotations
@@ -214,3 +214,9 @@ def lock(root: Path):
         yield
     finally:
         os.close(fd)  # đóng là nhả
+
+
+def plain(text: str) -> str:
+    """Chữ tới từ ChatGPT: ký tự điều khiển và ký tự định dạng (đảo chiều chữ, không độ rộng) hiện thành \\uXXXX,
+    để người duyệt thấy đúng thứ mình duyệt."""
+    return "".join(c if c.isprintable() or c == "\n" else f"\\u{ord(c):04x}" for c in text)
