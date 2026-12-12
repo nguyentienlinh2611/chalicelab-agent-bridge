@@ -81,7 +81,7 @@ In words:
      the terminal. Set it up once with `python -m agent_bridge.gateway telegram-enroll`
      ([below](#approving-in-telegram)).
    - **At the terminal:** `gateway approve <plan_ref>` prints exactly what will run and asks for a typed
-     confirmation (the word is `duyet`, Vietnamese for "approve"), for when you have no phone or Telegram is down.
+     confirmation (the word is `duyet`, Vietnamese for "approve"), for when Telegram is not at hand or is down.
 
    A plan nobody approved expires after 30 minutes. Approving through ChatGPT by passing it a six-digit code was
    tried on 11 December 2026: ChatGPT refused to pass the code on, so the Telegram buttons replaced it on
@@ -199,7 +199,8 @@ agent can be steered by what it reads. What stands between that agent and the re
   `approve@terminal`, `deny@telegram`) and every ignored Telegram update (`telegram:ignored`, with the sender's
   numeric id and the update kind only, never its text).
 - **Approval does not go through ChatGPT.** The Telegram message is built from the gateway's own plan file, the
-  approver accepts presses only from the enrolled account in the enrolled chat, and the bot token sits in a
+  approver accepts presses only from the enrolled account in the enrolled chat (from any session of that
+  account, see [Approving in Telegram](#approving-in-telegram)), and the bot token sits in a
   mode-600 file that neither sandbox can see. The plan's text (objective, criteria, question and answer) does pass
   through Telegram's servers. The limits of this are in `docs/threat-model.md`.
 - **ChatGPT can only pick models and efforts the machine lists.** Values are matched exactly against
@@ -295,6 +296,12 @@ about a minute). To enrol again: stop the tunnel (`python3 deploy/tunnel.py down
 `gateway/telegram.json`, run `telegram-enroll`, then start the tunnel again. The approver exits for good when that
 file changes and the tunnel does not restart it, and enrolling while it polls the same bot makes Telegram refuse
 one of the two; until the tunnel restarts, the buttons do not answer.
+
+Approval is tied to the Telegram account, not to the phone. The approver checks only the user id and the chat id,
+and Telegram sends the same two from every client, so any logged-in session of the enrolled account (phone,
+Telegram Desktop, Telegram Web) can press Approve, and so can whoever takes the account over. Turn on Telegram's
+two-step verification (cloud password), check Settings › Devices and end sessions you don't recognise, and don't
+stay logged in on shared machines. A screen lock or an app passcode protects one device, not the other sessions.
 
 To let ChatGPT choose models, reasoning efforts or a longer step timeout, add them to the same file. Without
 `run_options` nothing can be chosen; without `step_timeout_max` a run can only shorten its step timeout

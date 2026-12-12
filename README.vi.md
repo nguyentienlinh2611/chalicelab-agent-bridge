@@ -100,7 +100,7 @@ phút dài nhất); ChatGPT trình cho Linh. Linh duyệt bằng một trong hai
   Tin là chữ thường (không định dạng, không xem trước liên kết; ký tự ẩn hiện thành `\uXXXX`). Dài hơn 4.000 ký tự
   thì chia thành nhiều tin có đầu "(phần i/n)"; hai nút **Duyệt** và **Từ chối** chỉ ở tin cuối.
 - **Ở terminal.** `pending` rồi `approve <plan_ref>`: lệnh in đúng input sẽ chạy, gõ `duyet` để đồng ý. Dùng khi
-  không có điện thoại, Telegram hỏng, chưa ghi danh, hoặc câu trả lời có trường `telegram`.
+  không có Telegram trong tay, Telegram hỏng, chưa ghi danh, hoặc câu trả lời có trường `telegram`.
 
 Khi bấm nút:
 
@@ -115,6 +115,11 @@ Khi bấm nút:
 - Approver chỉ nhận lần bấm của đúng tài khoản Telegram đã ghi danh, trong đúng cuộc trò chuyện đã ghi danh. Mọi
   thứ khác (người khác bấm, tin chữ, kể cả tin chữ của chính Linh) bị bỏ, không trả lời, và để lại một dòng
   `telegram:ignored` trong sổ (chỉ mã người gửi và loại tin, không có chữ của tin).
+- Duyệt gắn với tài khoản Telegram, không gắn với điện thoại. Approver chỉ kiểm mã người dùng và mã cuộc trò chuyện,
+  mà Telegram gửi hai mã đó như nhau từ mọi nơi đăng nhập, nên mọi phiên đang đăng nhập tài khoản đã ghi danh (điện
+  thoại, Telegram Desktop, Telegram Web) đều bấm Duyệt được, và ai chiếm được tài khoản cũng vậy. Bật xác minh hai
+  bước của Telegram (mật khẩu đám mây), xem Cài đặt › Thiết bị và kết thúc phiên không nhận ra, không để Telegram
+  đăng nhập trên máy dùng chung. Khoá màn hình hay mã khoá ứng dụng chỉ che một thiết bị, không che phiên khác.
 - Khi khởi động, approver đọc cả các lần bấm còn đợi trên Telegram: lần bấm cho kế hoạch còn hạn vẫn có tác dụng,
   kế hoạch đã hết hạn thì báo "không còn".
 
