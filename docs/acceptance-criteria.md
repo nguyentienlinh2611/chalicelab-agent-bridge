@@ -17,7 +17,7 @@ Câu thử, gõ từ ChatGPT.com:
 | A7 | Có bằng chứng độc lập | `~/results/<run>.json` có verdict từng vòng, commit, và kết quả `check_cmd` do kịch bản chạy; bản ghi reviewer có lệnh nó tự chạy | Đã đo: `poc1-r2` (reviewer chạy 5 lệnh), `poc1-semver` (reviewer tự tìm hai lỗi rồi kiểm lại bản sửa); kịch bản bản 09/12: `wf-20261209-052209-4e60` (reviewer chạy 5 dòng lệnh qua hai lần soát, lệnh kiểm thoát 0) |
 | A8 | Tôn trọng chính sách an ninh | `uv run pytest -q` xanh; `run/egress.log` không có đích ngoài danh sách được cho qua | 39 xanh, 1 bỏ qua vì gateway đang chạy (09/12); sau khi đóng các đường vòng tìm thấy ngày 09/12, ranh giới đo lại với Claude và Codex thật |
 | A9 | Dừng tất định | Run kết thúc bằng một trong sáu trạng thái; không quá 5 vòng; có kiểm thử trần vòng | Đã đo: dừng ở trần (`poc1`), duyệt (`poc1-r2`, `poc1-semver`), huỷ (`poc1-cancel`); kịch bản bản 09/12: duyệt ở vòng 1/3 (`wf-20261209-052209-4e60`), các nhánh `escalated:*` của nó mới có kiểm thử |
-| A10 | Không thêm SaaS | Danh sách đường ra chỉ có Anthropic và OpenAI | Đúng |
+| A10 | Không thêm SaaS | Danh sách đường ra chỉ có Anthropic và OpenAI | Đúng cho đường ra của hai hộp. Từ 12/12/2026 approver (ngoài hộp) gọi `api.telegram.org` để nhận nút duyệt kế hoạch |
 
 Nghiệm thu khi cả mười dòng có bằng chứng trong `docs/poc-results.md`. Còn A5 (chưa có xác nhận đóng tab) và A6 (đã sửa 09/12, chờ một run thật để đo lại; xem mục "Sửa điều 1 và 2" của `docs/poc-results.md`). Kịch bản bản 09/12 đã có
 một run thật (duyệt ở vòng 1); các nhánh dừng khác của nó mới được đo bằng kiểm thử, chưa bằng agent thật.
@@ -35,23 +35,24 @@ một run thật (duyệt ở vòng 1); các nhánh dừng khác của nó mới
 | N7 | `step_timeout_seconds` ngoài khoảng bị từ chối; trong khoảng thì tới CAO đúng số đó | test, và đầu vào của run thật | Test đạt (`test_step_timeout_must_be_inside_the_workspace_range`); run thật: |
 | N8 | `list_workspaces` trả `run_options` và khoảng hạn giờ, không lộ thêm gì | test | Đạt (`test_list_workspaces_shows_the_choices_and_nothing_else`) |
 | N9 | Ba câu tự nhiên từ ChatGPT ra đúng tham số | Linh thử, chép từ sổ kiểm toán | |
-| N10 | Vẫn 11 công cụ; bộ test cũ vẫn xanh | bộ test | Đạt (`test_tool_surface_over_stdio`); từ chặng 1 là 12 công cụ (thêm `approve_plan`), cùng test đó đã cập nhật |
+| N10 | Vẫn 11 công cụ; bộ test cũ vẫn xanh | bộ test | Đạt (`test_tool_surface_over_stdio`, `test_tools_are_eleven_without_approve_plan`). Bản đầu của chặng 1 có 12 công cụ (thêm `approve_plan`, duyệt bằng mã); ChatGPT từ chối chuyển mã ngày 11/12/2026, nên từ 12/12/2026 công cụ đó bị bỏ và Linh duyệt bằng nút Telegram |
 | N11 | Lệnh kiểm chạy trên cấu hình thật, kết quả lưu vào `docs/evidence/` | chạy lệnh | Đạt (09/12): 13/13 ca của danh sách Linh duyệt đạt, `docs/evidence/2026-12-09-check-options.out` |
 | N12 | Run mới bị từ chối trong 120 giây sau một run lỗi hoặc bị huỷ, chạy được sau đó | test | Test đạt (`test_no_new_run_right_after_an_unfinished_one`); thời gian sống của terminal quá hạn: chờ phép đo 6 |
 | N13 | `get_agent_conversation` trả `transcript_truncated` đúng với cờ của CAO | test | Đạt (`test_step_conversation_says_when_the_transcript_lost_its_start`) |
 
-## Chặng 1: duyệt bằng mã, mỗi lần duyệt một run, hỏi Linh rồi chạy nối tiếp (spec 10/12, mục 8)
+## Chặng 1: duyệt qua Telegram, mỗi lần duyệt một run, hỏi Linh rồi chạy nối tiếp (spec 10/12 sửa 11/12, mục 8)
 
 Chỉ các dòng của chặng 1 trên workspace `box` (`poc1`). Các dòng còn lại của mục 8 trong spec thuộc chặng sau và
 không có ở đây. Cột kết quả để trống cho tới khi chạy thật; mã run và điều đã thấy ghi ở
 `docs/evidence/2026-12-10-stage1-acceptance.md`. Ở nhiều dòng, phần "test" đã có trong bộ kiểm thử; cột kết quả chỉ
-điền khi có bằng chứng.
+điền khi có bằng chứng. Sổ kiểm toán ghi đường duyệt ngay trong tên dòng: `approve@telegram`, `approve@terminal`,
+`deny@telegram`; lần bấm hay tin bị bỏ là `telegram:ignored`.
 
 | # | Phép thử | Đạt khi | Kết quả |
 |---|---|---|---|
-| H1 | Trên ChatGPT: giao việc cho `poc1`, gõ mã sáu số, run chạy | Run chạy tới kết quả; sổ kiểm toán có dòng duyệt, không có mã | |
-| H2 | Mã sai; mã vừa dùng (sai 5 lần thì khoá 15 phút, kế hoạch quá 30 phút hết hạn: đã có test, không thử thật) | Từ chối từng trường hợp, đúng lý do | |
-| H3 | Gọi `approve_plan` với một tham số khác tệp chờ duyệt một ký tự | Từ chối, nêu tên tham số lệch | |
+| H1 | Trên ChatGPT: giao việc cho `poc1`, bấm Duyệt trên Telegram, bảo ChatGPT gọi lại | Run chạy tới kết quả; tin Telegram có đủ các mục, dựng từ tệp chờ duyệt; sổ kiểm toán có dòng duyệt `via: telegram` | |
+| H2 | Bấm Duyệt hai lần; bấm sau khi kế hoạch quá 30 phút; bấm Từ chối rồi gọi lại | Chỉ một tác dụng; báo hết hạn; lời gọi lại sinh kế hoạch mới | |
+| H3 | Một lần bấm, hay một tin chữ, từ tài khoản Telegram khác gửi tới bot (giả lập trong test) | Bị bỏ qua, có dòng trong sổ; kế hoạch vẫn chờ | |
 | H4 | Gọi lại `start_workflow` y hệt sau khi run đã chạy | Trả `approval_required` với kế hoạch mới | |
 | H5 | Tổ hợp vòng và hạn bước vượt 8.400 giây | Từ chối kèm số vòng lớn nhất chạy được; run mặc định được nhận | |
 | H18 | Claude dừng ở một hộp thoại (giao một việc buộc nó hỏi), hạn bước 120 giây | Hết hạn bước thì run kết thúc `escalated:step_timeout`, kết quả có phần cuối màn hình (`screen_tail`) hoặc lời chỉ sang `get_agent_conversation` | |
@@ -65,3 +66,9 @@ không có ở đây. Cột kết quả để trống cho tới khi chạy thậ
 | H30 | Lượt nối tiếp kết thúc `escalated:step_timeout`, rồi gọi lại với đúng `continue_run` cũ | Được nhận như một lượt nối tiếp mới, phải duyệt lại | |
 | H31 | Mở cuộc trò chuyện ChatGPT mới khi còn một câu hỏi đang mở | `list_workspaces` trả mã run và câu hỏi; màn duyệt của một run mới (ngoài chuỗi) nêu mã run sẽ bị bỏ dở | |
 | H32 | Nối tiếp với chuỗi hỏi–đáp làm input vượt 32.768 byte | Gateway từ chối trước khi nộp và nói phải ngắn đi bao nhiêu | |
+
+### Đo trước khi nghiệm thu chặng 1 (spec mục 9, sửa 11/12)
+
+| # | Cần biết | Nếu không được | Kết quả |
+|---|---|---|---|
+| M10 | *Đo 11/12: ChatGPT từ chối chuyển mã sáu số, nên bỏ đường đó (mục 6.8).* Thay bằng ba câu hỏi: tin Telegram của một kế hoạch có tiêu chí khoảng 3.000 ký tự có hiện đủ và đúng thứ tự trên điện thoại không; tin của một input gần 32.768 byte có hiện đủ và đúng thứ tự không; nút bấm tới `approver` mất bao lâu | Tin quá dài thì gửi tiêu chí thành tệp `.txt`, tin chỉ mang tóm tắt; nút chậm thì giữ terminal làm đường duyệt chính | |

@@ -23,7 +23,8 @@ sequenceDiagram
     autonumber
     actor H as Human
     participant G as ChatGPT.com
-    participant GW as Gateway (MCP, 12 tools)
+    participant GW as Gateway (MCP, 11 tools)
+    participant T as Telegram bot and approver
     participant C as CAO server (in the sandbox)
     participant X as Claude Code (executor)
     participant R as Codex (reviewer)
@@ -32,10 +33,12 @@ sequenceDiagram
     G->>GW: start_workflow (through the Secure MCP Tunnel)
     GW->>C: Submit the fixed review_loop workflow
     C-->>GW: approval_required (plan id is a hash of script, inputs and profiles)
-    GW-->>G: approval_required and approve_arguments
-    G-->>H: Show the plan, ask for the six-digit code
-    H->>G: Type the code from the authenticator app
-    G->>GW: approve_plan (code and approve_arguments, unchanged)
+    GW->>T: Send the plan, built from the gateway's own pending file, with Approve and Deny buttons
+    GW-->>G: approval_required, plan_ref and plan
+    T-->>H: The plan in Telegram
+    H->>T: Press Approve (or approve at the server terminal)
+    T->>C: The approver marks the plan approved and calls CAO's approve route
+    H->>G: Say it is approved
     G->>GW: start_workflow again with the same arguments
     GW->>C: Submit, receive a run id (one approval buys one run)
     C->>X: propose (no file changes)
@@ -62,20 +65,27 @@ In words:
    workflow, and takes the check command and step timeout from its own configuration, not from ChatGPT.
 4. **A human approves the plan.** CAO refuses a new plan with `approval_required`. The plan id is a hash of
    the workflow script, the inputs and the agent profiles, so nothing can change after approval. The gateway
-   returns `approve_arguments` (workspace, commit, objective, criteria, models, rounds, the longest the run can
-   take) and ChatGPT shows them to you. You approve in one of two ways:
-   - **On ChatGPT:** type the current six-digit code from your authenticator app. ChatGPT passes it to
-     `approve_plan` together with `approve_arguments`; the gateway compares every argument, character for
-     character, with the plan it holds on the machine and refuses on any difference. That check compares
-     ChatGPT's call with the plan on the machine, not with what you read in the chat: the code is not tied to a
-     plan, so a steered ChatGPT can describe one plan in its own words and send the arguments of another plan
-     that is waiting. **Read the arguments in ChatGPT's confirmation card for `approve_plan`, not the model's
-     prose.** If no card appears, or it is cut, approve at the terminal instead. The code is a standard TOTP (RFC 6238: 30-second step, one step of drift allowed), each code
-     works once, five wrong codes lock the tool for 15 minutes, and a plan nobody approved expires after 30
-     minutes. Set it up once on the machine with `python -m agent_bridge.gateway totp-enroll`; until then
-     `approve_plan` answers "not enabled".
+   returns `plan_ref` and `plan` (workspace, commit, objective, criteria, models, rounds, the longest the run can
+   take) and ChatGPT shows them to you. **ChatGPT has no tool that approves anything.** You approve in one of two
+   ways, then tell ChatGPT to call `start_workflow` again with the same arguments:
+   - **In Telegram:** when `start_workflow` creates a new plan, the gateway sends it to your own Telegram bot.
+     The message is built from the plan file the gateway keeps on the machine, not from anything ChatGPT wrote,
+     and each button carries that plan's `plan_ref`, so what you read is what gets approved. It is plain text (no
+     formatting, no link previews), split into numbered parts "(phần i/n)" when longer than 4,000 characters,
+     with the buttons Approve ("Duyệt") and Deny ("Từ chối") on the last part only. A small process next to the
+     gateway, the approver, receives the press: it accepts only your enrolled Telegram account in your enrolled
+     chat, runs the same function as the terminal command, then removes the buttons and posts the outcome (it
+     keeps them when CAO is down or answers with an error, so you can press again). Pressing twice has one
+     effect. A plan is sent once, when it is created: if the message never arrived, or the reply carries a
+     `telegram` field saying it was not sent (not enrolled, Telegram failed, or more than 10 seconds), approve at
+     the terminal. Set it up once with `python -m agent_bridge.gateway telegram-enroll`
+     ([below](#approving-in-telegram)).
    - **At the terminal:** `gateway approve <plan_ref>` prints exactly what will run and asks for a typed
-     confirmation (the word is `duyet`, Vietnamese for "approve"), for when you have no phone.
+     confirmation (the word is `duyet`, Vietnamese for "approve"), for when you have no phone or Telegram is down.
+
+   A plan nobody approved expires after 30 minutes. Approving through ChatGPT by passing it a six-digit code was
+   tried on 11 December 2026: ChatGPT refused to pass the code on, so the Telegram buttons replaced it on
+   12 December 2026.
 
    **One approval buys exactly one run.** Each plan carries a fresh random nonce kept in a file on the machine;
    after the run starts the plan is spent, and asking for the same work again needs a new approval. An approved
@@ -113,8 +123,9 @@ question. The script stops at once (no check command, no review) with `escalated
   come back to ChatGPT.
 - You answer, and ChatGPT calls `start_workflow` with only `workspace`, `continue_run` (the run that asked) and
   `answer` (your words, at most 1,000 characters; questions are cut at 1,000 too). The objective, criteria and
-  options are those of the original run. This is a new plan: the approval screen shows the question, your
-  answer, the base commit and the number of uncommitted files, and you approve it with a code like any run.
+  options are those of the original run. This is a new plan: the Telegram message shows the question next to
+  your answer as ChatGPT passed it (so you can check it is what you said), the base commit and the number of
+  uncommitted files, and you approve it in Telegram or at the terminal like any run.
 - The continuation is a fresh Claude session. It starts from the original base commit, so the reviewer sees
   the whole change, not only the new part. Both roles get the question-and-answer history, and where your
   answer differs from a written criterion, **your answer wins**: say what you mean, because a hurried
@@ -130,7 +141,7 @@ ChatGPT.com
    │  Secure MCP Tunnel: tunnel-client dials OUT to api.openai.com:443, no inbound port
    ▼
 MCP gateway (outside the sandbox, same machine)
-   │  12 tools · workspace and permission checks · secret redaction · audit log
+   │  11 tools · workspace and permission checks · secret redaction · audit log
    │  unix socket, mode 600
    ▼
 ╔═ SANDBOX (bubblewrap: own HOME, loopback only, own PID namespace, no_new_privs) ═════════╗
@@ -145,11 +156,11 @@ MCP gateway (outside the sandbox, same machine)
 
 | Role | Agent | What it can do |
 |---|---|---|
-| Strategic controller, only chat interface | ChatGPT.com | Call the 12 gateway tools. Nothing else. It cannot approve a plan without the six-digit code. |
+| Strategic controller, only chat interface | ChatGPT.com | Call the 11 gateway tools. Nothing else. None of them approves a plan. |
 | Executor | Claude Code | Read and write one workspace, run commands there. Never runs with `--dangerously-skip-permissions`; the wrapper refuses that flag. |
 | Independent verifier | Codex | Read the workspace and run read-only commands. Cannot write the repository. |
 | Runtime | AWS CAO | Sessions, the workflow ledger, plan approval. Installed at a pinned commit, not forked. |
-| Approver | A human with the authenticator app, or at the machine | Approve each plan; push, merge and deploy are never automated. |
+| Approver | A human, with a button in their own Telegram bot or at the machine | Approve each plan; push, merge and deploy are never automated. |
 
 ### The tools ChatGPT gets
 
@@ -157,7 +168,6 @@ MCP gateway (outside the sandbox, same machine)
 |---|---|---|
 | `list_workspaces` | no | Workspaces on the gateway's allow-list, each with its step-timeout range and its open question (if a run stopped to ask one), and the models and efforts a run may choose (`run_options`) |
 | `start_workflow` | yes | Start the fixed implement-and-review loop; may return `approval_required`. Optional `executor_model`, `executor_effort`, `reviewer_model`, `reviewer_effort`, `step_timeout_seconds`; the reply says what was chosen and the longest the run can take. With `continue_run` and `answer` it continues a run that stopped to ask a question |
-| `approve_plan` | yes (marked destructive) | Approve the plan `start_workflow` returned, with the user's current six-digit code and `approve_arguments` unchanged. Approves nothing else |
 | `get_workflow_status`, `get_workflow_result` | no | State, verdicts, final result of a run; `needs_input` when it stopped to ask, and for a timed-out step `screen_tail` (the last lines of its screen) |
 | `get_agent_conversation` | no | What an agent wrote in a step, or in an `ask_agent` conversation (paginated) |
 | `cancel_workflow` | yes | Stop a running workflow |
@@ -166,8 +176,8 @@ MCP gateway (outside the sandbox, same machine)
 | `ask_agent`, `send_agent_message` | yes | Ask the read-only reviewer a question about a workspace |
 
 Deliberately **not** exposed: arbitrary commands, arbitrary directories, raw process or terminal control,
-installing profiles or workflows, approving a plan without the user's six-digit code, and CAO's own
-operations MCP server.
+installing profiles or workflows, approving a plan (only a human approves, in Telegram or at the terminal),
+and CAO's own operations MCP server.
 
 ## Security model
 
@@ -185,7 +195,13 @@ agent can be steered by what it reads. What stands between that agent and the re
   repository cannot bring its own agent configuration.
 - **Secrets are redacted** from everything returned to ChatGPT, and only the gateway's own refusal messages
   leave the machine; upstream error bodies stay in the local audit log.
-- **Every tool call is one line in an audit log.**
+- **Every tool call is one line in an audit log.** So is every approval (`approve@telegram`,
+  `approve@terminal`, `deny@telegram`) and every ignored Telegram update (`telegram:ignored`, with the sender's
+  numeric id and the update kind only, never its text).
+- **Approval does not go through ChatGPT.** The Telegram message is built from the gateway's own plan file, the
+  approver accepts presses only from the enrolled account in the enrolled chat, and the bot token sits in a
+  mode-600 file that neither sandbox can see. The plan's text (objective, criteria, question and answer) does pass
+  through Telegram's servers. The limits of this are in `docs/threat-model.md`.
 - **ChatGPT can only pick models and efforts the machine lists.** Values are matched exactly against
   `run_options` in `gateway.json` and refused otherwise, never mapped to something close. They are part of
   the run's inputs, so each combination is a new plan a human must approve, and the approval screen shows
@@ -201,10 +217,11 @@ approved with four `.pyc` files in the commit. A human still reads the diff befo
 ## Status
 
 Measured on the author's machine, 8–9 December 2026 (Claude Code 2.1.332, CAO 2.6.0, ChatGPT Business).
-Approval by code, one approval per run, the longest-run ceiling and the stop-and-ask continuation (stage 1,
-December 2026) are covered by tests; their run on ChatGPT is recorded in
-`docs/evidence/2026-12-10-stage1-acceptance.md`, which is empty until the author fills it. Stage 1 covers
-the sandboxed `box` workspaces only. What follows was measured before it:
+Approval through Telegram buttons, one approval per run, the longest-run ceiling and the stop-and-ask
+continuation (stage 1, December 2026) are covered by tests, with a fake Telegram; nothing has called the real
+Telegram yet. What was seen on ChatGPT, including the refusal to pass on a code on 11 December 2026, is recorded
+in `docs/evidence/2026-12-10-stage1-acceptance.md`. Stage 1 covers the sandboxed `box` workspaces only. What
+follows was measured before it:
 
 - ChatGPT.com reached the gateway through the tunnel, asked the reviewer a question, and started three
   workflow runs on a throwaway repository. Each run needed the human approval, finished as `approved`, and
@@ -239,7 +256,7 @@ and the per-step timeout.
 ```bash
 sh deploy/setup.sh            # tmux and CAO into your user directory, sandbox config, the two agent profiles
 python3 deploy/box.py up      # run cao-server in the sandbox (foreground); stop: python3 deploy/box.py down
-uv run pytest -q              # 267 tests (1 skipped); the boundary tests run against the real sandbox
+uv run pytest -q              # 306 tests (1 skipped while the gateway runs); the boundary tests run against the real sandbox
 ```
 
 Put a repository in `~/.local/share/chalicelab-agent-bridge/workspaces/<name>`, restart the sandbox, then
@@ -251,11 +268,33 @@ cat > ~/.local/share/chalicelab-agent-bridge/gateway.json <<'JSON'
 {"workspaces": {"<name>": {"write": true, "check_cmd": "python3 -B -m unittest -q", "step_timeout": 900}}}
 JSON
 uv run python -m agent_bridge.gateway              # speak MCP over stdio, for a local MCP client
-uv run python -m agent_bridge.gateway totp-enroll  # once: prints a key for your authenticator app, asks for a code
+uv run python -m agent_bridge.gateway telegram-enroll  # once: enrol your own Telegram bot for the buttons (below)
 uv run python -m agent_bridge.gateway pending      # plans waiting for a human
-uv run python -m agent_bridge.gateway approve <plan_ref>   # approve at the terminal instead of with a code
+uv run python -m agent_bridge.gateway approve <plan_ref>   # approve at the terminal instead of in Telegram
 tail ~/.local/share/chalicelab-agent-bridge/gateway/audit.log
 ```
+
+### Approving in Telegram
+
+1. Create a new bot with BotFather, **separate from any other bot you run**, so a leaked token does not take the
+   other one with it.
+2. Run `python -m agent_bridge.gateway telegram-enroll`. It asks for the token without echoing it and never
+   prints it.
+3. Open a private chat with the bot and send `/start`. The command prints the name and numeric id of whoever
+   sent it: check it is you.
+4. The bot sends that person a test message with a button "Đúng là tôi" ("That's me"). Only when you press it
+   does the command save `gateway/telegram.json` (mode 600, in the state directory, which neither sandbox sees).
+   If steps 3 and 4 take more than 5 minutes, nothing is saved.
+5. `python3 deploy/tunnel.py up gateway` starts the approver next to the gateway, but only if that file exists
+   when the tunnel starts; its log is `~/.local/share/chalicelab-agent-bridge/run/approver.log`.
+
+Enrol only while watching the terminal: while the command waits for `/start`, anyone who knows the bot's username
+and sends `/start` first is the one offered the button. If the test message did not reach you, stop the command
+(Ctrl-C). Deleting `gateway/telegram.json` turns Telegram approval off; the approver then stops by itself (within
+about a minute). To enrol again: stop the tunnel (`python3 deploy/tunnel.py down` or Ctrl-C), delete
+`gateway/telegram.json`, run `telegram-enroll`, then start the tunnel again. The approver exits for good when that
+file changes and the tunnel does not restart it, and enrolling while it polls the same bot makes Telegram refuse
+one of the two; until the tunnel restarts, the buttons do not answer.
 
 To let ChatGPT choose models, reasoning efforts or a longer step timeout, add them to the same file. Without
 `run_options` nothing can be chosen; without `step_timeout_max` a run can only shorten its step timeout
@@ -278,14 +317,15 @@ Installing the workflow script, running a workflow without ChatGPT, keeping the 
 
 | Path | What it is |
 |---|---|
-| `src/agent_bridge/gateway.py` | The MCP gateway: 12 tools, audit log, the human approval command, `totp-enroll` |
-| `src/agent_bridge/totp.py` | The six-digit approval code (RFC 6238), its lock and single-use counter |
+| `src/agent_bridge/gateway.py` | The MCP gateway: 11 tools, audit log, the human commands (`pending`, `approve`, `telegram-enroll`) |
+| `src/agent_bridge/telegram.py` | Sends a waiting plan to your Telegram bot with the Approve and Deny buttons; the one-time `telegram-enroll` |
+| `src/agent_bridge/approver.py` | Receives the button presses (long polling, enrolled account only) and approves or denies through the same function as the terminal command |
 | `src/agent_bridge/runs.py` | The plan files waiting for approval and the run book, both under the gateway's state directory |
 | `src/agent_bridge/cao.py` | HTTP client for CAO over a unix socket |
 | `src/agent_bridge/redact.py` | Secret redaction for everything returned to the caller |
 | `deploy/box.py`, `deploy/box/` | The sandbox: bubblewrap setup, egress proxy, Landlock wrapper, agent wrappers, profiles |
 | `deploy/box/workflows/review_loop.py` | The bounded implement-and-review loop that CAO runs |
-| `deploy/tunnel.py` | A second sandbox for OpenAI's `tunnel-client` |
+| `deploy/tunnel.py` | A second sandbox for OpenAI's `tunnel-client`; `up gateway` also starts the gateway and, when enrolled, the approver, both outside that sandbox |
 | `tests/` | Unit tests and boundary tests against the real sandbox |
 | `docs/` | Architecture, threat model, CAO integration notes, measured results, research notes |
 

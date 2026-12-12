@@ -12,10 +12,12 @@ bốn run trên repo thử, Phase 2 (gateway, lúc đó 11 công cụ) xong và 
 kịch bản bản 09/12 chạy tới `approved` ở vòng 1/3 (`docs/poc-results.md`). Chiều 09/12 thêm hai run từ ChatGPT (đều `approved`), và bản ghi bước của Claude được sửa (Claude vẽ trên
 màn hình chính; gateway trả câu trả lời cuối của từng bước). Chưa đo: run chạy tiếp khi đóng trình duyệt, và một
 run thật sau bản sửa. Tắt: `python3 deploy/tunnel.py down`, `python3 deploy/box.py down`.
-Chặng 1 (12/2026, chỉ workspace `box`): gateway có mười hai công cụ, thêm `approve_plan` (duyệt bằng mã sáu số
-từ ứng dụng xác thực), mỗi lần duyệt chỉ chạy một run, trần 8.400 giây cho một run, và run dừng để hỏi Linh rồi
-chạy nối tiếp. Đã có kiểm thử; run thật trên ChatGPT ghi ở `docs/evidence/2026-12-10-stage1-acceptance.md` (trống
-cho tới khi nghiệm thu). Chưa có chế độ nào ngoài `box`.
+Chặng 1 (12/2026, chỉ workspace `box`): duyệt kế hoạch bằng nút trên Telegram hoặc ở terminal (gateway có mười
+một công cụ, không công cụ nào duyệt được), mỗi lần duyệt chỉ chạy một run, trần 8.400 giây cho một run, và run
+dừng để hỏi Linh rồi chạy nối tiếp. Bản đầu cho ChatGPT chuyển mã sáu số tới `approve_plan`; ngày 11/12/2026
+ChatGPT từ chối chuyển mã, nên từ 12/12/2026 thay bằng nút Telegram. Đã có kiểm thử (Telegram thay bằng bản giả,
+chưa gọi Telegram thật); điều đã thấy trên ChatGPT ghi ở `docs/evidence/2026-12-10-stage1-acceptance.md`. Chưa có
+chế độ nào ngoài `box`.
 Đọc theo thứ tự: `docs/poc-results.md` → `docs/architecture.md` → `docs/cao-integration.md` →
 `docs/threat-model.md` → `docs/implementation-plan.md`.
 
@@ -32,7 +34,7 @@ from pathlib import Path
 from agent_bridge.cao import call
 print(call("POST", "/workflows", body={"name": "review_loop", "source": Path("../deploy/box/workflows/review_loop.py").read_text()}))
 PY
-uv run pytest -q                   # 267 kiểm thử (1 bỏ qua); phần đo ranh giới chạy trên hộp thật
+uv run pytest -q                   # 306 kiểm thử (1 bỏ qua khi gateway đang chạy); phần đo ranh giới chạy trên hộp thật
 ```
 
 Chạy lâu, không chết theo terminal hay phiên agent đã bật nó (dịch vụ tạm của người dùng, mất khi khởi động lại máy):
@@ -43,6 +45,9 @@ systemd-run --user --unit=agent-bridge-tunnel --collect -p WorkingDirectory=$PWD
 systemctl --user status agent-bridge-box agent-bridge-tunnel
 systemctl --user stop agent-bridge-tunnel agent-bridge-box    # tắt (hoặc tunnel.py down, box.py down)
 ```
+
+Dịch vụ `agent-bridge-tunnel` chạy cả gateway và, nếu đã ghi danh Telegram, approver (mục "Duyệt kế hoạch" bên
+dưới); approver không có dịch vụ riêng.
 
 Chạy một workflow (repo phải nằm trong `~/.local/share/chalicelab-agent-bridge/workspaces/<tên>`):
 
@@ -72,7 +77,7 @@ cat > ~/.local/share/chalicelab-agent-bridge/gateway.json <<'JSON'
 {"workspaces": {"<tên>": {"write": true, "check_cmd": "python3 -B -m unittest -q", "step_timeout": 900}}}
 JSON
 uv run python -m agent_bridge.gateway              # nói MCP qua stdio (hộp CAO phải đang chạy)
-uv run python -m agent_bridge.gateway totp-enroll  # một lần: in khoá cho ứng dụng xác thực, đòi gõ một mã đúng mới lưu
+uv run python -m agent_bridge.gateway telegram-enroll  # một lần: ghi danh bot Telegram để duyệt bằng nút (xem dưới)
 uv run python -m agent_bridge.gateway pending      # kế hoạch đang chờ người duyệt
 uv run python -m agent_bridge.gateway approve <plan_ref> # duyệt ở terminal: in input sẽ chạy, gõ "duyet" để đồng ý
 tail ~/.local/share/chalicelab-agent-bridge/gateway/audit.log   # mỗi lời gọi công cụ một dòng
@@ -80,30 +85,79 @@ tail ~/.local/share/chalicelab-agent-bridge/gateway/audit.log   # mỗi lời g�
 
 Sau khi duyệt, bên gọi phải gọi lại `start_workflow` với đúng tham số cũ, trong 30 phút.
 
-### Duyệt kế hoạch: mã sáu số hoặc ở terminal
+### Duyệt kế hoạch: nút Telegram hoặc ở terminal
 
-Gateway có mười hai công cụ; công cụ thứ mười hai là `approve_plan`. `start_workflow` trả `approval_required` kèm
-`approve_arguments` (workspace, commit gốc, mục tiêu và tiêu chí nguyên văn, model và mức của hai vai, số vòng, số
-phút dài nhất); ChatGPT trình cho Linh, Linh gõ mã sáu số đang hiện trong ứng dụng xác thực, ChatGPT gọi
-`approve_plan` với mã đó và `approve_arguments` giữ nguyên. Gateway so từng tham số, từng ký tự, với tệp chờ duyệt
-của nó trên máy; lệch một ký tự là từ chối. Sau đó ChatGPT gọi lại `start_workflow`.
+Gateway có mười một công cụ và không công cụ nào duyệt được kế hoạch. `start_workflow` trả `approval_required` kèm
+`plan_ref` và `plan` (workspace, commit gốc, mục tiêu và tiêu chí nguyên văn, model và mức của hai vai, số vòng, số
+phút dài nhất); ChatGPT trình cho Linh. Linh duyệt bằng một trong hai đường dưới đây, rồi bảo ChatGPT gọi lại
+`start_workflow` với đúng tham số cũ.
 
-Phép so đó là giữa lời gọi của ChatGPT và tệp trên máy, không phải giữa tệp và thứ Linh đọc trong khung chat: mã
-không gắn với kế hoạch nào, nên một ChatGPT bị lái có thể tả kế hoạch này bằng lời mà gửi tham số của một kế hoạch
-khác đang chờ. **Linh đọc tham số trong hộp thoại xác nhận của ChatGPT cho `approve_plan`, không đọc lời ChatGPT
-kể.** Không thấy hộp thoại, hoặc hộp thoại bị cắt, thì duyệt ở terminal.
+- **Nút trên Telegram.** Khi `start_workflow` *tạo* một kế hoạch mới, gateway gửi nó tới cuộc trò chuyện đã ghi
+  danh. Chữ của tin dựng từ tệp chờ duyệt của gateway, không từ chữ ChatGPT gửi kèm, nên thứ Linh đọc đúng là thứ
+  được duyệt. Tin có mã kế hoạch, workspace, commit gốc và số tệp chưa commit, model và mức suy luận của hai vai,
+  số vòng, hạn mỗi bước và số phút dài nhất, mục tiêu và tiêu chí nguyên văn; với run nối tiếp có thêm mã run được
+  nối, câu hỏi của người làm và câu trả lời ChatGPT chuyển; với run mới bỏ dở một câu hỏi đang mở, có mã run đó.
+  Tin là chữ thường (không định dạng, không xem trước liên kết; ký tự ẩn hiện thành `\uXXXX`). Dài hơn 4.000 ký tự
+  thì chia thành nhiều tin có đầu "(phần i/n)"; hai nút **Duyệt** và **Từ chối** chỉ ở tin cuối.
+- **Ở terminal.** `pending` rồi `approve <plan_ref>`: lệnh in đúng input sẽ chạy, gõ `duyet` để đồng ý. Dùng khi
+  không có điện thoại, Telegram hỏng, chưa ghi danh, hoặc câu trả lời có trường `telegram`.
 
-- Ghi danh một lần, ở máy: `python -m agent_bridge.gateway totp-enroll` in khoá (và đường `otpauth://`) cho ứng dụng
-  xác thực, rồi đòi gõ một mã đúng mới lưu. Khoá nằm ở `gateway/totp.key` (quyền 600). Chưa ghi danh thì
-  `approve_plan` trả "chưa bật". Xoá tệp đó là tắt duyệt bằng mã; duyệt ở terminal vẫn dùng được.
-- Mã theo chuẩn TOTP (RFC 6238): sáu số, bước 30 giây, nhận lệch một bước, **mỗi mã dùng một lần** (mã đã dùng bị
-  từ chối và tính là một lần sai). Sai 5 lần thì công cụ khoá 15 phút. Mã không vào sổ kiểm toán, lỗi hay câu trả lời.
+Khi bấm nút:
+
+- **Duyệt**: approver chạy đúng hàm của lệnh duyệt ở terminal (đánh dấu tệp chờ duyệt, gọi route duyệt của CAO);
+  sổ kiểm toán ghi dòng `approve@telegram` (ở terminal là `approve@terminal`). Nút biến mất, bot gửi thêm một tin
+  "Đã duyệt lúc HH:MM. Bảo ChatGPT gọi lại." (giờ của máy).
+- **Từ chối**: xoá tệp chờ duyệt, sổ ghi `deny@telegram`, bot gửi "Đã từ chối. Gọi lại sẽ lập kế hoạch mới."
+- Kế hoạch đã chạy, đã bị từ chối hay quá 30 phút: nút chỉ báo "Kế hoạch không còn (…)", không làm gì thêm. Bấm
+  hai lần, hay hai lần bấm tới cùng lúc, chỉ có một tác dụng (cùng khoá tệp với lệnh ở terminal); lần sau báo đã
+  được duyệt từ trước.
+- Hộp CAO không chạy hoặc CAO trả lỗi: bot báo "Chưa duyệt được …", kế hoạch vẫn chờ, nút giữ nguyên để bấm lại.
+- Approver chỉ nhận lần bấm của đúng tài khoản Telegram đã ghi danh, trong đúng cuộc trò chuyện đã ghi danh. Mọi
+  thứ khác (người khác bấm, tin chữ, kể cả tin chữ của chính Linh) bị bỏ, không trả lời, và để lại một dòng
+  `telegram:ignored` trong sổ (chỉ mã người gửi và loại tin, không có chữ của tin).
+- Khi khởi động, approver đọc cả các lần bấm còn đợi trên Telegram: lần bấm cho kế hoạch còn hạn vẫn có tác dụng,
+  kế hoạch đã hết hạn thì báo "không còn".
+
+Khi gửi tin:
+
+- Mỗi kế hoạch chỉ được gửi một lần, lúc tạo. Lời gọi lại trả đúng kế hoạch đang chờ thì không gửi lại và không có
+  trường `telegram`. Tin không tới thì duyệt ở terminal (`pending` rồi `approve <plan_ref>`).
+- Chưa ghi danh, Telegram lỗi, hay gửi không xong trong 10 giây thì câu trả lời của `start_workflow` có thêm
+  trường `telegram`: "not sent; approve at the server terminal: python -m agent_bridge.gateway approve
+  <plan_ref>". Gửi hỏng không bao giờ làm hỏng `start_workflow`. Chưa kịp gửi tin cuối thì không gửi nút: không ai
+  duyệt một kế hoạch chưa đọc hết. Có một trường hợp hiếm: tin vẫn tới sau 10 giây dù câu trả lời đã báo chưa gửi;
+  khi đó nút vẫn dùng được.
+
+Ghi danh Telegram (một lần, ở máy; agent không chạy lệnh này và không đọc tệp ghi danh):
+
+1. Tạo một bot mới bằng BotFather trên Telegram, **riêng với bot của trading**, để một token rò không kéo theo bot
+   kia.
+2. Chạy `python -m agent_bridge.gateway telegram-enroll`. Lệnh hỏi token bằng ô nhập ẩn và không in token ra.
+3. Mở cuộc trò chuyện riêng với bot, gửi `/start`. Lệnh in tên và mã người dùng của người vừa gửi: xem đúng là mình.
+4. Bot gửi người đó một tin thử có nút "Đúng là tôi". Bấm nút đó thì lệnh mới lưu `gateway/telegram.json` (quyền
+   600). Bước 3 và 4 quá 5 phút thì không lưu gì.
+5. Bật (lại) tunnel: `python3 deploy/tunnel.py up gateway` chạy approver cạnh gateway nếu lúc đó tệp ghi danh đã
+   có; nhật ký của approver ở `run/approver.log`. Chưa ghi danh lúc bật tunnel thì không có approver, chỉ duyệt được
+   ở terminal.
+
+Chỉ ghi danh khi đang nhìn terminal: trong lúc lệnh chờ `/start`, ai biết tên bot mà gửi `/start` trước thì người đó
+được mời bấm "Đúng là tôi". Không nhận được tin thử thì người gửi `/start` không phải mình: dừng lệnh (Ctrl-C).
+
+- **Tắt:** xoá `gateway/telegram.json`. Approver tự dừng ở vòng hỏi sau (trong khoảng một phút); từ đó chỉ duyệt
+  được ở terminal.
+- **Ghi danh lại** (đổi bot hay đổi tài khoản): tắt tunnel (`python3 deploy/tunnel.py down` hoặc Ctrl-C), xoá
+  `gateway/telegram.json`, chạy `telegram-enroll`, rồi bật lại tunnel. Approver dừng hẳn khi tệp ghi danh đổi hay bị
+  xoá, và tunnel không tự chạy lại nó. Chạy `telegram-enroll` khi approver còn hỏi cùng một bot thì Telegram từ chối
+  một trong hai (HTTP 409): lệnh ghi danh có thể báo "Gọi Telegram không được (getUpdates: HTTP 409)", còn
+  `run/approver.log` có dòng `approver: getUpdates: TelegramError`. Cho tới khi bật lại tunnel, nút không trả lời.
+
+Còn lại:
+
 - Kế hoạch chờ quá 30 phút thì hết hạn; kế hoạch đã duyệt mà 30 phút không được chạy cũng hết hạn.
 - **Mỗi lần duyệt chỉ chạy một run.** Mỗi kế hoạch mang một nonce ngẫu nhiên nằm trong tệp chờ duyệt ở
   `gateway/pending/`; run chạy xong là kế hoạch đã dùng, nhờ chạy lại y hệt thì `start_workflow` trả
   `approval_required` với kế hoạch mới. Sổ các run gateway đã nộp nằm ở `gateway/runs/` (phục vụ chạy nối tiếp).
-- Khoá, tệp chờ duyệt và sổ run nằm dưới `STATE/gateway/`, nơi hộp không gắn vào.
-- Không có điện thoại: `pending` rồi `approve <plan_ref>` như trước.
+- Tệp ghi danh Telegram, tệp chờ duyệt và sổ run nằm dưới `STATE/gateway/`, nơi hộp không gắn vào.
 
 ### Trần thời lượng: 8.400 giây
 
@@ -127,8 +181,9 @@ dòng cuối của màn hình bước đó, đã che bí mật), hoặc chỉ sa
 - **Không có báo tin nào khi run dừng để hỏi.** Run nằm đó tới khi Linh quay lại ChatGPT.
 - Trả lời: ChatGPT gọi `start_workflow` chỉ với `workspace`, `continue_run` (mã run đã hỏi) và `answer` (câu trả lời
   của Linh, tối đa 1.000 ký tự). Mục tiêu, tiêu chí và các lựa chọn là của run đầu; kèm bất kỳ tham số nào khác thì
-  bị từ chối, và `answer` mà thiếu `continue_run` cũng vậy. Đó là một kế hoạch mới: màn duyệt hiện câu hỏi, câu
-  trả lời, commit gốc và số tệp chưa commit, và Linh duyệt bằng mã như mọi run.
+  bị từ chối, và `answer` mà thiếu `continue_run` cũng vậy. Đó là một kế hoạch mới: tin Telegram đặt câu hỏi cạnh
+  câu trả lời ChatGPT chuyển (để Linh thấy đó có đúng lời mình không), cùng commit gốc và số tệp chưa commit, và
+  Linh duyệt bằng nút Telegram hoặc ở terminal như mọi run.
 - Run nối tiếp là phiên Claude mới, chạy lại từ bước đề xuất, từ commit gốc ban đầu (người soát đọc cả thay đổi,
   không chỉ phần mới). Cả người làm và người soát nhận chuỗi hỏi–đáp. **Câu trả lời của Linh thắng tiêu chí ở điểm
   nó nói khác**, nên một câu trả lời duyệt vội có thể nới tiêu chí.
@@ -185,8 +240,10 @@ python3 deploy/box.py run -- sh -c 'for f in ~/.aws/cli-agent-orchestrator/agent
 | Lệnh kiểm hỏng với `Permission denied` dù chạy tay thì được | `check_cmd` chạy với quyền của executor: chỉ ghi workspace và `/tmp`; `python3` là `/usr/bin/python3` |
 | `escalated:needs_input` | Người làm dừng để hỏi: đọc câu hỏi ở `get_workflow_result`, rồi chạy nối tiếp bằng `continue_run` và `answer` |
 | `escalated:step_timeout` | Một bước hết hạn (thường Claude dừng ở một hộp thoại): xem `screen_tail` hoặc `get_agent_conversation` |
-| `approve_plan` trả "chưa bật" | Chưa chạy `totp-enroll`, hoặc đã xoá `gateway/totp.key`; duyệt ở terminal hoặc ghi danh |
-| `approve_plan`: "these arguments differ" | ChatGPT sửa một tham số của `approve_arguments`: gọi lại `start_workflow` rồi chuyển nguyên văn |
+| Bấm nút trên Telegram mà không có gì xảy ra | Xem `run/approver.log`. Approver không chạy: chưa ghi danh lúc bật tunnel, hoặc `gateway/telegram.json` đã đổi hay bị xoá (approver dừng hẳn): khởi động lại tunnel. Trong lúc đó duyệt ở terminal |
+| Câu trả lời của `start_workflow` có trường `telegram` | Tin chưa gửi được (chưa ghi danh, Telegram lỗi, quá 10 giây): duyệt ở terminal, `approve <plan_ref>` |
+| `run/approver.log` lặp dòng `approver: getUpdates: TelegramError` | Token bị thu hồi, hoặc máy mất mạng (cũng có thể: một tiến trình khác đang hỏi cùng bot). Nhật ký cố ý chỉ giữ tên lớp lỗi, vì chữ lỗi có thể mang token, nên không phân biệt được các trường hợp: thử mạng trước, rồi ghi danh lại |
+| Bấm nút, bot báo "Kế hoạch không còn …" | Kế hoạch đã chạy, đã bị từ chối, hoặc quá 30 phút. Vẫn muốn chạy thì bảo ChatGPT gọi lại `start_workflow` để có kế hoạch mới |
 | `escalated:head_moved` | `HEAD` sau lệnh kiểm khác commit reviewer vừa duyệt: executor (hoặc lệnh kiểm) đã commit thêm |
 | `start_workflow` trả `… is not enabled on this server` | `gateway.json` chưa có `run_options` cho vai đó |
 | `the previous run ended as …; wait Ns` | Run trước không trọn vẹn: chờ 120 giây để terminal của bước quá hạn kịp tắt |
