@@ -1,5 +1,6 @@
 """Gateway: mặt công cụ đúng 11 cái, không có đường duyệt hay chạy lệnh, và đọc repo không chạm tới máy chủ."""
 import asyncio
+import fcntl
 import hashlib
 import json
 import os
@@ -15,7 +16,7 @@ from pathlib import Path
 import pytest
 from mcp import Client, StdioServerParameters
 
-from agent_bridge import cao, gateway, runs
+from agent_bridge import cao, gateway, runs, telegram
 from agent_bridge.redact import redact
 
 SRC = str(Path(__file__).parents[1] / "src")
@@ -1361,3 +1362,96 @@ def test_human_approve_on_an_approved_plan_says_so_and_exits_zero(state, clock, 
     out = capsys.readouterr().out
     assert out.strip().splitlines()[-1] == "Kế hoạch đã được duyệt từ trước. Gọi lại start_workflow với đúng các tham số cũ."
     assert [r["tool"] for r in audit()].count("approve@terminal") == 2
+
+
+# ---------------------------------------------------------------- gửi kế hoạch mới tới Telegram
+
+def not_sent(ref):
+    return f"not sent; approve at the server terminal: python -m agent_bridge.gateway approve {ref}"
+
+
+def test_new_plan_is_sent_once(state, clock, monkeypatch):
+    """Chỉ kế hoạch vừa lập được gửi, với đúng `show` của tệp chờ duyệt; trả lại kế hoạch đang chờ thì không gửi."""
+    c = plans(state)
+    sent = []
+    monkeypatch.setattr(telegram, "notify_plan", lambda ref, show: sent.append((ref, show)) or True)
+    first, again = start(), start()
+    assert first["status"] == again["status"] == "approval_required" and again["plan_ref"] == first["plan_ref"]
+    assert sent == [(first["plan_ref"], waiting(first["plan_ref"])["show"])]
+    assert "telegram" not in first and "telegram" not in again
+    c.baseline = "b1"                                         # repo đổi: kế hoạch cũ bị thay bằng kế hoạch mới
+    new = start()
+    assert new["plan_ref"] != first["plan_ref"] and new["note"] == gateway.CHANGED_NOTE
+    assert sent[1:] == [(new["plan_ref"], waiting(new["plan_ref"])["show"])] and "telegram" not in new
+
+
+def test_send_failure_adds_note_and_still_returns(state, clock, monkeypatch):
+    plans(state)
+    monkeypatch.setattr(telegram, "notify_plan", lambda ref, show: False)
+    r = start()
+    assert r["status"] == "approval_required" and r["telegram"] == not_sent(r["plan_ref"])
+    assert r["plan_ref"] in r["telegram"] and r["plan"] == waiting(r["plan_ref"])["show"]
+    line = next(row for row in audit() if row["tool"] == "start_workflow:telegram")
+    assert line["args"] == {"plan_ref": r["plan_ref"]} and line["ok"] is False
+
+
+def test_not_enrolled_is_not_sent(state, clock):
+    """Không có tệp ghi danh (conftest): notify_plan thật trả False, câu trả lời nói chưa gửi."""
+    plans(state)
+    r = start()
+    assert r["status"] == "approval_required" and r["telegram"] == not_sent(r["plan_ref"])
+
+
+def test_notify_runs_outside_lock(state, clock, monkeypatch):
+    """Lúc gửi, khoá tệp chờ duyệt và khoá _START đều đã nhả: terminal hay Telegram duyệt được ngay."""
+    plans(state)
+    free = {}
+
+    def notify(ref, show):
+        fd = os.open(gateway.PENDING / ".lock", os.O_RDWR)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)    # khoá không chặn: đang bị giữ thì BlockingIOError
+            free["pending"] = True
+        except BlockingIOError:
+            free["pending"] = False
+        finally:
+            os.close(fd)
+        free["start"] = gateway._START.acquire(blocking=False)
+        if free["start"]:
+            gateway._START.release()
+        return True
+    monkeypatch.setattr(telegram, "notify_plan", notify)
+    assert start()["status"] == "approval_required"
+    assert free == {"pending": True, "start": True}
+
+
+def test_a_send_that_hangs_is_cut_at_send_seconds(state, clock, monkeypatch):
+    """Telegram treo (kể cả DNS): start_workflow vẫn trả approval_required sau khoảng SEND_SECONDS."""
+    plans(state)
+    release = threading.Event()
+    monkeypatch.setattr(telegram, "SEND_SECONDS", 0.2)
+    monkeypatch.setattr(telegram, "notify_plan", lambda ref, show: release.wait(5) or True)
+    try:
+        t0 = time.monotonic()
+        r = start()
+        took = time.monotonic() - t0
+    finally:
+        release.set()
+    assert r["status"] == "approval_required" and r["telegram"] == not_sent(r["plan_ref"])
+    assert took < 3, took
+    line = next(row for row in audit() if row["tool"] == "start_workflow:telegram")
+    assert line["error"] == "timeout"
+
+
+def test_a_send_that_raises_is_not_sent_and_shows_only_the_class(state, clock, monkeypatch, capsys):
+    plans(state)
+
+    def notify(ref, show):
+        raise KeyError("leak-me https://api.telegram.org/bot123:abc/sendMessage")
+    monkeypatch.setattr(telegram, "notify_plan", notify)
+    r = start()
+    assert r["status"] == "approval_required" and r["telegram"] == not_sent(r["plan_ref"])
+    printed = capsys.readouterr()
+    assert "leak-me" not in json.dumps(r) and "Traceback" not in printed.err + printed.out
+    line = next(row for row in audit() if row["tool"] == "start_workflow:telegram")
+    assert line["error"] == "KeyError" and "leak-me" not in gateway.AUDIT.read_text()
