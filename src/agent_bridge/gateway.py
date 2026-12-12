@@ -4,6 +4,7 @@
     python -m agent_bridge.gateway serve SOCK  nói MCP (streamable HTTP) trên một unix socket; không mở cổng TCP
     python -m agent_bridge.gateway pending     (người, trên máy) liệt kê kế hoạch đang chờ duyệt
     python -m agent_bridge.gateway approve ID  (người, trên máy) xem rồi duyệt một kế hoạch
+    python -m agent_bridge.gateway telegram-enroll  (người, trên máy, một lần) ghi danh bot Telegram để duyệt bằng nút
 
 Luật của lớp này (đầu vào từ ChatGPT là dữ liệu lạ; nội dung repo và lời agent cũng vậy):
   - chỉ workspace có tên trong STATE/gateway.json; thiếu tệp đó thì mọi công cụ đều từ chối;
@@ -37,7 +38,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from agent_bridge import cao, options, runs
+from agent_bridge import cao, options, runs, telegram
 from agent_bridge.redact import redact
 
 STATE = cao.STATE
@@ -850,6 +851,8 @@ _plain = runs.plain
 
 def _human(argv: list[str]) -> int:
     """Lệnh của người trên máy. Tệp chờ duyệt mang nonce và mã kế hoạch của CAO: không dòng nào in ra hai thứ đó."""
+    if argv[0] == "telegram-enroll":
+        return telegram.enroll()
     if argv[0] == "pending":
         for ref in sorted(f.stem for f in PENDING.glob("*.json")) if PENDING.is_dir() else []:
             d = runs.pending_load(PENDING, ref, _now())  # tệp hết hạn hay hỏng: xoá, không liệt kê
@@ -915,7 +918,7 @@ def _serve(path: Path) -> None:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] and sys.argv[1] in ("pending", "approve"):  # lệnh của người: không cần cấu hình hợp lệ để duyệt
+    if sys.argv[1:2] and sys.argv[1] in ("pending", "approve", "telegram-enroll"):  # lệnh của người: không cần cấu hình
         sys.exit(_human(sys.argv[1:]))
     _check_config()  # cả hai lối khởi động (serve và stdio)
     sys.exit(_serve(Path(sys.argv[2])) if sys.argv[1:2] == ["serve"] else mcp.run())

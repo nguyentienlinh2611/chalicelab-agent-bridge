@@ -1,0 +1,270 @@
+"""Bot Telegram của Linh: gửi kế hoạch chờ duyệt kèm nút Duyệt/Từ chối, và ghi danh một lần. Chỉ thư viện chuẩn.
+
+    python -m agent_bridge.gateway telegram-enroll   (người, trên máy, một lần) ghi danh bot
+
+Token nằm trong URL của mọi lời gọi, nên lỗi chỉ mang tên method cùng mã HTTP, error_code của Telegram hay tên lớp
+lỗi; không bao giờ mang URL, token hay chữ mô tả của Telegram. Tệp ghi danh nằm dưới STATE/gateway/, nơi hộp không
+gắn vào. Tin dựng từ `show` của tệp chờ duyệt, không từ chữ ChatGPT gửi kèm, và gửi dạng chữ thường (không parse_mode).
+"""
+from __future__ import annotations
+
+import contextlib
+import getpass
+import http.client
+import json
+import os
+import re
+import secrets
+import stat
+import time
+import urllib.error
+import urllib.request
+from typing import Any
+
+from agent_bridge import cao, runs
+
+CONF = cao.STATE / "gateway" / "telegram.json"  # {"token", "user_id", "chat_id"}, quyền 600. Xoá tệp là tắt.
+LIMIT = 4000        # mỗi tin, kể cả tiền tố "(phần i/n)"; trần của Telegram là 4.096
+SEND_SECONDS = 10   # tổng thời gian gửi một kế hoạch: gửi không bao giờ làm start_workflow chờ lâu
+POLL = 25           # giây mỗi lần long polling khi ghi danh
+TOKEN = re.compile(r"[0-9]{1,20}:[A-Za-z0-9_-]{20,100}")  # dạng BotFather đưa; không ký tự nào đổi được URL
+
+
+class TelegramError(Exception):
+    """Chỉ "<method>: HTTP <mã>" | "<method>: error_code <mã>" | "<method>: <tên lớp lỗi>"."""
+
+
+def api(token: str, method: str, body: dict, *, timeout: float) -> Any:
+    """POST JSON tới Bot API, trả trường `result` (dict, list hay bool tuỳ method)."""
+    req = urllib.request.Request(f"https://api.telegram.org/bot{token}/{method}", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = json.loads(r.read())
+    except urllib.error.HTTPError as e:  # trước OSError: HTTPError là một URLError
+        why = f"HTTP {e.code}"
+    except (OSError, ValueError, http.client.HTTPException) as e:  # mạng, hết giờ, JSON hỏng, URL không hợp lệ
+        why = type(e).__name__
+    else:
+        if isinstance(data, dict) and data.get("ok") is True and "result" in data:
+            return data["result"]
+        code = data.get("error_code") if isinstance(data, dict) else None
+        why = f"error_code {code}" if type(code) is int else "bad reply"
+    raise TelegramError(f"{method}: {why}")  # ngoài khối except: lỗi gốc (chữ của nó mang URL) không bám theo
+
+
+def load() -> dict | None:
+    """Tệp ghi danh, hoặc None: không có, là liên kết, của người khác, quyền khác 600, hay không đúng khuôn."""
+    try:
+        fd = os.open(CONF, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o600:
+            return None
+        try:
+            d = json.loads(f.read(65536))
+        except (OSError, ValueError):
+            return None
+    if not (isinstance(d, dict) and isinstance(d.get("token"), str) and d["token"]
+            and type(d.get("user_id")) is int and type(d.get("chat_id")) is int):
+        return None
+    return {"token": d["token"], "user_id": d["user_id"], "chat_id": d["chat_id"]}
+
+
+def plan_text(ref: str, show: dict) -> str:
+    """Chữ của tin, chỉ từ `show` của tệp chờ duyệt. Câu về model và hạn giờ như lệnh duyệt ở terminal."""
+    def say(v: object) -> str:
+        return str(v) if v else "mặc định của CLI"
+
+    s = show
+    lines = [
+        f"Kế hoạch chờ duyệt: {ref}",
+        f"Workspace: {s['workspace']}",
+        f"Commit gốc: {s['head']}, {s['uncommitted_files']} tệp chưa commit",
+        f"Người làm (Claude): model {say(s['executor_model'])}, mức suy luận {say(s['executor_effort'])}",
+        f"Người soát (Codex): model {say(s['reviewer_model'])}, mức suy luận {say(s['reviewer_effort'])}",
+        f"Tối đa {s['max_rounds']} vòng, hạn mỗi bước {s['step_timeout_seconds']} giây: "
+        f"cả run dài nhất khoảng {s['worst_case_minutes']} phút",
+    ]
+    if s["continue_run"]:
+        lines += [f"Nối tiếp run {s['continue_run']}", "", "Câu hỏi của người làm:", s["question"], "",
+                  "Câu trả lời (ChatGPT chuyển):", s["answer"]]
+    if s["abandons"]:
+        lines += ["", f"Run mới này bỏ dở câu hỏi đang mở của run {s['abandons']}."]
+    lines += ["", "Mục tiêu:", s["objective"], "", "Tiêu chí nghiệm thu:", s["criteria"]]
+    return runs.plain("\n".join(lines))
+
+
+def _units(s: str) -> int:
+    """Độ dài theo cách Telegram đếm (UTF-16): ký tự ngoài BMP, như emoji, tính hai."""
+    return len(s.encode("utf-16-le")) // 2
+
+
+def _cut(text: str, budget: int) -> list[str]:
+    parts = []
+    while _units(text) > budget:
+        used = n = 0
+        for c in text:  # số ký tự đầu vừa budget
+            used += 2 if ord(c) > 0xFFFF else 1
+            if used > budget:
+                break
+            n += 1
+        head = text[:n]
+        i = head.rfind("\n\n")
+        if i > 0:
+            n = i + 2
+        elif (i := head.rfind("\n")) > 0:
+            n = i + 1
+        parts.append(text[:n])
+        text = text[n:]
+    return [*parts, text]
+
+
+def split(text: str, limit: int = LIMIT) -> list[str]:
+    """Các tin, mỗi tin kể cả tiền tố "(phần i/n)\\n" không quá limit. Cắt ở dòng trống, rồi ở xuống dòng, rồi
+    cắt cứng; bỏ tiền tố rồi nối lại thì được đúng text. Một tin thì không có tiền tố."""
+    if _units(text) <= limit:
+        return [text]
+    n = 2
+    while True:  # tiền tố dài theo số chữ số của n: tính lại khi số phần nhiều chữ số hơn dự đoán
+        budget = limit - _units(f"(phần {n}/{n})\n")
+        if budget < 2:
+            raise ValueError("limit too small")
+        parts = _cut(text, budget)
+        if len(str(len(parts))) <= len(str(n)):
+            return [f"(phần {i}/{len(parts)})\n{p}" for i, p in enumerate(parts, 1)]
+        n = len(parts)
+
+
+def notify_plan(ref: str, show: dict) -> bool:
+    """Gửi kế hoạch tới cuộc trò chuyện đã ghi danh, nút Duyệt/Từ chối ở tin cuối. False nếu chưa ghi danh, Telegram
+    lỗi, hay hết SEND_SECONDS trước tin cuối (khi đó không gửi nút: không ai duyệt một kế hoạch chưa đọc hết)."""
+    conf = load()
+    if conf is None:
+        return False
+    parts = split(plan_text(ref, show))
+    deadline = time.monotonic() + SEND_SECONDS
+    try:
+        for i, part in enumerate(parts, 1):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            body = {"chat_id": conf["chat_id"], "text": part, "link_preview_options": {"is_disabled": True}}
+            if i == len(parts):
+                body["reply_markup"] = {"inline_keyboard": [[{"text": "Duyệt", "callback_data": f"a:{ref}"},
+                                                             {"text": "Từ chối", "callback_data": f"d:{ref}"}]]}
+            api(conf["token"], "sendMessage", body, timeout=left)
+    except TelegramError:
+        return False
+    return True
+
+
+def _start(update: dict) -> dict | None:
+    """Tin "/start" trong cuộc trò chuyện riêng, hoặc None."""
+    m = update.get("message")
+    if not isinstance(m, dict):
+        return None
+    chat, sender, text = m.get("chat"), m.get("from"), m.get("text")
+    if (isinstance(chat, dict) and chat.get("type") == "private" and type(chat.get("id")) is int
+            and isinstance(sender, dict) and type(sender.get("id")) is int
+            and isinstance(text, str) and (text == "/start" or text.startswith("/start "))):
+        return m
+    return None
+
+
+def _save(conf: dict) -> bool:
+    """Tạo tệp ghi danh một lần, quyền 600; False nếu tệp đã có. Không bao giờ để lộ tệp dở dang."""
+    CONF.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = CONF.with_name(f"{CONF.name}.{secrets.token_hex(4)}.tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(conf, f)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.link(tmp, CONF)  # tạo-một-lần như O_EXCL (lỗi nếu CONF đã có)
+        except FileExistsError:
+            return False
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+    return True
+
+
+def enroll(*, ask_secret=getpass.getpass, say=print, api=api, wait: float = 300) -> int:
+    """Ghi danh (spec 6.8 bước 1): hỏi token, chờ /start trong cuộc trò chuyện riêng, gửi tin thử có nút "Đúng là
+    tôi", chờ đúng người đó bấm, rồi mới lưu. Không bao giờ in token. Quá `wait` giây thì không lưu gì."""
+    already = f"Đã ghi danh Telegram. Muốn ghi danh lại: xoá tệp {CONF} rồi chạy lại."
+    if os.path.lexists(CONF):
+        say(already)
+        return 1
+    token = ask_secret("Token của bot (BotFather đưa; không hiện khi gõ): ").strip()
+    if not TOKEN.fullmatch(token):
+        say("Token không đúng dạng <số>:<chuỗi> mà BotFather đưa. Chưa lưu gì.")
+        return 1
+    deadline, offset = time.monotonic() + wait, None
+
+    def poll() -> list | None:
+        """Một lần long polling; None khi hết `wait`. offset đi qua mọi update đã nhận, kể cả update bị bỏ."""
+        nonlocal offset
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None
+        t = min(POLL, int(left))
+        got = api(token, "getUpdates", {"timeout": t, "allowed_updates": ["message", "callback_query"],
+                                        **({} if offset is None else {"offset": offset})}, timeout=t + 10)
+        for u in got:
+            offset = u["update_id"] + 1
+        return got
+
+    late = f"Quá {wait:.0f} giây mà chưa xong. Chưa lưu gì; chạy lại lệnh."
+    try:
+        me = api(token, "getMe", {}, timeout=15)
+        # Bỏ mọi update có trước lệnh này: một /start gửi trước đó, của bất kỳ ai tìm ra bot, không được tính.
+        old = api(token, "getUpdates", {"offset": -1, "timeout": 0}, timeout=15)
+        if old:
+            offset = old[-1]["update_id"] + 1
+        say(runs.plain(f"Bot @{me.get('username')}. Mở cuộc trò chuyện riêng với bot trên Telegram rồi gửi /start "
+                       f"(chờ {wait:.0f} giây)."))
+        start = None
+        while start is None:
+            got = poll()
+            if got is None:
+                say(late)
+                return 1
+            start = next(filter(None, map(_start, got)), None)
+        user_id, chat_id = start["from"]["id"], start["chat"]["id"]
+        name = " ".join(str(start["from"].get(k, "")) for k in ("first_name", "last_name")).strip()
+        say(runs.plain(f"Nhận /start từ {name or '(không tên)'}, mã người dùng {user_id}."))
+        data = f"e:{secrets.token_hex(8)}"
+        api(token, "sendMessage", {
+            "chat_id": chat_id, "text": "Tin thử của Agent Bridge. Bấm nút dưới đây để máy chủ ghi danh tài khoản "
+            "này: từ giờ kế hoạch chờ duyệt được gửi tới đây, kèm nút Duyệt và Từ chối.",
+            "reply_markup": {"inline_keyboard": [[{"text": "Đúng là tôi", "callback_data": data}]]}}, timeout=15)
+        say("Bấm nút Đúng là tôi trong tin bot vừa gửi. Không nhận được tin đó thì người gửi /start không phải bạn: "
+            "dừng lệnh (Ctrl-C).")
+        pressed = None
+        while pressed is None:
+            got = poll()
+            if got is None:
+                say(late)
+                return 1
+            pressed = next((q for u in got if isinstance(q := u.get("callback_query"), dict)
+                            and q.get("data") == data and isinstance(q.get("from"), dict)
+                            and q["from"].get("id") == user_id), None)
+        if not _save({"token": token, "user_id": user_id, "chat_id": chat_id}):
+            say(already)
+            return 1
+        with contextlib.suppress(TelegramError):
+            api(token, "answerCallbackQuery", {"callback_query_id": pressed["id"], "text": "Đã ghi danh."},
+                timeout=10)
+        with contextlib.suppress(TelegramError):  # báo đã đọc: approver bật sau không đọc lại các update này
+            api(token, "getUpdates", {"offset": offset, "timeout": 0}, timeout=10)
+    except TelegramError as e:
+        say(f"Gọi Telegram không được ({e}). Chưa lưu gì.")
+        return 1
+    say("Đã ghi danh. Từ giờ kế hoạch chờ duyệt được gửi tới cuộc trò chuyện này.")
+    return 0
