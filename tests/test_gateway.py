@@ -899,6 +899,11 @@ def test_approval_required_reply_has_plan_key(state, clock):
     r = start()
     assert r["plan"] == waiting(r["plan_ref"])["show"] and "approve_arguments" not in r
     assert "approve_plan" not in r["message"] and "Telegram" in r["message"] and "six-digit" not in r["message"]
+    m = r["message"]
+    assert "python -m agent_bridge.gateway approve <plan_ref>" in m and "30 minutes" in m
+    assert "do not ask for any code" in m and "`telegram`" in m and "`plan`" in m
+    doc = gateway.start_workflow.__doc__
+    assert "with a code" not in doc and "Telegram" in doc and "six-digit" not in doc
 
 
 def test_approve_ref_marks_and_audits(state, clock):
@@ -1017,6 +1022,7 @@ def test_question_reaches_the_caller_as_data_with_fixed_instructions(state):
         assert block["question"] == "Giữ tên cũ hay đổi? token [REDACTED]" and block["asked_at_step"] == "implement-1"
         assert "written by the coding agent" in block["note"] and "do not answer it yourself" in block["note"]
         assert "continue_run='r1'" in block["how_to_continue"] and "not been reviewed" in block["note"]
+        assert "code" not in block["how_to_continue"] and "Telegram" in block["how_to_continue"]
     for fields in ({"status": "approved", "question": "x?"}, {"status": "escalated:needs_input", "question": ["x"]},
                    {"status": "escalated:needs_input", "question": "  "}):
         result("r1", **fields)
@@ -1352,5 +1358,6 @@ def test_human_approve_on_an_approved_plan_says_so_and_exits_zero(state, clock, 
     assert gateway._human(["approve", ref]) == 0
     capsys.readouterr()
     assert gateway._human(["approve", ref]) == 0
-    assert "đã được duyệt từ trước" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert out.strip().splitlines()[-1] == "Kế hoạch đã được duyệt từ trước. Gọi lại start_workflow với đúng các tham số cũ."
     assert [r["tool"] for r in audit()].count("approve@terminal") == 2
