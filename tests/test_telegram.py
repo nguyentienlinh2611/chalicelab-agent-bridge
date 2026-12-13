@@ -1,5 +1,5 @@
 """Telegram: tin dựng từ tệp chờ duyệt, chia phần không mất chữ, nút chỉ ở tin cuối, token không bao giờ lộ,
-và ghi danh chỉ nhận đúng người gửi /start trong cuộc trò chuyện riêng."""
+và ghi danh chỉ nhận "/start <mã dùng một lần>" trong cuộc trò chuyện riêng, rồi lần bấm của đúng người đó."""
 import io
 import json
 import os
@@ -281,28 +281,35 @@ def test_load_reads_a_good_file(conf, tmp_path):
 
 class FakeTelegram:
     """Telegram giả: hàng update có update_id; getUpdates theo offset như thật (âm: chỉ giữ update cuối và quên
-    phần trước). `later` là các đợt update tới sau, mỗi lần hỏi lấy một đợt. Bấm nút do `on_send` sinh ra."""
+    phần trước). `later` là các đợt update tới sau, mỗi lần hỏi lấy một đợt. Bấm nút do `on_send` sinh ra.
+    "{code}" trong chữ của tin được thay bằng mã lệnh vừa in (run_enroll đọc nó từ đường dẫn in ra)."""
 
-    def __init__(self, backlog=(), later=(), on_send=None):
+    def __init__(self, backlog=(), later=(), on_send=None, username="cl_bridge_bot"):
         self.queue, self.later, self.on_send = list(backlog), [list(b) for b in later], on_send
-        self.calls = []
+        self.calls, self.code, self.username = [], None, username
+
+    def _fill(self, u):
+        m = u.get("message")
+        if self.code is None or not isinstance(m, dict) or not isinstance(m.get("text"), str):
+            return u
+        return {**u, "message": {**m, "text": m["text"].replace("{code}", self.code)}}
 
     def __call__(self, token, method, body, *, timeout):
         self.calls.append((token, method, body, timeout))
         if method == "getMe":
-            return {"id": 1, "is_bot": True, "username": "cl_bridge_bot"}
+            return {"id": 1, "is_bot": True, "username": self.username}
         if method == "getUpdates":
             off = body.get("offset")
             if off is not None and off < 0:
                 self.queue = self.queue[off:]
-                return list(self.queue)
+                return [self._fill(u) for u in self.queue]
             if self.later:
                 self.queue += self.later.pop(0)
             if off is not None:
                 self.queue = [u for u in self.queue if u["update_id"] >= off]
             if not self.queue:
                 time.sleep(0.01)
-            return list(self.queue)
+            return [self._fill(u) for u in self.queue]
         if method == "sendMessage":
             if self.on_send:
                 self.later.append(self.on_send(body))
@@ -315,7 +322,7 @@ class FakeTelegram:
 _ids = iter(range(100, 10 ** 6))
 
 
-def msg(uid, text="/start", chat_type="private", chat_id=None):
+def msg(uid, text="/start {code}", chat_type="private", chat_id=None):
     return {"update_id": next(_ids), "message": {
         "message_id": 1, "from": {"id": uid, "is_bot": False, "first_name": "Linh"},
         "chat": {"id": uid if chat_id is None else chat_id, "type": chat_type}, "text": text}}
@@ -331,9 +338,17 @@ def button(body):
     return body["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
 
 
+LINK = re.compile(r"https://t\.me/(\w+)\?start=([A-Za-z0-9_-]+)")
+
+
 def run_enroll(fake, wait=5.0):
     said = []
-    code = telegram.enroll(ask_secret=lambda prompt: TOKEN + "\n", say=lambda *a: said.append(a), api=fake, wait=wait)
+
+    def say(*a):
+        said.append(a)
+        if m := LINK.search(" ".join(map(str, a))):
+            fake.code = m.group(2)
+    code = telegram.enroll(ask_secret=lambda prompt: TOKEN + "\n", say=say, api=fake, wait=wait)
     return code, said
 
 
@@ -345,7 +360,7 @@ def test_enroll_saves_0600_and_never_prints_token(conf):
         # dữ liệu sai, người sai, rồi đúng người đúng dữ liệu
         presses[:] = [press(42, "e:0000000000000000"), press(666, data), press(42, data)]
         return presses
-    fake = FakeTelegram(later=[[], [msg(42, "xin chào"), msg(42, "/start")]], on_send=on_send)
+    fake = FakeTelegram(later=[[], [msg(42, "xin chào"), msg(42, "/start"), msg(42)]], on_send=on_send)
     code, said = run_enroll(fake)
     assert code == 0
     assert oct(conf.stat().st_mode & 0o777) == oct(0o600)
@@ -393,11 +408,49 @@ def test_enroll_ignores_group_chat(conf):
 
 
 def test_enroll_drops_updates_sent_before_it_started(conf):
-    """Một /start gửi trước khi lệnh chạy (của bất kỳ ai tìm ra bot) không được tính."""
+    """Một /start gửi trước khi lệnh chạy (của bất kỳ ai tìm ra bot) không được tính, kể cả khi nó mang đúng mã."""
     fake = FakeTelegram(backlog=[msg(666), msg(667)], later=[[msg(42)]],
                         on_send=lambda body: [press(body["chat_id"], button(body))])
     assert run_enroll(fake)[0] == 0
     assert json.loads(conf.read_text())["user_id"] == 42
+
+
+def test_enroll_needs_the_one_time_code(conf):
+    """Chỉ "/start <mã>" trong cuộc trò chuyện riêng ghi danh. /start trần của người lạ, mã sai, mã dính chữ, đúng mã
+    trong nhóm: bỏ cả, không trả lời, không làm lệnh thôi chờ. Đường dẫn in ra mang tên bot (getMe) và mã."""
+    fake = FakeTelegram(later=[[msg(666, "/start"), msg(667, "/start wrong-code-0123456789abc"),
+                                msg(668, chat_type="group", chat_id=-1001), msg(669, chat_type="supergroup",
+                                                                           chat_id=-1002)],
+                               [msg(670, "/start {code}x"), msg(671, "/start  {code}"), msg(672, "{code}"),
+                                msg(673, "/start@cl_bridge_bot {code}")],
+                               [msg(42, "  /start {code}\n")]],
+                        on_send=lambda body: [press(body["chat_id"], button(body))], username="linh_bridge_bot")
+    code, said = run_enroll(fake)
+    assert code == 0 and json.loads(conf.read_text()) == {"token": TOKEN, "user_id": 42, "chat_id": 42}
+    assert [c[2]["chat_id"] for c in fake.calls if c[1] == "sendMessage"] == [42]   # người lạ không nhận gì
+    printed = "\n".join(" ".join(map(str, a)) for a in said)
+    link = LINK.search(printed)
+    assert link and link.group(1) == "linh_bridge_bot" and link.group(2) == fake.code
+    assert re.fullmatch(r"[A-Za-z0-9_-]{16,32}", fake.code) and f"/start {fake.code}" in printed
+    assert not leaks(said)
+
+
+def test_enroll_makes_a_new_code_each_time(conf, tmp_path, monkeypatch):
+    codes = []
+    for i in range(2):
+        monkeypatch.setattr(telegram, "CONF", tmp_path / f"run{i}" / "telegram.json")
+        fake = FakeTelegram(later=[[msg(42)]], on_send=lambda body: [press(42, button(body))])
+        assert run_enroll(fake)[0] == 0
+        codes.append(fake.code)
+    assert codes[0] != codes[1]
+
+
+def test_enroll_refuses_a_strange_bot_name(conf):
+    """Tên bot đi vào đường dẫn Linh mở: getMe trả tên lạ thì không in đường dẫn, không chờ, không lưu."""
+    fake = FakeTelegram(username="x/evil?start=1")
+    code, said = run_enroll(fake)
+    assert code == 1 and not conf.exists() and fake.code is None
+    assert [c[1] for c in fake.calls] == ["getMe"] and "getMe: bad reply" in " ".join(map(str, said))
 
 
 def test_enroll_refuses_when_already_enrolled(conf):

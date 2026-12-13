@@ -138,16 +138,20 @@ Ghi danh Telegram (một lần, ở máy; agent không chạy lệnh này và kh
 
 1. Tạo một bot mới bằng BotFather trên Telegram, **riêng với bot của trading**, để một token rò không kéo theo bot
    kia.
-2. Chạy `python -m agent_bridge.gateway telegram-enroll`. Lệnh hỏi token bằng ô nhập ẩn và không in token ra.
-3. Mở cuộc trò chuyện riêng với bot, gửi `/start`. Lệnh in tên và mã người dùng của người vừa gửi: xem đúng là mình.
+2. Chạy `python -m agent_bridge.gateway telegram-enroll`. Lệnh hỏi token bằng ô nhập ẩn và không in token ra. Rồi
+   lệnh hỏi Telegram tên của bot, in một mã dùng một lần và đường dẫn `https://t.me/<tên bot>?start=<mã>`.
+3. Mở đường dẫn đó trên Telegram của chính mình rồi bấm Bắt đầu (Start), hoặc gửi cho bot đúng dòng `/start <mã>`.
+   Lệnh bỏ qua mọi tin khác, kể cả `/start` không kèm mã, và vẫn chờ tiếp. Lệnh in tên và mã người dùng của người
+   gửi đúng mã: xem đúng là mình.
 4. Bot gửi người đó một tin thử có nút "Đúng là tôi". Bấm nút đó thì lệnh mới lưu `gateway/telegram.json` (quyền
    600). Bước 3 và 4 quá 5 phút thì không lưu gì.
 5. Bật (lại) tunnel: `python3 deploy/tunnel.py up gateway` chạy approver cạnh gateway nếu lúc đó tệp ghi danh đã
    có; nhật ký của approver ở `run/approver.log`. Chưa ghi danh lúc bật tunnel thì không có approver, chỉ duyệt được
    ở terminal.
 
-Chỉ ghi danh khi đang nhìn terminal: trong lúc lệnh chờ `/start`, ai biết tên bot mà gửi `/start` trước thì người đó
-được mời bấm "Đúng là tôi". Không nhận được tin thử thì người gửi `/start` không phải mình: dừng lệnh (Ctrl-C).
+Mã dùng một lần gắn tài khoản được ghi danh với người đang ngồi ở terminal: chỉ biết tên bot thì không ghi danh
+được. Ai nhìn thấy terminal trong lúc lệnh chờ thì vẫn ghi danh được, nên ghi danh ở chỗ không ai khác thấy màn hình.
+Không nhận được tin thử thì người gửi mã không phải mình: dừng lệnh (Ctrl-C).
 
 - **Tắt:** xoá `gateway/telegram.json`. Approver tự dừng ở vòng hỏi sau (trong khoảng một phút); từ đó chỉ duyệt
   được ở terminal.

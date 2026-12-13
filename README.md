@@ -281,18 +281,20 @@ tail ~/.local/share/chalicelab-agent-bridge/gateway/audit.log
 1. Create a new bot with BotFather, **separate from any other bot you run**, so a leaked token does not take the
    other one with it.
 2. Run `python -m agent_bridge.gateway telegram-enroll`. It asks for the token without echoing it and never
-   prints it.
-3. Open a private chat with the bot and send `/start`. The command prints the name and numeric id of whoever
-   sent it: check it is you.
+   prints it. It then asks Telegram for the bot's username and prints a one-time code and the link
+   `https://t.me/<bot username>?start=<code>`.
+3. Open that link in your own Telegram and press Start (or send the bot exactly `/start <code>`). The command
+   ignores every other message, including a plain `/start`, and keeps waiting. It prints the name and numeric id
+   of whoever sent the code: check it is you.
 4. The bot sends that person a test message with a button "Đúng là tôi" ("That's me"). Only when you press it
    does the command save `gateway/telegram.json` (mode 600, in the state directory, which neither sandbox sees).
    If steps 3 and 4 take more than 5 minutes, nothing is saved.
 5. `python3 deploy/tunnel.py up gateway` starts the approver next to the gateway, but only if that file exists
    when the tunnel starts; its log is `~/.local/share/chalicelab-agent-bridge/run/approver.log`.
 
-Enrol only while watching the terminal: while the command waits for `/start`, anyone who knows the bot's username
-and sends `/start` first is the one offered the button. If the test message did not reach you, stop the command
-(Ctrl-C). Deleting `gateway/telegram.json` turns Telegram approval off; the approver then stops by itself (within
+The one-time code ties the enrolled account to the person at the terminal: someone who only knows the bot's
+username cannot enrol. Whoever sees the terminal output while the command waits can, so enrol where nobody else
+sees your screen. If the test message did not reach you, stop the command (Ctrl-C). Deleting `gateway/telegram.json` turns Telegram approval off; the approver then stops by itself (within
 about a minute). To enrol again: stop the tunnel (`python3 deploy/tunnel.py down` or Ctrl-C), delete
 `gateway/telegram.json`, run `telegram-enroll`, then start the tunnel again. The approver exits for good when that
 file changes and the tunnel does not restart it, and enrolling while it polls the same bot makes Telegram refuse

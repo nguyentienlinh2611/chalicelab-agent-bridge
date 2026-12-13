@@ -28,6 +28,7 @@ LIMIT = 4000        # mỗi tin, kể cả tiền tố "(phần i/n)"; trần c�
 SEND_SECONDS = 10   # tổng thời gian gửi một kế hoạch: gửi không bao giờ làm start_workflow chờ lâu
 POLL = 25           # giây mỗi lần long polling khi ghi danh
 TOKEN = re.compile(r"[0-9]{1,20}:[A-Za-z0-9_-]{20,100}")  # dạng BotFather đưa; không ký tự nào đổi được URL
+BOT_NAME = re.compile(r"[A-Za-z0-9_]{1,64}")  # tên bot đi vào đường dẫn t.me in cho Linh mở
 
 
 class TelegramError(Exception):
@@ -161,15 +162,15 @@ def notify_plan(ref: str, show: dict) -> bool:
     return True
 
 
-def _start(update: dict) -> dict | None:
-    """Tin "/start" trong cuộc trò chuyện riêng, hoặc None."""
+def _start(update: dict, code: str) -> dict | None:
+    """Tin đúng "/start <code>" (chỉ bỏ khoảng trắng hai đầu) trong cuộc trò chuyện riêng, hoặc None."""
     m = update.get("message")
     if not isinstance(m, dict):
         return None
     chat, sender, text = m.get("chat"), m.get("from"), m.get("text")
     if (isinstance(chat, dict) and chat.get("type") == "private" and type(chat.get("id")) is int
             and isinstance(sender, dict) and type(sender.get("id")) is int
-            and isinstance(text, str) and (text == "/start" or text.startswith("/start "))):
+            and isinstance(text, str) and text.strip() == f"/start {code}"):
         return m
     return None
 
@@ -195,8 +196,10 @@ def _save(conf: dict) -> bool:
 
 
 def enroll(*, ask_secret=getpass.getpass, say=print, api=api, wait: float = 300) -> int:
-    """Ghi danh (spec 6.8 bước 1): hỏi token, chờ /start trong cuộc trò chuyện riêng, gửi tin thử có nút "Đúng là
-    tôi", chờ đúng người đó bấm, rồi mới lưu. Không bao giờ in token. Quá `wait` giây thì không lưu gì."""
+    """Ghi danh (spec 6.8 bước 1): hỏi token, in một mã dùng một lần cùng đường dẫn t.me/<bot>?start=<mã>, chờ đúng
+    "/start <mã>" trong cuộc trò chuyện riêng (mọi tin khác bị bỏ, không làm lệnh thôi chờ), gửi tin thử có nút
+    "Đúng là tôi", chờ đúng người đó bấm, rồi mới lưu. Mã gắn tài khoản với người đang nhìn terminal; hết lượt ghi danh
+    thì mã không còn là bí mật. Không bao giờ in token. Quá `wait` giây thì không lưu gì."""
     already = f"Đã ghi danh Telegram. Muốn ghi danh lại: xoá tệp {CONF} rồi chạy lại."
     if os.path.lexists(CONF):
         say(already)
@@ -221,31 +224,37 @@ def enroll(*, ask_secret=getpass.getpass, say=print, api=api, wait: float = 300)
         return got
 
     late = f"Quá {wait:.0f} giây mà chưa xong. Chưa lưu gì; chạy lại lệnh."
+    code = secrets.token_urlsafe(16)  # 22 ký tự [A-Za-z0-9_-]: đúng bộ ký tự Telegram cho phép sau ?start=
     try:
-        me = api(token, "getMe", {}, timeout=15)
+        bot = api(token, "getMe", {}, timeout=15)
+        bot = bot.get("username") if isinstance(bot, dict) else None
+        if not (isinstance(bot, str) and BOT_NAME.fullmatch(bot)):
+            raise TelegramError("getMe: bad reply")
         # Bỏ mọi update có trước lệnh này: một /start gửi trước đó, của bất kỳ ai tìm ra bot, không được tính.
         old = api(token, "getUpdates", {"offset": -1, "timeout": 0}, timeout=15)
         if old:
             offset = old[-1]["update_id"] + 1
-        say(runs.plain(f"Bot @{me.get('username')}. Mở cuộc trò chuyện riêng với bot trên Telegram rồi gửi /start "
-                       f"(chờ {wait:.0f} giây)."))
+        say(f"Bot @{bot}. Mở đường dẫn này trên Telegram của chính bạn rồi bấm Bắt đầu (Start):")
+        say(f"  https://t.me/{bot}?start={code}")
+        say(f"hoặc gửi cho bot đúng dòng: /start {code}")
+        say(f"Mã này dùng một lần; mọi tin khác gửi tới bot bị bỏ qua. Chờ {wait:.0f} giây.")
         start = None
         while start is None:
             got = poll()
             if got is None:
                 say(late)
                 return 1
-            start = next(filter(None, map(_start, got)), None)
+            start = next((m for u in got if (m := _start(u, code))), None)
         user_id, chat_id = start["from"]["id"], start["chat"]["id"]
         name = " ".join(str(start["from"].get(k, "")) for k in ("first_name", "last_name")).strip()
-        say(runs.plain(f"Nhận /start từ {name or '(không tên)'}, mã người dùng {user_id}."))
+        say(runs.plain(f"Nhận đúng mã từ {name or '(không tên)'}, mã người dùng {user_id}."))
         data = f"e:{secrets.token_hex(8)}"
         api(token, "sendMessage", {
             "chat_id": chat_id, "text": "Tin thử của Agent Bridge. Bấm nút dưới đây để máy chủ ghi danh tài khoản "
             "này: từ giờ kế hoạch chờ duyệt được gửi tới đây, kèm nút Duyệt và Từ chối.",
             "reply_markup": {"inline_keyboard": [[{"text": "Đúng là tôi", "callback_data": data}]]}}, timeout=15)
-        say("Bấm nút Đúng là tôi trong tin bot vừa gửi. Không nhận được tin đó thì người gửi /start không phải bạn: "
-            "dừng lệnh (Ctrl-C).")
+        say("Bấm nút Đúng là tôi trong tin bot vừa gửi. Không nhận được tin đó thì người gửi mã không phải bạn (có ai "
+            "đã thấy terminal này): dừng lệnh (Ctrl-C).")
         pressed = None
         while pressed is None:
             got = poll()
