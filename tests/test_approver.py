@@ -15,7 +15,7 @@ from agent_bridge import approver, cao, gateway, runs, telegram
 from test_gateway import audit, clock, plans, start, state, waiting  # noqa: F401 (clock, state là fixture)
 
 ROOT = Path(__file__).parents[1]
-TOKEN = "123456789:TEST-fake-token-for-unit-tests"
+TOKEN = "123456789:TEST-fake-token-unit-tests"  # đuôi 26 ký tự: không khớp dạng token thật (≥ 30)
 CONF = {"token": TOKEN, "user_id": 42, "chat_id": 4242}  # khác nhau: thử đổi chỗ hai phép so là thấy
 APPROVED = re.compile(r"Đã duyệt lúc \d\d:\d\d\. Bảo ChatGPT gọi lại\.")
 ALREADY = "Kế hoạch này đã được duyệt từ trước. Bảo ChatGPT gọi lại."

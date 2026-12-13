@@ -16,7 +16,7 @@ import pytest
 from agent_bridge import gateway, telegram
 
 SRC = str(Path(__file__).parents[1] / "src")
-TOKEN = "123456789:TEST-fake-token-for-unit-tests"  # giả rõ ràng; không phải dạng 35 ký tự của token thật
+TOKEN = "123456789:TEST-fake-token-unit-tests"  # giả rõ ràng; đuôi 26 ký tự: không khớp dạng token thật (≥ 30)
 PREFIX = re.compile(r"\(phần (\d+)/(\d+)\)\n")
 SHOW = {"plan_ref": "abababababababab", "workspace": "demo", "head": "c" * 40, "uncommitted_files": 2,
         "objective": "Sửa lỗi đăng nhập.", "criteria": "Mọi test xanh.", "max_rounds": 3,
@@ -435,3 +435,18 @@ def test_gateway_telegram_enroll_needs_no_config(tmp_path):
                        text=True, timeout=60, stdin=subprocess.DEVNULL,
                        env={**os.environ, "PYTHONPATH": SRC, "BRIDGE_STATE": str(tmp_path)})
     assert r.returncode == 1 and "Đã ghi danh" in r.stdout, r.stderr
+
+
+def test_no_token_shaped_string_in_the_repo():
+    """Bước quét bí mật của nghiệm thu: không dòng nào trong mã, test, tài liệu hay deploy có dạng token bot thật
+    (`<8–10 số>:<30 ký tự trở lên>`), kể cả token giả của test."""
+    shape = re.compile(r"[0-9]{8,10}:[A-Za-z0-9_-]{30,}")
+    root = Path(__file__).parents[1]
+    hits = []
+    for top in [root / "src", root / "tests", root / "docs", root / "deploy", *root.glob("README*.md")]:
+        for f in [top] if top.is_file() else sorted(top.rglob("*")):
+            if f.is_file() and "__pycache__" not in f.parts:
+                text = f.read_text(errors="replace")
+                hits += [f"{f.relative_to(root)}:{i}" for i, line in enumerate(text.splitlines(), 1)
+                         if shape.search(line)]
+    assert hits == []
