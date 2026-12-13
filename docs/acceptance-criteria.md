@@ -37,7 +37,7 @@ một run thật (duyệt ở vòng 1); các nhánh dừng khác của nó mới
 | N9 | Ba câu tự nhiên từ ChatGPT ra đúng tham số | Linh thử, chép từ sổ kiểm toán | |
 | N10 | Vẫn 11 công cụ; bộ test cũ vẫn xanh | bộ test | Đạt (`test_tool_surface_over_stdio`, `test_tools_are_eleven_without_approve_plan`). Bản đầu của chặng 1 có 12 công cụ (thêm `approve_plan`, duyệt bằng mã); ChatGPT từ chối chuyển mã ngày 11/12/2026, nên từ 12/12/2026 công cụ đó bị bỏ và Linh duyệt bằng nút Telegram |
 | N11 | Lệnh kiểm chạy trên cấu hình thật, kết quả lưu vào `docs/evidence/` | chạy lệnh | Đạt (09/12): 13/13 ca của danh sách Linh duyệt đạt, `docs/evidence/2026-12-09-check-options.out` |
-| N12 | Run mới bị từ chối trong 120 giây sau một run lỗi hoặc bị huỷ, chạy được sau đó | test | Test đạt (`test_no_new_run_right_after_an_unfinished_one`); thời gian sống của terminal quá hạn: chờ phép đo 6 |
+| N12 | Run mới bị từ chối trong 120 giây sau một run lỗi hoặc bị huỷ, chạy được sau đó | test | Test đạt (`test_no_new_run_right_after_an_unfinished_one`); từ 13/12 kịch bản đóng terminal quá hạn ngay nên khoảng nghỉ chỉ là dự phòng (`test_step_timeout_ends_the_run_with_its_own_status`) |
 | N13 | `get_agent_conversation` trả `transcript_truncated` đúng với cờ của CAO | test | Đạt (`test_step_conversation_says_when_the_transcript_lost_its_start`) |
 
 ## Chặng 1: duyệt qua Telegram, mỗi lần duyệt một run, hỏi Linh rồi chạy nối tiếp (spec 10/12 sửa 11/12, mục 8)

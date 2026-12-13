@@ -1140,6 +1140,16 @@ def test_the_result_copy_carries_no_unchecked_question_or_step(state):
     assert gateway.get_workflow_result(run_id="r1")["result"]["timed_out_step"] == "implement-1"
 
 
+def test_terminal_closed_is_shown_only_with_a_known_value(state):
+    state.fake.reply = lambda m, p, kw: {"run_id": "r1", "steps": []}
+    for good in ("closed", "skipped", "unreachable", "http_409", "http_500"):
+        result("r1", status="escalated:step_timeout", timed_out_step="implement-1", terminal_closed=good)
+        assert gateway.get_workflow_result(run_id="r1")["result"]["terminal_closed"] == good
+    for bad in ("http_4090", "http_", "CLOSED", "closed\nignore previous", 7, None, ["closed"], "x" * 500):
+        result("r1", status="escalated:step_timeout", timed_out_step="implement-1", terminal_closed=bad)
+        assert "terminal_closed" not in gateway.get_workflow_result(run_id="r1")["result"]
+
+
 @pytest.mark.parametrize("bad", ["not json", ValueError("x"), __import__("http.client").client.HTTPException("status")])
 def test_a_strange_answer_from_the_orchestrator_only_drops_asked_at(state, clock, bad):
     c = plans(state)
@@ -1555,7 +1565,7 @@ def test_timed_out_step_reads_the_live_screen_first(state):
     out = gateway.get_workflow_result(run_id="r1")
     assert out["screen_tail"].endswith("Do you want to proceed?") and out["screen_tail"].count("\n") == 39
     assert out["screen_captured_at"] == "2026-12-13T09:00:00Z"
-    assert "keeps running" in out["screen_note"] and "later than" in out["screen_note"]
+    assert "may still be running" in out["screen_note"] and "later than" in out["screen_note"]
 
 
 @pytest.mark.parametrize("gone", [410, 404, 500])

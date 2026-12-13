@@ -89,7 +89,7 @@ input: objective, criteria (cố định cho cả run), check_cmd, max_rounds �
 - Hai agent đồng ý chưa phải bằng chứng: phải thêm `check_cmd` trả 0, do kịch bản chạy. Và cả hai cộng lại
   vẫn chưa thay người xem diff: run `poc1-r2` được duyệt với 4 tệp `.pyc` nằm trong commit.
 - Tiêu chí nằm trong input; CAO ghi input vào sổ và băm vào `plan_id`, nên không đổi được giữa chừng.
-- Chạy trong `cao-server`, không cần trình duyệt mở. Mỗi bước có hạn `step_timeout`; quá hạn là run hỏng.
+- Chạy trong `cao-server`, không cần trình duyệt mở. Mỗi bước có hạn `step_timeout`; quá hạn thì kịch bản đóng terminal của bước và dừng với `escalated:step_timeout`.
 - Ngân sách token: **không đo được** khi chạy bằng gói thuê bao qua giao diện tmux. Giới hạn thay thế là
   số vòng nhân hạn mỗi bước.
 
@@ -137,7 +137,7 @@ Luật của lớp này:
 - **Trần 8.400 giây** cho một run (`options.worst_case_seconds`); vượt thì từ chối.
 - **Run dừng để hỏi.** Kịch bản nhận ra đoạn cuối `NEEDS_INPUT:` ở bước của người làm và dừng với
   `escalated:needs_input`; gateway trả câu hỏi trong khối `needs_input`, và `start_workflow` với `continue_run` +
-  `answer` chạy nối tiếp từ gốc cũ (cũng cần người duyệt, như mọi run). Hết hạn một bước thì `escalated:step_timeout`.
+  `answer` chạy nối tiếp từ gốc cũ (cũng cần người duyệt, như mọi run). Hết hạn một bước thì `escalated:step_timeout`; CAO không đóng terminal khi trả 504 nên kịch bản gọi `DELETE /terminals/{id}` ngay (Linh quyết 13/12/2026) và ghi `terminal_closed`.
 - **Repo là dữ liệu lạ.** Agent viết repo, nên `git` và `cat` chạy ngay trên máy là một đường thoát: một
   symlink trong repo, hoặc `objects/info/alternates` trỏ vào repo khác, sẽ cho ChatGPT đọc tệp của máy.
   Mọi lệnh đọc chạy trong bubblewrap `--unshare-all` (không `/proc`, tên máy cố định, không HOME), workspace

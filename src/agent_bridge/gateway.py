@@ -81,8 +81,10 @@ STEP = re.compile(r"[a-z0-9-]{1,40}")   # tên bước do kịch bản trong h�
 SCREEN_LINES = 40
 NO_SCREEN = ("the screen of the timed-out step could not be read and the orchestrator has no readable transcript "
              "of it; no tool can read it now")
-SCREEN_LIVE_NOTE = ("this is the screen at the moment it was read; the agent of a timed-out step keeps running, "
-                    "so it can be later than the moment the step timed out")
+SCREEN_LIVE_NOTE = ("this is the screen at the moment it was read, so it can be later than the moment the step timed "
+                    "out (the script closes that terminal on timeout; if terminal_closed is not 'closed' the agent may "
+                    "still be running)")
+TERMINAL_CLOSED = re.compile(r"closed|skipped|unreachable|http_[0-9]{3}")
 CHANGED_NOTE = "the workspace changed since the earlier plan was shown; this is a new plan to approve"
 
 mcp = MCPServer("chalicelab-agent-bridge", instructions=(
@@ -188,8 +190,8 @@ def _check_config() -> None:
 
 
 def _cooldown(runs: list[dict]) -> None:
-    """Từ chối run mới khi run gần nhất kết thúc không trọn vẹn (lỗi, bị huỷ) chưa đủ COOLDOWN_SECONDS. Terminal của
-    một bước quá hạn có thể còn sống sau khi run đã lỗi, và kế hoạch đã duyệt thì chạy lại được ngay: thử lại liền
+    """Từ chối run mới khi run gần nhất kết thúc không trọn vẹn (lỗi, bị huỷ) chưa đủ COOLDOWN_SECONDS. Kịch bản đóng
+    terminal của bước quá hạn, nhưng nếu việc đóng hỏng thì agent còn chạy, và kế hoạch đã duyệt thì chạy lại được ngay: thử lại liền
     là có hai người làm trên cùng một repo. Sổ run của CAO không ghi workspace nên tính chung mọi workspace.
     Run kết thúc "completed" mà tệp kết quả ghi `escalated:step_timeout` (một bước hết giờ) cũng tính như lỗi.
     Run không có giờ kết thúc đọc được thì bỏ qua: thà thiếu một khoảng nghỉ còn hơn khoá cầu nối mãi."""
@@ -203,7 +205,7 @@ def _cooldown(runs: list[dict]) -> None:
             ended.append((at.timestamp(), str(r.get("state"))[:20], str(r.get("run_id"))))
     if ended:
         at, state, run_id = max(ended, key=lambda e: e[0])
-        if state == "completed":  # kịch bản kết thúc "xong" nhưng bước hết hạn: terminal có thể còn sống như run lỗi
+        if state == "completed":  # kịch bản kết thúc "xong" nhưng bước hết hạn: agent có thể còn chạy nếu việc đóng terminal hỏng, như run lỗi
             try:
                 state = "step_timeout" if (_result_file(run_id) or {}).get("status") == "escalated:step_timeout" else state
             except Refused:  # mã run lạ từ CAO: không có tệp kết quả để đọc
@@ -362,7 +364,8 @@ def _thin(text: str) -> bool:
 
 def _screen_tail(run_id: str, res: dict) -> dict:
     """Phần cuối màn hình của bước hết hạn, hoặc None kèm lý do. Tên bước từ tệp trong hộp: kiểm trước khi dùng.
-    CAO không đóng terminal của bước hết hạn: /screen đọc được, /transcript chưa có cho tới khi terminal đóng."""
+    Kịch bản đóng terminal của bước ngay khi hết hạn (CAO chụp scrollback trước khi đóng) nên /transcript thường đã
+    có; /screen chỉ còn khi việc đóng không thành (`terminal_closed` khác "closed")."""
     step = res.get("timed_out_step")
     text, extra = "", {}
     if isinstance(step, str) and STEP.fullmatch(step):
@@ -766,9 +769,10 @@ def get_workflow_result(*, run_id: str) -> dict:
     """Final outcome of a finished run: approved or escalated:<why>, rounds used, base and head commits,
     commit list, diff stat, and the exit code of the check command the workflow ran itself. needs_input carries the
     coding agent's question for the user when it stopped to ask one: show it word for word and never answer it
-    yourself. For a step that timed out, screen_tail is at most the last 40 lines of its screen as read now from the
-    step's still-open terminal (screen_captured_at says when; the agent keeps running, so it can be later than the
-    timeout), or from its saved transcript; null with a screen_note when neither exists."""
+    yourself. For a step that timed out the script closes the step's terminal at once (terminal_closed: closed,
+    skipped, unreachable or http_<code>; anything but closed means the agent may still be running). screen_tail is
+    at most the last 40 lines of its screen, from its saved transcript or, if the terminal is still open, as read now
+    (screen_captured_at says when); null with a screen_note when neither exists."""
     r, res = _run(run_id), _result_file(run_id)
     if res is None:
         return {"run_id": run_id, "state": r.get("state"), "result": None,
@@ -779,6 +783,9 @@ def get_workflow_result(*, run_id: str) -> dict:
     if "timed_out_step" in shown:
         step = shown["timed_out_step"]
         shown["timed_out_step"] = step if isinstance(step, str) and STEP.fullmatch(step) else ""
+    closed = shown.pop("terminal_closed", None)   # nhãn từ hộp: chỉ nhận đúng các giá trị kịch bản ghi
+    if isinstance(closed, str) and TERMINAL_CLOSED.fullmatch(closed):
+        shown["terminal_closed"] = closed
     return {"run_id": run_id, "state": r.get("state"), "result": _clean(shown), **_needs_input(run_id, res), **tail}
 
 
@@ -786,9 +793,9 @@ def get_workflow_result(*, run_id: str) -> dict:
 def get_agent_conversation(*, run_id: str = "", step: str = "", conversation_id: str = "", offset: int = 0) -> dict:
     """Read what an agent wrote. Either (run_id and step) for one workflow step: its final answer as kept by
     the orchestrator, then its terminal transcript (the transcript of an executor step can be empty). A step that
-    timed out has no transcript while its terminal is open: then the screen as read now is returned instead, and a
-    note says so when neither exists (the final answer, if any, still comes back). The agent of a timed-out step
-    keeps running, so that screen can be later than the moment the step timed out. When
+    timed out is closed by the script at once, so its transcript is normally there; if the close failed the terminal
+    is still open and the screen as read now is returned instead, and a note says so when neither exists (the final
+    answer, if any, still comes back). That screen can be later than the moment the step timed out. When
     transcript_truncated is true the start of that transcript, including the CLI's banner that names the model
     and reasoning effort, is no longer there. Or conversation_id for the latest answer in a conversation started
     with ask_agent. Paginated by offset."""

@@ -108,7 +108,7 @@ In words:
 
 A run ends in exactly one of: `approved`, `escalated:max_rounds`, `escalated:stalled` (two rounds without a
 new commit), `escalated:no_verdict`, `escalated:check_failed`, `escalated:head_moved`,
-`escalated:step_timeout` (one step ran out of time), `escalated:needs_input` (the executor stopped to ask you
+`escalated:step_timeout` (one step ran out of time; CAO does not close its terminal on a 504, so the script closes it at once and records `terminal_closed`), `escalated:needs_input` (the executor stopped to ask you
 a question).
 
 **Longest run:** a run whose worst case (rounds times step timeout, with the check command and overheads) could

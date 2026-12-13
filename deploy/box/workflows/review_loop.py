@@ -7,7 +7,7 @@ chưa phải là bằng chứng: kết quả chỉ là "approved" khi reviewer A
 vẫn là commit mà reviewer đã soát.
 
 Hai trạng thái dừng thêm, đều bỏ qua lệnh kiểm: `escalated:step_timeout` (CAO báo một bước hết hạn: HTTP 504 với
-kind "timeout") và `escalated:needs_input` (executor kết thúc câu trả lời bằng một đoạn hỏi người; run dừng để người
+kind "timeout"; CAO không đóng terminal, nên kịch bản tự đóng nó ngay, kết quả ghi `terminal_closed`) và `escalated:needs_input` (executor kết thúc câu trả lời bằng một đoạn hỏi người; run dừng để người
 trả lời rồi chạy nối tiếp với `continue_of`, `base` và `decisions`).
 
 Kịch bản này chạy NGOÀI lớp Landlock của agent (nó phải ghi được ~/results). Vì vậy mọi lệnh nó chạy trên
@@ -24,7 +24,9 @@ import os
 import re
 import subprocess
 import unicodedata
+import urllib.error
 from pathlib import Path
+from urllib.request import Request, urlopen
 
 from cao_workflow import ShimHTTPError, emit_output, get_inputs, step
 
@@ -66,7 +68,9 @@ WORD = re.compile(r"\w")
 CHROME_TEXT_ROWS = 2
 QUESTION_MAX = 1000
 SHA = re.compile(r"[0-9a-f]{40}")
-TERMINAL = re.compile(r"[0-9a-f]{1,32}")
+TERMINAL = re.compile(r"[0-9a-f]{8}")  # đúng TerminalId của CAO (models/terminal.py)
+CAO_LOOPBACK = re.compile(r"http://127\.0\.0\.1:[0-9]{1,5}")
+CLOSE_TIMEOUT = 120  # giây; CAO chụp scrollback trước khi giết cửa sổ
 
 ASK_RULE = (
     "\n\nIf you cannot continue correctly without a decision that only the operator can make, do not guess. First "
@@ -117,8 +121,31 @@ def question(text: str | None) -> str | None:
     return normalise(" ".join([ASK.match(rows[k]).group(1), *rows[k + 1:j]])) or None  # dấu trơn, không chữ: không hỏi
 
 
+def close_terminal(tid: str) -> str:
+    """Đóng terminal của bước hết hạn (Linh quyết 13/12/2026): CAO trả 504 mà không đóng, nên agent cũ vẫn chạy trong
+    workspace và đụng lượt nối tiếp. Chạy ở tiến trình kịch bản, ngoài Landlock của agent; chỉ gửi tới CAO trên
+    loopback, không token (auth CAO tắt trong hộp). Không bao giờ ném lỗi và không trả chữ nào của CAO: chỉ một
+    nhãn trong {closed, skipped, unreachable, http_<mã>}."""
+    base = os.environ.get("CAO_API_BASE_URL", "").rstrip("/")
+    if not (TERMINAL.fullmatch(tid or "") and CAO_LOOPBACK.fullmatch(base)):
+        return "skipped"
+    try:
+        with urlopen(Request(f"{base}/terminals/{tid}", method="DELETE"), timeout=CLOSE_TIMEOUT) as r:
+            status, body = r.status, r.read(65536)
+        try:
+            ok = status == 200 and json.loads(body).get("success") is True
+        except (ValueError, AttributeError):
+            ok = False
+        return "closed" if ok else f"http_{status}"
+    except urllib.error.HTTPError as e:
+        return f"http_{e.code}"
+    except Exception:  # URLError, TimeoutError, OSError, HTTP lạ: không để lỗi này đổi trạng thái run
+        return "unreachable"
+
+
 def run_step(*args, **kw):
-    """`step` của CAO; một bước hết hạn (504, kind "timeout") thành trạng thái riêng, mọi lỗi khác ném lại nguyên."""
+    """`step` của CAO; một bước hết hạn (504, kind "timeout") thành trạng thái riêng, mọi lỗi khác ném lại nguyên.
+    Hết hạn thì đóng terminal của bước trước khi dừng (xem close_terminal)."""
     try:
         return step(*args, **kw)
     except ShimHTTPError as e:
@@ -130,8 +157,9 @@ def run_step(*args, **kw):
             raise e from None
         if not timed_out:
             raise
-        raise Halt("escalated:step_timeout", timed_out_step=kw["step_id"],
-                   terminal_id=tid if TERMINAL.fullmatch(tid) else "") from None
+        tid = tid if TERMINAL.fullmatch(tid) else ""
+        raise Halt("escalated:step_timeout", timed_out_step=kw["step_id"], terminal_id=tid,
+                   terminal_closed=close_terminal(tid)) from None
 
 
 def parse_decisions(raw: str) -> list[list[str]]:

@@ -3,6 +3,7 @@ import importlib.util
 import json
 import sys
 import types
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -25,7 +26,34 @@ def wf(tmp_path, monkeypatch):
     spec.loader.exec_module(m)
     monkeypatch.setattr(m, "RESULTS", tmp_path)
     monkeypatch.setenv("CAO_WORKFLOW_RUN_ID", "t1")
+    monkeypatch.setenv("CAO_API_BASE_URL", "http://127.0.0.1:9889")
+    m.events, m.net = [], types.SimpleNamespace(reqs=[], reply=lambda: FakeResp(b'{"success": true}'))
+
+    def urlopen(req, timeout=None, **kw):        # không test nào chạm mạng thật
+        if not hasattr(req, "get_method") or req.get_method() != "DELETE" or "/terminals/" not in req.full_url:
+            raise AssertionError(f"unexpected network call: {req!r}")
+        m.events.append(("net", req.full_url))
+        m.net.reqs.append((req, timeout))
+        r = m.net.reply()
+        if isinstance(r, Exception):
+            raise r
+        return r
+    m.urlopen = urlopen
     return m
+
+
+class FakeResp:
+    def __init__(self, body, status=200):
+        self.body, self.status = body, status
+
+    def read(self, *a):
+        return self.body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
 
 
 def run(wf, monkeypatch, reviews, *, check_exit=0, max_rounds=5, commits=True, late_commit=False, inputs=None,
@@ -38,6 +66,7 @@ def run(wf, monkeypatch, reviews, *, check_exit=0, max_rounds=5, commits=True, l
 
     def step(provider, agent, prompt, **kw):
         calls.append({"provider": provider, "agent": agent, "prompt": prompt, **kw})
+        wf.events.append(("step", kw["step_id"]))
         over = (executor or {}).get(kw["step_id"])
         if isinstance(over, Exception):
             raise over
@@ -53,6 +82,7 @@ def run(wf, monkeypatch, reviews, *, check_exit=0, max_rounds=5, commits=True, l
 
     def sh(cmd, timeout=300, env=None):  # HEAD đổi sau mỗi lần executor làm, trừ khi commits=False
         cmds.append(cmd)
+        wf.events.append(("sh", cmd))
         if "merge-base" in cmd:
             return {"exit_code": 0 if ancestor else 1, "output": ""}
         n = sum(c["provider"] == "claude_code" for c in calls) if commits else 0
@@ -148,6 +178,61 @@ def test_step_timeout_ends_the_run_with_its_own_status(wf, monkeypatch, step_id,
     out, calls = run(wf, monkeypatch, reviews, executor={step_id: timeout(wf)})   # `executor` nhận cả bước của người soát
     assert (out["status"], out["timed_out_step"], out["terminal_id"]) == ("escalated:step_timeout", step_id, "ab12cd34")
     assert calls[-1]["step_id"] == step_id and out["check"] is None and (wf.RESULTS / "t1.json").exists()
+    # quyết định 13/12: đóng terminal của bước ngay khi hết hạn, trước mọi lệnh sh sau bước đó
+    assert out["terminal_closed"] == "closed" and len(wf.net.reqs) == 1
+    req, tmo = wf.net.reqs[0]
+    assert req.get_method() == "DELETE" and req.full_url == "http://127.0.0.1:9889/terminals/ab12cd34"
+    assert req.data is None and not any(k.lower() == "authorization" for k, _ in req.header_items())
+    assert tmo == 120
+    after = wf.events[wf.events.index(("step", step_id)) + 1:]
+    assert after[0] == ("net", "http://127.0.0.1:9889/terminals/ab12cd34")
+    assert json.loads((wf.RESULTS / "t1.json").read_text())["terminal_closed"] == "closed"
+
+
+def _http(code, body=b"SECRET-BODY"):
+    return urllib.error.HTTPError("http://127.0.0.1:9889/terminals/ab12cd34", code, "x", {}, __import__("io").BytesIO(body))
+
+
+@pytest.mark.parametrize("reply, label", [
+    (lambda: _http(409), "http_409"), (lambda: _http(404), "http_404"), (lambda: _http(500), "http_500"),
+    (lambda: urllib.error.URLError("refused SECRET-BODY"), "unreachable"), (lambda: TimeoutError("SECRET-BODY"), "unreachable"),
+    (lambda: FakeResp(b'{"success": false}'), "http_200"), (lambda: FakeResp(b"{not json SECRET-BODY"), "http_200"),
+    (lambda: FakeResp(b'["x"]'), "http_200")])
+def test_a_failed_close_still_ends_the_run_and_never_leaks_a_body(wf, monkeypatch, reply, label):
+    wf.net.reply = reply
+    out, _ = run(wf, monkeypatch, [], executor={"propose": timeout(wf)})
+    assert out["status"] == "escalated:step_timeout" and out["terminal_closed"] == label
+    assert "SECRET-BODY" not in (wf.RESULTS / "t1.json").read_text()
+
+
+@pytest.mark.parametrize("tid", ["", "../x", "AB12CD34", "ab12cd3", "ab12cd345", "ab12cd3g", "ab12cd34/x", None])
+def test_no_close_for_a_terminal_id_that_is_not_a_cao_terminal_id(wf, monkeypatch, tid):
+    body = {"message": "m", "kind": "timeout"} if tid is None else {"message": "m", "kind": "timeout", "terminal_id": tid}
+    out, _ = run(wf, monkeypatch, [], executor={"propose": wf.ShimHTTPError(504, json.dumps({"detail": body}))})
+    assert out["status"] == "escalated:step_timeout" and out["terminal_closed"] == "skipped" and not wf.net.reqs
+    assert out["terminal_id"] == ""
+
+
+@pytest.mark.parametrize("base", [None, "", "http://10.0.0.5:9889", "http://localhost:9889", "https://127.0.0.1:9889",
+                                  "http://127.0.0.1.evil.com:9889", "http://127.0.0.1@evil.com:9889", "http://127.0.0.1:9889@evil.com", "http://127.0.0.1:9889/x"])
+def test_no_close_unless_the_cao_base_is_loopback_http(wf, monkeypatch, base):
+    if base is None:
+        monkeypatch.delenv("CAO_API_BASE_URL")
+    else:
+        monkeypatch.setenv("CAO_API_BASE_URL", base)
+    out, _ = run(wf, monkeypatch, [], executor={"propose": timeout(wf)})
+    assert out["status"] == "escalated:step_timeout" and out["terminal_closed"] == "skipped" and not wf.net.reqs
+
+
+def test_the_script_imports_neither_time_nor_cao_internals():
+    import ast
+    names = set()
+    for n in ast.walk(ast.parse(SCRIPT.read_text())):
+        if isinstance(n, ast.Import):
+            names |= {a.name.split(".")[0] for a in n.names}
+        elif isinstance(n, ast.ImportFrom):
+            names.add((n.module or "").split(".")[0])
+    assert not names & {"time", "cli_agent_orchestrator"}
 
 
 @pytest.mark.parametrize("err", [(502, {"detail": {"kind": "error"}}), (504, {"detail": "timed out"}), (504, "not json"),
@@ -156,6 +241,7 @@ def test_any_other_step_error_still_fails_the_run(wf, monkeypatch, err):
     body = err[1] if isinstance(err[1], str) else json.dumps(err[1])
     with pytest.raises(wf.ShimHTTPError):
         run(wf, monkeypatch, [], executor={"propose": wf.ShimHTTPError(err[0], body)})
+    assert not wf.net.reqs                                   # lỗi khác hết hạn: không đóng terminal nào
 
 
 def test_decisions_reach_both_roles_after_the_criteria(wf, monkeypatch):

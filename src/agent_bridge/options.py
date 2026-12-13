@@ -16,7 +16,7 @@ MODEL = re.compile(r"[A-Za-z0-9._-]{1,64}")
 STEP_TIMEOUT_MIN = 120  # giây. Bước ở poc1 mất 19–38 giây (đo 09/12); hạn ngắn hơn vài lần số đó chỉ làm bước chết dở
 RUN_CEILING_SECONDS = 8400  # CAO giết kịch bản ở 8.700 giây; chừa 300 giây. Vượt thì từ chối, không tự hạ
 DEFAULT_ROUNDS = 3
-COOLDOWN_SECONDS = 120  # terminal của bước quá hạn có thể còn sống khoảng 90 giây sau khi run đã lỗi
+COOLDOWN_SECONDS = 120  # kịch bản đóng terminal của bước quá hạn ngay (13/12); khoảng nghỉ này chỉ phòng khi việc đóng hỏng
 
 
 def allowed(raw: object) -> dict[str, dict[str, list[str]]]:
