@@ -69,9 +69,11 @@ In words:
    take) and ChatGPT shows them to you. **ChatGPT has no tool that approves anything.** You approve in one of two
    ways, then tell ChatGPT to call `start_workflow` again with the same arguments:
    - **In Telegram:** when `start_workflow` creates a new plan, the gateway sends it to your own Telegram bot.
-     The message is built from the plan file the gateway keeps on the machine, not from anything ChatGPT wrote,
-     and each button carries that plan's `plan_ref`, so what you read is what gets approved. It is plain text (no
-     formatting, no link previews), split into numbered parts "(phần i/n)" when longer than 4,000 characters,
+     The message is built from the plan file the gateway keeps on the machine, not from what ChatGPT says in the
+     chat, and each button carries that plan's `plan_ref`, so what you read is what gets approved. The objective,
+     criteria and answer in it are still text ChatGPT passed on: read them as untrusted data. It is plain text (no
+     formatting, no link previews; Telegram still makes web addresses and @names in it tappable, so don't tap links
+     in an approval message), split into numbered parts "(phần i/n)" when longer than 4,000 characters,
      with the buttons Approve ("Duyệt") and Deny ("Từ chối") on the last part only. A small process next to the
      gateway, the approver, receives the press: it accepts only your enrolled Telegram account in your enrolled
      chat, runs the same function as the terminal command, then removes the buttons and posts the outcome (it

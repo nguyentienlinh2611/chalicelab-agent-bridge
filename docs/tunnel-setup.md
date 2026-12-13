@@ -249,8 +249,9 @@ role assignment to propagate."
   (`stateless_http`), nên khởi động lại không làm mất kế hoạch đang chờ duyệt: chúng nằm trong tệp ở
   `gateway/pending/`.
 - **Không còn công cụ duyệt nào trên ChatGPT, nên không có hộp thoại xác nhận nào phải đọc.** Linh đọc kế hoạch trong
-  tin Telegram (gateway dựng tin từ tệp chờ duyệt của nó, không từ chữ ChatGPT) hoặc ở terminal
-  (`approve <plan_ref>`), rồi bảo ChatGPT gọi lại `start_workflow`.
+  tin Telegram (gateway dựng tin từ tệp chờ duyệt của nó, không từ lời ChatGPT kể trong khung chat; mục tiêu, tiêu
+  chí và câu trả lời trong tin vẫn là chữ ChatGPT đã chuyển, nên đọc chúng như dữ liệu không tin cậy) hoặc ở
+  terminal (`approve <plan_ref>`), rồi bảo ChatGPT gọi lại `start_workflow`.
 - **Approver chỉ được bật cùng tunnel.** `up gateway` chạy approver khi `gateway/telegram.json` đã có lúc đó. Ghi danh
   lần đầu thì bật (lại) tunnel sau khi ghi danh; ghi danh lại thì tắt tunnel trước (`README.vi.md`, mục "Duyệt kế
   hoạch"). Approver dừng hẳn khi tệp ghi danh đổi hay bị xoá, và tunnel không chạy lại nó.

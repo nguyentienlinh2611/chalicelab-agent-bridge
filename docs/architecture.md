@@ -151,7 +151,9 @@ Luật của lớp này:
   tự, đạt hay không, thời gian).
 - **Người duyệt thấy đúng thứ sẽ chạy.** `gateway approve` và tin Telegram in input với mọi ký tự không in được
   viết thành `\uXXXX`, để chữ ẩn hay ký tự đổi chiều không lọt qua mắt. Tin Telegram gửi dạng chữ thường (không
-  `parse_mode`), nên chữ do agent hay ChatGPT viết không thành định dạng hay liên kết.
+  `parse_mode`), nên chữ do agent hay ChatGPT viết không thành định dạng, cũng không thành liên kết có đích giấu sau
+  chữ. Nhưng Telegram vẫn tự biến đường dẫn, @tên, /lệnh, email và số điện thoại trong chữ thường thành chữ bấm
+  được, hiện nguyên văn (không xem trước liên kết): đừng bấm liên kết trong tin duyệt.
 - **Đường truyền.** MCP qua stdio (thử cục bộ), hoặc `gateway serve <socket>`: HTTP không giữ phiên trên
   một unix socket quyền 600, chỉ nhận Host `gateway`. Sau tunnel, gateway chạy ngoài hộp tunnel và
   `tunnel-client` nối vào socket đó (`--mcp.server-url …,unix-socket=…`): binary của bên thứ ba chỉ nói

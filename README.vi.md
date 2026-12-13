@@ -94,10 +94,12 @@ phút dài nhất); ChatGPT trình cho Linh. Linh duyệt bằng một trong hai
 
 - **Nút trên Telegram.** Khi `start_workflow` *tạo* một kế hoạch mới, gateway gửi nó tới cuộc trò chuyện đã ghi
   danh. Chữ của tin dựng từ tệp chờ duyệt của gateway, không từ chữ ChatGPT gửi kèm, nên thứ Linh đọc đúng là thứ
-  được duyệt. Tin có mã kế hoạch, workspace, commit gốc và số tệp chưa commit, model và mức suy luận của hai vai,
+  được duyệt. Mục tiêu, tiêu chí và câu trả lời trong tin vẫn là chữ ChatGPT đã chuyển: đọc chúng như dữ liệu không
+  tin cậy. Tin có mã kế hoạch, workspace, commit gốc và số tệp chưa commit, model và mức suy luận của hai vai,
   số vòng, hạn mỗi bước và số phút dài nhất, mục tiêu và tiêu chí nguyên văn; với run nối tiếp có thêm mã run được
   nối, câu hỏi của người làm và câu trả lời ChatGPT chuyển; với run mới bỏ dở một câu hỏi đang mở, có mã run đó.
-  Tin là chữ thường (không định dạng, không xem trước liên kết; ký tự ẩn hiện thành `\uXXXX`). Dài hơn 4.000 ký tự
+  Tin là chữ thường (không định dạng, không xem trước liên kết; ký tự ẩn hiện thành `\uXXXX`). Telegram vẫn tự biến
+  đường dẫn và @tên trong chữ thành chữ bấm được: đừng bấm liên kết trong tin duyệt. Dài hơn 4.000 ký tự
   thì chia thành nhiều tin có đầu "(phần i/n)"; hai nút **Duyệt** và **Từ chối** chỉ ở tin cuối.
 - **Ở terminal.** `pending` rồi `approve <plan_ref>`: lệnh in đúng input sẽ chạy, gõ `duyet` để đồng ý. Dùng khi
   không có Telegram trong tay, Telegram hỏng, chưa ghi danh, hoặc câu trả lời có trường `telegram` mà không có tin
