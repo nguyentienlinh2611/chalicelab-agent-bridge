@@ -113,7 +113,7 @@ Khi bấm nút:
   máy). Mọi lời báo sau khi bấm, kể cả thông báo nổi, đều nêu mã kế hoạch (cùng mã ở dòng đầu tin kế hoạch) và mấy
   chữ đầu của mục tiêu, để bấm nhầm ở tin cũ thì thấy ngay.
 - **Từ chối**: xoá tệp chờ duyệt, sổ ghi `deny@telegram`, bot gửi "Đã từ chối kế hoạch <mã> (…). Gọi lại sẽ lập kế hoạch mới."
-- Kế hoạch đã chạy, đã bị từ chối hay quá 30 phút: nút chỉ báo "Kế hoạch <mã> không còn (đã chạy, đã từ chối hoặc quá 30 phút).", không làm gì thêm. Bấm
+- Kế hoạch đã chạy, đã bị từ chối hay quá 30 phút: nút chỉ báo "Kế hoạch <mã> ("<60 ký tự đầu của mục tiêu>…") không còn (đã chạy, đã từ chối hoặc quá 30 phút).", không làm gì thêm. Bấm
   hai lần, hay hai lần bấm tới cùng lúc, chỉ có một tác dụng (cùng khoá tệp với lệnh ở terminal); lần sau báo đã
   được duyệt từ trước.
 - Hộp CAO không chạy hoặc CAO trả lỗi: bot báo "Chưa duyệt được …" trong một hộp thoại phải bấm OK (không phải

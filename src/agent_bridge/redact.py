@@ -6,7 +6,8 @@ import re
 _PATTERNS = [
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S),  # cả khối, không chỉ dòng đầu
     # CAO đã thay DÒNG đầu khối bằng "[REDACTED:pem_private_key]" nhưng để nguyên thân: che từ dấu đó tới END hay hết chữ
-    re.compile(r"\[REDACTED:pem_private_key\].*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S),
+    # dấu phải kết thúc dòng của nó (chỉ khoảng trắng/viền khung sau dấu), đúng dạng CAO sinh ra cho khoá thật
+    re.compile(r"\[REDACTED:pem_private_key\][ \t│|]*\r?(?:\n|\Z).*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S),
     re.compile(r"sk-ant-[A-Za-z0-9_\-]{20,}"),          # Anthropic (API key và setup-token sk-ant-oat01-)
     re.compile(r"oat0[12]-[A-Za-z0-9_\-]{20,}"),        # setup-token bị cắt mất tiền tố
     re.compile(r"sk-[A-Za-z0-9_\-]{30,}"),              # OpenAI
@@ -20,7 +21,46 @@ _PATTERNS = [
 ]
 
 
+_B64 = re.compile(r"[A-Za-z0-9+/]+={0,2}")
+
+
+def _core(line: str) -> str:
+    return line.strip().strip("│|").strip()
+
+
+def _full(line: str) -> int:
+    """64 (PEM) hay 70 (OpenSSH) nếu dòng là một dòng thân khoá đầy đủ, ngược lại 0. Phải có cả chữ hoa lẫn thường:
+    chuỗi hex (SHA) không bao giờ khớp."""
+    s = _core(line)
+    ok = len(s) in (64, 70) and re.fullmatch(r"[A-Za-z0-9+/]+", s) and s.upper() != s and s.lower() != s
+    return len(s) if ok else 0
+
+
+def _headerless_keys(text: str) -> str:
+    """Thân khoá không còn dòng tiêu đề (dòng BEGIN nằm trên cửa sổ CAO chụp): từ 3 dòng liên tiếp đúng 64/70 ký tự
+    base64, kèm một dòng ngắn cuối và dòng END nếu có."""
+    lines, out, i = text.split("\n"), [], 0
+    while i < len(lines):
+        width = _full(lines[i])
+        j = i
+        while width and j < len(lines) and _full(lines[j]) == width:
+            j += 1
+        if width and j - i >= 3:
+            end = lambda k: k < len(lines) and re.fullmatch(r"-----END [A-Z ]*PRIVATE KEY-----", _core(lines[k]))
+            if j < len(lines) and _B64.fullmatch(_core(lines[j])) and len(_core(lines[j])) < width and (
+                    end(j + 1) or (len(_core(lines[j])) >= 8 and _core(lines[j]).upper() != _core(lines[j]) != _core(lines[j]).lower())):
+                j += 1
+            if end(j):
+                j += 1
+            out.append("[REDACTED]")
+            i = j
+        else:
+            out.append(lines[i])
+            i += 1
+    return "\n".join(out)
+
+
 def redact(text: str) -> str:
     for pat in _PATTERNS:
         text = pat.sub("[REDACTED]", text)
-    return text
+    return _headerless_keys(text)

@@ -1081,7 +1081,7 @@ def test_a_screen_the_orchestrator_cannot_give_is_said_so(state):
     state.fake.reply = reply
     result("r1", status="escalated:step_timeout", timed_out_step="implement-1")
     out = gateway.get_workflow_result(run_id="r1")
-    assert out["screen_tail"] is None and "is gone" in out["screen_note"]
+    assert out["screen_tail"] is None and "could not be read" in out["screen_note"]
     state.fake.reply = lambda m, p, kw: {"text": ["not", "text"]} if p.endswith("/transcript") else {"run_id": "r1", "steps": []}
     assert gateway.get_workflow_result(run_id="r1")["screen_tail"] is None
 
@@ -1611,3 +1611,67 @@ def test_conversation_hides_a_key_in_the_final_answer(state):
     run = {"run_id": "r1", "steps": [{"id": "propose", "state": "completed", "result": {"text": key}}]}
     state.fake.reply = lambda m, p, kw: {"text": ""} if p.endswith("/transcript") else run
     assert "MIIEpAIBAAKCAQEA" not in gateway.get_agent_conversation(run_id="r1", step="propose")["text"]
+
+
+# ---- vòng sửa 1 sau soát phát hiện 10
+KEYBODY = [(f"MIIEpAIBAAKCAQEA{i:03d}" + "xyQ" * 30)[:64] for i in range(45)]
+
+
+@pytest.mark.parametrize("end", [True, False])
+@pytest.mark.parametrize("frame", ["", "│ "])
+def test_a_headerless_key_body_in_a_screen_tail_and_a_conversation_is_hidden(state, end, frame):
+    lines = [f"{frame}{b}" for b in KEYBODY] + (["-----END RSA PRIVATE KEY-----"] if end else [])
+    screen = "\r\n".join(["prompt $"] + lines + ["after 1", "after 2"])
+    state.fake.reply = cao_paths(screen={"text": screen, "captured_at": "2026-12-13T09:00:00Z"})
+    result("r1", status="escalated:step_timeout", timed_out_step="propose")
+    tail = gateway.get_workflow_result(run_id="r1")["screen_tail"]
+    assert "MIIEpAIBAAKCAQEA" not in tail
+    state.fake.reply = cao_paths(transcript={"text": screen})
+    assert "MIIEpAIBAAKCAQEA" not in gateway.get_agent_conversation(run_id="r1", step="propose")["text"]
+
+
+def test_an_expired_step_without_a_final_answer_still_labels_the_screen(state):
+    run = {"run_id": "r1", "steps": [{"id": "propose", "state": "timed_out"}]}
+    def reply(m, p, kw):
+        if p.endswith("/transcript"):
+            raise cao.CaoError(404, {})
+        if p.endswith("/screen"):
+            return {"text": "on screen now", "captured_at": "2026-12-13T09:00:00Z"}
+        return run
+    state.fake.reply = reply
+    out = gateway.get_agent_conversation(run_id="r1", step="propose")
+    assert out["text"] == ("[screen of a step whose terminal is still open, read at 2026-12-13T09:00:00Z]\non screen now")
+    assert out["captured_at"] == "2026-12-13T09:00:00Z"
+
+
+def test_a_thin_live_screen_falls_through_to_the_transcript(state):
+    state.fake.reply = cao_paths(screen={"text": "$ claude --x\n"}, transcript={"text": SCREEN})
+    result("r1", status="escalated:step_timeout", timed_out_step="propose")
+    out = gateway.get_workflow_result(run_id="r1")
+    assert out["screen_tail"].endswith("Do you want to proceed?") and "screen_note" not in out
+
+
+def test_no_screen_note_does_not_name_a_cause(state):
+    assert "restarted" not in gateway.NO_SCREEN and "get_agent_conversation" not in gateway.NO_SCREEN
+    assert "no tool can read it now" in gateway.NO_SCREEN
+
+
+def _straddling(kind):
+    """Khoá bắt đầu trước ranh giới trang đầu và kéo qua trang hai."""
+    pad = "\n".join(["filler words here"] * 640)[: gateway.PAGE - 3000]
+    head = {"cao": "[REDACTED:pem_private_key]", "raw": "-----BEGIN RSA PRIVATE KEY-----"}[kind]
+    return pad + "\n" + "\n".join([head] + KEYBODY * 6)
+
+
+@pytest.mark.parametrize("kind", ["cao", "raw"])
+@pytest.mark.parametrize("end", [True, False])
+def test_a_key_across_a_page_boundary_leaks_no_body_line(state, kind, end):
+    text = _straddling(kind) + ("\n-----END RSA PRIVATE KEY-----\n" + "tail words here\n" * 1500 if end else "")
+    run = {"run_id": "r1", "steps": [{"id": "propose", "state": "completed", "result": {"text": text}}]}
+    state.fake.reply = lambda m, p, kw: {"text": ""} if p.endswith("/transcript") else run
+    first = gateway.get_agent_conversation(run_id="r1", step="propose")
+    pages = [first]
+    while pages[-1]["next_offset"] is not None:
+        pages.append(gateway.get_agent_conversation(run_id="r1", step="propose", offset=pages[-1]["next_offset"]))
+    assert len(pages) > 1 or not end
+    assert "MIIEpAIBAAKCAQEA" not in "".join(p["text"] for p in pages)
