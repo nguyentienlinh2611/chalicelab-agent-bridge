@@ -34,7 +34,7 @@ from pathlib import Path
 from agent_bridge.cao import call
 print(call("POST", "/workflows", body={"name": "review_loop", "source": Path("../deploy/box/workflows/review_loop.py").read_text()}))
 PY
-uv run pytest -q                   # 306 kiểm thử (1 bỏ qua khi gateway đang chạy); phần đo ranh giới chạy trên hộp thật
+uv run pytest -q                   # 320 kiểm thử (1 bỏ qua khi gateway đang chạy); phần đo ranh giới chạy trên hộp thật
 ```
 
 Chạy lâu, không chết theo terminal hay phiên agent đã bật nó (dịch vụ tạm của người dùng, mất khi khởi động lại máy):
