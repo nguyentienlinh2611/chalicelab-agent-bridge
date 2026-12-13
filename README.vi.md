@@ -113,7 +113,7 @@ Khi bấm nút:
   máy). Mọi lời báo sau khi bấm, kể cả thông báo nổi, đều nêu mã kế hoạch (cùng mã ở dòng đầu tin kế hoạch) và mấy
   chữ đầu của mục tiêu, để bấm nhầm ở tin cũ thì thấy ngay.
 - **Từ chối**: xoá tệp chờ duyệt, sổ ghi `deny@telegram`, bot gửi "Đã từ chối kế hoạch <mã> (…). Gọi lại sẽ lập kế hoạch mới."
-- Kế hoạch đã chạy, đã bị từ chối hay quá 30 phút: nút chỉ báo "Kế hoạch không còn (…)", không làm gì thêm. Bấm
+- Kế hoạch đã chạy, đã bị từ chối hay quá 30 phút: nút chỉ báo "Kế hoạch <mã> không còn (đã chạy, đã từ chối hoặc quá 30 phút).", không làm gì thêm. Bấm
   hai lần, hay hai lần bấm tới cùng lúc, chỉ có một tác dụng (cùng khoá tệp với lệnh ở terminal); lần sau báo đã
   được duyệt từ trước.
 - Hộp CAO không chạy hoặc CAO trả lỗi: bot báo "Chưa duyệt được …" trong một hộp thoại phải bấm OK (không phải
@@ -262,7 +262,7 @@ python3 deploy/box.py run -- sh -c 'for f in ~/.aws/cli-agent-orchestrator/agent
 | Bấm nút trên Telegram mà không có gì xảy ra | Xem `run/approver.log`. Approver không chạy: chưa ghi danh lúc bật tunnel, hoặc `gateway/telegram.json` đã đổi hay bị xoá (approver dừng hẳn): khởi động lại tunnel. Trong lúc đó duyệt ở terminal |
 | Câu trả lời của `start_workflow` có trường `telegram` | Lần gọi này không gửi tin: gửi hỏng (chưa ghi danh, Telegram lỗi, quá 10 giây), hoặc kế hoạch đang chờ đã được gửi lúc tạo. Không có tin kèm nút cho `plan_ref` đó thì duyệt ở terminal, `approve <plan_ref>` |
 | `run/approver.log` lặp dòng `approver: getUpdates: TelegramError` | Token bị thu hồi, hoặc máy mất mạng (cũng có thể: một tiến trình khác đang hỏi cùng bot). Nhật ký cố ý chỉ giữ tên lớp lỗi, vì chữ lỗi có thể mang token, nên không phân biệt được các trường hợp: thử mạng trước, rồi ghi danh lại |
-| Bấm nút, bot báo "Kế hoạch không còn …" | Kế hoạch đã chạy, đã bị từ chối, hoặc quá 30 phút. Vẫn muốn chạy thì bảo ChatGPT gọi lại `start_workflow` để có kế hoạch mới |
+| Bấm nút, bot báo "Kế hoạch <mã> không còn (…)" | Kế hoạch đã chạy, đã bị từ chối, hoặc quá 30 phút. Vẫn muốn chạy thì bảo ChatGPT gọi lại `start_workflow` để có kế hoạch mới |
 | `escalated:head_moved` | `HEAD` sau lệnh kiểm khác commit reviewer vừa duyệt: executor (hoặc lệnh kiểm) đã commit thêm |
 | `start_workflow` trả `… is not enabled on this server` | `gateway.json` chưa có `run_options` cho vai đó |
 | `the previous run ended as …; wait Ns` | Run trước không trọn vẹn: chờ 120 giây để terminal của bước quá hạn kịp tắt |
