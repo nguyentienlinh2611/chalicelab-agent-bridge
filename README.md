@@ -76,10 +76,12 @@ In words:
      gateway, the approver, receives the press: it accepts only your enrolled Telegram account in your enrolled
      chat, runs the same function as the terminal command, then removes the buttons and posts the outcome (it
      keeps them when CAO is down or answers with an error, so you can press again, and says so in a dialog you must
-     dismiss rather than a notice that fades). Pressing twice has one effect. A plan is sent once, when it is
-     created: if the message never arrived, or the reply carries a
-     `telegram` field saying it was not sent (not enrolled, Telegram failed, or more than 10 seconds), approve at
-     the terminal. Set it up once with `python -m agent_bridge.gateway telegram-enroll`
+     dismiss rather than a notice that fades). Pressing twice has one effect. A reply without a `telegram` field
+     means the plan was just sent. A plan is sent when it is created, and again only when CAO lost an approval
+     you had already given (its buttons were gone by then). Calling `start_workflow` again on a plan still
+     waiting does not resend it, and that reply's `telegram` field says so. If the message never arrived, or the
+     reply carries a `telegram` field saying it was not sent (not enrolled, Telegram failed, or more than
+     10 seconds), approve at the terminal. Set it up once with `python -m agent_bridge.gateway telegram-enroll`
      ([below](#approving-in-telegram)).
    - **At the terminal:** `gateway approve <plan_ref>` prints exactly what will run and asks for a typed
      confirmation (the word is `duyet`, Vietnamese for "approve"), for when Telegram is not at hand or is down.

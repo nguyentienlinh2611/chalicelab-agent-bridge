@@ -124,7 +124,9 @@ Luật của lớp này:
   cùng khoá tệp, cùng sổ: (1) với kế hoạch vừa tạo, gateway gửi một tin dựng từ tệp chờ duyệt tới bot Telegram đã
   ghi danh (`telegram.py`), nút Duyệt/Từ chối ở tin cuối; `approver.py` nhận lần bấm bằng long polling, chỉ của
   đúng tài khoản trong đúng cuộc trò chuyện đã ghi danh (`telegram-enroll`), rồi duyệt hay từ chối; gửi không xong
-  trong 10 giây thì câu trả lời có thêm trường `telegram` chỉ sang terminal; (2) ở máy,
+  trong 10 giây thì câu trả lời có thêm trường `telegram` chỉ sang terminal. Lời gọi lại trên kế hoạch đang chờ
+  không gửi lại, và trường `telegram` nói vậy; kế hoạch đã duyệt mà CAO mất lượt duyệt thì được gửi lại như kế hoạch
+  mới (nút đã gỡ). Không có trường `telegram` nghĩa là tin vừa được gửi; (2) ở máy,
   `python -m agent_bridge.gateway pending` rồi `… approve <plan_ref>`: lệnh in đúng input sẽ chạy và đòi gõ
   `duyet`. Duyệt chỉ đánh dấu tệp chờ duyệt; lời gọi lại `start_workflow` mới nộp run. Không công cụ MCP nào duyệt
   được, và ngoài hai đường này không có đường nào tới route duyệt. Sổ kiểm toán ghi `approve@terminal`,

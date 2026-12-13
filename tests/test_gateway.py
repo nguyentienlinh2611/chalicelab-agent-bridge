@@ -903,6 +903,9 @@ def test_approval_required_reply_has_plan_key(state, clock):
     m = r["message"]
     assert "python -m agent_bridge.gateway approve <plan_ref>" in m and "30 minutes" in m
     assert "do not ask for any code" in m and "`telegram`" in m and "`plan`" in m
+    assert "no `telegram` field" in m and "just sent to the user's Telegram with Approve and Deny buttons" in m
+    assert "follow that field" in m and "unless" not in m
+    assert "`telegram` field" in gateway.mcp.instructions and "server terminal" in gateway.mcp.instructions
     doc = gateway.start_workflow.__doc__
     assert "with a code" not in doc and "Telegram" in doc and "six-digit" not in doc
 
@@ -1370,6 +1373,11 @@ def not_sent(ref):
     return f"not sent; approve at the server terminal: python -m agent_bridge.gateway approve {ref}"
 
 
+def sent_once(ref):
+    return (f"sent at most once, when this plan was made; not sent again. If the user has no Telegram message with "
+            f"buttons for {ref}, approve at the server terminal: python -m agent_bridge.gateway approve {ref}")
+
+
 def test_new_plan_is_sent_once(state, clock, monkeypatch):
     """Chỉ kế hoạch vừa lập được gửi, với đúng `show` của tệp chờ duyệt; trả lại kế hoạch đang chờ thì không gửi."""
     c = plans(state)
@@ -1378,7 +1386,7 @@ def test_new_plan_is_sent_once(state, clock, monkeypatch):
     first, again = start(), start()
     assert first["status"] == again["status"] == "approval_required" and again["plan_ref"] == first["plan_ref"]
     assert sent == [(first["plan_ref"], waiting(first["plan_ref"])["show"])]
-    assert "telegram" not in first and "telegram" not in again
+    assert "telegram" not in first and again["telegram"] == sent_once(first["plan_ref"])
     c.baseline = "b1"                                         # repo đổi: kế hoạch cũ bị thay bằng kế hoạch mới
     new = start()
     assert new["plan_ref"] != first["plan_ref"] and new["note"] == gateway.CHANGED_NOTE
@@ -1455,3 +1463,55 @@ def test_a_send_that_raises_is_not_sent_and_shows_only_the_class(state, clock, m
     assert "leak-me" not in json.dumps(r) and "Traceback" not in printed.err + printed.out
     line = next(row for row in audit() if row["tool"] == "start_workflow:telegram")
     assert line["error"] == "KeyError" and "leak-me" not in gateway.AUDIT.read_text()
+
+
+def test_a_repeat_call_on_a_waiting_plan_says_it_was_not_sent_again(state, clock, monkeypatch):
+    """Lời gọi lại trả đúng kế hoạch đang chờ (chưa duyệt): không gửi lại, và trường `telegram` nói thế, kể cả khi lần
+    gửi đầu đã hỏng. "Không có trường" chỉ còn nghĩa là "vừa gửi"."""
+    plans(state)
+    sent = []
+    monkeypatch.setattr(telegram, "notify_plan", lambda ref, show: sent.append(ref) and False)   # gửi hỏng
+    first = start()
+    ref = first["plan_ref"]
+    assert first["telegram"] == not_sent(ref)
+    clock.now += 60
+    again = start()
+    assert again["status"] == "approval_required" and again["plan_ref"] == ref and sent == [ref]
+    assert again["telegram"] == sent_once(ref) and ref in again["telegram"]
+    assert again["plan"] == first["plan"] == waiting(ref)["show"]                       # khoá `plan` ở nhánh này
+    assert again["message"] == gateway.APPROVE_MESSAGE and again["options"] == first["options"]
+
+
+@pytest.mark.parametrize("ok", [True, False])
+def test_an_approval_the_orchestrator_lost_is_sent_again(state, clock, monkeypatch, ok):
+    """Linh bấm Duyệt (nút đã gỡ), rồi CAO mất lượt duyệt đó: kế hoạch quay về chờ, nên được gửi lại như kế hoạch mới,
+    sau khi nhả khoá; gửi được thì không có trường `telegram`, hỏng thì NOT_SENT."""
+    c = plans(state)
+    sent, locked = [], []
+
+    def notify(ref, show):
+        fd = os.open(gateway.PENDING / ".lock", os.O_RDWR)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            locked.append(False)
+        except BlockingIOError:
+            locked.append(True)
+        finally:
+            os.close(fd)
+        sent.append((ref, show))
+        return ok
+    monkeypatch.setattr(telegram, "notify_plan", notify)
+    ref = start()["plan_ref"]
+    assert gateway.approve_ref(ref, via="telegram") == "approved"
+    c.approved.clear()                                        # CAO không còn lượt duyệt đó
+    clock.now += 600
+    out = start()
+    assert out["status"] == "approval_required" and out["plan_ref"] == ref and c.submitted == []
+    assert waiting(ref)["approved_at"] is None and out["plan"] == waiting(ref)["show"]
+    assert sent == [(ref, waiting(ref)["show"])] * 2 and locked == [False, False]
+    if ok:
+        assert "telegram" not in out
+    else:
+        assert out["telegram"] == not_sent(ref)
+    again = start()                                           # gọi lại lần nữa, chưa ai duyệt: không gửi nữa
+    assert again["telegram"] == sent_once(ref) and len(sent) == 2

@@ -100,7 +100,8 @@ phút dài nhất); ChatGPT trình cho Linh. Linh duyệt bằng một trong hai
   Tin là chữ thường (không định dạng, không xem trước liên kết; ký tự ẩn hiện thành `\uXXXX`). Dài hơn 4.000 ký tự
   thì chia thành nhiều tin có đầu "(phần i/n)"; hai nút **Duyệt** và **Từ chối** chỉ ở tin cuối.
 - **Ở terminal.** `pending` rồi `approve <plan_ref>`: lệnh in đúng input sẽ chạy, gõ `duyet` để đồng ý. Dùng khi
-  không có Telegram trong tay, Telegram hỏng, chưa ghi danh, hoặc câu trả lời có trường `telegram`.
+  không có Telegram trong tay, Telegram hỏng, chưa ghi danh, hoặc câu trả lời có trường `telegram` mà không có tin
+  kèm nút cho kế hoạch đó.
 
 Khi bấm nút:
 
@@ -126,8 +127,12 @@ Khi bấm nút:
 
 Khi gửi tin:
 
-- Mỗi kế hoạch chỉ được gửi một lần, lúc tạo. Lời gọi lại trả đúng kế hoạch đang chờ thì không gửi lại và không có
-  trường `telegram`. Tin không tới thì duyệt ở terminal (`pending` rồi `approve <plan_ref>`).
+- Câu trả lời không có trường `telegram` nghĩa là tin vừa được gửi. Kế hoạch được gửi lúc tạo. Lời gọi lại trả đúng
+  kế hoạch đang chờ thì không gửi lại, và câu trả lời có trường `telegram` nói vậy: "sent at most once, when this
+  plan was made; not sent again. If the user has no Telegram message with buttons for <plan_ref>, approve at the
+  server terminal: …". Riêng kế hoạch Linh đã bấm Duyệt (nút đã gỡ) mà CAO mất lượt duyệt đó, ví dụ vì hộp CAO
+  khởi động lại, thì lời gọi lại gửi lại kế hoạch như kế hoạch mới để có nút mà duyệt lại. Tin không tới thì duyệt
+  ở terminal (`pending` rồi `approve <plan_ref>`).
 - Chưa ghi danh, Telegram lỗi, hay gửi không xong trong 10 giây thì câu trả lời của `start_workflow` có thêm
   trường `telegram`: "not sent; approve at the server terminal: python -m agent_bridge.gateway approve
   <plan_ref>". Gửi hỏng không bao giờ làm hỏng `start_workflow`. Chưa kịp gửi tin cuối thì không gửi nút: không ai
@@ -251,7 +256,7 @@ python3 deploy/box.py run -- sh -c 'for f in ~/.aws/cli-agent-orchestrator/agent
 | `escalated:needs_input` | Người làm dừng để hỏi: đọc câu hỏi ở `get_workflow_result`, rồi chạy nối tiếp bằng `continue_run` và `answer` |
 | `escalated:step_timeout` | Một bước hết hạn (thường Claude dừng ở một hộp thoại): xem `screen_tail` hoặc `get_agent_conversation` |
 | Bấm nút trên Telegram mà không có gì xảy ra | Xem `run/approver.log`. Approver không chạy: chưa ghi danh lúc bật tunnel, hoặc `gateway/telegram.json` đã đổi hay bị xoá (approver dừng hẳn): khởi động lại tunnel. Trong lúc đó duyệt ở terminal |
-| Câu trả lời của `start_workflow` có trường `telegram` | Tin chưa gửi được (chưa ghi danh, Telegram lỗi, quá 10 giây): duyệt ở terminal, `approve <plan_ref>` |
+| Câu trả lời của `start_workflow` có trường `telegram` | Lần gọi này không gửi tin: gửi hỏng (chưa ghi danh, Telegram lỗi, quá 10 giây), hoặc kế hoạch đang chờ đã được gửi lúc tạo. Không có tin kèm nút cho `plan_ref` đó thì duyệt ở terminal, `approve <plan_ref>` |
 | `run/approver.log` lặp dòng `approver: getUpdates: TelegramError` | Token bị thu hồi, hoặc máy mất mạng (cũng có thể: một tiến trình khác đang hỏi cùng bot). Nhật ký cố ý chỉ giữ tên lớp lỗi, vì chữ lỗi có thể mang token, nên không phân biệt được các trường hợp: thử mạng trước, rồi ghi danh lại |
 | Bấm nút, bot báo "Kế hoạch không còn …" | Kế hoạch đã chạy, đã bị từ chối, hoặc quá 30 phút. Vẫn muốn chạy thì bảo ChatGPT gọi lại `start_workflow` để có kế hoạch mới |
 | `escalated:head_moved` | `HEAD` sau lệnh kiểm khác commit reviewer vừa duyệt: executor (hoặc lệnh kiểm) đã commit thêm |
