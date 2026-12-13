@@ -12,17 +12,37 @@ from pathlib import Path
 import pytest
 
 from agent_bridge import approver, cao, gateway, runs, telegram
-from test_gateway import audit, clock, plans, start, state, waiting  # noqa: F401 (clock, state là fixture)
+from test_gateway import PLAN_ID, audit, clock, plans, start, state, waiting  # noqa: F401 (clock, state là fixture)
 
 ROOT = Path(__file__).parents[1]
 TOKEN = "123456789:TEST-fake-token-unit-tests"  # đuôi 26 ký tự: không khớp dạng token thật (≥ 30)
 CONF = {"token": TOKEN, "user_id": 42, "chat_id": 4242}  # khác nhau: thử đổi chỗ hai phép so là thấy
-APPROVED = re.compile(r"Đã duyệt lúc \d\d:\d\d\. Bảo ChatGPT gọi lại\.")
-ALREADY = "Kế hoạch này đã được duyệt từ trước. Bảo ChatGPT gọi lại."
-DENIED = "Đã từ chối. Gọi lại sẽ lập kế hoạch mới."
-GONE = "Kế hoạch không còn (đã chạy, đã từ chối hoặc quá 30 phút)."
-CAO_DOWN = "Chưa duyệt được: hộp CAO không chạy. Kế hoạch vẫn đang chờ, bấm lại sau."
-CAO_ERROR = "Chưa duyệt được: CAO trả lỗi. Kế hoạch vẫn đang chờ, bấm lại sau."
+OBJ = "Thêm vào cuối README.md mục Giấy phép, ghi rõ Apache-2.0 và đường dẫn tới tệp LICENSE"
+CUT = '("Thêm vào cuối README.md mục Giấy phép, ghi rõ Apache-2.0 và…")'  # 60 ký tự, bỏ khoảng trắng cuối, rồi "…"
+APPROVED = re.compile(r"Đã duyệt lúc \d\d:\d\d kế hoạch (\w{16}) \(\"(.*)\"\)\. Bảo ChatGPT gọi lại\.")
+APPROVED_REF = re.compile(r"Đã duyệt lúc \d\d:\d\d kế hoạch (\w{16})\. Bảo ChatGPT gọi lại\.")
+
+
+def already(ref, goal=""):
+    return f"Đã duyệt từ trước: kế hoạch {ref}{goal}. Bảo ChatGPT gọi lại."
+
+
+def denied(ref, goal=""):
+    return f"Đã từ chối kế hoạch {ref}{goal}. Gọi lại sẽ lập kế hoạch mới."
+
+
+def gone(ref, goal=""):
+    return f"Kế hoạch {ref}{goal} không còn (đã chạy, đã từ chối hoặc quá 30 phút)."
+
+
+def cao_down(ref, goal=""):
+    return f"Chưa duyệt được kế hoạch {ref}{goal}: hộp CAO không chạy. Kế hoạch vẫn đang chờ, bấm lại sau."
+
+
+def cao_error(ref, goal=""):
+    return f"Chưa duyệt được kế hoạch {ref}{goal}: CAO trả lỗi. Kế hoạch vẫn đang chờ, bấm lại sau."
+
+
 NO_BUTTONS = {"inline_keyboard": []}
 
 
@@ -82,7 +102,7 @@ def test_deny_press_drops_plan(state, clock):
     approver.handle(press(ref, "d"), CONF, api=bot)
     assert runs.pending_load(gateway.PENDING, ref, gateway._now()) is None and not c.approved
     assert bot.methods() == ["answerCallbackQuery", "editMessageReplyMarkup", "sendMessage"]
-    assert bot.body("answerCallbackQuery")["text"] == bot.body("sendMessage")["text"] == DENIED
+    assert bot.body("answerCallbackQuery")["text"] == bot.body("sendMessage")["text"] == denied(ref, ' ("x")')
     assert any(row["tool"] == "deny@telegram" and row["ok"] for row in audit())
     assert start()["plan_ref"] != ref                         # gọi lại: kế hoạch mới
 
@@ -94,7 +114,7 @@ def test_double_press_one_effect(state, clock):
     approver.handle(press(ref), CONF, api=first)
     approver.handle(press(ref, uid=2), CONF, api=second)
     assert len(approve_posts(state)) == 1 and len(c.approved) == 1
-    assert second.body("answerCallbackQuery")["text"] == ALREADY and "đã được duyệt từ trước" in ALREADY
+    assert second.body("answerCallbackQuery")["text"] == already(ref, ' ("x")')
     assert second.methods() == ["answerCallbackQuery", "editMessageReplyMarkup", "sendMessage"]
 
 
@@ -159,7 +179,7 @@ def test_press_for_replaced_plan_says_gone(state, clock):
     assert new != old and not (gateway.PENDING / f"{old}.json").exists()
     bot = Bot()
     approver.handle(press(old), CONF, api=bot)
-    assert bot.body("answerCallbackQuery")["text"] == GONE and "editMessageReplyMarkup" in bot.methods()
+    assert bot.body("answerCallbackQuery")["text"] == gone(old) and "editMessageReplyMarkup" in bot.methods()
     assert waiting(new)["approved_at"] is None and not c.approved and not approve_posts(state)
 
 
@@ -170,7 +190,7 @@ def test_press_after_thirty_minutes_is_gone(state, clock):
     clock.now += runs.PENDING_TTL + 1
     bot = Bot()
     approver.handle(press(ref), CONF, api=bot)
-    assert bot.body("answerCallbackQuery")["text"] == GONE
+    assert bot.body("answerCallbackQuery")["text"] == gone(ref)
     assert bot.methods() == ["answerCallbackQuery", "editMessageReplyMarkup", "sendMessage"]
     assert not c.approved and not approve_posts(state)
     line = [row for row in audit() if row["tool"] == "approve@telegram"][-1]
@@ -188,10 +208,10 @@ def test_recall_without_approval_keeps_the_clock(state, clock):
     clock.now += 900
     bot = Bot()
     approver.handle(press(ref), CONF, api=bot)
-    assert bot.body("answerCallbackQuery")["text"] == GONE and not c.approved
+    assert bot.body("answerCallbackQuery")["text"] == gone(ref) and not c.approved
 
 
-@pytest.mark.parametrize("fail, text", [(OSError("no socket"), CAO_DOWN), (cao.CaoError(500, {}), CAO_ERROR)])
+@pytest.mark.parametrize("fail, text", [(OSError("no socket"), cao_down), (cao.CaoError(500, {}), cao_error)])
 def test_cao_down_keeps_buttons(state, clock, fail, text):
     """Review Focus 4: CAO chưa chạy hay trả lỗi: tệp chờ còn nguyên chưa đánh dấu, nút còn để bấm lại."""
     plans(state)
@@ -200,7 +220,7 @@ def test_cao_down_keeps_buttons(state, clock, fail, text):
     state.fake.reply = lambda m, p, kw: (_ for _ in ()).throw(fail)
     bot = Bot()
     approver.handle(press(ref), CONF, api=bot)
-    assert bot.methods() == ["answerCallbackQuery"] and bot.body("answerCallbackQuery")["text"] == text
+    assert bot.methods() == ["answerCallbackQuery"] and bot.body("answerCallbackQuery")["text"] == text(ref, ' ("x")')
     assert waiting(ref)["approved_at"] is None
     state.fake.reply = inner                                  # hộp lên lại: bấm lại thì duyệt được
     again = Bot()
@@ -218,7 +238,7 @@ def test_only_a_failed_approval_is_an_alert(monkeypatch, out, kind):
     bot = Bot()
     approver.handle(press("abababababababab", kind), CONF, api=bot)
     toast = bot.body("answerCallbackQuery")
-    assert APPROVED.fullmatch(toast["text"]) if out == "approved" else toast["text"] == approver._words(out)
+    assert toast["text"] == approver._words(out, "abababababababab")
     if out in ("cao_down", "cao_error"):
         assert toast["show_alert"] is True and bot.methods() == ["answerCallbackQuery"]
     else:
@@ -402,3 +422,88 @@ def test_tunnel_starts_the_approver_after_the_gateway_and_stops_it(tunnel, stop)
 def test_tunnel_without_enrolment_starts_no_approver(tunnel):
     assert tunnel.mod.main() == 3
     assert not by(tunnel.log, "agent_bridge.approver") and by(tunnel.log, "agent_bridge.gateway")
+
+
+# ---------------------------------------------------------------- phát hiện 9: lời báo nói kế hoạch nào
+
+def _pend(ref, objective):
+    gateway.PENDING.mkdir(parents=True, exist_ok=True)
+    inputs = {"objective": objective, "criteria": "c"}
+    (gateway.PENDING / f"{ref}.json").write_text(json.dumps(
+        {"plan_id": PLAN_ID, "plan_ref": ref, "requested_at": gateway._now(), "approved_at": None,
+         "request": {"workspace": "demo", **inputs}, "inputs": inputs,
+         "show": {"plan_ref": ref, "workspace": "demo", **inputs}}))
+
+
+@pytest.mark.parametrize("out, fmt", [("already", already), ("gone", gone), ("cao_down", cao_down),
+                                      ("cao_error", cao_error), ("denied", denied)])
+def test_every_outcome_names_the_plan_and_its_goal(monkeypatch, state, clock, out, fmt):
+    ref = "46ed0b74e1606449"
+    _pend(ref, OBJ)
+    monkeypatch.setattr(gateway, "approve_ref", lambda r, via: out)
+    monkeypatch.setattr(gateway, "deny_ref", lambda r, via: out)
+    bot = Bot()
+    approver.handle(press(ref, "d" if out == "denied" else "a"), CONF, api=bot)
+    text = bot.body("answerCallbackQuery")["text"]
+    assert text == fmt(ref, " " + CUT) and ref in text
+    if out in approver.FINAL:
+        assert bot.body("sendMessage")["text"] == text
+
+
+def test_approved_names_plan_and_goal(state, clock):
+    plans(state)
+    ref = start()["plan_ref"]
+    bot = Bot()
+    approver.handle(press(ref), CONF, api=bot)
+    m = APPROVED.fullmatch(bot.body("answerCallbackQuery")["text"])
+    assert m and m.group(1) == ref and m.group(2) == "x"
+
+
+def test_approved_text_matches_plan_message_ref(state, clock):
+    plans(state)
+    ref = start()["plan_ref"]
+    assert ref in telegram.plan_text(ref, waiting(ref)["show"]).splitlines()[0]
+
+
+def test_denied_goal_is_read_before_the_file_is_deleted(state, clock):
+    ref = "46ed0b74e1606449"
+    _pend(ref, OBJ)
+    bot = Bot()
+    approver.handle(press(ref, "d"), CONF, api=bot)
+    assert not (gateway.PENDING / f"{ref}.json").exists()
+    assert bot.body("sendMessage")["text"] == denied(ref, " " + CUT)
+
+
+def test_gone_without_file_says_only_the_ref(state, clock):
+    bot = Bot()
+    approver.handle(press("0123456789abcdef"), CONF, api=bot)
+    assert bot.body("answerCallbackQuery")["text"] == gone("0123456789abcdef")
+
+
+def test_goal_is_cleaned_and_toast_fits(monkeypatch, state, clock):
+    ref = "46ed0b74e1606449"
+    nasty = "dòng một\n\n\tdòng hai \x1b[2K \u202egnp.exe\u200b " + "é" * 4000
+    for objective in (nasty, "\u202e" * 4000, "😀" * 4000):
+        _pend(ref, objective)
+        for out in ("approved", "already", "denied", "gone", "cao_down", "cao_error"):
+            monkeypatch.setattr(gateway, "approve_ref", lambda r, via, o=out: o)
+            monkeypatch.setattr(gateway, "deny_ref", lambda r, via, o=out: o)
+            bot = Bot()
+            approver.handle(press(ref), CONF, api=bot)
+            for text in (bot.body("answerCallbackQuery")["text"],):
+                assert len(text.encode("utf-16-le")) // 2 <= 200
+                assert "\n" not in text and "\x1b" not in text and "\u202e" not in text and "\u200b" not in text
+                assert all(c.isprintable() for c in text)
+    _pend(ref, nasty)
+    bot = Bot()
+    monkeypatch.setattr(gateway, "approve_ref", lambda r, via: "already")
+    approver.handle(press(ref), CONF, api=bot)
+    t = bot.body("answerCallbackQuery")["text"]
+    assert 'dòng một dòng hai \\u001b[2K \\u202egnp.exe\\u200b ' in t and t.count("…") == 1
+
+
+def test_goal_is_not_in_the_audit_log(state, clock):
+    ref = "46ed0b74e1606449"
+    _pend(ref, "bí-mật-mục-tiêu")
+    approver.handle(press(ref, "d"), CONF, api=Bot())
+    assert "bí-mật-mục-tiêu" not in gateway.AUDIT.read_text()

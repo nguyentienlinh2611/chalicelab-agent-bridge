@@ -16,7 +16,7 @@ import sys
 import time
 from collections.abc import Callable
 
-from agent_bridge import gateway, telegram
+from agent_bridge import gateway, runs, telegram
 
 DATA = re.compile(r"[ad]:" + gateway.NAME.pattern)  # so bằng fullmatch
 POLL = 50     # giây Telegram giữ một lần getUpdates khi chưa có gì
@@ -26,14 +26,37 @@ RETRY = 5     # giây chờ sau một lỗi rồi hỏi lại
 FINAL = ("approved", "already", "denied", "gone")  # kết quả cuối: gỡ nút. cao_down/cao_error: giữ nút để bấm lại
 
 
-def _words(out: str) -> str:
+GOAL = 60  # đơn vị UTF-16 (cách Telegram đếm; emoji là hai) đầu của mục tiêu đưa vào lời báo; toast Telegram chỉ nhận 200 ký tự
+
+
+def _goal(ref: str) -> str:
+    """Mấy chữ đầu của mục tiêu kế hoạch, đã làm sạch, hoặc "" khi không còn tệp. Phải đọc TRƯỚC khi duyệt/từ chối:
+    từ chối xoá tệp. Chữ do ChatGPT gửi nên đi qua runs.plain như tin kế hoạch (điều khiển, bidi hiện thành \\uXXXX)."""
+    with runs.lock(gateway.PENDING):
+        d = runs.pending_load(gateway.PENDING, ref, gateway._now())
+    obj = d["show"].get("objective") if d else None
+    if not isinstance(obj, str) or not obj.split():
+        return ""
+    out, n = [], 0
+    for c in " ".join(obj.split()):  # gộp khoảng trắng/xuống dòng trước, rồi làm sạch từng ký tự (không cắt giữa \\uXXXX)
+        piece = runs.plain(c)
+        w = len(piece.encode("utf-16-le")) // 2
+        if n + w > GOAL:
+            return f' ("{"".join(out).rstrip()}…")'
+        out.append(piece)
+        n += w
+    return f' ("{"".join(out)}")'
+
+
+def _words(out: str, ref: str, goal: str = "") -> str:
+    who = f"kế hoạch {ref}{goal}"  # cùng mã với dòng đầu tin kế hoạch: Linh so được
     return {
-        "approved": f"Đã duyệt lúc {time.strftime('%H:%M')}. Bảo ChatGPT gọi lại.",  # giờ máy
-        "already": "Kế hoạch này đã được duyệt từ trước. Bảo ChatGPT gọi lại.",
-        "denied": "Đã từ chối. Gọi lại sẽ lập kế hoạch mới.",
-        "gone": "Kế hoạch không còn (đã chạy, đã từ chối hoặc quá 30 phút).",
-        "cao_down": "Chưa duyệt được: hộp CAO không chạy. Kế hoạch vẫn đang chờ, bấm lại sau.",
-        "cao_error": "Chưa duyệt được: CAO trả lỗi. Kế hoạch vẫn đang chờ, bấm lại sau.",
+        "approved": f"Đã duyệt lúc {time.strftime('%H:%M')} {who}. Bảo ChatGPT gọi lại.",  # giờ máy
+        "already": f"Đã duyệt từ trước: {who}. Bảo ChatGPT gọi lại.",
+        "denied": f"Đã từ chối {who}. Gọi lại sẽ lập kế hoạch mới.",
+        "gone": f"Kế hoạch {ref}{goal} không còn (đã chạy, đã từ chối hoặc quá 30 phút).",
+        "cao_down": f"Chưa duyệt được {who}: hộp CAO không chạy. Kế hoạch vẫn đang chờ, bấm lại sau.",
+        "cao_error": f"Chưa duyệt được {who}: CAO trả lỗi. Kế hoạch vẫn đang chờ, bấm lại sau.",
     }[out]  # giá trị lạ: KeyError, không bao giờ nói "đã duyệt" hay gỡ nút
 
 
@@ -64,8 +87,9 @@ def handle(update: dict, conf: dict, *, api=telegram.api) -> None:
         gateway._audit("telegram:ignored", {"from": _from(update), "kind": kind}, t0, None)
         return
     kind, ref = data.split(":", 1)
+    goal = _goal(ref)
     out = gateway.approve_ref(ref, via="telegram") if kind == "a" else gateway.deny_ref(ref, via="telegram")
-    text = _words(out)
+    text = _words(out, ref, goal)
     toast = {"callback_query_id": q["id"], "text": text}
     if out not in FINAL:  # duyệt hỏng: hộp thoại phải bấm OK, không phải thông báo nổi tắt sau vài giây
         toast["show_alert"] = True
