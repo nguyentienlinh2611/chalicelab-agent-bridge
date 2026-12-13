@@ -78,6 +78,16 @@ Không cần lối lùi nào của bảng M10 trong spec: tin không quá dài, 
 11. **ChatGPT hỏi trạng thái khoảng mỗi giây một lần** khi theo dõi run: phần lớn các dòng trong sổ của buổi là `get_workflow_status`. Không hại, nhưng làm sổ dài.
 12. **Các lời gọi gateway của agent trong buổi tối** (để đọc kết quả, không phải của ChatGPT): `list_workspaces` lúc 22:11:30 và 22:47:36; `get_workflow_status` lúc 22:28 và 23:11:04; `get_workflow_result` lúc 22:29:13, 22:43:40, 22:53:38, 23:00:46, 23:06:33, 23:12:29 và bốn lời lúc 23:20:45 (để ghi tệp này); `get_agent_conversation` lúc 23:00:53 và 23:01:01; `read_workspace_file` lúc 23:12:29.
 
+## Sửa phát hiện 9 và 10 (13–14/12/2026)
+
+Linh chọn: lời báo nêu mã kế hoạch và mục tiêu; gateway đọc được màn hình bước hết hạn; agent bị dừng ngay khi bước hết giờ.
+
+- **Phát hiện 9** (`e2faa87`): lời báo sau khi bấm nút và tin được sửa lại nêu mã kế hoạch và tối đa 60 ký tự đầu của mục tiêu, ở cả sáu kết cục (duyệt, từ chối, hết hạn, đã duyệt, không tìm thấy, lỗi). Lời báo vẫn ≤ 200 ký tự (dài nhất 164).
+- **Phát hiện 10** (`22791dd`, `f28fe8a`, `f451dbd`, `8b7fc85`): `get_workflow_result` đọc màn hình bước hết hạn qua `/screen` của CAO khi terminal còn mở, ghi giờ chụp; khi không còn màn hình thì đọc bản ghi `/transcript`; khi cả hai không có thì nói thẳng là không công cụ nào đọc được, không chỉ sang `get_agent_conversation` nữa. `get_agent_conversation(run_id, step)` cũng đọc được bước của run theo cùng thứ tự. Mọi đầu ra qua lớp che bí mật, nay che thêm khoá riêng không có dòng BEGIN (CAO chỉ chụp 200 dòng cuối nên dòng BEGIN có thể bị cắt), khoá Slack `xox?-` và GitLab `glpat-`. Ba vòng soát; vòng 2 sinh một biểu thức chính quy chạy 57 giây trên 400 KB, vòng 3 sửa thành tuyến tính (≤ 0,018 giây).
+- **Dừng agent khi hết giờ** (`c51f996`): CAO trả 504 khi bước hết giờ nhưng để terminal chạy tiếp. `review_loop` nay gọi `DELETE /terminals/{id}` ngay lúc đó (chỉ với địa chỉ `http://127.0.0.1:<cổng>` và mã terminal 8 ký tự hex), rồi dừng run với `escalated:step_timeout`; kết quả mang `terminal_closed` (`closed`, `skipped`, `unreachable` hoặc `http_<mã>`). Sau khi đóng, bản ghi của bước đọc được qua `/transcript`.
+- **Đưa lên** (14/12): checkout chạy thật chuyển sang `c51f996`; chỉ khởi động lại `agent-bridge-tunnel` lúc 01:24:04 (hộp CAO không đụng tới, không run nào đang chạy); approver ghi 4 dòng `getUpdates: TelegramError` lúc chồng lấn khi khởi động lại rồi im. `review_loop` cài lại qua `PUT /workflows/review_loop`, hash mới `3955cca8…`, bản cài khớp tệp trong repo. Kế hoạch đã duyệt mà chưa chạy trước giờ này không dùng được nữa (mã kế hoạch gồm hash của script). Nhánh đẩy lên `c51f996`. Chưa nghiệm thu sống: một run có bước hết giờ để xem `terminal_closed: closed`, agent dừng thật, và bản ghi đọc được.
+- Còn biết mà chưa sửa: tiến trình con chạy nền của agent mà bỏ qua SIGHUP có thể sống sót sau `DELETE` (chưa đo).
+
 ## Sửa lời giao việc trong lúc nghiệm thu
 
 Nếu người làm không hỏi khi lẽ ra phải hỏi, hoặc hỏi việc tự tra được (M15), ghi từng lần sửa `ASK_RULE` ở đây
