@@ -173,8 +173,8 @@ MCP gateway (outside the sandbox, same machine)
 |---|---|---|
 | `list_workspaces` | no | Workspaces on the gateway's allow-list, each with its step-timeout range and its open question (if a run stopped to ask one), and the models and efforts a run may choose (`run_options`) |
 | `start_workflow` | yes | Start the fixed implement-and-review loop; may return `approval_required`. Optional `executor_model`, `executor_effort`, `reviewer_model`, `reviewer_effort`, `step_timeout_seconds`; the reply says what was chosen and the longest the run can take. With `continue_run` and `answer` it continues a run that stopped to ask a question |
-| `get_workflow_status`, `get_workflow_result` | no | State, verdicts, final result of a run; `needs_input` when it stopped to ask, and for a timed-out step `screen_tail` (the last lines of its screen) |
-| `get_agent_conversation` | no | What an agent wrote in a step, or in an `ask_agent` conversation (paginated) |
+| `get_workflow_status`, `get_workflow_result` | no | State, verdicts, final result of a run; `needs_input` when it stopped to ask, and for a timed-out step `screen_tail` (the last lines of its screen, read live from the step's still-open terminal with `screen_captured_at`, else from its saved transcript) |
+| `get_agent_conversation` | no | What an agent wrote in a step (for a timed-out step with no transcript yet, its live screen), or in an `ask_agent` conversation (paginated) |
 | `cancel_workflow` | yes | Stop a running workflow |
 | `get_git_diff`, `read_workspace_file` | no | Read the repository, in a sandbox that sees only that workspace |
 | `get_execution_evidence` | no | Check-command exit code, verdict and commit per round, outbound connections |

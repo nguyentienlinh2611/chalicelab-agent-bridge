@@ -104,7 +104,7 @@ công cụ đó bị bỏ và Linh duyệt bằng nút Telegram hoặc ở termi
 | `list_workspaces` | danh sách cho phép của gateway (không phải của CAO) |
 | `start_workflow` | `POST /workflows/runs:submit` với kịch bản **cố định** `review_loop`; `check_cmd` và hạn mỗi bước lấy từ cấu hình workspace, không nhận từ ChatGPT; một run một lúc |
 | `get_workflow_status`, `get_workflow_result` | `GET /workflows/runs/{id}`, cộng `~/results/<id>.json` do kịch bản ghi; run bị huỷ không có tệp kết quả |
-| `get_agent_conversation` | `…/steps/{step}/transcript`, hoặc câu trả lời mới nhất của một cuộc hỏi-đáp; gateway tự cắt trang 12.000 ký tự |
+| `get_agent_conversation` | `…/steps/{step}/transcript` (chưa có thì `…/screen` của terminal còn mở), hoặc câu trả lời mới nhất của một cuộc hỏi-đáp; gateway tự cắt trang 12.000 ký tự |
 | `cancel_workflow` | `POST …/cancel`, chỉ khi run đang chạy |
 | `get_git_diff`, `read_workspace_file` | gateway đọc repo **trong một sandbox** chỉ thấy đúng workspace đó (chỉ đọc), không mạng |
 | `get_execution_evidence` | `~/results/<id>.json` (mã thoát của lệnh kiểm, verdict kèm commit) + `run/egress.log` trong khoảng giờ của run |

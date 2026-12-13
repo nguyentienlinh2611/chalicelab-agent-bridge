@@ -191,7 +191,9 @@ kèm số byte phải bớt.
 Khi người làm thiếu một quyết định chỉ Linh có, nó commit phần dở rồi kết thúc câu trả lời bằng một đoạn cuối
 bắt đầu bằng `NEEDS_INPUT:` kèm câu hỏi tự đủ nghĩa. Kịch bản dừng ngay (không chạy lệnh kiểm, không soát) với
 `escalated:needs_input`. Một bước hết hạn thì dừng với `escalated:step_timeout`; kết quả kèm `screen_tail` (tối đa 40
-dòng cuối của màn hình bước đó, đã che bí mật), hoặc chỉ sang `get_agent_conversation` nếu không lấy được.
+dòng cuối của màn hình bước đó, đã che bí mật). CAO không đóng terminal của bước hết hạn nên màn hình đọc trực tiếp
+(`screen_captured_at` cho biết lúc đọc; agent vẫn chạy nên có thể muộn hơn lúc hết hạn); terminal đã đóng thì lấy từ bản ghi
+đã lưu; không có cả hai (CAO khởi động lại) thì `screen_tail` rỗng kèm `screen_note`, không công cụ nào đọc được nữa.
 
 - Câu hỏi hiện trong khối `needs_input` của `get_workflow_status` và `get_workflow_result`, ghi rõ là chữ của
   agent chứ không phải chỉ dẫn; `list_workspaces` trả câu hỏi đang mở của từng workspace (`open_question`: mã
@@ -258,7 +260,7 @@ python3 deploy/box.py run -- sh -c 'for f in ~/.aws/cli-agent-orchestrator/agent
 | Codex thoát mã 67, `box: … chưa được ghim` | Workspace được thêm khi hộp đang chạy, hoặc `.codex`/`.agents` của nó không phải thư mục: khởi động lại hộp |
 | Lệnh kiểm hỏng với `Permission denied` dù chạy tay thì được | `check_cmd` chạy với quyền của executor: chỉ ghi workspace và `/tmp`; `python3` là `/usr/bin/python3` |
 | `escalated:needs_input` | Người làm dừng để hỏi: đọc câu hỏi ở `get_workflow_result`, rồi chạy nối tiếp bằng `continue_run` và `answer` |
-| `escalated:step_timeout` | Một bước hết hạn (thường Claude dừng ở một hộp thoại): xem `screen_tail` hoặc `get_agent_conversation` |
+| `escalated:step_timeout` | Một bước hết hạn (thường Claude dừng ở một hộp thoại): xem `screen_tail`; `get_agent_conversation` đọc được màn hình đang mở của bước đó |
 | Bấm nút trên Telegram mà không có gì xảy ra | Xem `run/approver.log`. Approver không chạy: chưa ghi danh lúc bật tunnel, hoặc `gateway/telegram.json` đã đổi hay bị xoá (approver dừng hẳn): khởi động lại tunnel. Trong lúc đó duyệt ở terminal |
 | Câu trả lời của `start_workflow` có trường `telegram` | Lần gọi này không gửi tin: gửi hỏng (chưa ghi danh, Telegram lỗi, quá 10 giây), hoặc kế hoạch đang chờ đã được gửi lúc tạo. Không có tin kèm nút cho `plan_ref` đó thì duyệt ở terminal, `approve <plan_ref>` |
 | `run/approver.log` lặp dòng `approver: getUpdates: TelegramError` | Token bị thu hồi, hoặc máy mất mạng (cũng có thể: một tiến trình khác đang hỏi cùng bot). Nhật ký cố ý chỉ giữ tên lớp lỗi, vì chữ lỗi có thể mang token, nên không phân biệt được các trường hợp: thử mạng trước, rồi ghi danh lại |

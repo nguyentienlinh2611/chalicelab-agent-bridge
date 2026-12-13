@@ -55,7 +55,7 @@ không có ở đây. Cột kết quả để trống cho tới khi chạy thậ
 | H3 | Một lần bấm, hay một tin chữ, từ tài khoản Telegram khác gửi tới bot (giả lập trong test) | Bị bỏ qua, có dòng trong sổ; kế hoạch vẫn chờ | |
 | H4 | Gọi lại `start_workflow` y hệt sau khi run đã chạy | Trả `approval_required` với kế hoạch mới | |
 | H5 | Tổ hợp vòng và hạn bước vượt 8.400 giây | Từ chối kèm số vòng lớn nhất chạy được; run mặc định được nhận | |
-| H18 | Claude dừng ở một hộp thoại (giao một việc buộc nó hỏi), hạn bước 120 giây | Hết hạn bước thì run kết thúc `escalated:step_timeout`, kết quả có phần cuối màn hình (`screen_tail`) hoặc lời chỉ sang `get_agent_conversation` | |
+| H18 | Claude dừng ở một hộp thoại (giao một việc buộc nó hỏi), hạn bước 120 giây | Hết hạn bước thì run kết thúc `escalated:step_timeout`, kết quả có phần cuối màn hình (`screen_tail`) đọc từ `/screen` khi terminal còn mở, hay lời báo màn hình đã mất | |
 | H19 | Bộ kiểm thử cách ly của hộp (`tests/test_box.py`, `tests/test_tunnel_box.py`) | Đạt như trước | |
 | H22 | Duyệt bằng lệnh ở terminal rồi gọi lại `start_workflow` | Run chạy với đúng số đã duyệt; gọi lần nữa thì đòi duyệt lại | |
 | H23 | Giao một việc thiếu một quyết định chỉ Linh có; câu hỏi dài hơn 400 ký tự, có dấu tiếng Việt | Run dừng ngay ở bước đó với `escalated:needs_input`, không đợi hết hạn; câu hỏi lưu được đủ ý dù màn hình đã ngắt dòng; commit đã làm còn trên nhánh | |

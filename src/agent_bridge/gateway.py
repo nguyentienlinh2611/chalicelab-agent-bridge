@@ -79,7 +79,10 @@ ASK_NEXT = ("When the user has answered, call start_workflow with only workspace
             "answer=<the user's answer>. That is a new plan the user approves in Telegram or at the server terminal, like any run.")
 STEP = re.compile(r"[a-z0-9-]{1,40}")   # tên bước do kịch bản trong hộp ghi: kiểm trước khi thành một phần của URL
 SCREEN_LINES = 40
-NO_SCREEN = "the screen of the timed-out step was not captured; read the step with get_agent_conversation"
+NO_SCREEN = ("the screen of the timed-out step is gone: its terminal closed without a saved transcript "
+             "(the orchestrator was restarted); no tool can read it now")
+SCREEN_LIVE_NOTE = ("this is the screen at the moment it was read; the agent of a timed-out step keeps running, "
+                    "so it can be later than the moment the step timed out")
 CHANGED_NOTE = "the workspace changed since the earlier plan was shown; this is a new plan to approve"
 
 mcp = MCPServer("chalicelab-agent-bridge", instructions=(
@@ -331,22 +334,50 @@ def _needs_input(run_id: str, res: dict | None) -> dict:
                             "note": ASK_NOTE, "how_to_continue": ASK_NEXT.format(run_id=run_id)}}
 
 
+def _iso(value) -> str | None:
+    """Giờ ISO hợp lệ từ CAO, hoặc None: chuỗi này đi thẳng ra cho ChatGPT nên không nhận chữ tự do."""
+    if not isinstance(value, str) or len(value) > 40 or not re.fullmatch(r"[0-9T:.+\-Z]+", value):
+        return None
+    try:
+        datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return value
+
+
+def _step_screen(run_id: str, step: str) -> dict | None:
+    """Màn hình đang mở của một bước (terminal còn sống), hoặc None khi CAO 410/404/lỗi hay trả sai hình."""
+    try:
+        got = cao.call("GET", f"/workflows/runs/{run_id}/steps/{step}/screen")
+    except (cao.CaoError, OSError, AttributeError):
+        return None
+    return got if isinstance(got, dict) and isinstance(got.get("text"), str) else None
+
+
 def _screen_tail(run_id: str, res: dict) -> dict:
-    """Phần cuối màn hình của bước hết hạn, hoặc None kèm lý do. Tên bước từ tệp trong hộp: kiểm trước khi dùng."""
+    """Phần cuối màn hình của bước hết hạn, hoặc None kèm lý do. Tên bước từ tệp trong hộp: kiểm trước khi dùng.
+    CAO không đóng terminal của bước hết hạn: /screen đọc được, /transcript chưa có cho tới khi terminal đóng."""
     step = res.get("timed_out_step")
-    text = ""
+    text, extra = "", {}
     if isinstance(step, str) and STEP.fullmatch(step):
-        try:
-            t = cao.call("GET", f"/workflows/runs/{run_id}/steps/{step}/transcript").get("text")
-            text = t if isinstance(t, str) else ""
-        except (cao.CaoError, OSError, AttributeError):
-            pass
+        live = _step_screen(run_id, step)
+        if live is not None:
+            text = live["text"]
+            extra = {"screen_note": SCREEN_LIVE_NOTE}
+            if (at := _iso(live.get("captured_at"))):
+                extra["screen_captured_at"] = at
+        else:
+            try:
+                t = cao.call("GET", f"/workflows/runs/{run_id}/steps/{step}/transcript").get("text")
+                text = t if isinstance(t, str) else ""
+            except (cao.CaoError, OSError, AttributeError):
+                pass
     text = "".join(c for c in _ANSI.sub("", text).replace("\r", "") if c.isprintable() or c in "\n\t")
     # che bí mật trên TOÀN BỘ chữ rồi mới cắt: khối khoá riêng bắt đầu phía trên cửa sổ vẫn bị che cả thân
     lines = redact(text.rstrip()).split("\n")[-SCREEN_LINES:]
     if sum(1 for ln in lines if ln.strip()) < 3:
         return {"screen_tail": None, "screen_note": NO_SCREEN}
-    return {"screen_tail": "\n".join(lines)[-8000:]}
+    return {"screen_tail": "\n".join(lines)[-8000:], **extra}
 
 
 def _ask_terminal(conversation_id: str) -> dict:
@@ -727,7 +758,9 @@ def get_workflow_result(*, run_id: str) -> dict:
     """Final outcome of a finished run: approved or escalated:<why>, rounds used, base and head commits,
     commit list, diff stat, and the exit code of the check command the workflow ran itself. needs_input carries the
     coding agent's question for the user when it stopped to ask one: show it word for word and never answer it
-    yourself. For a step that timed out, screen_tail is at most the last 40 lines of its screen (or null with a screen_note)."""
+    yourself. For a step that timed out, screen_tail is at most the last 40 lines of its screen as read now from the
+    step's still-open terminal (screen_captured_at says when; the agent keeps running, so it can be later than the
+    timeout), or from its saved transcript; null with a screen_note when neither exists."""
     r, res = _run(run_id), _result_file(run_id)
     if res is None:
         return {"run_id": run_id, "state": r.get("state"), "result": None,
@@ -744,7 +777,9 @@ def get_workflow_result(*, run_id: str) -> dict:
 @tool(read_only=True, title="Read an agent conversation")
 def get_agent_conversation(*, run_id: str = "", step: str = "", conversation_id: str = "", offset: int = 0) -> dict:
     """Read what an agent wrote. Either (run_id and step) for one workflow step: its final answer as kept by
-    the orchestrator, then its terminal transcript (the transcript of an executor step can be empty). When
+    the orchestrator, then its terminal transcript (the transcript of an executor step can be empty). A step that
+    timed out has no transcript while its terminal is open: then the screen as read now is returned instead, and a
+    note says so when neither exists (the final answer, if any, still comes back). When
     transcript_truncated is true the start of that transcript, including the CLI's banner that names the model
     and reasoning effort, is no longer there. Or conversation_id for the latest answer in a conversation started
     with ask_agent. Paginated by offset."""
@@ -756,13 +791,24 @@ def get_agent_conversation(*, run_id: str = "", step: str = "", conversation_id:
     known = [s.get("id") for s in r.get("steps") or []]
     if step not in known:
         raise Refused(f"unknown step; this run has: {sorted(known, key=lambda i: _step_order({'id': i}))}")
-    t = cao.call("GET", f"/workflows/runs/{run_id}/steps/{step}/transcript")
+    note, label = "", "[terminal transcript]"
+    try:
+        t = cao.call("GET", f"/workflows/runs/{run_id}/steps/{step}/transcript")
+    except cao.CaoError as e:
+        if e.status != 404:
+            raise
+        # chưa có bản ghi vì terminal của bước còn mở (bước hết hạn): đọc màn hình đang mở
+        live = _step_screen(run_id, step)
+        if live is None:
+            t, label, note = {}, "", "no screen or transcript can be read for this step: its terminal is closed and no transcript was saved"
+        else:
+            t, label = live, f"[screen of a step whose terminal is still open, read at {_iso(live.get('captured_at')) or 'an unknown time'}]"
     # Claude vẽ trên màn hình phụ: khi nó thoát, bản ghi terminal chỉ còn dòng lệnh khởi động (đo 09/12, 967 ký tự
     # ở cả bảy run). Câu trả lời cuối của bước thì CAO có giữ, nên trả nó trước rồi mới tới bản ghi.
     final = next(((s.get("result") or {}).get("text") or "" for s in r.get("steps") or [] if s.get("id") == step), "")
-    text = (f"[final answer of this step]\n{final}\n\n[terminal transcript]\n" if final else "") + (t.get("text") or "")
+    text = (f"[final answer of this step]\n{final}" + (f"\n\n{label}\n" if label else "") if final else "") + (t.get("text") or "")
     return {"run_id": run_id, "step": step, "transcript_truncated": bool(t.get("truncated")),
-            **_page(_ANSI.sub("", text), offset)}
+            **({"note": note} if note else {}), **_page(redact(_ANSI.sub("", text)), offset)}
 
 
 @tool(read_only=False, title="Ask a read-only agent")
