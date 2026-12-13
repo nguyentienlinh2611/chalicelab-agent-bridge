@@ -262,7 +262,7 @@ and the per-step timeout.
 ```bash
 sh deploy/setup.sh            # tmux and CAO into your user directory, sandbox config, the two agent profiles
 python3 deploy/box.py up      # run cao-server in the sandbox (foreground); stop: python3 deploy/box.py down
-uv run pytest -q              # 320 tests (1 skipped while the gateway runs); the boundary tests run against the real sandbox
+uv run pytest -q              # 321 tests (1 skipped while the gateway runs); the boundary tests run against the real sandbox
 ```
 
 Put a repository in `~/.local/share/chalicelab-agent-bridge/workspaces/<name>`, restart the sandbox, then
