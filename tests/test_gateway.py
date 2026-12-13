@@ -276,6 +276,19 @@ def test_messages_reach_only_ask_conversations(state):
     assert gateway.send_agent_message(conversation_id="0a1b2c3d", message="và?")["status"] == "processing"
 
 
+def test_current_step_is_the_running_step_not_caos_field(state):
+    """CAO tier script không bao giờ gán current_step_id (đo 13/12): bước đang chạy đọc từ steps."""
+    done = lambda i: {"id": i, "state": "completed", "attempts": 1, "result": None}
+    run = {"run_id": "r2", "state": "running", "current_step_id": None, "started_at": "2026-12-13T07:00:00Z",
+           "steps": [{"id": "review-2", "state": "running", "attempts": 0, "result": None}]
+           + [done(i) for i in ("implement-2", "review-1", "implement-1", "review-proposal", "propose")]}
+    state.fake.reply = lambda m, p, kw: run
+    assert gateway.get_workflow_status(run_id="r2")["current_step"] == "review-2"
+    run["current_step_id"] = "propose"  # trường của CAO không được đọc
+    run["steps"] = [done("propose"), {"id": "implement-1", "state": "running", "attempts": 0, "result": None}]
+    assert gateway.get_workflow_status(run_id="r2")["current_step"] == "implement-1"
+
+
 def test_status_and_evidence_come_from_the_run_not_from_agent_text(state):
     run = {"run_id": "r1", "state": "completed", "current_step_id": None,
            "started_at": "2026-12-08T09:00:00Z", "finished_at": "2026-12-08T09:10:00Z",
@@ -287,6 +300,7 @@ def test_status_and_evidence_come_from_the_run_not_from_agent_text(state):
     state.fake.reply = lambda m, p, kw: run
     status = gateway.get_workflow_status(run_id="r1")
     assert [s["step"] for s in status["steps"]] == ["propose", "implement-1", "review-1"]
+    assert status["current_step"] is None  # xong, không bước nào running
     assert [s.get("verdict") for s in status["steps"]] == [None, None, "APPROVE"]  # executor không tự phán được
     assert status["result_ready"] is False and gateway.get_workflow_result(run_id="r1")["result"] is None
     gateway.RESULTS.mkdir(parents=True)

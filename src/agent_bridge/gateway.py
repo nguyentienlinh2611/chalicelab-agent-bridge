@@ -714,7 +714,10 @@ def get_workflow_status(*, run_id: str) -> dict:
         steps.append({"step": s.get("id"), "state": s.get("state"), "attempts": s.get("attempts"),
                       **({"verdict": verdict[-1]} if verdict and str(s.get("id", "")).startswith("review") else {}),
                       **({"error": redact(str(s["error"]))[:300]} if s.get("error") else {})})
-    return {"run_id": r.get("run_id"), "state": r.get("state"), "current_step": r.get("current_step_id"),
+    # ponytail: nhiều bước running cùng lúc (tier script cho phép, review_loop thì không) thì trả bước đầu theo thứ tự;
+    # không đọc current_step_id của CAO vì tier script không bao giờ gán nó (đo 13/12, CAO 2.6.0).
+    current = next((s["step"] for s in steps if s["state"] == "running"), None)
+    return {"run_id": r.get("run_id"), "state": r.get("state"), "current_step": current,
             "started_at": r.get("started_at"), "finished_at": r.get("finished_at"), "steps": steps,
             "result_ready": res is not None, **_needs_input(run_id, res)}
 
