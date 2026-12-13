@@ -35,7 +35,7 @@ Không cần lối lùi nào của bảng M10 trong spec: tin không quá dài, 
 | H4 | | | |
 | H22 | | | |
 | H5 | | | |
-| Review Focus 1 (khởi động lại gateway giữa lúc duyệt và lúc gọi lại) | | | |
+| Review Focus 1 (khởi động lại gateway giữa lúc duyệt và lúc gọi lại) | `wf-20261213-141942-cfe0` | Chưa đo | Linh duyệt lúc 21:19:31 và định để agent khởi động lại trước lời gọi lại, nhưng ChatGPT tự gọi lại `start_workflow` lúc 21:19:42 (11 giây sau, Linh không nhắc) nên run chạy luôn trên gateway cũ. Lần đo sau phải dặn ChatGPT không gọi lại cho tới khi Linh bảo. Run này được duyệt ở vòng 1 (89 giây, 1 commit, unittest xanh 59 test). |
 | H23 | `wf-20261213-140654-b5b1` | Đạt, trừ một vế | Run dừng ở bước `propose` sau 33 giây với `escalated:needs_input`, không đợi hạn bước 900 giây. Câu hỏi 691 ký tự, có dấu tiếng Việt, tới ChatGPT nguyên vẹn qua `get_workflow_status` và `get_workflow_result`. Vế "commit đã làm còn trên nhánh" chưa kiểm được: người làm hỏi trước khi có commit nào. Câu hỏi nảy ra tự nhiên (xem phát hiện 3), không phải việc dựng để buộc hỏi. |
 | H31 | | | |
 | H24 | `wf-20261213-140906-6835` | Đạt | Tin duyệt nối tiếp hiện câu hỏi và câu trả lời (Linh); theo `plan_text`, tin luôn có dòng "Commit gốc …, N tệp chưa commit". Lời gọi nối tiếp chỉ mang `workspace`, `continue_run`, `answer`; run chạy trên `poc1` từ đúng gốc ban đầu `02f8c7e` (`continue_of` = run đầu). Cả 8 bước, của người làm lẫn người soát, đều nhắc "quyết định A1 (phương án C)". Người soát vòng cuối nhận xét trên toàn bộ diff từ gốc ban đầu. |
@@ -65,9 +65,12 @@ Không cần lối lùi nào của bảng M10 trong spec: tin không quá dài, 
 5. **Đường ra bị hộp chặn trong lúc run nối tiếp chạy:** `raw.githubusercontent.com` 4 lần, các máy
    `sdmntpr*.oaiusercontent.com` 64 lần (số đếm của mọi tiến trình trong hộp trong khoảng thời gian đó, theo
    `get_execution_evidence`). Việc soát không bị ảnh hưởng.
-6. **Năm dòng trong sổ kiểm toán là của agent, không phải của ChatGPT:** `get_workflow_status` và
+6. **Bảy dòng trong sổ kiểm toán là của agent, không phải của ChatGPT:** `get_workflow_status` và
    `get_workflow_result` lúc 21:07:44; `get_workflow_status`, `get_workflow_result`, `get_execution_evidence` lúc
-   21:14:09. Agent gọi thẳng vào socket của gateway trên máy để đọc kết quả.
+   21:14:09; `get_workflow_status` lúc 21:35:43 và `get_workflow_result` lúc 21:35:49. Agent gọi thẳng vào socket
+   của gateway trên máy để đọc kết quả.
+7. **ChatGPT có thể tự gọi lại `start_workflow` sau khi người dùng duyệt**, không cần nhắc: lúc 21:19:42, 11 giây sau lần bấm Duyệt. Vô hại (lời gọi lại vẫn cần đúng kế hoạch đã duyệt) nhưng làm hỏng phép đo nào cần chen việc giữa lúc duyệt và lúc gọi lại.
+8. **Khởi động lại tunnel lúc 21:35 để lên `6ed5ae4`** (bản sửa `current_step`): gateway mới báo 11 công cụ, không có `approve_plan`, `approver.log` trống. Run `wf-20261213-141942-cfe0` đã xong từ 21:21 nên `current_step: null` lúc đó là đúng; `current_step` trên một bước đang chạy chưa được xem lại trên bản chạy.
 
 ## Sửa lời giao việc trong lúc nghiệm thu
 
