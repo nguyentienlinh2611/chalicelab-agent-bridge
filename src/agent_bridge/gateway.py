@@ -79,8 +79,8 @@ ASK_NEXT = ("When the user has answered, call start_workflow with only workspace
             "answer=<the user's answer>. That is a new plan the user approves in Telegram or at the server terminal, like any run.")
 STEP = re.compile(r"[a-z0-9-]{1,40}")   # tên bước do kịch bản trong hộp ghi: kiểm trước khi thành một phần của URL
 SCREEN_LINES = 40
-NO_SCREEN = ("the screen of the timed-out step could not be read: its terminal is closed and the orchestrator "
-             "kept no readable transcript of it; no tool can read it now")
+NO_SCREEN = ("the screen of the timed-out step could not be read and the orchestrator has no readable transcript "
+             "of it; no tool can read it now")
 SCREEN_LIVE_NOTE = ("this is the screen at the moment it was read; the agent of a timed-out step keeps running, "
                     "so it can be later than the moment the step timed out")
 CHANGED_NOTE = "the workspace changed since the earlier plan was shown; this is a new plan to approve"

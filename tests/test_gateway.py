@@ -1680,3 +1680,35 @@ def test_a_key_across_a_page_boundary_leaks_no_body_line(state, kind, end):
     for line in KEYBODY:
         for i in range(0, len(line) - 11):
             assert line[i:i + 12] not in joined, (line, i)
+
+
+# ---- vòng sửa 3 sau soát phát hiện 10
+@pytest.mark.parametrize("kind", ["cao", "raw"])
+@pytest.mark.parametrize("end", [True, False])
+def test_a_key_across_a_page_boundary_of_a_workspace_file_leaks_no_body_line(state, kind, end):
+    """Đường chỉ dựa vào _page: che cả chữ rồi mới cắt trang. Ranh giới trang rơi giữa một dòng thân (còn 44 ký tự
+    ở trang sau), nên cắt trước rồi che từng lát thì nửa dòng đó lọt ra."""
+    head = {"cao": "[REDACTED:pem_private_key]", "raw": "-----BEGIN RSA PRIVATE KEY-----"}[kind]
+    size = gateway.PAGE - 20 - 65 * 40 - len(head) - 1
+    pad = ("filler words here\n" * 1000)[: size - 1] + "\n"
+    text = pad + "\n".join([head] + KEYBODY * 6) + ("\n-----END RSA PRIVATE KEY-----\n" + "tail words here\n" * 1500 if end else "\n")
+    assert text[gateway.PAGE - 20:gateway.PAGE + 44] in KEYBODY   # ranh giới rơi giữa một dòng thân
+    (state.root / "workspaces" / "demo" / "key.txt").write_text(text)
+    pages = [gateway.read_workspace_file(workspace="demo", path="key.txt")]
+    while pages[-1]["next_offset"] is not None:
+        pages.append(gateway.read_workspace_file(workspace="demo", path="key.txt", offset=pages[-1]["next_offset"]))
+    joined = "".join(p["text"] for p in pages)
+    assert "filler words here" in joined and (not end or "tail words here" in joined)
+    for line in KEYBODY:
+        for i in range(0, len(line) - 11):
+            assert line[i:i + 12] not in joined, (line, i)
+
+
+def test_the_conversation_note_and_no_screen_do_not_name_a_cause(state):
+    state.fake.reply = cao_paths(transcript=404, screen=410)
+    note = gateway.get_agent_conversation(run_id="r1", step="propose")["note"]
+    assert "no tool can read it now" in gateway.NO_SCREEN
+    for text in (note, gateway.NO_SCREEN):
+        assert "be read" in text and "screen" in text and "transcript" in text
+        for cause in ("closed", "restarted", "expired", "deleted", "because", "get_agent_conversation"):
+            assert cause not in text, (cause, text)

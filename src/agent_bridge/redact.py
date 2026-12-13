@@ -62,14 +62,32 @@ def _headerless_keys(text: str) -> str:
     return "\n".join(out)
 
 
-# mọi dãy dòng base64 nằm ngay trên dòng END là thân khoá, bất kể số dòng (khoá EC nhỏ chỉ có vài dòng); dòng sát END có thể ngắn (≥ 4 ký tự)
-_ABOVE_END = re.compile(r"(?:^[ \t│|]*[A-Za-z0-9+/]{16,}={0,2}[ \t│|]*\r?\n)*"
-                        r"^[ \t│|]*[A-Za-z0-9+/]{4,}={0,2}[ \t│|]*\r?\n[ \t│|]*-----END [A-Z ]*PRIVATE KEY-----",
-                        re.M)
+# mọi dãy dòng base64 nằm ngay trên dòng END là thân khoá, bất kể số dòng (khoá EC nhỏ chỉ có vài dòng); dòng sát END có thể ngắn (≥ 4 ký tự).
+# Tìm dòng END trước rồi đi ngược lên từng dòng: một regex gom "các dòng base64 rồi tới END" thử lại từ mọi đầu dòng của
+# một dãy base64 không có END bên dưới và tốn thời gian bình phương (đo 14/12/2026: 400 KB dòng 64 ký tự mất cả phút).
+_END_LINE = re.compile(r"^[ \t│|]*-----END [A-Z ]*PRIVATE KEY-----", re.M)
+_LAST_LINE = re.compile(r"[ \t│|]*[A-Za-z0-9+/]{4,}={0,2}[ \t│|]*\r?")    # dòng sát END
+_UPPER_LINE = re.compile(r"[ \t│|]*[A-Za-z0-9+/]{16,}={0,2}[ \t│|]*\r?")  # các dòng trên nó
+
+
+def _above_end(text: str) -> str:
+    out, done = [], 0   # done: hết chỗ đã che trước đó; không đi ngược qua nó
+    for m in _END_LINE.finditer(text):
+        top, pos, line = None, m.start(), _LAST_LINE
+        while pos > done:
+            nl = text.rfind("\n", done, pos - 1)
+            start = nl + 1 if nl >= 0 else 0
+            if (start == 0 and done) or not line.fullmatch(text, start, pos - 1):
+                break
+            top, pos, line = start, start, _UPPER_LINE
+        if top is not None:
+            out += [text[done:top], "[REDACTED]"]
+            done = m.end()
+    return "".join(out) + text[done:]
 
 
 def redact(text: str) -> str:
     for pat in _PATTERNS:
         text = pat.sub("[REDACTED]", text)
-    text = _ABOVE_END.sub("[REDACTED]", text)
+    text = _above_end(text)
     return _headerless_keys(text)
