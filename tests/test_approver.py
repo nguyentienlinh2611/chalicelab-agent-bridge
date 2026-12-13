@@ -163,6 +163,34 @@ def test_press_for_replaced_plan_says_gone(state, clock):
     assert waiting(new)["approved_at"] is None and not c.approved and not approve_posts(state)
 
 
+def test_press_after_thirty_minutes_is_gone(state, clock):
+    """Thay lần nghiệm thu thật H2 ca 2: bấm Duyệt trên Telegram khi kế hoạch đã quá 30 phút."""
+    c = plans(state)
+    ref = start()["plan_ref"]
+    clock.now += runs.PENDING_TTL + 1
+    bot = Bot()
+    approver.handle(press(ref), CONF, api=bot)
+    assert bot.body("answerCallbackQuery")["text"] == GONE
+    assert bot.methods() == ["answerCallbackQuery", "editMessageReplyMarkup", "sendMessage"]
+    assert not c.approved and not approve_posts(state)
+    line = [row for row in audit() if row["tool"] == "approve@telegram"][-1]
+    assert line["ok"] is False and line["error"] == "gone"
+    again = start()
+    assert again["status"] == "approval_required" and again["plan_ref"] != ref
+
+
+def test_recall_without_approval_keeps_the_clock(state, clock):
+    """ChatGPT gọi lại giữa chừng không gia hạn: 1900 s sau lần đầu thì nút đã hết hạn."""
+    c = plans(state)
+    ref = start()["plan_ref"]
+    clock.now += 1000
+    assert start()["plan_ref"] == ref
+    clock.now += 900
+    bot = Bot()
+    approver.handle(press(ref), CONF, api=bot)
+    assert bot.body("answerCallbackQuery")["text"] == GONE and not c.approved
+
+
 @pytest.mark.parametrize("fail, text", [(OSError("no socket"), CAO_DOWN), (cao.CaoError(500, {}), CAO_ERROR)])
 def test_cao_down_keeps_buttons(state, clock, fail, text):
     """Review Focus 4: CAO chưa chạy hay trả lỗi: tệp chờ còn nguyên chưa đánh dấu, nút còn để bấm lại."""
