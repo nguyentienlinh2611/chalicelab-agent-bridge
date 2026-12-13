@@ -809,7 +809,7 @@ def get_agent_conversation(*, run_id: str = "", step: str = "", conversation_id:
         # chưa có bản ghi vì terminal của bước còn mở (bước hết hạn): đọc màn hình đang mở
         live = _step_screen(run_id, step)
         if live is None:
-            t, label, note = {}, "", "no screen or transcript can be read for this step: its terminal is closed and no transcript was saved"
+            t, label, note = {}, "", "no screen or transcript could be read for this step"
         else:
             shown_at, from_screen = _iso(live.get("captured_at")), True
             t, label = live, f"[screen of a step whose terminal is still open, read at {shown_at or 'an unknown time'}]"

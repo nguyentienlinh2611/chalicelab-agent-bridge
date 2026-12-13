@@ -1674,4 +1674,9 @@ def test_a_key_across_a_page_boundary_leaks_no_body_line(state, kind, end):
     while pages[-1]["next_offset"] is not None:
         pages.append(gateway.get_agent_conversation(run_id="r1", step="propose", offset=pages[-1]["next_offset"]))
     assert len(pages) > 1 or not end
-    assert "MIIEpAIBAAKCAQEA" not in "".join(p["text"] for p in pages)
+    joined = "".join(p["text"] for p in pages)
+    assert "MIIEpAIBAAKCAQEA" not in joined
+    # nothing from the body of the key, not even a 12-char piece cut at the page edge
+    for line in KEYBODY:
+        for i in range(0, len(line) - 11):
+            assert line[i:i + 12] not in joined, (line, i)

@@ -58,3 +58,22 @@ def test_the_marker_must_end_its_line_and_redact_py_is_left_alone():
     assert redact(src) == src
     assert redact("[REDACTED:pem_private_key] is how CAO writes it\nkeep me") == "[REDACTED:pem_private_key] is how CAO writes it\nkeep me"
     assert "MIIE" not in redact("\n".join(["[REDACTED:pem_private_key] │", *body()]))
+
+
+# ---- vòng sửa 2 sau soát phát hiện 10
+def test_a_short_ec_key_body_with_only_its_end_line_is_hidden():
+    ec = ["MHcCAQEEIJx3kP0aZ9m2qWvL8sT4uYbN6cD1eFgH7iJkLmNoPqRsoAoGCCqGSM49", "AwEHoUQDQgAE9xZ3kP0aZ9m2qWvL8sT4uYbN6cD1eFgH7iJkLmNoPqRsTuVwXyZ0123", "4567abcdEFGH=="]
+    out = redact("\n".join(["before", *ec, "-----END EC PRIVATE KEY-----", "after"]))
+    assert out == "before\n[REDACTED]\nafter"
+
+
+def test_plain_lines_above_other_text_are_not_taken_for_a_key():
+    t = "abcdefghijklmnopqrstuvwxyz\n-----END CERTIFICATE-----\nafter"
+    assert redact(t) == t
+
+
+def test_slack_and_gitlab_tokens_are_hidden_and_lookalikes_are_not():
+    out = redact("a xoxb-1234567890-abcdefABCDEF b glpat-abcdefghij0123456789_x c")
+    assert out == "a [REDACTED] b [REDACTED] c"
+    t = "xox-1 glpat-short xoxb-12"
+    assert redact(t) == t

@@ -13,6 +13,8 @@ _PATTERNS = [
     re.compile(r"sk-[A-Za-z0-9_\-]{30,}"),              # OpenAI
     re.compile(r"gh[pousr]_[A-Za-z0-9]{30,}"),          # GitHub
     re.compile(r"github_pat_[A-Za-z0-9_]{30,}"),
+    re.compile(r"xox[abprs]-[A-Za-z0-9\-]{10,}"),         # Slack
+    re.compile(r"glpat-[A-Za-z0-9_\-]{20,}"),           # GitLab
     re.compile(r"AKIA[0-9A-Z]{16}"),                    # AWS access key id
     # JWT. Phải bắt đầu ở ranh giới: thiếu điều kiện này, một chuỗi dài toàn "eyJeyJ..." làm mẫu thử lại từ mọi
     # vị trí và tốn thời gian bình phương (đo 09/12/2026: tệp 399 KB mất 30 giây).
@@ -60,7 +62,14 @@ def _headerless_keys(text: str) -> str:
     return "\n".join(out)
 
 
+# mọi dãy dòng base64 nằm ngay trên dòng END là thân khoá, bất kể số dòng (khoá EC nhỏ chỉ có vài dòng); dòng sát END có thể ngắn (≥ 4 ký tự)
+_ABOVE_END = re.compile(r"(?:^[ \t│|]*[A-Za-z0-9+/]{16,}={0,2}[ \t│|]*\r?\n)*"
+                        r"^[ \t│|]*[A-Za-z0-9+/]{4,}={0,2}[ \t│|]*\r?\n[ \t│|]*-----END [A-Z ]*PRIVATE KEY-----",
+                        re.M)
+
+
 def redact(text: str) -> str:
     for pat in _PATTERNS:
         text = pat.sub("[REDACTED]", text)
+    text = _ABOVE_END.sub("[REDACTED]", text)
     return _headerless_keys(text)
