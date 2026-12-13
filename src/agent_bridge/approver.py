@@ -66,7 +66,10 @@ def handle(update: dict, conf: dict, *, api=telegram.api) -> None:
     kind, ref = data.split(":", 1)
     out = gateway.approve_ref(ref, via="telegram") if kind == "a" else gateway.deny_ref(ref, via="telegram")
     text = _words(out)
-    calls = [("answerCallbackQuery", {"callback_query_id": q["id"], "text": text})]
+    toast = {"callback_query_id": q["id"], "text": text}
+    if out not in FINAL:  # duyệt hỏng: hộp thoại phải bấm OK, không phải thông báo nổi tắt sau vài giây
+        toast["show_alert"] = True
+    calls = [("answerCallbackQuery", toast)]
     if out in FINAL:  # tin ghi lại kết quả: thông báo nổi biến mất sau vài giây
         if _int(msg.get("message_id")) is not None:
             calls.append(("editMessageReplyMarkup", {"chat_id": conf["chat_id"], "message_id": msg["message_id"],

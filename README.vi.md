@@ -111,7 +111,8 @@ Khi bấm nút:
 - Kế hoạch đã chạy, đã bị từ chối hay quá 30 phút: nút chỉ báo "Kế hoạch không còn (…)", không làm gì thêm. Bấm
   hai lần, hay hai lần bấm tới cùng lúc, chỉ có một tác dụng (cùng khoá tệp với lệnh ở terminal); lần sau báo đã
   được duyệt từ trước.
-- Hộp CAO không chạy hoặc CAO trả lỗi: bot báo "Chưa duyệt được …", kế hoạch vẫn chờ, nút giữ nguyên để bấm lại.
+- Hộp CAO không chạy hoặc CAO trả lỗi: bot báo "Chưa duyệt được …" trong một hộp thoại phải bấm OK (không phải
+  thông báo tự tắt), kế hoạch vẫn chờ, nút giữ nguyên để bấm lại.
 - Approver chỉ nhận lần bấm của đúng tài khoản Telegram đã ghi danh, trong đúng cuộc trò chuyện đã ghi danh. Mọi
   thứ khác (người khác bấm, tin chữ, kể cả tin chữ của chính Linh) bị bỏ, không trả lời, và để lại một dòng
   `telegram:ignored` trong sổ (chỉ mã người gửi và loại tin, không có chữ của tin).

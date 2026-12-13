@@ -180,6 +180,23 @@ def test_cao_down_keeps_buttons(state, clock, fail, text):
     assert APPROVED.fullmatch(again.body("answerCallbackQuery")["text"]) and waiting(ref)["approved_at"] is not None
 
 
+@pytest.mark.parametrize("out, kind", [("approved", "a"), ("already", "a"), ("gone", "a"), ("cao_down", "a"),
+                                       ("cao_error", "a"), ("denied", "d"), ("gone", "d")])
+def test_only_a_failed_approval_is_an_alert(monkeypatch, out, kind):
+    """Duyệt hỏng (CAO tắt hay trả lỗi) là hộp thoại phải bấm OK: thông báo nổi tắt sau vài giây, lỡ nó thì Linh tưởng
+    đã duyệt. Kết quả cuối vẫn là thông báo nổi thường (tin "Đã duyệt…" ghi lại kết quả), chữ không đổi."""
+    monkeypatch.setattr(gateway, "approve_ref", lambda ref, via: out)
+    monkeypatch.setattr(gateway, "deny_ref", lambda ref, via: out)
+    bot = Bot()
+    approver.handle(press("abababababababab", kind), CONF, api=bot)
+    toast = bot.body("answerCallbackQuery")
+    assert APPROVED.fullmatch(toast["text"]) if out == "approved" else toast["text"] == approver._words(out)
+    if out in ("cao_down", "cao_error"):
+        assert toast["show_alert"] is True and bot.methods() == ["answerCallbackQuery"]
+    else:
+        assert "show_alert" not in toast
+
+
 def test_a_failed_reply_does_not_undo_the_approval(state, clock, capsys):
     """Telegram lỗi khi trả lời: kế hoạch vẫn đã duyệt; lỗi chỉ ghi tên lớp, các lời gọi sau vẫn được thử."""
     plans(state)
