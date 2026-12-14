@@ -34,14 +34,19 @@ cứng (`kill -9`) thì `--plan` in đủ lệnh dọn tay; unit kết nối có
 Lỗi của CAO (HTTP khác 200 khi claude chưa chạy, cổng từ chối argv) được ghi là "lỗi bản thử" và dừng các phiên sau;
 nó không bao giờ thành kết quả M3 hay M5. M1, M2b và M2c đọc kết quả từ bản ghi phiên (`<session-id>.jsonl`), không
 từ lời Claude tự báo. Riêng M2b và M2c: HTTP 504 khi bản ghi phiên cho thấy Claude đã xong lượt là số đo
-(`cao_missed_completion`, CAO không thấy Claude xong), không phải lỗi bản thử; bản thử xoá terminal còn lại rồi đi
-tiếp.
+(`cao_missed_completion`, CAO không thấy Claude xong), không phải lỗi bản thử. "Đã xong lượt" nghĩa là
+`turn_duration` cuối cùng đứng sau mục `assistant` cuối cùng và sau lượt người dùng thật cuối cùng; tác vụ nền còn chờ
+không làm nó thành chưa xong, số tác vụ đó được ghi (`pending_background`).
+
+Ở mọi bước, khi CAO trả khác 200 mà terminal đã có, bản thử xoá terminal trước bước kế (`DELETE` trừ khi `GET` đã
+404). Terminal chỉ được coi là đã xoá khi `GET` cuối trả 404, cổng ghi lý do kết thúc và cổng không ghi nhóm tiến trình
+của claude còn sống; thiếu một trong ba thì dừng các phiên sau.
 
 Lần chạy thứ nhất (14/12) cho thấy hai điều dẫn tới các phần thêm:
 
 - M2b: Claude trả lời xong sau 11 giây, subagent chạy nền (Agent không có `run_in_background`), rồi hand-back và
   task-notification vào phiên như lượt mới; CAO giữ `processing` 600 giây. Từ đó mỗi bước chụp màn hình suốt bước
-  (mỗi 2 giây, tối đa 30 màn hình, `step-<bước>-screens.txt` trong thư mục thô) và đọc giờ Claude thật sự xong lượt
+  (mỗi 2 giây, giữ 5 màn hình đầu và 25 mới nhất, `step-<bước>-screens.txt` trong thư mục thô, lưu cả khi bị ngắt) và đọc giờ Claude thật sự xong lượt
   từ bản ghi phiên (chỉ giờ và số đếm) để so với lúc CAO báo `completed`; thêm M2c (subagent tiền cảnh).
 - Giờ banner luôn trống: Claude Code vẽ khoảng trắng bằng mã dời con trỏ, nên sau khi bỏ mã ANSI banner thành
   `ClaudeCodev2.1.332`. Cổng nay đổi mã dời con trỏ thành khoảng trắng (cả ở màn hình trước lời giao), và mẫu banner,
@@ -50,6 +55,7 @@ Lần chạy thứ nhất (14/12) cho thấy hai điều dẫn tới các phần
 ## Riêng tư
 
 - Màn hình, argv, câu trả lời và sổ của cổng nằm ở `<scratch>/probe-raw/`, không bao giờ vào repo.
+  Màn hình suốt bước là màn hình đầy đủ của phiên thật: có thể có tên các tệp Claude đã đọc và kết quả của công cụ.
 - Khối Markdown `--run` in ra chỉ có số đếm, có/không, số giây và mã thoát. Trước khi chép vào tệp số đo, chạy lệnh
   `grep` riêng tư ghi ở Task 1 của plan chặng 2 (tìm địa chỉ email và tên tài khoản trên máy): phải rỗng.
 - Kịch bản M7 chỉ in tên lệnh, mã thoát, số dòng và số ký tự của đầu ra; không in giá trị nào.

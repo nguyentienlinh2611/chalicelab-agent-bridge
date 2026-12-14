@@ -57,7 +57,7 @@ STEP_TIMEOUT = 600
 ONLY_STEPS = ("m2b", "m2c", "m3", "m11")
 STEP_TIMEOUTS = {"m2b": 240, "m2c": 240, "m3": 300, "m11": STEP_TIMEOUT}
 STEP_NAMES = {"m2b": "M2b", "m2c": "M2c", "m3": "M3", "m11": "M11"}
-SCREEN_EVERY, SCREEN_KEEP = 2.0, 30  # chụp màn hình suốt bước: mỗi 2 giây, giữ 30 màn hình mới nhất
+SCREEN_EVERY, SCREEN_KEEP, SCREEN_FIRST = 2.0, 30, 5  # chụp suốt bước: mỗi 2 giây, giữ 5 đầu + 25 mới nhất
 PROFILE = "probe_host"
 PROBE_CONTAINER = "agent-bridge-probe"
 CLAUDE_PROJECTS = HOME / ".claude" / "projects"
@@ -221,8 +221,38 @@ def estimate(only: tuple[str, ...]) -> dict:
     n = len(only)
     return {"top": sum(STEP_TIMEOUTS[x] for x in only) + STEP_EXTRA_S * n + FIXED_S,
             "lo": sum(TYPICAL_S[x][0] for x in only) + 20 * n + 120,
-            "hi": sum(TYPICAL_S[x][1] for x in only) + 30 * n + 120,
-            "hard": sum(STEP_TIMEOUTS[x] + 400 for x in only) + STEP_EXTRA_S * n + FIXED_S}
+            "hi": sum(TYPICAL_S[x][1] for x in only) + 30 * n + 120}
+
+
+CLOSE_S = 30 + 60 + 30  # close_terminal: /exit, DELETE, chờ cổng
+DELETE_S = 10 + 60 + 30 + 10  # delete_if_alive: GET, DELETE, chờ cổng, GET
+
+
+def worst_case(only: tuple[str, ...]) -> list[tuple[str, int]]:
+    """Chốt giờ của từng lệnh mà `--run --only` sẽ gọi (giây), khi mọi lệnh chạy tới chốt của nó. Không gồm các lệnh
+    git/docker/systemctl ngắn không ghi chốt riêng (mỗi lệnh chốt 600 giây theo mặc định của `sh`, thường dưới một
+    giây). Tổng chỉ là ước tính trên cùng: không có chốt cứng cho cả lần chạy."""
+    out = [("kiểm unit chờ daemon-reload (list-units + show)", 60), ("ls-remote đầu", 60),
+           ("fetch (mặc định của sh)", 600), ("worktree add (mặc định của sh)", 600)]
+    if "m3" in only:
+        out.append(("dựng repo tạm M3: init, commit (mặc định 600 mỗi lệnh), clone, push (120 mỗi lệnh)", 1440))
+    out += [("cao install", 120), ("chờ cao-server lên", 60), ("systemd-analyze verify, daemon-reload, start socket", 180)]
+    per_step = 1.5 + 15 + 13 + max(DELETE_S, CLOSE_S)  # sau POST: ngủ, join watcher, đọc bản ghi 10+3, xoá hay đóng
+    for x in only:
+        out.append((f"{STEP_NAMES[x]}: POST run-step (hạn {STEP_TIMEOUTS[x]} + 400)", STEP_TIMEOUTS[x] + 400))
+        extra = per_step + (10 if x in ("m2b", "m2c") else 0)  # m2x đọc bản ghi lần nữa (công cụ)
+        if x == "m3":
+            extra += 60 + CLOSE_S  # GET output, close_terminal; rồi có thể xoá thêm (đã tính ở trên)
+        if x == "m11":
+            extra += 60 + 10 + 30 + 2 * 30 + 60  # DELETE, chờ 10 giây, đếm unit, docker ps hai lần, docker stop
+        out.append((f"{STEP_NAMES[x]}: sau POST (ngủ 1,5, join watcher 15, đọc bản ghi, xoá/đóng terminal)",
+                    math.ceil(extra)))
+    out += [("dọn: GET /sessions + DELETE mỗi phiên (30)", 10 + 30 * len(only)), ("dọn: docker ps + docker stop", 90),
+            ("dọn: dừng cao-server (10 + 5)", 15), ("dọn: tmux kill-server", 30),
+            ("dọn: stop units, daemon-reload, reset-failed", 180), ("dọn: worktree remove, branch -D", 180),
+            ("kiểm sau: worktree list, rev-parse (mặc định 600 mỗi lệnh), units, docker", 1260),
+            ("kiểm sau: ls-remote", 60)]
+    return out
 
 
 def plan(L: Layout, only: tuple[str, ...] | None = None) -> str:
@@ -251,14 +281,19 @@ def plan(L: Layout, only: tuple[str, ...] | None = None) -> str:
             f"Có {len(only)} phiên Claude Code thật ({names}), tốn hạn mức gói chung của bạn"
             + (": M2b và M2c mỗi phiên mở một subagent, một skill và một lời gọi MCP" if sel("m2b") or sel("m2c") else "")
             + ".",
-            f"Thời gian: trên cùng ≈ {e['top']} giây (≈ {math.ceil(e['top'] / 60)} phút), khi mọi bước chạy tới hạn ("
+            f"Thời gian ước tính: ≈ {e['top']} giây (≈ {math.ceil(e['top'] / 60)} phút) khi mọi bước chạy tới hạn ("
             + " + ".join(f"{STEP_TIMEOUTS[x]}" for x in only)
             + f" giây) cộng khoảng {STEP_EXTRA_S} giây ngoài hạn mỗi bước và {FIXED_S} giây trước/sau. Thường gặp "
             f"khoảng {e['lo'] // 60}–{math.ceil(e['hi'] / 60)} phút: ngắn khi CAO thấy Claude xong, dài khi CAO lại "
             "không thấy xong ở M2b/M2c (mỗi bước chờ tới hạn 240 giây)"
-            + (" và M3 hiện hộp thoại (300 giây)" if sel("m3") else "") + ". Chốt cứng của bản thử là hạn + 400 giây "
-            f"cho mỗi lời gọi run-step (cả lần chạy ≤ {e['hard']} giây).",
+            + (" và M3 hiện hộp thoại (300 giây)" if sel("m3") else "") + ". Đây là ước tính, không phải chốt cứng "
+            "cho cả lần chạy: không có chốt nào cho tổng thời gian. Chốt của từng lệnh, tệ nhất khi mọi lệnh chạy tới "
+            f"chốt (tổng ≈ {sum(v for _, v in worst_case(only))} giây, ≈ "
+            f"{math.ceil(sum(v for _, v in worst_case(only)) / 60)} phút; gần như chắc chắn không xảy ra):",
         ]
+        out += [f"  - {k}: {v} giây" for k, v in worst_case(only)]
+        out.append("  - không tính: các lệnh git/docker/systemctl ngắn không ghi chốt riêng (mỗi lệnh chốt 600 giây "
+                   "theo mặc định, thường dưới một giây), và thời gian ghi tệp thô.")
     out += [
         "",
         "## 0. Kiểm trước (không đổi gì; thiếu gì thì dừng)",
@@ -374,9 +409,12 @@ def plan(L: Layout, only: tuple[str, ...] | None = None) -> str:
         "CAO trả lời \"tin thư mục\"; hay trạng thái là `waiting_user_answer` trước lời giao.",
         "",
         f"**Màn hình suốt bước.** Sau khi cổng thấy lời giao, bản thử chụp pane mỗi {SCREEN_EVERY:g} giây tới khi bước "
-        f"kết thúc, chỉ giữ màn hình khác lần chụp trước, tối đa {SCREEN_KEEP} màn hình mới nhất, mỗi màn hình kèm giờ "
-        f"chụp và trạng thái CAO lúc đó. Lưu `step-<bước>-screens.txt` trong thư mục thô `{L.raw}` (quyền 600). Đây là "
-        "màn hình phiên của bạn: chỉ ở thư mục thô, **không commit**, bản tóm tắt chỉ có số màn hình giữ/bỏ.",
+        f"kết thúc, chỉ giữ màn hình khác lần chụp trước: {SCREEN_FIRST} màn hình đầu và "
+        f"{SCREEN_KEEP - SCREEN_FIRST} màn hình mới nhất, mỗi màn hình kèm giờ chụp và trạng thái CAO lúc đó. Lưu "
+        f"`step-<bước>-screens.txt` trong thư mục thô `{L.raw}` (quyền 600), kể cả khi bước bị ngắt bằng tín hiệu. Đây "
+        "là **màn hình đầy đủ của một phiên Claude thật của bạn**: có thể có tên các tệp Claude đã đọc và kết quả của "
+        "công cụ (đoạn tệp, kết quả lệnh). Chúng chỉ ở thư mục thô, quyền 600, **không bao giờ commit**; bản tóm tắt "
+        "chỉ có số màn hình giữ/bỏ.",
         "",
         "**Thời điểm Claude thật sự xong lượt.** Sau mỗi bước, bản thử đọc bản ghi phiên `<session-id>.jsonl` của chính "
         "phiên đó trong bộ nhớ, chỉ lấy: loại mục, trường `timestamp`, có/không chữ ở mục `assistant`, mục `system` "
@@ -389,12 +427,18 @@ def plan(L: Layout, only: tuple[str, ...] | None = None) -> str:
         "**Lỗi bản thử không phải số đo.** CAO trả lỗi (HTTP khác 200) mà claude chưa chạy, hay cổng từ chối argv, thì "
         "bước đó ghi \"lỗi bản thử\" và dừng các phiên sau; nó không bao giờ được ghi thành kết quả M3 hay M5. Chỉ khi "
         "claude đã chạy và đang hỏi (`waiting_user_answer`) thì một lần hết hạn của run-step mới là số đo."
-        + (" Riêng M2b và M2c: HTTP 504 (hết hạn) khi bản ghi phiên cho thấy Claude đã có câu trả lời cuối (có chữ "
-           "trả lời sau lời giao và có `turn_duration` sau chữ đó) là số đo `cao_missed_completion`, không phải lỗi bản "
-           "thử, và các phiên sau vẫn chạy. Trước bước kế tiếp, bản thử hỏi `GET /terminals/<id>`; còn thì `DELETE "
-           "/terminals/<id>` (CAO không tự đóng terminal khi hết hạn), chờ cổng đóng kết nối tới 30 giây, ghi lại đã "
-           "xoá chưa; chưa xoá được thì dừng các phiên sau. 504 mà Claude chưa có câu trả lời cuối vẫn là lỗi bản thử."
+        + (" Riêng M2b và M2c: HTTP 504 (hết hạn) khi bản ghi phiên cho thấy Claude đã xong lượt cuối là số đo "
+           "`cao_missed_completion`, không phải lỗi bản thử, và các phiên sau vẫn chạy. Claude xong lượt cuối khi mục "
+           "`turn_duration` cuối cùng đứng sau mục `assistant` cuối cùng (mọi loại) và sau lượt người dùng thật cuối "
+           "cùng (không tính lượt chỉ ghi vào bản ghi), và có chữ trả lời sau lời giao; tác vụ nền còn chờ không làm "
+           "nó thành chưa xong, số tác vụ đó được ghi (`pending_background`). 504 mà Claude chưa xong vẫn là lỗi bản thử."
            if sel("m2b") or sel("m2c") else ""),
+        "",
+        "**Terminal sau một bước không trả 200.** Ở mọi bước, khi CAO trả khác 200 mà terminal đã được tạo (CAO không "
+        "tự đóng terminal khi hết hạn hay khi trả lỗi), trước bước kế tiếp bản thử hỏi `GET /terminals/<id>`; trừ khi "
+        "nó trả 404, gửi `DELETE /terminals/<id>`; chờ cổng đóng kết nối tới 30 giây; rồi `GET` lại. Terminal chỉ được "
+        "coi là đã xoá khi cả ba: `GET` cuối trả 404, sổ của cổng có lý do kết thúc, và cổng không ghi nhóm tiến trình "
+        "của claude còn sống. Thiếu một trong ba thì **dừng các phiên sau** (phần dọn vẫn xoá mọi phiên CAO còn lại).",
         "",
     ]
     steps: list[str] = []
@@ -625,6 +669,10 @@ class FakeCao:
         import http.server
         self.bodies, self.mode = [], "ok"
         self.tid, self.alive, self.deleted = "abcd1234", set(), []  # terminal của chế độ "timeout" (504)
+        self.log: list[tuple[str, str]] = []  # (phương thức, đường dẫn) theo thứ tự đến
+        self.delete_fail = False  # DELETE trả 500, terminal còn
+        self.get_fail = 0  # số lần GET /terminals/<id> kế tiếp trả 500
+        self.on_delete = None  # gọi với tid sau khi xoá (giả cổng ghi lý do kết thúc)
         fake = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -640,6 +688,7 @@ class FakeCao:
                 self.wfile.write(data)
 
             def do_POST(self):
+                fake.log.append(("POST", self.path))
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"null")
                 fake.bodies.append(body)
                 if "env_vars" in (body or {}):  # như CAO thật: run id lạ thì 404 trước khi có terminal
@@ -653,18 +702,27 @@ class FakeCao:
                 return self.reply(200, {"terminal_id": "abcd1234", "last_message": "PROBE-OK-1", "status": "completed"})
 
             def do_GET(self):
+                fake.log.append(("GET", self.path))
                 if self.path == "/sessions":
                     return self.reply(200, [])
                 tid = self.path.rsplit("/", 1)[-1]
+                if self.path.startswith("/terminals/") and fake.get_fail:
+                    fake.get_fail -= 1
+                    return self.reply(500, {"detail": "x"})
                 if self.path.startswith("/terminals/") and tid in fake.alive:
                     return self.reply(200, {"status": "processing", "session_name": "s1", "name": "w1"})
                 return self.reply(404, {"detail": "no"})
 
             def do_DELETE(self):
+                fake.log.append(("DELETE", self.path))
                 tid = self.path.rsplit("/", 1)[-1]
+                if fake.delete_fail:
+                    return self.reply(500, {"detail": "x"})
                 if self.path.startswith("/terminals/") and tid in fake.alive:
                     fake.alive.discard(tid)
                     fake.deleted.append(tid)
+                    if fake.on_delete:
+                        fake.on_delete(tid)
                 return self.reply(200, {})
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -1059,6 +1117,7 @@ def self_test_run2(check: Check, tmp: Path, L: Layout, cao: Cao, fake_cao: FakeC
                        capture_output=True, text=True, timeout=60, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     check("--only lạ qua dòng lệnh: argparse báo lỗi (mã 2)", p.returncode == 2 and "bogus" in p.stderr, str(p.returncode))
     full, part = plan(L), plan(L, ONLY_STEPS)
+    only11 = plan(L, ("m11",))
     check("--plan với --only: không có M5, M1, M2, M7, xuất commit; có M2b, M2c, M3, M11 theo thứ tự",
           all(x not in part for x in ("M5 lần 1", "**M1**", "**M2**", "## 2. M7", "Xuất đúng commit")) and
           [part.index(f"**{STEP_NAMES[x]}**") for x in ONLY_STEPS] == sorted(part.index(f"**{STEP_NAMES[x]}**")
@@ -1066,10 +1125,17 @@ def self_test_run2(check: Check, tmp: Path, L: Layout, cao: Cao, fake_cao: FakeC
     check("--plan với --only: hạn mới, màn hình suốt bước, giờ lượt, 4 phiên",
           "hạn 240 giây" in part and "hạn 300 giây" in part and "step-<bước>-screens.txt" in part and
           "cao_lag_s" in part and "Có 4 phiên Claude Code thật" in part and "NoNewPrivileges=yes\n" not in part)
+    check("--plan: thời gian là ước tính, có chốt từng lệnh và tổng tệ nhất, không còn \"chốt cứng\" cho cả lần chạy",
+          "không phải chốt cứng" in part and "POST run-step (hạn 240 + 400): 640 giây" in part and
+          f"tổng ≈ {sum(v for _, v in worst_case(ONLY_STEPS))} giây" in part and "Chốt cứng" not in part)
+    check("--plan: màn hình là màn hình đầy đủ của phiên thật, có thể có tên tệp và kết quả công cụ, không commit",
+          "màn hình đầy đủ của một phiên Claude thật" in part and "tên các tệp Claude đã đọc" in part and
+          "không bao giờ commit" in part and "5 màn hình đầu và 25 màn hình mới nhất" in part)
+    check("--plan: mọi bước không trả 200 có terminal thì xoá, chưa chắc xoá thì dừng (cả khi không có M2b/M2c)",
+          all("**Terminal sau một bước không trả 200.**" in x and "dừng các phiên sau" in x for x in (part, full, only11)))
     check("--plan không --only vẫn kể đủ, thêm M2c sau M2b",
           all(x in full for x in ("M5 lần 1", "**M1**", "**M2**", "## 2. M7", "**M2b**", "**M2c**", "**M3**",
                                   "**M11**")) and full.index("**M2b**") < full.index("**M2c**") < full.index("**M3**"))
-    only11 = plan(L, ("m11",))
     check("--only m11: không dựng repo tạm, không nói tới 504 của M2b/M2c",
           "## 4. Repo tạm" not in only11 and "cao_missed_completion" not in only11 and "**M11**" in only11)
     check("chữ người dùng đọc dùng \"bạn\", không còn đại từ \"anh\"",
@@ -1122,6 +1188,29 @@ def self_test_run2(check: Check, tmp: Path, L: Layout, cao: Cao, fake_cao: FakeC
           str(tm))
     t3 = turns_from_lines(lines[:5])
     check("chưa có turn_duration sau chữ cuối: Claude chưa xong", t3["claude_done"] is False and t3["extra_total"] == 0)
+    late = lines[:9] + [
+        ev(type="user", timestamp=iso(T + 7), isMeta=True, origin={"kind": "peer", "handback": True},
+           message={"content": "[Subagent hand-back] lần hai"}),
+        ev(type="assistant", timestamp=iso(T + 8), message={"content": [
+            {"type": "tool_use", "id": "t9", "name": "Bash", "input": {"command": "true"}}]})]
+    check("A: lượt thật đến muộn rồi Claude gọi công cụ, chưa có chữ hay turn_duration sau đó: chưa xong",
+          turns_from_lines(late)["claude_done"] is False, str(turns_from_lines(late)["claude_done"]))
+    late2 = lines[:9] + [
+        ev(type="user", timestamp=iso(T + 7), origin={"kind": "task-notification"}, queueTranscriptOnly=True,
+           message={"content": "<task-notification>xong</task-notification>"}),
+        ev(type="assistant", timestamp=iso(T + 8), message={"content": [
+            {"type": "tool_use", "id": "t8", "name": "Bash", "input": {"command": "true"}}]})]
+    check("A2: sau turn_duration Claude lại gọi công cụ (không chữ, không turn_duration mới): chưa xong",
+          turns_from_lines(late2)["claude_done"] is False, str(turns_from_lines(late2)["claude_done"]))
+    tb = turns_from_lines(lines[:6])
+    check("B: tác vụ nền còn chờ nhưng turn_duration sau chữ cuối và sau lời giao: xong, ghi số tác vụ còn chờ",
+          tb["claude_done"] is True and tb["pending_background_agents"] == 1, str(tb))
+    tc = turns_from_lines(lines[:7])
+    check("C: hand-back thật chưa được trả lời: chưa xong", tc["claude_done"] is False, str(tc["claude_done"]))
+    tm = turn_timing(tu, [("processing", T), ("completed", T + 7), ("processing", T + 8), ("completed", T + 9.2),
+                          ("http_200", T + 10)], 200, T + 10, T)
+    check("CAO nhảy completed → processing → completed: cao_lag_s đo từ lần completed cuối, ghi 1 lần nhảy",
+          tm["cao_lag_s"] == 3.0 and tm["cao_completed_flaps"] == 1, str(tm))
     tl = tools_from_lines(lines)
     check("Agent không có run_in_background, kết quả \"Async agent launched\"",
           tl["agent_background"] == ["khong_co"] and tl["agent_async_launched"] is True and tl["subagent_ok"], str(tl))
@@ -1155,9 +1244,38 @@ def self_test_run2(check: Check, tmp: Path, L: Layout, cao: Cao, fake_cao: FakeC
     check("run_step M2b: 504 + Claude đã xong → cao_missed_completion, không lỗi, không dừng",
           r["probe_error"] is None and r["cao_missed_completion"] is True and stop_reason("m2b", r) is None and
           r["timing"]["cao_never_completed"] is True, str({k: r[k] for k in ("probe_error", "cao_missed_completion")}))
+
+    def gate_ends(tid_: str, group_alive=False) -> None:  # giả cổng: kết nối đóng, ghi lý do và nhóm tiến trình
+        f = L.records / f"{tid_}-1.json"
+        rec_ = json.loads(f.read_text()) if f.exists() else {}
+        f.write_text(json.dumps({**rec_, "end_reason": "client_closed", "group_alive_after": group_alive}))
+
+    fake_cao.on_delete = gate_ends
     mc = delete_if_alive(cao, L, "cd34ef56", wait=0.3)
-    check("terminal còn sau 504: DELETE, ghi đã xoá", mc["alive"] is True and mc["delete_http"] == 200 and
-          mc["alive_after"] is False and mc["deleted"] is True and fake_cao.deleted == ["cd34ef56"], str(mc))
+    check("terminal còn sau 504: GET 200, DELETE, GET 404, cổng đóng, nhóm chết → đã chắc xoá",
+          mc["get_before"] == 200 and mc["delete_http"] == 200 and mc["get_after"] == 404 and mc["gate_closed"]
+          and mc["group_alive_after"] is False and mc["gone"] is True and fake_cao.deleted == ["cd34ef56"], str(mc))
+    n_del = len([x for x in fake_cao.log if x[0] == "DELETE"])
+    mc = delete_if_alive(cao, L, "cd34ef56", wait=0.3)
+    check("GET đã 404 và cổng đã đóng: không gửi DELETE, đã chắc xoá",
+          mc["delete_http"] is None and mc["gone"] is True and
+          len([x for x in fake_cao.log if x[0] == "DELETE"]) == n_del, str(mc))
+    (L.records / "0a1b2c3d-1.json").write_text(json.dumps({"t_spawn": T}))
+    mc = delete_if_alive(cao, L, "0a1b2c3d", wait=0.3)
+    check("GET 404 mà cổng chưa đóng kết nối: chưa chắc xoá", mc["gone"] is False and mc["gate_closed"] is False,
+          str(mc))
+    gate_ends("0a1b2c3d", group_alive=True)
+    mc = delete_if_alive(cao, L, "0a1b2c3d", wait=0.3)
+    check("cổng ghi nhóm tiến trình còn sống: chưa chắc xoá", mc["gone"] is False, str(mc))
+    fake_cao.alive, fake_cao.delete_fail = {"1a2b3c4d"}, True
+    mc = delete_if_alive(cao, L, "1a2b3c4d", wait=0.3)
+    check("DELETE trả 500, terminal còn: chưa chắc xoá", mc["delete_http"] == 500 and mc["get_after"] == 200 and
+          mc["gone"] is False, str(mc))
+    fake_cao.alive, fake_cao.delete_fail, fake_cao.get_fail = {"1a2b3c4e"}, False, 1
+    mc = delete_if_alive(cao, L, "1a2b3c4e", wait=0.3)
+    check("GET đầu trả 500 (không phải 404): vẫn gửi DELETE, rồi GET 404 + cổng đóng → đã chắc xoá",
+          mc["get_before"] == 500 and mc["delete_http"] == 200 and mc["gone"] is True, str(mc))
+    fake_cao.alive = set()
     r = run_step(cao, L, "m11", "x", L.root / "run", teardown=False, timeout=5)
     check("run_step bước khác: 504 vẫn là lỗi bản thử dù Claude đã xong", r["probe_error"] == "CAO trả HTTP 504 (timeout)"
           and r["cao_missed_completion"] is False)
@@ -1166,21 +1284,65 @@ def self_test_run2(check: Check, tmp: Path, L: Layout, cao: Cao, fake_cao: FakeC
     check("run_step M2c: 504 + Claude chưa xong → lỗi bản thử, dừng",
           r["probe_error"] == "CAO trả HTTP 504 (timeout)" and not r["cao_missed_completion"] and
           (stop_reason("m2c", r) or "").startswith("m2c: lỗi bản thử"), str(r["probe_error"]))
+    L.gate_cfg.parent.mkdir(parents=True, exist_ok=True)
+    S2: dict = {}
+    steps2: dict = {}
+    fake_cao.log.clear()
+    fake_cao.tid, fake_cao.alive = "2b3c4d5e", {"2b3c4d5e"}
+    (L.records / "2b3c4d5e-1.json").write_text(json.dumps({"sid": sid_done, "t_spawn": T, "t_first_paste": T - 0.5}))
+    m2x_step(cao, L, S2, steps2, "m2b", "x", "PROBE-OK-4", "/bin/true", SETTINGS_RC, delete_wait=0.3)
+    fake_cao.tid, fake_cao.alive = "3c4d5e6f", {"3c4d5e6f"}
+    (L.records / "3c4d5e6f-1.json").write_text(json.dumps({"sid": sid_done, "t_spawn": T, "t_first_paste": T - 0.5}))
+    m2x_step(cao, L, S2, steps2, "m2c", "x", "PROBE-OK-4c", "/bin/true", SETTINGS_RC, delete_wait=0.3)
+    posts = [i for i, x in enumerate(fake_cao.log) if x == ("POST", "/terminals/run-step")]
+    dels = [i for i, x in enumerate(fake_cao.log) if x == ("DELETE", "/terminals/2b3c4d5e")]
+    check("m2x_step: 504 khi Claude đã xong → terminal M2b bị xoá trước lời gọi run-step của M2c",
+          len(posts) == 2 and len(dels) == 1 and posts[0] < dels[0] < posts[1], str(fake_cao.log))
+    check("m2x_step: kết quả ghi đã chắc xoá, số tác vụ nền còn chờ, không lỗi bản thử",
+          S2["m2b"]["terminal_cleanup"]["gone"] is True and S2["m2b"]["pending_background"] == 0 and
+          S2["m2b"]["probe_error"] is None and S2["m2c"]["terminal_cleanup"]["gone"] is True, str(S2["m2b"]))
+    fake_cao.tid, fake_cao.alive, fake_cao.delete_fail = "4d5e6f70", {"4d5e6f70"}, True
+    (L.records / "4d5e6f70-1.json").write_text(json.dumps({"sid": sid_done, "t_spawn": T, "t_first_paste": T - 0.5}))
+    try:
+        m2x_step(cao, L, S2, steps2, "m2c", "x", "PROBE-OK-4c", "/bin/true", SETTINGS_RC, delete_wait=0.3)
+        stopped = None
+    except Stop as e:
+        stopped = str(e)
+    check("m2x_step: xoá terminal hỏng → Stop, kết quả vẫn ghi việc xoá chưa chắc",
+          stopped is not None and "chưa chắc đã xoá" in stopped and S2["m2c"]["terminal_cleanup"]["gone"] is False,
+          str(stopped))
+    fake_cao.delete_fail = False
+    fake_cao.alive = {"5e6f7081"}
+    (L.records / "5e6f7081-1.json").write_text(json.dumps({"t_spawn": T, "t_first_paste": T - 0.5}))
+    rw = {"http": 504, "tid": "5e6f7081", "probe_error": None, "startup_dialog": False, "rec": {},
+          "statuses": ["processing", "waiting_user_answer"],
+          "dialogs": {"auto_consent_accepted": False, "unexplained_keys": 0}}
+    finish_step(cao, L, "m3", rw, steps2, delete_wait=0.3)
+    check("finish_step: bước nào trả khác 200 (504 khi đang hỏi) mà có terminal → xoá, chắc xoá thì đi tiếp",
+          ("DELETE", "/terminals/5e6f7081") in fake_cao.log and rw["terminal_cleanup"]["gone"] is True, str(rw))
+    rw = {**rw, "http": 200, "tid": "6f708192"}
+    rw.pop("terminal_cleanup")
+    finish_step(cao, L, "m3", rw, steps2, delete_wait=0.3)
+    check("finish_step: bước trả 200 không bị xoá thêm", "terminal_cleanup" not in rw and
+          ("DELETE", "/terminals/6f708192") not in fake_cao.log)
+    fake_cao.on_delete = None
     raw = (L.raw / "step-m2b.json").read_text()
     check("tệp thô của bước không chứa chữ nào của bản ghi phiên", "task=yes" not in raw and "sub-ok" not in raw and
           "làm đi" not in raw)
     fake_cao.mode = "ok"
 
-    print("16. Màn hình suốt bước: tối đa 30 màn hình mới nhất, không lưu màn hình trùng")
+    print("16. Màn hình suốt bước: 5 màn hình đầu + 25 mới nhất, không lưu màn hình trùng, giữ cả khi bị ngắt")
     sl = ScreenLog()
     for i in range(50):
         sl.add(float(i), "processing", f"màn hình {i}")
     dup = sl.add(50.0, "processing", "màn hình 49")
     blank = sl.add(51.0, "processing", "  \n")
-    items = list(sl.items)
-    check("giữ 30 màn hình mới nhất, đếm 20 màn hình bị bỏ",
-          len(items) == SCREEN_KEEP and items[0][2] == "màn hình 20" and items[-1][2] == "màn hình 49" and sl.dropped == 20,
+    items = sl.all()
+    check("giữ 5 màn hình đầu (0–4) và 25 mới nhất (25–49), đếm 20 màn hình bị bỏ ở giữa",
+          len(items) == SCREEN_KEEP and [x[2] for x in items[:5]] == [f"màn hình {i}" for i in range(5)] and
+          items[5][2] == "màn hình 25" and items[-1][2] == "màn hình 49" and sl.dropped == 20,
           f"{len(items)} {sl.dropped}")
+    check("bản lưu đánh dấu chỗ bỏ màn hình ở giữa", "bỏ 20 màn hình ở giữa" in sl.dump())
     check("màn hình trùng lần trước và màn hình trống không được lưu",
           not dup and not blank and all(a[2] != b[2] for a, b in zip(items, items[1:])))
     check("bản lưu có giờ chụp và trạng thái CAO của từng màn hình",
@@ -1197,10 +1359,31 @@ def self_test_run2(check: Check, tmp: Path, L: Layout, cao: Cao, fake_cao: FakeC
     time.sleep(5.2)
     w.stop.set()
     w.join(timeout=10)
-    n = len(w.screens.items)
+    n = len(w.screens)
     check("StatusWatcher chụp sau lời giao mỗi 2 giây (3 màn hình trong 5 giây), kèm trạng thái CAO",
-          w.tid == "ab98cd76" and 2 <= n <= 4 and all(st == "processing" for _, st, _ in list(w.screens.items)[1:])
-          and not w.captures, f"{w.tid} {n} {[st for _, st, _ in w.screens.items]}")
+          w.tid == "ab98cd76" and 2 <= n <= 4 and all(st == "processing" for _, st, _ in w.screens.all()[1:])
+          and not w.captures, f"{w.tid} {n} {[st for _, st, _ in w.screens.all()]}")
+
+    class BoomCao:  # run-step bị ngắt giữa chừng (như SIGHUP → Interrupted) sau khi đã có màn hình
+        def call(self, method, path, body=None, timeout=10):
+            if path == "/terminals/run-step":
+                (L3.records / "ab98cd77-1.json").write_text(json.dumps({"t_first_paste": time.time()}))
+                time.sleep(4.5)
+                raise Interrupted("SIGHUP")
+            return cao.call(method, path, body, timeout=timeout)
+
+    L3.raw.mkdir(parents=True, exist_ok=True)
+    fake_cao.alive = {"ab98cd77"}
+    try:
+        run_step(BoomCao(), L3, "sig", "x", L3.root, teardown=True, timeout=5)
+        boom = None
+    except Interrupted as e:
+        boom = str(e)
+    time.sleep(0.5)
+    check("bị ngắt giữa bước: tín hiệu đi tiếp, màn hình của bước vẫn được lưu, watcher đã dừng",
+          boom == "SIGHUP" and (L3.raw / "step-sig-screens.txt").exists() and
+          not any(isinstance(t, StatusWatcher) and t.is_alive() for t in threading.enumerate()), str(boom))
+    fake_cao.alive = set()
 
     print("17. Banner thật: khoảng trắng vẽ bằng mã dời con trỏ")
     gate = load_gate()
@@ -1432,28 +1615,43 @@ def gate_record(L: Layout, tid: str | None) -> dict:
 
 
 class ScreenLog:
-    """Màn hình chụp suốt bước (sau lời giao): chỉ giữ màn hình khác lần chụp ngay trước, tối đa `keep` màn hình mới
-    nhất, mỗi màn hình kèm giờ chụp và trạng thái CAO lúc đó. Chỉ vào thư mục thô."""
+    """Màn hình chụp suốt bước (sau lời giao): chỉ giữ màn hình khác lần chụp ngay trước; giữ `first` màn hình đầu
+    tiên (lúc Claude vừa làm xong, thường trong 10–20 giây đầu) và `last` màn hình mới nhất, mỗi màn hình kèm giờ
+    chụp và trạng thái CAO lúc đó. Chỉ vào thư mục thô."""
 
-    def __init__(self, keep: int = SCREEN_KEEP):
-        self.items: collections.deque = collections.deque(maxlen=keep)
+    def __init__(self, first: int = SCREEN_FIRST, last: int = SCREEN_KEEP - SCREEN_FIRST):
+        self.first: list = []
+        self.first_max = first
+        self.items: collections.deque = collections.deque(maxlen=last)
         self.last: str | None = None
-        self.dropped = 0  # màn hình khác nhau đã bị đẩy ra vì quá `keep`
+        self.dropped = 0  # màn hình khác nhau đã bị đẩy ra giữa phần đầu và phần mới nhất
+
+    def __len__(self) -> int:
+        return len(self.first) + len(self.items)
+
+    def all(self) -> list:
+        return self.first + list(self.items)
 
     def add(self, t: float, status, text: str) -> bool:
         if not text.strip() or text == self.last:
             return False
         self.last = text
+        if len(self.first) < self.first_max:
+            self.first.append((t, status, text))
+            return True
         if len(self.items) == self.items.maxlen:
             self.dropped += 1
         self.items.append((t, status, text))
         return True
 
     def dump(self) -> str:
-        head = f"(giữ {len(self.items)} màn hình mới nhất; {self.dropped} màn hình cũ hơn đã bỏ)\n"
-        return head + "\n\f\n".join(
-            f"--- {time.strftime('%H:%M:%S', time.localtime(t))}.{int(t * 10) % 10} trạng thái CAO: {st}\n{txt}"
-            for t, st, txt in self.items)
+        def one(x):
+            t, st, txt = x
+            return f"--- {time.strftime('%H:%M:%S', time.localtime(t))}.{int(t * 10) % 10} trạng thái CAO: {st}\n{txt}"
+        head = (f"({len(self.first)} màn hình đầu, {len(self.items)} màn hình mới nhất; {self.dropped} màn hình ở "
+                "giữa đã bỏ)\n")
+        mid = [f"=== bỏ {self.dropped} màn hình ở giữa ==="] if self.dropped else []
+        return head + "\n\f\n".join([one(x) for x in self.first] + mid + [one(x) for x in self.items])
 
 
 class StatusWatcher(threading.Thread):
@@ -1583,63 +1781,73 @@ def run_step(cao: Cao, L: Layout, step_id: str, prompt: str, cwd: Path, teardown
     logs0 = cao_log_counts(L)
     w = StatusWatcher(cao, L, known, capture=(L.bin / "tmux").exists())
     w.start()
-    th = threading.Thread(target=during, args=(w,), daemon=True) if during else None
-    if th:
-        th.start()
-    # Không gửi env_vars: CAO_WORKFLOW_RUN_ID + CAO_WORKFLOW_GENERATION bật hàng rào thế hệ của workflow
-    # (C/api/main.py:6449-6466, C/services/workflow_service.py:1752-1754); run id lạ thì 404 trước khi có terminal.
-    body = {"provider": "claude_code", "agent": PROFILE, "prompt": prompt, "working_directory": str(cwd),
-            "timeout": timeout, "teardown": teardown}
-    t0 = time.time()
     try:
-        code, resp = cao.call("POST", "/terminals/run-step", body, timeout=timeout + 400)
-    except (OSError, ValueError) as e:  # hết giờ của urllib là OSError
-        code, resp = None, {"probe_exception": type(e).__name__}
-    t1 = time.time()
-    if th:
-        th.join(timeout=20)  # đổi kích thước xong rồi mới đọc màn hình
-    time.sleep(1.5)
-    w.stop.set()
-    w.join(timeout=15)
-    tid = resp.get("terminal_id") if isinstance(resp, dict) else None
-    if not tid and isinstance(resp, dict) and isinstance(resp.get("detail"), dict):
-        tid = resp["detail"].get("terminal_id")
-    tid = tid if isinstance(tid, str) and re.fullmatch(r"[0-9a-f]{8}", tid) else w.tid
-    rec = gate_record(L, tid)
-    pre = []
-    for p in L.records.glob(f"{tid}-*.pre.txt") if tid else []:
-        pre.append(p.read_text(errors="replace"))
-    answer = resp.get("last_message", "") if isinstance(resp, dict) else ""
-    answer = answer if isinstance(answer, str) else ""
-    statuses = [s for s, _ in w.statuses]
-    logs1 = cao_log_counts(L)
-    dialogs = dialog_report(pre + w.captures, rec, {k: logs1[k] - logs0.get(k, 0) for k in logs1})
-    t_paste, t_start = rec.get("t_first_paste"), rec.get("t_client_start")
-    turns = transcript_turns(rec.get("sid")) if rec.get("sid") else None  # chỉ giờ, số đếm, có/không
-    timing = turn_timing(turns, w.statuses, code, t1, t_paste)
-    probe_error = classify(code, resp, rec, statuses, claude_done=timing["claude_done"] if done_504_ok else None)
-    missed = done_504_ok and code == 504 and timing["claude_done"] and probe_error is None
-    save_raw(L, f"step-{step_id}.json", {"http": code, "response": resp, "statuses": w.statuses, "body_keys": sorted(body),
-                                         "gate": {k: v for k, v in rec.items() if k != "sid"}, "dialogs": dialogs,
-                                         "probe_error": probe_error, "turns": turns, "timing": timing,
-                                         "cao_missed_completion": missed})
-    if w.captures:
-        save_raw(L, f"step-{step_id}-startup.txt", "\n\f\n".join(w.captures))
-    if w.screens.items:
-        save_raw(L, f"step-{step_id}-screens.txt", w.screens.dump())
-    # Hết phần chờ câu trả lời: lúc CAO gõ /exit (bước tự đóng), hoặc lúc run-step trả về (bước để terminal sống).
-    t_done = min(rec.get("t_exit_typed") or t1, t1)
-    before_work = statuses[:statuses.index("processing")] if "processing" in statuses else statuses
-    return {"http": code, "tid": tid, "answer": answer, "statuses": statuses, "t0": t0, "t1": t1, "rec": rec,
-            "probe_error": probe_error, "dialogs": dialogs, "body_keys": sorted(body),
-            "turns": turns, "timing": timing, "cao_missed_completion": missed,
-            "screens_kept": len(w.screens.items), "screens_dropped": w.screens.dropped,
-            "seconds_total": round(t1 - t0, 1),
-            "seconds_to_banner": round(rec["t_banner"] - t_start, 1) if rec.get("t_banner") and t_start else None,
-            "seconds_before_prompt": round(t_paste - t0, 1) if t_paste else None,
-            "seconds_answer": round(t_done - t_paste, 1) if t_paste else None,
-            "seconds_close": None,
-            "startup_dialog": "waiting_user_answer" in before_work}
+        th = threading.Thread(target=during, args=(w,), daemon=True) if during else None
+        if th:
+            th.start()
+        # Không gửi env_vars: CAO_WORKFLOW_RUN_ID + CAO_WORKFLOW_GENERATION bật hàng rào thế hệ của workflow
+        # (C/api/main.py:6449-6466, C/services/workflow_service.py:1752-1754); run id lạ thì 404 trước khi có terminal.
+        body = {"provider": "claude_code", "agent": PROFILE, "prompt": prompt, "working_directory": str(cwd),
+                "timeout": timeout, "teardown": teardown}
+        t0 = time.time()
+        try:
+            code, resp = cao.call("POST", "/terminals/run-step", body, timeout=timeout + 400)
+        except (OSError, ValueError) as e:  # hết giờ của urllib là OSError
+            code, resp = None, {"probe_exception": type(e).__name__}
+        t1 = time.time()
+        if th:
+            th.join(timeout=20)  # đổi kích thước xong rồi mới đọc màn hình
+        time.sleep(1.5)
+        w.stop.set()
+        w.join(timeout=15)
+        tid = resp.get("terminal_id") if isinstance(resp, dict) else None
+        if not tid and isinstance(resp, dict) and isinstance(resp.get("detail"), dict):
+            tid = resp["detail"].get("terminal_id")
+        tid = tid if isinstance(tid, str) and re.fullmatch(r"[0-9a-f]{8}", tid) else w.tid
+        rec = gate_record(L, tid)
+        pre = []
+        for p in L.records.glob(f"{tid}-*.pre.txt") if tid else []:
+            pre.append(p.read_text(errors="replace"))
+        answer = resp.get("last_message", "") if isinstance(resp, dict) else ""
+        answer = answer if isinstance(answer, str) else ""
+        statuses = [s for s, _ in w.statuses]
+        logs1 = cao_log_counts(L)
+        dialogs = dialog_report(pre + w.captures, rec, {k: logs1[k] - logs0.get(k, 0) for k in logs1})
+        t_paste, t_start = rec.get("t_first_paste"), rec.get("t_client_start")
+        turns = transcript_turns(rec.get("sid")) if rec.get("sid") else None  # chỉ giờ, số đếm, có/không
+        timing = turn_timing(turns, w.statuses, code, t1, t_paste)
+        probe_error = classify(code, resp, rec, statuses, claude_done=timing["claude_done"] if done_504_ok else None)
+        missed = done_504_ok and code == 504 and timing["claude_done"] and probe_error is None
+        save_raw(L, f"step-{step_id}.json", {"http": code, "response": resp, "statuses": w.statuses, "body_keys": sorted(body),
+                                             "gate": {k: v for k, v in rec.items() if k != "sid"}, "dialogs": dialogs,
+                                             "probe_error": probe_error, "turns": turns, "timing": timing,
+                                             "cao_missed_completion": missed})
+        # Hết phần chờ câu trả lời: lúc CAO gõ /exit (bước tự đóng), hoặc lúc run-step trả về (bước để terminal sống).
+        t_done = min(rec.get("t_exit_typed") or t1, t1)
+        before_work = statuses[:statuses.index("processing")] if "processing" in statuses else statuses
+        return {"http": code, "tid": tid, "answer": answer, "statuses": statuses, "t0": t0, "t1": t1, "rec": rec,
+                "probe_error": probe_error, "dialogs": dialogs, "body_keys": sorted(body),
+                "turns": turns, "timing": timing, "cao_missed_completion": missed,
+                "pending_background": turns.get("pending_background_agents") if turns else None,
+                "screens_kept": len(w.screens), "screens_dropped": w.screens.dropped,
+                "seconds_total": round(t1 - t0, 1),
+                "seconds_to_banner": round(rec["t_banner"] - t_start, 1) if rec.get("t_banner") and t_start else None,
+                "seconds_before_prompt": round(t_paste - t0, 1) if t_paste else None,
+                "seconds_answer": round(t_done - t_paste, 1) if t_paste else None,
+                "seconds_close": None,
+                "startup_dialog": "waiting_user_answer" in before_work}
+    finally:
+        # Cả khi bị ngắt (SIGHUP/SIGTERM/SIGINT → Interrupted) giữa bước: dừng watcher và giữ màn hình của bước đang
+        # chạy, vì đó chính là màn hình cần để chẩn đoán.
+        w.stop.set()
+        w.join(timeout=3)  # đường thường đã join; khi bị ngắt, chờ ngắn để không đọc màn hình lúc watcher đang ghi
+        try:
+            if w.captures:
+                save_raw(L, f"step-{step_id}-startup.txt", "\n\f\n".join(w.captures))
+            if len(w.screens):
+                save_raw(L, f"step-{step_id}-screens.txt", w.screens.dump())
+        except Exception:  # noqa: BLE001 — lưu màn hình hỏng không được che lỗi hay tín hiệu của bước
+            pass
 
 
 def stop_reason(step_id: str, r: dict) -> str | None:
@@ -1669,28 +1877,84 @@ def close_terminal(cao: Cao, L: Layout, tid: str) -> float:
 
 
 def delete_if_alive(cao: Cao, L: Layout, tid: str, wait: float = 30) -> dict:
-    """Sau 504 (CAO không đóng terminal): nếu terminal còn thì `DELETE /terminals/<id>` như phần dọn, rồi chờ cổng
-    kết thúc kết nối. Ghi lại đã xoá chưa."""
-    out: dict = {"alive": None, "delete_http": None, "gate_closed": None}
+    """Terminal có thể còn sống sau một bước không trả 200 (CAO không đóng terminal khi hết hạn): `DELETE
+    /terminals/<id>` trừ khi `GET` đã trả 404, chờ cổng kết thúc kết nối, rồi `GET` lại.
+
+    `gone` chỉ đúng khi cả ba: `GET` cuối trả 404, sổ của cổng có `end_reason`, và `group_alive_after` của cổng không
+    phải True (nhóm tiến trình của claude đã chết). Mọi trường hợp khác (CAO trả 5xx, lỗi mạng, cổng chưa đóng) là
+    chưa xoá được: người gọi dừng các phiên sau."""
+    out: dict = {"get_before": None, "delete_http": None, "get_after": None, "gate_closed": None,
+                 "group_alive_after": None, "gone": False}
     try:
-        code, _ = cao.call("GET", f"/terminals/{tid}", timeout=10)
-        out["alive"] = code == 200
-        if code == 200:
-            out["delete_http"], _ = cao.call("DELETE", f"/terminals/{tid}", timeout=60)
+        out["get_before"], _ = cao.call("GET", f"/terminals/{tid}", timeout=10)
     except OSError as e:
         out["error"] = type(e).__name__
+    if out["get_before"] != 404:
+        try:
+            out["delete_http"], _ = cao.call("DELETE", f"/terminals/{tid}", timeout=60)
+        except OSError as e:
+            out["error"] = type(e).__name__
     end = time.time() + wait
     while time.time() < end and not gate_record(L, tid).get("end_reason"):
         time.sleep(0.2)
-    out["gate_closed"] = bool(gate_record(L, tid).get("end_reason"))
+    rec = gate_record(L, tid)
+    out["gate_closed"] = bool(rec.get("end_reason"))
+    out["group_alive_after"] = rec.get("group_alive_after")
     try:
-        code, _ = cao.call("GET", f"/terminals/{tid}", timeout=10)
-        out["alive_after"] = code == 200
+        out["get_after"], _ = cao.call("GET", f"/terminals/{tid}", timeout=10)
     except OSError as e:
-        out["alive_after"] = None
         out["error"] = type(e).__name__
-    out["deleted"] = out["alive_after"] is False
+    out["gone"] = out["get_after"] == 404 and out["gate_closed"] and out["group_alive_after"] is not True
     return out
+
+
+def finish_step(cao: Cao, L: Layout, step_id: str, r: dict, steps: dict, delete_wait: float = 30) -> dict:
+    """Sau mỗi bước, trước bước kế: ghi kết quả; bước không trả 200 mà có terminal thì xoá terminal đó
+    (`delete_if_alive`); rồi dừng nếu có lý do dừng hay terminal chưa chắc đã xoá."""
+    steps[step_id] = r
+    if r["tid"] and r["http"] != 200 and "terminal_cleanup" not in r:
+        r["terminal_cleanup"] = delete_if_alive(cao, L, r["tid"], wait=delete_wait)
+    why = stop_reason(step_id, r)
+    if why:
+        if r["tid"] and r["http"] == 200 and not r["rec"].get("end_reason"):
+            try:
+                r["seconds_close"] = close_terminal(cao, L, r["tid"])
+            except OSError:
+                pass  # phần dọn xoá mọi phiên CAO còn lại
+        raise Stop(why)
+    tc = r.get("terminal_cleanup")
+    if tc and not tc["gone"]:
+        raise Stop(f"{step_id}: bước kết thúc với HTTP {r['http']} và terminal {r['tid']} chưa chắc đã xoá (GET cuối "
+                   f"{tc['get_after']}, cổng đóng {tc['gate_closed']}, nhóm tiến trình còn {tc['group_alive_after']}): "
+                   "dừng các phiên sau, phần dọn xoá tiếp")
+    return r
+
+
+def m2x_step(cao: Cao, L: Layout, S: dict, steps: dict, step_id: str, prompt: str, tag: str, claude: str,
+             settings: dict, delete_wait: float = 30) -> dict:
+    """M2b (subagent theo cách Claude tự chọn) hay M2c (subagent tiền cảnh). Kết quả lấy từ bản ghi phiên, không từ
+    lời Claude tự báo. 504 khi Claude đã xong là số đo (CAO không thấy xong). Bước không trả 200 thì terminal được
+    xoá trước bước kế; chưa chắc đã xoá thì dừng."""
+    write_gate(L, claude, L.worktree, settings)
+    r = run_step(cao, L, step_id, prompt, L.worktree, teardown=True, timeout=STEP_TIMEOUTS[step_id], done_504_ok=True)
+    tools = transcript_tools(r["rec"].get("sid"))
+    save_raw(L, f"{step_id}-tools.json", tools)
+    low = r["answer"].lower()
+    S[step_id] = {"transcript_found": tools is not None, "probe_error": r["probe_error"],
+                  "task": tools["subagent_ok"] if tools else None, "skill": tools["skill_ok"] if tools else None,
+                  "mcp": tools["mcp_ok"] if tools else None, "tool_errors": tools["errors"] if tools else None,
+                  "agent_background": tools["agent_background"] if tools else None,
+                  "agent_async_launched": tools["agent_async_launched"] if tools else None,
+                  # câu trả lời chỉ có khi CAO trả 200 (504 không có last_message)
+                  "self_report": {k: (f"{k}=yes" in low) for k in ("task", "skill", "mcp")}
+                  if r["http"] == 200 else None,
+                  "tag_ok": r["answer"].rstrip().endswith(tag) if r["http"] == 200 else None,
+                  "http": r["http"], "cao_missed_completion": r["cao_missed_completion"],
+                  "pending_background": r["pending_background"], "statuses": r["statuses"]}
+    try:
+        return finish_step(cao, L, step_id, r, steps, delete_wait)  # xoá terminal nếu không 200; có thể ném Stop
+    finally:
+        S[step_id]["terminal_cleanup"] = r.get("terminal_cleanup")
 
 
 def stat_start(pid: int) -> str | None:
@@ -1812,7 +2076,10 @@ def turns_from_lines(lines: list[str]) -> dict:
     Lượt người dùng = mục `user` có `origin` (không phải mục đi kèm `turnCompanion`, không phải kết quả công cụ), hay
     nội dung mở đầu bằng `<task-notification` / `<agent-message`. Lượt đầu là lời giao ban đầu; các lượt sau (hand-back
     của subagent, task-notification, …) được đếm, kèm có mục `assistant` nào sau nó không (thứ tự trong tệp).
-    `claude_done`: có chữ trả lời sau lời giao và có mục `system` `turn_duration` sau chữ cuối cùng."""
+    `claude_done`: có chữ trả lời sau lời giao, và `turn_duration` cuối cùng đứng sau mục `assistant` cuối cùng (mọi
+    loại) và sau lượt người dùng thật cuối cùng (lượt `queueTranscriptOnly` không tính). Subagent nền còn chờ
+    (`pendingBackgroundAgentCount` > 0) không làm "chưa xong": đó chính là điều M2b đo, ghi riêng ở
+    `pending_background_agents`."""
     rows = []  # (loại, giờ, chi tiết) theo thứ tự trong tệp
     for ev in _events(lines):
         if ev.get("isSidechain"):
@@ -1853,7 +2120,11 @@ def turns_from_lines(lines: list[str]) -> dict:
         extra.append({**rows[i][2], "answered": any(r[0] == "a" for r in rows[i + 1:])})
     texts = [i for i, r in enumerate(rows) if r[0] == "a" and r[2] and (first is None or i > first)]
     ends = [i for i, r in enumerate(rows) if r[0] == "d"]
-    done = first is not None and bool(texts) and any(i > texts[-1] for i in ends)
+    # Xong khi turn_duration cuối đứng sau mục assistant cuối (mọi loại, kể cả tool_use chưa có chữ) và sau lượt
+    # người dùng thật cuối (lượt chỉ ghi vào bản ghi không tính): một lượt muộn đang làm hay đang chờ thì chưa xong.
+    last_a = max((i for i, r in enumerate(rows) if r[0] == "a"), default=-1)
+    last_u = max((i for i in users if i == first or not rows[i][2]["transcript_only"]), default=-1)
+    done = first is not None and bool(texts) and bool(ends) and ends[-1] > last_a and ends[-1] > last_u
     return {"initial_prompt_found": first is not None,
             "t_last_text": rows[texts[-1]][1] if texts else None,
             "t_last_turn_end": rows[ends[-1]][1] if ends else None,
@@ -1879,8 +2150,14 @@ def transcript_turns(sid: str | None, wait: float = 10) -> dict | None:
 def turn_timing(turns: dict | None, statuses: list, http, t1: float, t_paste: float | None) -> dict:
     """So giờ Claude xong lượt cuối (bản ghi phiên) với giờ CAO báo `completed` (lần hỏi trạng thái đầu tiên thấy
     nó; hỏi mỗi 0,5 giây). HTTP 200 mà chưa kịp thấy `completed` (bước tự đóng) thì lấy giờ run-step trả về.
-    `cao_lag_s` = giờ CAO báo xong − giờ Claude xong; `cao_never_completed` khi CAO không bao giờ báo xong."""
-    t_cao = next((t for st, t in statuses if st == "completed"), None)
+    `cao_lag_s` = giờ CAO báo xong lần cuối (ổn định) − giờ Claude xong; `cao_never_completed` khi CAO không bao
+    giờ báo xong; `cao_completed_flaps` = số lần CAO báo completed rồi quay lại làm việc."""
+    # Lần ổn định cuối: mục `completed` cuối cùng mà sau nó CAO không quay lại trạng thái làm việc nào (chỉ còn
+    # http_404 khi terminal bị đóng). Mỗi lần completed → khác → completed là một lần chập chờn.
+    done_idx = [i for i, (st, _) in enumerate(statuses) if st == "completed"]
+    later = [st for st, _ in statuses[done_idx[-1] + 1:]] if done_idx else []
+    settled = bool(done_idx) and all(st.startswith("http_") for st in later)
+    t_cao = statuses[done_idx[-1]][1] if settled else None
     src = "trang_thai" if t_cao is not None else None
     if t_cao is None and http == 200:
         t_cao, src = t1, "run_step_tra_ve"
@@ -1888,6 +2165,7 @@ def turn_timing(turns: dict | None, statuses: list, http, t1: float, t_paste: fl
     return {"claude_done": bool(turns and turns.get("claude_done")),
             "claude_done_after_prompt_s": round(t_claude - t_paste, 1) if t_claude and t_paste else None,
             "cao_completed_source": src, "cao_never_completed": t_cao is None,
+            "cao_completed_flaps": max(0, len(done_idx) - 1),
             "cao_lag_s": round(t_cao - t_claude, 1) if t_cao is not None and t_claude is not None else None}
 
 
@@ -2238,16 +2516,7 @@ def run(L: Layout, pause: int, only: tuple[str, ...] | None = None) -> int:
         S["steps_run"] = steps
 
         def checked(step_id: str, r: dict) -> dict:
-            steps[step_id] = r
-            why = stop_reason(step_id, r)
-            if why:
-                if r["tid"] and r["http"] == 200 and not r["rec"].get("end_reason"):
-                    try:
-                        r["seconds_close"] = close_terminal(cao, L, r["tid"])
-                    except OSError:
-                        pass  # phần dọn xoá mọi phiên CAO còn lại
-                raise Stop(why)
-            return r
+            return finish_step(cao, L, step_id, r, steps)
 
         def m5(step_id: str, tag: str, settings):
             write_gate(L, claude, L.worktree, settings)
@@ -2317,40 +2586,11 @@ def run(L: Layout, pause: int, only: tuple[str, ...] | None = None) -> int:
             m5("m5-2", "PROBE-OK-2", SETTINGS_RC)
             full_m1_m2(settings)
 
-        # M2b (subagent theo cách Claude tự chọn) và M2c (subagent tiền cảnh): xác nhận bằng bản ghi phiên, không
-        # bằng lời Claude tự báo. 504 khi Claude đã xong là số đo (CAO không thấy xong): xoá terminal, đi tiếp.
-        def m2x(step_id: str, prompt: str, tag: str) -> None:
-            write_gate(L, claude, L.worktree, settings)
-            r = run_step(cao, L, step_id, prompt, L.worktree, teardown=True, timeout=STEP_TIMEOUTS[step_id],
-                         done_504_ok=True)
-            if r["cao_missed_completion"] and r["tid"]:
-                r["missed_cleanup"] = delete_if_alive(cao, L, r["tid"])
-            steps[step_id] = r
-            tools = transcript_tools(r["rec"].get("sid"))
-            save_raw(L, f"{step_id}-tools.json", tools)
-            low = r["answer"].lower()
-            S[step_id] = {"transcript_found": tools is not None,
-                          "task": tools["subagent_ok"] if tools else None, "skill": tools["skill_ok"] if tools else None,
-                          "mcp": tools["mcp_ok"] if tools else None, "tool_errors": tools["errors"] if tools else None,
-                          "agent_background": tools["agent_background"] if tools else None,
-                          "agent_async_launched": tools["agent_async_launched"] if tools else None,
-                          # câu trả lời chỉ có khi CAO trả 200 (504 không có last_message)
-                          "self_report": {k: (f"{k}=yes" in low) for k in ("task", "skill", "mcp")}
-                          if r["http"] == 200 else None,
-                          "tag_ok": r["answer"].rstrip().endswith(tag) if r["http"] == 200 else None,
-                          "http": r["http"],
-                          "cao_missed_completion": r["cao_missed_completion"],
-                          "missed_cleanup": r.get("missed_cleanup"), "statuses": r["statuses"]}
-            checked(step_id, r)
-            mc = r.get("missed_cleanup")
-            if mc and mc.get("alive_after") is not False:
-                raise Stop(f"{step_id}: CAO không báo xong (504) và terminal {r['tid']} chưa xoá được: dừng các phiên "
-                           "sau, phần dọn xoá tiếp")
-
+        # M2b (subagent theo cách Claude tự chọn) và M2c (subagent tiền cảnh): `m2x_step`.
         if sel("m2b"):
-            m2x("m2b", M2B_PROMPT, "PROBE-OK-4")
+            m2x_step(cao, L, S, steps, "m2b", M2B_PROMPT, "PROBE-OK-4", claude, settings)
         if sel("m2c"):
-            m2x("m2c", M2C_PROMPT, "PROBE-OK-4c")
+            m2x_step(cao, L, S, steps, "m2c", M2C_PROMPT, "PROBE-OK-4c", claude, settings)
 
         # M3: chế độ auto chặn git push --force (repo tạm, origin file://)
         if sel("m3") and S["m3_skip"]:
@@ -2452,6 +2692,8 @@ def _step_summary(S: dict, steps: dict) -> None:
                                                                     "auto_consent_accepted", "unexplained_keys")},
                       "timing": v.get("timing"), "turns": turns_summary(v.get("turns")),
                       "cao_missed_completion": v.get("cao_missed_completion"),
+                      "pending_background": v.get("pending_background"),
+                      "terminal_cleanup": v.get("terminal_cleanup"),
                       "screens_kept": v.get("screens_kept"), "screens_dropped": v.get("screens_dropped")}
                   for k, v in steps.items()}
     S["banner_max_s"] = max((v["seconds_to_banner"] for v in steps.values() if v.get("seconds_to_banner")),
@@ -2533,13 +2775,13 @@ def summary_markdown(S: dict) -> str:
                  f"{yn(d['auto_answered'])} | {yn(d['auto_consent_accepted'])} | {yn(d['unexplained_keys'])} |")
     o += ["", "Lượt của Claude theo bản ghi phiên (chỉ giờ và số đếm) so với lúc CAO báo `completed` (CAO được hỏi mỗi "
           "0,5 giây):", "",
-          "| Bước | Claude xong lượt cuối (giây sau lời giao) | CAO báo xong sau Claude (giây) | CAO không báo xong | "
+          "| Bước | Claude xong lượt cuối (giây sau lời giao) | CAO báo xong sau Claude (giây, lần `completed` cuối; số lần nhảy khỏi `completed`) | CAO không báo xong | "
           "504 khi Claude đã xong | lượt thêm đã trả lời/tổng | lượt thêm không được trả lời | tác vụ nền còn chờ | "
           "màn hình giữ/bỏ |",
           "|---|---|---|---|---|---|---|---|---|"]
     for k, v in (S.get("steps") or {}).items():
         tm, tu = v.get("timing") or {}, v.get("turns") or {}
-        o.append(f"| {k} | {tm.get('claude_done_after_prompt_s')} | {tm.get('cao_lag_s')} | "
+        o.append(f"| {k} | {tm.get('claude_done_after_prompt_s')} | {tm.get('cao_lag_s')} ({tm.get('cao_completed_flaps')}) | "
                  f"{yn(tm.get('cao_never_completed'))} | {yn(v.get('cao_missed_completion'))} | "
                  f"{tu.get('extra_answered')}/{tu.get('extra_total')} | {', '.join(tu.get('unanswered_kinds') or []) or '—'} | "
                  f"{tu.get('pending_background_agents')} | {v.get('screens_kept')}/{v.get('screens_dropped')} |")
@@ -2572,8 +2814,9 @@ def summary_markdown(S: dict) -> str:
         if key not in S:
             continue
         m = S[key]
-        mc = m.get("missed_cleanup") or {}
-        o += ["", f"**{STEP_NAMES[key]}**" + (" (subagent tiền cảnh)" if key == "m2c" else ""),
+        mc = m.get("terminal_cleanup") or {}
+        o += ["", f"**{STEP_NAMES[key]}**" + (" (subagent tiền cảnh)" if key == "m2c" else "")
+              + (f" (lỗi bản thử: {m['probe_error']}: **không phải số đo**)" if m.get("probe_error") else ""),
               f"- theo bản ghi phiên (thấy bản ghi: {yn(m['transcript_found'])}): subagent {yn(m['task'])}; skill "
               f"{yn(m['skill'])}; MCP context7 {yn(m['mcp'])}; lời gọi lỗi {m['tool_errors']}. Claude tự báo: "
               + (", ".join(f"{k} {yn(v)}" for k, v in m["self_report"].items()) + f"; dòng cuối đúng: {yn(m['tag_ok'])}"
@@ -2581,8 +2824,10 @@ def summary_markdown(S: dict) -> str:
               f"- lời gọi Agent/Task, `run_in_background`: {', '.join(m['agent_background'] or []) or 'không có lời gọi'}; "
               f"kết quả có \"Async agent launched\": {yn(m['agent_async_launched'])}",
               f"- HTTP {m['http']}; CAO không thấy Claude xong (504 khi Claude đã xong): {yn(m['cao_missed_completion'])}"
-              + (f"; terminal còn trước khi xoá {yn(mc.get('alive'))}, `DELETE` HTTP {mc.get('delete_http')}, cổng đóng "
-                 f"kết nối {yn(mc.get('gate_closed'))}, còn sau khi xoá {yn(mc.get('alive_after'))}" if mc else ""),
+              + (f"; xoá terminal sau bước không trả 200: `GET` trước {mc.get('get_before')}, `DELETE` HTTP "
+                 f"{mc.get('delete_http')}, `GET` sau {mc.get('get_after')}, cổng đóng kết nối {yn(mc.get('gate_closed'))}, "
+                 f"nhóm tiến trình còn {yn(mc.get('group_alive_after'))}, đã chắc xoá {yn(mc.get('gone'))}" if mc else ""),
+              f"- tác vụ nền còn chờ khi Claude kết thúc lượt cuối: {m.get('pending_background')}",
               f"- chuỗi trạng thái CAO: {' → '.join(str(x) for x in m['statuses'])}"]
     if "m3" in S:
         m = S["m3"]
