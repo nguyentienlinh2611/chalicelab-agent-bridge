@@ -1034,8 +1034,10 @@ GONE = "Kế hoạch không còn (không có hoặc đã hết hạn 30 phút). 
 _plain = runs.plain
 
 
+_line = runs.plain_line   # tên do người làm đặt: một xuống dòng không thành dòng mới trong bảng
 _PARTS = {"head": "commit đang mở", "branch": "nhánh đang mở", "status": "tệp chưa commit",
           "refs": "nhánh, tag hay stash của repo", "gitdir": "cấu hình, hook hay info/ trong thư mục .git",
+          "tracking": "ref theo dõi origin (refs/remotes, như origin/main)",
           "unreadable": "không đọc được", "no_record_before": "không có bản ghi trước run"}
 _KEPT = {finalize.KEPT_RUNNING: "phiên người làm còn chạy", finalize.KEPT_UNREADABLE: "không đọc được bảng đầu nhánh",
          finalize.KEPT_ASKED: "kịch bản yêu cầu giữ", finalize.KEPT_QUESTION: "run dừng để hỏi anh",
@@ -1058,8 +1060,8 @@ def _final_lines(e: dict) -> list[str]:
                    f"commit, {len(r.get('uncommitted') or [])} tệp chưa commit; worktree "
                    + ("đã gỡ." if r.get("removed") else "còn."))
         out += [f"  commit {c[:12]}{c[40:]}" for c in r.get("commits") or []]
-        out += [f"  chưa commit: {x}" for x in r.get("uncommitted") or []]
-        out += [f"  tệp chỉ dẫn agent đã đổi: {x}" for x in r.get("agent_files") or []]
+        out += [f"  chưa commit: {_line(x)}" for x in r.get("uncommitted") or []]
+        out += [f"  tệp chỉ dẫn agent đã đổi: {_line(x)}" for x in r.get("agent_files") or []]
     for name, v in (f.get("remote_branch") or {}).items():
         out.append(f"Nhánh {h['branch']} của {name} trên origin: {_REMOTE.get(v, v)}.")
     if "kept_worktrees" in f:
@@ -1067,7 +1069,8 @@ def _final_lines(e: dict) -> list[str]:
                                         if f.get("kept_worktrees") else "không."))
     if "containers_new" in f:
         c = f["containers_new"]
-        out.append("Container mới: " + ("không đọc được docker." if c is None else ", ".join(c) or "không có.")
+        out.append("Container mới: " + ("không đọc được docker." if c is None
+                                         else ", ".join(_line(x) for x in c) or "không có.")
                    + (" Chỉ liệt kê, không dừng." if c else ""))
     for name, parts in (f.get("source_changed_parts") or {}).items():
         out.append(f"Repo thật {name} đã đổi trong lúc run: " + ", ".join(_PARTS.get(p, p) for p in parts)
@@ -1077,9 +1080,12 @@ def _final_lines(e: dict) -> list[str]:
                    "hay người khác). Kiểm remote.")
     elif "remote_refs_changed" in f and f["remote_refs_changed"] is None:
         out.append("Không so được ref trên origin trước và sau run.")
+    if finalize.REMOTE_SKIPPED in (f.get("warnings") or []):
+        out.append("Không liên hệ origin: cấu hình git của repo hay cấu hình git chung đã đổi trong lúc run (hoặc không "
+                   "so được, hoặc phiên người làm có thể còn chạy). Không biết có gì bị push hay không; kiểm remote.")
     if f.get("memory_changed"):
         out.append("Tệp ghi nhớ đổi trong lúc run (có thể gồm thay đổi của phiên khác của anh): "
-                   + ", ".join(f["memory_changed"]))
+                   + ", ".join(_line(x) for x in f["memory_changed"]))
     out += [f"Bản ghi phiên: {x}" for x in f.get("sessions") or []]
     return out
 

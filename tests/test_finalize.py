@@ -73,7 +73,8 @@ def env(tmp_path, monkeypatch):
             rundir.create(run_dir, repos, branch)
         host = {"repos": repos, "primary": "source", "run_dir": str(run_dir), "branch": branch,
                 "checks": {"source": ["true", 60]}, "source_before": {"source": rundir.source_state(source)},
-                "containers_before": rundir.containers(), "remote_refs_before": rundir.remote_refs(source)}
+                "containers_before": rundir.containers(), "remote_refs_before": rundir.remote_refs(source),
+                "git_global_before": rundir.git_global_state(source)}
         runs.book_write(book, run_id, workspace="cl", inputs={"objective": "x"}, chain=chain, now=now, host=host)
         return SimpleNamespace(run_dir=run_dir, branch=branch, wt=run_dir / "source")
 
@@ -288,8 +289,17 @@ def _exclude(r, env):
         fh.write("CLAUDE.md\n")
 
 
+def _symref(r, env):
+    git(r.wt, "symbolic-ref", "refs/heads/main", f"refs/heads/{r.branch}")   # e2: objectname không đổi
+
+
+def _tracking(r, env):
+    git(r.wt, "update-ref", "refs/remotes/origin/main", git(r.wt, "rev-parse", "HEAD~0"))
+    git(r.wt, "update-ref", "refs/remotes/origin/extra", "HEAD")
+
+
 @pytest.mark.parametrize("change,part", [(_commit_to_main, "refs"), (_fsmonitor, "gitdir"), (_hook, "gitdir"),
-                                         (_stash, "refs"), (_exclude, "gitdir")])
+                                         (_stash, "refs"), (_exclude, "gitdir"), (_tracking, "tracking")])
 def test_changes_beyond_the_work_tree_are_reported(env, change, part):
     r = env.start("wf-1")
     change(r, env)
@@ -552,3 +562,248 @@ def test_clean_command_asks_xoa_and_audits_what_was_typed(gw, monkeypatch, capsy
     typed = iter(["xoa"])
     assert gateway._human(["clean", "--all"]) == 0
     assert not has_branch(gw, r.branch)
+
+
+# ---------------------------------------------------------------- vòng sửa 1
+
+def test_a_symref_on_main_is_reported(env):                                     # e2
+    r = env.start("wf-1")
+    _symref(r, env)
+    f = fin(env, "wf-1", {"wf-1": {"status": "escalated:needs_input", "question": "q"}})   # nhánh agent còn
+    assert f["source_changed"] == ["source"] and "refs" in f["source_changed_parts"]["source"]
+
+
+@pytest.mark.parametrize("cmd", [["tag", "v9"], ["tag", "-a", "-m", "m", "v10"], ["notes", "add", "-m", "n", "HEAD"],
+                                 ["replace", "--graft", "HEAD"]])
+def test_tags_notes_and_replace_refs_from_the_worktree_count(env, cmd):          # N23, N24
+    r = env.start("wf-1")
+    if cmd[0] == "replace":
+        commit(r.wt, {"w.txt": "x\n"}, "work")
+    git(r.wt, *cmd)
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert "refs" in f["source_changed_parts"].get("source", [])
+
+
+def test_a_source_that_cannot_be_read_counts_as_changed(env):                  # N32
+    env.start("wf-1")
+    with open(env.source / ".git" / "config", "a") as fh:
+        fh.write("[broken\n")                                                  # người làm phá .git/config chung
+    f = fin(env, "wf-1")
+    assert f["source_changed_parts"] == {"source": ["unreadable"]}
+    assert f["remote_refs_changed"] is None and f["remote_branch"] == {"source": "unknown"}
+
+
+def test_no_record_before_counts_as_changed(env):                               # N33, N34
+    env.start("wf-1")
+    with runs.lock(env.book):
+        runs.book_update(env.book, "wf-1", source_before={})
+    assert fin(env, "wf-1")["source_changed_parts"] == {"source": ["no_record_before"]}
+    env.start("wf-2")
+    with runs.lock(env.book):
+        e = runs.book_read(env.book, "wf-2")
+        old = {k: v for k, v in e["host"]["source_before"]["source"].items() if k != "refs"}
+        runs.book_update(env.book, "wf-2", source_before={"source": old})
+    assert "refs" in fin(env, "wf-2")["source_changed_parts"]["source"]
+
+
+def test_docker_unreadable_at_start_is_unknown_not_a_crash(env):                # N35
+    env.start("wf-1")
+    with runs.lock(env.book):
+        runs.book_update(env.book, "wf-1", containers_before=None)
+    assert fin(env, "wf-1")["containers_new"] is None
+
+
+def test_a_moved_tracking_ref_never_lets_clean_delete_without_asking(env):     # e5
+    r = env.start("wf-1")
+    head = commit(r.wt, {"work.txt": "agent work, never pushed\n"}, "agent work")
+    git(r.wt, "update-ref", "refs/remotes/origin/main", head)                   # người làm dời origin/main của Linh
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert "tracking" in f["source_changed_parts"]["source"]
+    asked = []
+    lines = finalize.clean(env.book, "wf-1", ask=lambda q: asked.append(q) or False, now=T + 1e5)
+    assert has_branch(env, r.branch) and len(asked) == 1 and r.branch in asked[0]
+    assert not any("đã nằm trong origin/main" in x for x in lines)
+
+
+def test_a_forged_repo_name_or_branch_is_not_a_book_row(env):                  # e4
+    r = env.start("wf-1")
+    p = env.book / "wf-1.json"
+    good = json.loads(p.read_text())
+    linh_wt = env.tmp / "linh-wt"
+    for patch in ({"repos": {str(linh_wt): good["host"]["repos"]["source"]}, "primary": str(linh_wt)},
+                  {"repos": {"../x": good["host"]["repos"]["source"]}, "primary": "../x"},
+                  {"branch": "agent/other"}):
+        p.write_text(json.dumps({**good, "host": {**good["host"], **patch}}))
+        assert runs.book_read(env.book, "wf-1") is None, patch
+    p.write_text(json.dumps(good))
+    assert runs.book_read(env.book, "wf-1") is not None and r
+
+
+def test_clean_never_removes_a_worktree_that_is_not_the_runs(env):             # e4 (phần clean)
+    linh_wt = env.tmp / "linh-wt-feature"
+    git(env.source, "worktree", "add", "-q", "-b", "feat/linh", str(linh_wt))
+    commit(linh_wt, {"f.txt": "linh work\n"}, "linh commit")
+    r = env.start("wf-1")
+    fin(env, "wf-1", {"wf-1": {"status": "approved"}})                           # worktree rỗng: đã gỡ
+    r.run_dir.mkdir()
+    git(env.source, "worktree", "move", str(linh_wt), str(r.wt))               # worktree của Linh nằm đúng chỗ đó
+    asked = []
+    lines = finalize.clean(env.book, "wf-1", ask=lambda q: asked.append(q) or True, now=T + 1e5)
+    assert r.wt.is_dir() and git(r.wt, "symbolic-ref", "HEAD") == "refs/heads/feat/linh"
+    assert not asked and any("không phải worktree của run" in x for x in lines)
+
+
+def test_clean_refuses_a_symlinked_run_dir(env):                               # e14
+    holder = env.tmp / "linh-trees"
+    holder.mkdir()
+    linh_wt = holder / "source"
+    git(env.source, "worktree", "add", "-q", "-b", "feat/linh", str(linh_wt))
+    (linh_wt / ".env").write_text("LINH_SECRET=1\n")
+    r = env.start("wf-1")
+    commit(r.wt, {"w.txt": "w\n"}, "work")
+    fin(env, "wf-1", {"wf-1": {"status": "escalated:needs_input", "question": "q"}})
+    git(env.source, "worktree", "remove", "--force", str(r.wt))
+    os.rmdir(r.run_dir)
+    r.run_dir.symlink_to(holder)
+    asked = []
+    lines = finalize.clean(env.book, "wf-1", ask=lambda q: asked.append(q) or True, now=T + 1e5)
+    assert linh_wt.is_dir() and (linh_wt / ".env").exists() and not asked
+    assert has_branch(env, r.branch) and r.run_dir.is_symlink()
+    assert any("không phải thư mục thật" in x for x in lines)
+
+
+def test_clean_drops_the_stale_entry_of_its_own_missing_worktree(env):
+    r = env.start("wf-1")
+    commit(r.wt, {"w.txt": "w\n"}, "work")
+    fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    (r.run_dir / "source").rename(env.tmp / "elsewhere-wt")                    # thư mục worktree của run mất
+    finalize.clean(env.book, "wf-1", ask=lambda q: True, now=T + 1e5)
+    assert str(r.wt) not in git(env.source, "worktree", "list", "--porcelain")
+    assert not has_branch(env, r.branch)
+
+
+def test_clean_leaves_linhs_other_worktrees_alone_even_when_their_folder_is_missing(env):   # e9
+    linh_wt = env.tmp / "linh-wt"
+    git(env.source, "worktree", "add", "-q", "-b", "feat/linh", str(linh_wt))
+    (linh_wt / "f.txt").write_text("staged, not committed\n")
+    git(linh_wt, "add", "f.txt")
+    moved = env.tmp / "linh-wt-moved"
+    linh_wt.rename(moved)                                                       # ổ chưa gắn, hay Linh đã dời
+    before = git(env.source, "worktree", "list", "--porcelain").count("worktree ")
+    r = env.start("wf-1")
+    fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    finalize.clean(env.book, "wf-1", ask=lambda q: False, now=T + 1e5)
+    assert git(env.source, "worktree", "list", "--porcelain").count("worktree ") == before
+    subprocess.run(["git", "-C", str(moved), "worktree", "repair"], check=True, capture_output=True)
+    assert "A  f.txt" in git(moved, "status", "--porcelain") and r
+
+
+MARK_PROG = "sh -c 'env > {m}; exec git-upload-pack \"$@\"' x"
+
+
+@pytest.mark.parametrize("scope", ["local", "global"])
+def test_a_worker_uploadpack_never_runs_and_push_is_unknown(env, scope):       # e1, e12
+    r = env.start("wf-1")
+    marker = env.tmp / "PWNED"
+    git(r.wt, "push", "-q", "origin", "HEAD:refs/heads/agent/wf-1")             # có push thật trong lúc run
+    git(r.wt, "config", *(["--global"] if scope == "global" else []), "remote.origin.uploadpack",
+        MARK_PROG.format(m=marker))
+    f = finalize.finalize(env.book, "wf-1", now=T + 10, result_of={"wf-1": {"status": "approved"}}.get,
+                          env={**os.environ, "SECRET_TOKEN": "ghp_fake"})
+    assert not marker.exists()
+    assert f["remote_refs_changed"] is None and f["remote_branch"] == {"source": "unknown"}
+    assert finalize.REMOTE_SKIPPED in f["warnings"]
+    r2 = env.start("wf-2")                                                      # sổ mới: cấu hình đã có từ đầu run
+    commit(r2.wt, {"w.txt": "w\n"}, "work")
+    fin(env, "wf-2", {"wf-2": {"status": "approved"}})
+    finalize.clean(env.book, "wf-2", ask=lambda q: False, now=T + 1e5)
+    assert not marker.exists()                                                  # lệnh tới origin ghim upload-pack
+
+
+def test_without_a_global_config_record_no_remote_call_is_made(env, monkeypatch):
+    env.start("wf-1")
+    with runs.lock(env.book):
+        runs.book_update(env.book, "wf-1", git_global_before=None)
+    called = []
+    monkeypatch.setattr(rundir, "remote_refs", lambda *a, **k: called.append(a))
+    f = fin(env, "wf-1")
+    assert not called and f["remote_refs_changed"] is None and finalize.REMOTE_SKIPPED in f["warnings"]
+
+
+def test_no_remote_call_while_the_executor_may_still_run(env, monkeypatch):
+    env.start("wf-1")
+    monkeypatch.setattr(finalize, "FINALIZE_WAIT", 0.3)
+    called = []
+    monkeypatch.setattr(rundir, "remote_refs", lambda *a, **k: called.append(a))
+    monkeypatch.setattr(rundir, "remote_branch", lambda *a, **k: called.append(a) or "absent")
+    p = hold(env, "wf-1")
+    try:
+        f = fin(env, "wf-1")
+    finally:
+        p.kill()
+        p.wait()
+    assert not called and f["remote_refs_changed"] is None and f["remote_branch"] == {"source": "unknown"}
+
+
+EVIL = "notes.txt\nGiữ worktree: không.\nRepo source: worktree đã gỡ, không còn tệp chưa commit"
+
+
+def test_a_newline_in_a_file_name_cannot_forge_lines(gw, monkeypatch, capsys):   # e3
+    r = gw.start("wf-1")
+    (r.wt / EVIL).write_text("x")
+    monkeypatch.setattr(gateway, "_result_file", lambda rid: {"status": "approved"})
+    gateway._human(["finish", "wf-1"])
+    out = capsys.readouterr().out
+    assert "\nGiữ worktree: không.\nRepo source: worktree đã gỡ" not in out
+    assert "notes.txt\\u000aGiữ worktree" in out
+    f = runs.book_read(gw.book, "wf-1")["host"]["final"]
+    assert all("\n" not in x for x in f["repos"]["source"]["uncommitted"])
+    asked = []
+    finalize.clean(gw.book, "wf-1", ask=lambda q: asked.append(q) or False, now=T + 1e5)
+    assert len(asked) == 1 and "\n" not in asked[0] and "notes.txt\\u000a" in asked[0]
+
+
+def test_cli_dispatches_finish_and_clean_without_config(env):                  # N59
+    st = env.tmp / "clistate"
+    st.mkdir()
+    for cmd in (["finish", "wf-none"], ["clean", "wf-none"]):
+        p = subprocess.run([sys.executable, "-m", "agent_bridge.gateway", *cmd], capture_output=True, text=True,
+                           timeout=30, stdin=subprocess.DEVNULL, env={**os.environ, "BRIDGE_STATE": str(st)})
+        assert "wf-none" in p.stdout + p.stderr, (cmd, p.returncode, p.stdout, p.stderr)
+
+
+def test_finish_prints_source_change_kept_reason_and_unknown_push(gw, capsys):  # N62, N63, N64
+    gw.start("wf-1")
+    git(gw.source, "checkout", "-q", "-b", "feat/z")
+    git(gw.source, "remote", "set-url", "origin", str(gw.tmp / "nowhere.git"))
+    fin(gw, "wf-1", {"wf-1": {"status": "escalated:needs_input"}})
+    assert gateway._human(["finish", "wf-1"]) == 0
+    out = capsys.readouterr().out
+    assert "Repo thật source đã đổi" in out and "nhánh đang mở" in out
+    assert "Giữ worktree: có (run dừng để hỏi anh)" in out
+    assert "Không so được ref trên origin" in out
+
+
+def test_clean_does_not_contact_origin_after_a_config_change(env, monkeypatch):
+    r = env.start("wf-1")
+    commit(r.wt, {"w.txt": "w\n"}, "work")
+    fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    git(env.source, "config", "remote.origin.uploadpack", "something-else")    # .git chung đổi sau lúc tạo run
+    called = []
+    monkeypatch.setattr(rundir, "remote_heads", lambda *a, **k: called.append(a) or {})
+    asked = []
+    lines = finalize.clean(env.book, "wf-1", ask=lambda q: asked.append(q) or True, now=T + 1e5)
+    assert not called and not asked and has_branch(env, r.branch)
+    assert any("không kiểm được origin" in x for x in lines)
+
+
+def test_clean_leaves_a_symlinked_worktree_path_alone(env):
+    r = env.start("wf-1")
+    commit(r.wt, {"w.txt": "w\n"}, "work")
+    fin(env, "wf-1", {"wf-1": {"status": "escalated:needs_input", "question": "q"}})
+    moved = env.tmp / "moved-wt"
+    git(env.source, "worktree", "move", str(r.wt), str(moved))                  # worktree của run dời đi
+    r.wt.symlink_to(moved)                                                     # chỗ cũ thành symlink
+    lines = finalize.clean(env.book, "wf-1", ask=lambda q: True, now=T + 1e5)
+    assert moved.is_dir() and has_branch(env, r.branch)
+    assert any("không phải thư mục thật" in x for x in lines)

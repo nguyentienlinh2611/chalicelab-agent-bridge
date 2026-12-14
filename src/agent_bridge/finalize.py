@@ -19,8 +19,25 @@ Phát hiện push (`remote_refs_changed`) so sha256 của `git ls-remote origin`
 - ref do người khác đẩy lên origin trong lúc run chạy cũng làm nó đúng: báo, không kết luận ai đẩy.
 Chỉ đo repo `primary` (gateway lưu một `remote_refs_before`).
 
+Lệnh tới origin chạy chương trình do cấu hình git chọn, mà người làm ghi được cả cấu hình của repo (thư mục .git chung
+với worktree) lẫn cấu hình git chung của Linh. Nên:
+- mọi lệnh tới origin ghim `--upload-pack=git-upload-pack`, `core.sshCommand=ssh`, `protocol.ext.allow=never`
+  (`rundir.REMOTE_FLAGS`);
+- `finalize` không gọi origin, và báo `remote_refs_changed: None`, `remote_branch: unknown` cùng `REMOTE_SKIPPED`, khi:
+  thư mục .git chung của một repo đã đổi (`gitdir`), không đọc được hay không có bản trước run; cấu hình git chung
+  (`rundir.git_global_state`) khác lúc tạo run hay không có bản ghi lúc đó (`git_global_before`); hoặc phiên người làm
+  có thể còn sống (không giành được khoá chuỗi). `clean` làm như vậy so với lúc run cuối của chuỗi bắt đầu.
+Giới hạn còn lại: không thấy cấu hình người làm sửa rồi trả lại y như cũ trước lúc chốt; không che `~/.ssh/config`
+(ProxyCommand chỉ chạy với remote ssh), cấu hình hệ thống, hay biến GIT_SSH* có sẵn trong môi trường của gateway.
+
+`clean` không chạy `git worktree prune` (lệch brief, có chủ ý): prune xoá mục quản trị của mọi worktree mà thư mục
+không có mặt lúc đó, kể cả worktree của Linh nằm trên ổ chưa gắn hay đã dời, và mất HEAD với index của nó. Thay vào
+đó `clean` chỉ gỡ đúng mục mà `git worktree list` cho thấy là đường dẫn worktree của run, ở nhánh `agent/<chuỗi>`
+(`worktree remove --force` gỡ được cả mục mà thư mục đã mất).
+
 Chữ do người làm điều khiển (tiêu đề commit, tên tệp, bảng diff) được lưu sau khi ký tự điều khiển và ký tự định dạng
-hiện thành \\uXXXX (`runs.plain`). Gateway che bí mật thêm trước khi trả ra MCP.
+hiện thành \\uXXXX (`runs.plain`); tên (tệp, container, ghi nhớ) dùng `runs.plain_line`, nên một xuống dòng trong
+tên không thành dòng mới trong bảng hay câu hỏi `xoa`. Gateway che bí mật thêm trước khi trả ra MCP.
 """
 from __future__ import annotations
 
@@ -45,6 +62,9 @@ LOG_MAX = 20_000_000    # byte đọc tối đa của sổ cổng
 MEMORY_NOTE = "may include changes by other sessions of the user"
 PUSH_WARNING = ("The refs on origin changed while the run was open: something was pushed to the remote, by this "
                 "run or by someone else. Check the remote before trusting that nothing was pushed.")
+REMOTE_SKIPPED = ("The server did not contact origin: the repository's shared git settings or the user's global git "
+                  "settings changed during the run, could not be compared, or the executor may still be running. "
+                  "Whether anything was pushed is unknown; check the remote.")
 KEPT_RUNNING = "executor still running"
 KEPT_UNREADABLE = "the branch table could not be read"
 KEPT_ASKED = "the caller asked to keep the worktrees"
@@ -53,6 +73,7 @@ KEPT_CONTINUATION = "a continuation of the chain ended without approval"
 _SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,127}")
 _LIST_MAX = rundir.LIST_MAX
 _plain = runs.plain
+_plain_line = runs.plain_line
 
 
 @contextlib.contextmanager
@@ -103,8 +124,8 @@ def _clean_row(row: dict) -> dict:
     return {"base": row.get("base"), "head": row.get("head"),
             "commits": [_plain(c) for c in row.get("commits") or []],
             "diff_stat": _plain(row.get("diff_stat") or ""),
-            "uncommitted": [_plain(f) for f in row.get("uncommitted") or []],
-            "agent_files": [_plain(f) for f in row.get("agent_files") or []]}
+            "uncommitted": [_plain_line(f) for f in row.get("uncommitted") or []],
+            "agent_files": [_plain_line(f) for f in row.get("agent_files") or []]}
 
 
 def _source_changes(host: dict) -> dict[str, list[str]]:
@@ -128,6 +149,18 @@ def _source_changes(host: dict) -> dict[str, list[str]]:
     return out
 
 
+_UNSAFE_PARTS = {"gitdir", "unreadable", "no_record_before"}
+
+
+def _remote_safe(changes: dict[str, list[str]], global_before: str | None, primary: Path,
+                 env: Mapping | None) -> bool:
+    """Được gọi origin không: .git chung của mọi repo còn như lúc tạo run, và cấu hình git chung cũng vậy. Thiếu bản
+    ghi lúc tạo run là "đã đổi"."""
+    if any(_UNSAFE_PARTS & set(parts) for parts in changes.values()):
+        return False
+    return global_before is not None and rundir.git_global_state(primary, env) == global_before
+
+
 def _memory_changed(host: dict) -> list[str]:
     """Tên các tệp dưới thư mục ghi nhớ có mtime sau lúc run bắt đầu (R18). M1: ghi nhớ là của checkout chính của repo
     `primary`; thư mục dự án của worktree cũng được xem vì Claude tạo nó cho bản ghi phiên. Không đi theo symlink."""
@@ -144,7 +177,7 @@ def _memory_changed(host: dict) -> list[str]:
                 p = Path(top) / f
                 try:
                     if os.lstat(p).st_mtime > since:
-                        found.append(_plain(str(p.relative_to(d))))
+                        found.append(_plain_line(str(p.relative_to(d))))
                 except OSError:
                     continue
             subdirs.sort()
@@ -232,19 +265,21 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
         removed = _remove_empty(host, table) if table is not None and not reason else {}
         repos = None if table is None else {n: {**_clean_row(r), "removed": removed.get(n, False)}
                                             for n, r in table.items()}
-        changes = _source_changes(host)
+        changes = _source_changes(host)        # trước mọi lệnh tới origin: quyết định có được gọi origin không
         primary = Path(host["repos"][host["primary"]]["source"])
+        remote_ok = got and _remote_safe(changes, host.get("git_global_before"), primary, env)
         before_refs = host.get("remote_refs_before")
-        after_refs = rundir.remote_refs(primary, timeout=REMOTE_REFS_TIMEOUT, env=env) if before_refs else None
+        after_refs = rundir.remote_refs(primary, timeout=REMOTE_REFS_TIMEOUT, env=env) \
+            if before_refs and remote_ok else None
         pushed = None if before_refs is None or after_refs is None else after_refs != before_refs
         before_c, after_c = host.get("containers_before"), rundir.containers()
         final = {
             "repos": repos,
-            "remote_branch": {n: rundir.remote_branch(Path(s["source"]), host["branch"], env)
-                              for n, s in host["repos"].items()},
+            "remote_branch": {n: rundir.remote_branch(Path(s["source"]), host["branch"], env) if remote_ok
+                              else "unknown" for n, s in host["repos"].items()},
             "remote_refs_changed": pushed,
             "containers_new": None if before_c is None or after_c is None
-            else [_plain(c) for c in after_c if c not in before_c],
+            else [_plain_line(c) for c in after_c if c not in before_c],
             "source_changed": sorted(changes),
             "source_changed_parts": changes,
             "memory_changed": _memory_changed(host),
@@ -252,7 +287,7 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
             "sessions": _sessions(run_id),
             "kept_worktrees": bool(reason),
             "kept_reason": reason,
-            "warnings": [PUSH_WARNING] if pushed else [],
+            "warnings": ([PUSH_WARNING] if pushed else []) + ([] if remote_ok else [REMOTE_SKIPPED]),
         }
         with runs.lock(book):
             again = runs.book_read(book, run_id)
@@ -286,57 +321,117 @@ def _claude_json_has(paths: list[str]) -> list[str]:
     return [p for p in paths if isinstance(projects, dict) and p in projects]
 
 
-def _clean_chain(host: dict, repos: dict[str, str], ask: Callable[[str], bool], env: Mapping | None) -> list[str]:
+def _worktree_branches(src: Path) -> dict[str, str | None] | None:
+    """{đường dẫn worktree (realpath, như git ghi): ref nhánh hay None} theo `git worktree list --porcelain -z`."""
+    p = rundir._git(src, "worktree", "list", "--porcelain", "-z")
+    if not rundir._ok(p):
+        return None
+    out: dict[str, str | None] = {}
+    path = None
+    for field in p.stdout.split(b"\0"):
+        if field.startswith(b"worktree "):
+            path = os.fsdecode(field[9:])
+            out[path] = None
+        elif field.startswith(b"branch ") and path is not None:
+            out[path] = field[7:].decode(errors="replace")
+    return out
+
+
+def _real_dir(path: Path) -> bool | None:
+    """True: thư mục thật (lstat, không phải symlink); False: có mà không phải; None: không có."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode)
+
+
+def _clean_worktree(name: str, src: Path, wt: Path, branch: str, ask: Callable[[str], bool]) -> list[str]:
+    """Gỡ worktree của run, và chỉ nó: đường dẫn mà git liệt kê đúng là `wt` (realpath) ở `refs/heads/<branch>`."""
+    listed = _worktree_branches(src)
+    here = _real_dir(wt)
+    if listed is None:
+        return [f"Worktree {name}: không đọc được danh sách worktree; để nguyên."] if here is not None else []
+    target = os.path.realpath(wt)
+    if listed.get(target, "") != f"refs/heads/{branch}":
+        return [f"{wt}: không phải worktree của run; để nguyên."] if here is not None else []
+    if here is None:                    # thư mục đã mất, mục quản trị còn: gỡ đúng mục đó, không prune cả repo
+        ok = rundir._ok(rundir._git(src, "worktree", "remove", "--force", "--end-of-options", target))
+        return [f"Worktree {name}: thư mục đã mất; " + ("đã gỡ mục của nó trong git." if ok else "gỡ mục không được.")]
+    if here is False:
+        return [f"Worktree {name} ({wt}): không phải thư mục thật; để nguyên."]
+    dirty = rundir._status(wt)
+    if dirty is None:
+        return [f"Worktree {name} ({wt}): không đọc được trạng thái git; để nguyên."]
+    if dirty:
+        files = ", ".join(_plain_line(rundir._text(f)) for f in dirty[:5]) + (", …" if len(dirty) > 5 else "")
+        q = (f"Worktree {name} ({wt}) có {len(dirty)} tệp chưa commit: {files}. "
+             f"Xoá worktree cùng các tệp đó? Gõ 'xoa' để đồng ý: ")
+        if not ask(_plain_line(q)):
+            return [f"Worktree {name}: giữ (có tệp chưa commit)."]
+        ok = rundir._ok(rundir._git(src, "worktree", "remove", "--force", "--end-of-options", target))
+        return [f"Worktree {name}: " + ("đã xoá (kèm tệp chưa commit)." if ok else "xoá không được.")]
+    ok = rundir._ok(rundir._git(src, "worktree", "remove", "--end-of-options", target))
+    return [f"Worktree {name}: " + ("đã xoá." if ok else "xoá không được; để nguyên.")]
+
+
+def _clean_branch(name: str, src: Path, wt: Path, branch: str, ask: Callable[[str], bool],
+                  heads: dict[str, str] | None) -> list[str]:
+    """`heads`: nhánh trên origin (ls-remote) hoặc None khi không hỏi được / không được hỏi."""
+    sha = rundir._sha(src, f"refs/heads/{branch}")
+    if sha is None:
+        return [f"Nhánh {branch} của {name}: không còn (hoặc không đọc được)."]
+    if os.path.lexists(wt):
+        return [f"Nhánh {branch} của {name}: giữ, vì worktree còn."]
+    if heads is None:
+        return [f"Nhánh {branch} của {name}: không kiểm được origin; giữ."]
+    # "Đã merge" chỉ khi origin/main cục bộ đúng bằng main trên origin: người làm dời được refs/remotes/origin/main
+    # từ worktree của nó. `branch -d` so với HEAD của Linh, nên không dùng.
+    tracked = rundir._sha(src, "refs/remotes/origin/main")
+    merged = tracked is not None and heads.get("refs/heads/main") == tracked and rundir._ok(
+        rundir._git(src, "merge-base", "--is-ancestor", sha, tracked))
+    if merged:
+        ok = rundir._ok(rundir._git(src, "branch", "-D", "--end-of-options", branch))
+        return [f"Nhánh {branch} của {name}: " + ("đã xoá (đã nằm trong origin/main)." if ok else "xoá không được.")]
+    if f"refs/heads/{branch}" in heads:
+        return [f"Nhánh {branch} của {name}: đã có trên origin; không xoá, chỉ liệt kê."]
+    main = heads.get("refs/heads/main")
+    n = rundir._git(src, "rev-list", "--count", sha, *([f"^{main}"] if main and rundir._sha(src, main) else []))
+    count = n.stdout.decode().strip() if rundir._ok(n) else "?"
+    q = (f"Nhánh {branch} của {name} có {count} commit chưa vào main trên origin và chưa có trên origin. "
+         f"Xoá nhánh? Gõ 'xoa' để đồng ý: ")
+    if not ask(_plain_line(q)):
+        return [f"Nhánh {branch} của {name}: giữ."]
+    ok = rundir._ok(rundir._git(src, "branch", "-D", "--end-of-options", branch))
+    return [f"Nhánh {branch} của {name}: " + ("đã xoá." if ok else "xoá không được.")]
+
+
+def _clean_chain(last: dict, repos: dict[str, str], ask: Callable[[str], bool], env: Mapping | None) -> list[str]:
+    """`last`: `host` của run cuối của chuỗi (run_dir và nhánh chung cả chuỗi; bản trước run để biết có được gọi
+    origin không)."""
+    run_dir, branch = Path(last["run_dir"]), last["branch"]
+    if _real_dir(run_dir) is False:
+        return [f"Thư mục run {run_dir} không phải thư mục thật (symlink hay tệp); không dọn gì."]
     out: list[str] = []
-    run_dir, branch = Path(host["run_dir"]), host["branch"]
+    before = last.get("source_before") or {}
     for name, source in repos.items():
-        src = Path(source)
-        wt = run_dir / name
-        if os.path.lexists(wt):
-            dirty = rundir._status(wt) if wt.is_dir() and not wt.is_symlink() else None
-            if dirty is None:
-                out.append(f"Worktree {name} ({wt}): không đọc được trạng thái git; để nguyên.")
-            elif dirty:
-                files = ", ".join(rundir._text(f) for f in dirty[:5]) + (", …" if len(dirty) > 5 else "")
-                q = (f"Worktree {name} ({wt}) có {len(dirty)} tệp chưa commit: {files}. "
-                     f"Xoá worktree cùng các tệp đó? Gõ 'xoa' để đồng ý: ")
-                if ask(_plain(q)):
-                    ok = rundir._ok(rundir._git(src, "worktree", "remove", "--force", "--end-of-options", str(wt)))
-                    out.append(f"Worktree {name}: " + ("đã xoá (kèm tệp chưa commit)." if ok else "xoá không được."))
-                else:
-                    out.append(f"Worktree {name}: giữ (có tệp chưa commit).")
-            else:
-                ok = rundir._ok(rundir._git(src, "worktree", "remove", "--end-of-options", str(wt)))
-                out.append(f"Worktree {name}: " + ("đã xoá." if ok else "xoá không được; để nguyên."))
-        sha = rundir._sha(src, f"refs/heads/{branch}")
-        # `branch -d` so với HEAD của Linh, nên hỏi thẳng origin/main; mã 1 là "chưa nằm trong", lỗi khác cũng vậy
-        merged = sha is not None and rundir._ok(
-            rundir._git(src, "merge-base", "--is-ancestor", sha, "refs/remotes/origin/main"))
-        if sha is None:
-            out.append(f"Nhánh {branch} của {name}: không còn (hoặc không đọc được).")
-        elif os.path.lexists(wt):
-            out.append(f"Nhánh {branch} của {name}: giữ, vì worktree còn.")
-        elif merged:
-            ok = rundir._ok(rundir._git(src, "branch", "-D", "--end-of-options", branch))
-            out.append(f"Nhánh {branch} của {name}: " + ("đã xoá (đã nằm trong origin/main)." if ok
-                                                          else "xoá không được."))
-        else:
-            remote = rundir.remote_branch(src, branch, env)
-            if remote == "present":
-                out.append(f"Nhánh {branch} của {name}: đã có trên origin; không xoá, chỉ liệt kê.")
-            elif remote == "unknown":
-                out.append(f"Nhánh {branch} của {name}: không hỏi được origin; giữ.")
-            else:
-                n = rundir._git(src, "rev-list", "--count", f"refs/remotes/origin/main..{sha}")
-                count = n.stdout.decode().strip() if rundir._ok(n) else "?"
-                q = (f"Nhánh {branch} của {name} có {count} commit chưa vào origin/main và chưa có trên origin. "
-                     f"Xoá nhánh? Gõ 'xoa' để đồng ý: ")
-                if ask(_plain(q)):
-                    ok = rundir._ok(rundir._git(src, "branch", "-D", "--end-of-options", branch))
-                    out.append(f"Nhánh {branch} của {name}: " + ("đã xoá." if ok else "xoá không được."))
-                else:
-                    out.append(f"Nhánh {branch} của {name}: giữ.")
-        rundir._git(src, "worktree", "prune")
+        if not rundir._NAME.fullmatch(name):
+            out.append("Bỏ qua một repo có tên lạ trong sổ.")
+            continue
+        src, wt = Path(source), run_dir / name
+        out += _clean_worktree(name, src, wt, branch, ask)
+        try:
+            now = rundir.source_state(src)
+        except rundir.RunDirError:
+            now = None
+        b = before.get(name) if isinstance(before.get(name), dict) else {}
+        safe = (now is not None and b.get("gitdir") == now["gitdir"] and last.get("git_global_before") is not None
+                and rundir.git_global_state(src, env) == last["git_global_before"])
+        heads = rundir.remote_heads(src, env=env) if safe else None
+        out += _clean_branch(name, src, wt, branch, ask, heads)
+    left: list[str] = []
     try:
         os.rmdir(run_dir)
         out.append(f"Thư mục run {run_dir}: đã xoá.")
@@ -345,14 +440,18 @@ def _clean_chain(host: dict, repos: dict[str, str], ask: Callable[[str], bool], 
     except OSError as e:
         if e.errno in (errno.ENOTEMPTY, errno.EEXIST):
             try:
-                left = sorted(os.listdir(run_dir))
+                fd = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+                try:
+                    left = sorted(os.listdir(fd))
+                finally:
+                    os.close(fd)
             except OSError:
                 left = []
-            shown = ", ".join(left[:20]) + (", …" if len(left) > 20 else "")
+            shown = ", ".join(_plain_line(x) for x in left[:20]) + (", …" if len(left) > 20 else "")
             out.append(f"Thư mục run {run_dir} còn: {shown}. Không xoá; xem rồi tự xoá nếu muốn.")
         else:
             out.append(f"Thư mục run {run_dir}: không xoá được.")
-    places = [str(run_dir)] + [str(run_dir / n) for n in repos]
+    places = [str(run_dir)] + [str(run_dir / n) for n in repos if rundir._NAME.fullmatch(n)]
     for p in places:
         proj = _project_dir(p)
         if os.path.lexists(proj):
@@ -390,7 +489,7 @@ def clean(book: Path, target: str, *, ask: Callable[[str], bool], now: float,
                 for name, spec in r["host"]["repos"].items():
                     repos.setdefault(name, spec["source"])
             out.append(f"Chuỗi {chain}:")
-            out += _clean_chain(members[0]["host"], repos, ask, env)
+            out += _clean_chain(members[-1]["host"], repos, ask, env)
     if not chains:
         out.append("Không có run nào để dọn.")
     return out

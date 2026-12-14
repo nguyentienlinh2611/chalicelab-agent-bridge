@@ -22,7 +22,7 @@ import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 
-from agent_bridge import options
+from agent_bridge import options, rundir
 
 PENDING_TTL = 1800              # giây: chờ duyệt quá 30 phút, hoặc đã duyệt mà 30 phút không chạy
 INPUT_BUDGET = 32_768 - 512     # CAO từ chối input quá 32.768 byte; chừa 512 byte cho khác biệt cách đếm
@@ -159,11 +159,12 @@ def _host_ok(h: object, chain: str) -> bool:
     if not isinstance(h, dict) or not _abs(h.get("run_dir")) or Path(h["run_dir"]) != RUNS_ROOT / chain:
         return False
     repos, checks = h.get("repos"), h.get("checks")
-    branch = h.get("branch")
-    return (isinstance(branch, str) and branch.startswith("agent/") and bool(_REF.fullmatch(branch[6:]))
+    # Tên repo thành một phần đường dẫn (`run_dir/<tên>`) mà `clean` gỡ: chỉ tên trơn, không "/", không "..".
+    # Nhánh đúng là agent/<chuỗi>: `clean` xoá nhánh theo trường này.
+    return (h.get("branch") == f"agent/{chain}"
             and isinstance(repos, dict) and isinstance(checks, dict) and isinstance(h.get("primary"), str)
             and h["primary"] in repos
-            and all(isinstance(n, str) and isinstance(r, dict) and _abs(r.get("source"))
+            and all(isinstance(n, str) and rundir._NAME.fullmatch(n) and isinstance(r, dict) and _abs(r.get("source"))
                     and isinstance(r.get("base"), str) and _HEX40.fullmatch(r["base"]) for n, r in repos.items())
             and all(isinstance(n, str) and isinstance(c, list) and len(c) == 2 and isinstance(c[0], str)
                     and type(c[1]) is int and 1 <= c[1] <= 1800 for n, c in checks.items())
@@ -173,7 +174,8 @@ def _host_ok(h: object, chain: str) -> bool:
                  or (isinstance(h["containers_before"], list) and all(isinstance(x, str) for x in h["containers_before"])))
             and isinstance(h.get("source_before"), dict)
             and (h.get("final") is None or isinstance(h["final"], dict))
-            and (h.get("remote_refs_before") is None or isinstance(h["remote_refs_before"], str)))
+            and (h.get("remote_refs_before") is None or isinstance(h["remote_refs_before"], str))
+            and (h.get("git_global_before") is None or isinstance(h["git_global_before"], str)))
 
 
 def _book_ok(d: object, stem: str) -> bool:
@@ -293,6 +295,12 @@ def lock(root: Path):
         yield
     finally:
         os.close(fd)  # đóng là nhả
+
+
+def plain_line(text: str) -> str:
+    """Như `plain`, và xuống dòng cũng hiện thành \\u000a: một tên (tệp, container) do người làm đặt không bao giờ
+    thành dòng mới trong bảng in cho Linh hay trong câu hỏi `xoa`."""
+    return plain(text).replace("\n", "\\u000a")
 
 
 def plain(text: str) -> str:

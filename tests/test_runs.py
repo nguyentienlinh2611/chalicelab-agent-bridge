@@ -268,3 +268,17 @@ def test_book_update_refuses_a_row_it_could_not_read_back(tmp_path):
             with pytest.raises(ValueError):
                 runs.book_update(tmp_path, "wf-1", **bad)
         assert runs.book_read(tmp_path, "wf-1") == before
+
+
+def test_host_row_names_and_branch_must_be_the_runs(tmp_path):
+    e = host_book(tmp_path)
+    h = e["host"]
+    repo = h["repos"]["chalicelab-workspace"]
+    for bad in ({"repos": {"/home/u/linh-wt": repo}, "primary": "/home/u/linh-wt",
+                 "checks": {}}, {"repos": {"../x": repo}, "primary": "../x", "checks": {}},
+                {"repos": {".hidden": repo}, "primary": ".hidden", "checks": {}},
+                {"branch": "agent/other"}, {"git_global_before": 3}):
+        write_raw(tmp_path, "wf-2", {**e, "host": {**h, **bad}})
+        assert runs.book_read(tmp_path, "wf-2") is None, bad
+    write_raw(tmp_path, "wf-2", {**e, "host": {**h, "git_global_before": "sha256:ab"}})
+    assert runs.book_read(tmp_path, "wf-2") is not None

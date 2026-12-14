@@ -33,6 +33,14 @@ GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_REPLAC
 # core.commitGraph=false: objects/info/commit-graph giữ cây gốc và cha của mỗi commit, git đọc mà không kiểm, và người
 # làm ghi được nó từ worktree (thư mục chung); một graph giả làm log/diff/status cho thấy cây khác commit thật.
 GIT_FLAGS = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.commitGraph=false")
+# Mọi lệnh tới origin (fetch, ls-remote): người làm ghi được .git/config chung (và cấu hình git chung của Linh) từ
+# worktree của nó, nên chương trình mà git chạy để nói với remote phải được ghim ở dòng lệnh, nơi thắng mọi tệp cấu
+# hình: không upload-pack, ssh hay `ext::` do người làm chọn chạy trong môi trường của gateway.
+# upload-pack ghim bằng `--upload-pack` sau lệnh con, không bằng `-c remote.origin.uploadpack=`: khoá đó git lấy giá
+# trị ĐẦU TIÊN đọc được (cấu hình repo thắng dòng lệnh, đo 15/12/2026 với git 2.53). core.sshCommand và
+# protocol.ext.allow lấy giá trị cuối, nên `-c` thắng.
+REMOTE_FLAGS = ("-c", "core.sshCommand=ssh", "-c", "protocol.ext.allow=never")
+UPLOAD_PACK = "--upload-pack=git-upload-pack"
 # Biến làm git đọc repo khác với `-C <đường dẫn>`: bỏ khỏi env của người gọi.
 _REPO_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
               "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE")
@@ -86,6 +94,14 @@ def _git(path: Path | str, *args: str, timeout: float = GIT_TIMEOUT,
     return _run(["git", *GIT_FLAGS, "-C", str(path), *args], timeout=timeout, env=_env(env))
 
 
+def _remote_git(path: Path | str, *args: str, timeout: float = GIT_TIMEOUT,
+                env: Mapping | None = None) -> subprocess.CompletedProcess | None:
+    """Một lệnh tới origin (`fetch` hay `ls-remote`, args[0]) với chương trình nói với remote đã ghim."""
+    cmd, *rest = args
+    return _run(["git", *GIT_FLAGS, *REMOTE_FLAGS, "-C", str(path), cmd, UPLOAD_PACK, *rest], timeout=timeout,
+                env=_env(env))
+
+
 def _ok(p: subprocess.CompletedProcess | None) -> bool:
     return p is not None and p.returncode == 0
 
@@ -111,7 +127,7 @@ def fetch(source: Path, *, timeout: int = 45, env: Mapping | None = None) -> str
     """Đưa `refs/remotes/origin/main` về đúng `main` trên origin và trả SHA của nó. Hỏng hay quá hạn là lỗi: không bao
     giờ trả một origin/main cũ."""
     err = RunDirError(f"fetching {Path(source).name} failed; the run is refused")
-    p = _git(source, "fetch", "--no-write-fetch-head", "--no-auto-gc", "--no-tags", "--no-recurse-submodules",
+    p = _remote_git(source, "fetch", "--no-write-fetch-head", "--no-auto-gc", "--no-tags", "--no-recurse-submodules",
              "origin", "+refs/heads/main:refs/remotes/origin/main", timeout=timeout, env=env)
     if not _ok(p):
         raise err
@@ -266,14 +282,15 @@ def state(worktree: Path, base: str) -> dict:
     return {"head": head, "dirty": len(paths), "digest": "sha256:" + h.hexdigest()}
 
 
-def _refs_digest(source: Path | str) -> str:
-    """sha256 của mọi ref dùng chung mà người làm ghi được từ worktree của nó và git của Linh đọc: nhánh, tag, stash,
-    notes, replace. Trừ `refs/heads/agent/*` (nhánh của các run) và `refs/remotes/*` (fetch được phép ghi)."""
-    p = _git(source, "for-each-ref", "--format=%(refname)%00%(objectname)",
-             "refs/heads", "refs/tags", "refs/stash", "refs/notes", "refs/replace")
+# %(symref): một ref biến thành symref (main -> agent/<run>) giữ nguyên objectname, nên phải băm cả đích của nó.
+_REF_FORMAT = "--format=%(refname)%00%(objectname)%00%(symref)"
+
+
+def _refs_digest(source: Path | str, *patterns: str, skip: bytes | None = None) -> str:
+    p = _git(source, "for-each-ref", _REF_FORMAT, *patterns)
     if not _ok(p):
         raise RunDirError("reading the repository state failed")
-    lines = sorted(x for x in p.stdout.split(b"\n") if x and not x.startswith(b"refs/heads/agent/"))
+    lines = sorted(x for x in p.stdout.split(b"\n") if x and not (skip and x.startswith(skip)))
     return "sha256:" + hashlib.sha256(b"\n".join(lines)).hexdigest()
 
 
@@ -341,7 +358,7 @@ def _gitdir_digest(source: Path | str) -> str:
 
 
 def source_state(source: Path) -> dict:
-    """`{"head", "branch", "status", "refs", "gitdir"}` của checkout chính. Chỉ đọc, không ghi gì vào repo.
+    """`{"head", "branch", "status", "refs", "tracking", "gitdir"}` của checkout chính. Chỉ đọc, không ghi gì.
     head, branch, status: nhánh đang mở và tệp chưa commit (tên và trạng thái, không đọc nội dung tệp).
     refs, gitdir: phần dùng chung với mọi worktree, người làm ghi được từ worktree của nó (R41): ref của Linh (commit
     lên main, stash) và tệp trong thư mục .git chung (cấu hình, hook, info/exclude)."""
@@ -352,8 +369,13 @@ def source_state(source: Path) -> dict:
     st = _git(source, "status", "--porcelain=v1", "-z", "--untracked-files=all")
     if ref is None or not _ok(st):              # ref None: quá hạn; mã 1 của symbolic-ref là HEAD tách rời
         raise RunDirError("reading the repository state failed")
+    # refs: nhánh, tag, stash, notes, replace dùng chung mà git của Linh đọc; trừ refs/heads/agent/* (nhánh các run).
+    # tracking: refs/remotes/*, riêng ra vì fetch được phép ghi; người làm dời được origin/main của Linh, và `clean`
+    # dựa vào nó để biết "đã merge". Chỉ báo: một lần fetch của Linh trong lúc run cũng hiện ra (R41 chấp nhận).
     return {"head": head, "branch": branch, "status": "sha256:" + hashlib.sha256(st.stdout).hexdigest(),
-            "refs": _refs_digest(source), "gitdir": _gitdir_digest(source)}
+            "refs": _refs_digest(source, "refs/heads", "refs/tags", "refs/stash", "refs/notes", "refs/replace",
+                                 skip=b"refs/heads/agent/"),
+            "tracking": _refs_digest(source, "refs/remotes"), "gitdir": _gitdir_digest(source)}
 
 
 def _is_agent_file(rel: bytes) -> bool:
@@ -514,7 +536,7 @@ def remote_branch(source: Path, branch: str, env: Mapping | None = None) -> Lite
     if not isinstance(branch, str) or not branch or branch.startswith("-"):
         return "unknown"
     ref = f"refs/heads/{branch}".encode()
-    p = _git(source, "ls-remote", "--heads", "origin", ref.decode(), timeout=20, env=env)
+    p = _remote_git(source, "ls-remote", "--heads", "origin", ref.decode(), timeout=20, env=env)
     if not _ok(p):
         return "unknown"
     return "present" if any(line.split(b"\t")[-1] == ref for line in p.stdout.splitlines()) else "absent"
@@ -523,7 +545,49 @@ def remote_branch(source: Path, branch: str, env: Mapping | None = None) -> Lite
 def remote_refs(source: Path, *, timeout: int = 20, env: Mapping | None = None) -> str | None:
     """sha256 (64 hex, chữ thường) của mọi dòng `git ls-remote origin`, đã sắp xếp. Đổi khi bất kỳ ref nào trên origin
     đổi; không phụ thuộc thứ tự git in. Hỏng hay quá hạn thì None."""
-    p = _git(source, "ls-remote", "origin", timeout=timeout, env=env)
+    p = _remote_git(source, "ls-remote", "origin", timeout=timeout, env=env)
     if not _ok(p):
         return None
     return hashlib.sha256(b"\n".join(sorted(p.stdout.splitlines()))).hexdigest()
+
+
+def remote_heads(source: Path, *, timeout: int = 20, env: Mapping | None = None) -> dict[str, str] | None:
+    """{tên ref: SHA} của mọi nhánh trên origin (`ls-remote --heads`, đã ghim chương trình tới remote). Hỏng thì None."""
+    p = _remote_git(source, "ls-remote", "--heads", "origin", timeout=timeout, env=env)
+    if not _ok(p):
+        return None
+    out = {}
+    for line in p.stdout.splitlines():
+        sha, _, ref = line.partition(b"\t")
+        if _HEX40.fullmatch(sha.decode(errors="replace")):
+            out[ref.decode(errors="replace")] = sha.decode()
+    return out
+
+
+def git_global_state(source: Path | str | None = None, env: Mapping | None = None) -> str:
+    """sha256 của cấu hình git chung của người dùng, phần git đọc thêm vào cấu hình của repo: các tệp
+    (`$GIT_CONFIG_GLOBAL`, `~/.gitconfig`, `$XDG_CONFIG_HOME/git/config`; tệp cuối không đi theo symlink, không có thì
+    ghi `absent`) cộng đầu ra của `git config --global --includes --list --show-origin` (nên tệp được include, kể cả
+    includeIf theo repo `source`, cũng tính). Người làm ghi được các tệp đó; `finalize` không gọi origin khi số này đổi.
+    Không đọc cấu hình hệ thống (/etc/gitconfig cần quyền root)."""
+    e = os.environ if env is None else env
+    home = Path(e.get("HOME") or Path.home())
+    xdg = Path(e.get("XDG_CONFIG_HOME") or home / ".config")
+    files = [Path(e["GIT_CONFIG_GLOBAL"])] if e.get("GIT_CONFIG_GLOBAL") else []
+    files += [home / ".gitconfig", xdg / "git" / "config"]
+    h = hashlib.sha256()
+    for f in files:
+        try:
+            d = os.open(f.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        except OSError:
+            entry = b"absent"
+        else:
+            try:
+                entry = _entry(d, os.fsencode(f.name))
+            finally:
+                os.close(d)
+        h.update(os.fsencode(str(f)) + b"\0" + (b"absent" if entry == b"deleted" else entry) + b"\0")
+    p = _git(source if source is not None else "/", "config", "--global", "--includes", "--list", "-z",
+             "--show-origin", env=env)
+    h.update(b"rc " + (b"none" if p is None else str(p.returncode).encode()) + b"\0" + (p.stdout if p else b""))
+    return "sha256:" + h.hexdigest()

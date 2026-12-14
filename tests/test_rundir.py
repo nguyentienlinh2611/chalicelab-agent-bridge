@@ -490,3 +490,36 @@ def test_source_state_pins_refs_and_the_shared_git_dir(origin_and_source):
     s4 = rundir.source_state(o.source)
     (o.source / ".git" / "info" / "attributes").unlink()
     assert rundir.source_state(o.source)["gitdir"] != s4["gitdir"]
+
+
+def test_remote_calls_pin_the_transport(origin_and_source):
+    """remote.origin.uploadpack đặt từ worktree (cấu hình chung) không bao giờ chạy trong lời gọi tới origin."""
+    o = origin_and_source
+    marker = o.tmp / "PWNED"
+    git(o.source, "config", "remote.origin.uploadpack", f"sh -c 'touch {marker}; exec git-upload-pack \"$@\"' x")
+    git(o.source, "config", "core.sshCommand", f"sh -c 'touch {marker}' x")
+    assert rundir.remote_refs(o.source) is not None
+    assert rundir.remote_branch(o.source, "agent/wf-1") == "absent"
+    assert rundir.fetch(o.source) == o.base
+    assert rundir.remote_heads(o.source)["refs/heads/main"] == o.base
+    assert not marker.exists()
+    git(o.source, "config", "protocol.ext.allow", "always")                    # người làm mở ext:: trong cấu hình
+    git(o.source, "remote", "set-url", "origin", f"ext::sh -c touch% {marker}")
+    assert rundir.remote_refs(o.source) is None and not marker.exists()
+    git(o.source, "remote", "set-url", "origin", "ssh://127.0.0.1:1/nothing.git")  # core.sshCommand của người làm
+    assert rundir.remote_refs(o.source) is None and not marker.exists()
+
+
+def test_git_global_state_sees_global_config_and_includes(origin_and_source, monkeypatch):
+    o = origin_and_source
+    g0 = rundir.git_global_state()
+    assert g0 is not None and g0 == rundir.git_global_state()
+    git(o.source, "config", "--global", "remote.origin.uploadpack", "x")
+    g1 = rundir.git_global_state()
+    assert g1 != g0
+    inc = o.tmp / "inc.cfg"
+    inc.write_text("[a]\n\tb = 1\n")
+    git(o.source, "config", "--global", "include.path", str(inc))
+    g2 = rundir.git_global_state()
+    inc.write_text("[a]\n\tb = 2\n")                                          # tệp được include đổi
+    assert rundir.git_global_state() != g2
