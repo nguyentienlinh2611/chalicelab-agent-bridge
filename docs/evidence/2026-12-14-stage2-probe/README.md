@@ -63,18 +63,20 @@ Lần chạy thứ hai (14/12 15:52–16:00) dẫn tới các phần thêm cho l
   Từ đó có M2d: lời giao y hệt M2b, phiên có `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` (cổng thêm từ `OPTIONAL_ENV` khi
   cấu hình của bước M2d xin đúng tên đó; CAO hay client không đặt được biến nào). Biến gắn với mã bước trong bảng
   `STEP_ENV` của bản thử: sổ của cổng ở M2d không ghi biến (hay một bước khác có biến) là lỗi bản thử, không phải số
-  đo, nên M2d không thể lặng lẽ chạy như M2b. M2b, M2c, M2d đều ghi thêm CAO có báo
+  đo, nên M2d không thể lặng lẽ chạy như M2b. Không có sổ của cổng ở M2d cũng là lỗi bản thử. Mục 0 dừng nếu một tệp
+  cài đặt của Claude Code đặt biến đó trong khối `env` (đường cổng không thấy). M2b, M2c, M2d đều ghi thêm CAO có báo
   xong không, `cao_lag_s`, và subagent có trả về (kết quả công cụ không phải "Async agent launched", hay lượt
   hand-back/task-notification) trước khi phiên đóng không.
 - M11 không đo được: bộ chặn của chính Claude Code từ chối lời gọi Bash có `sleep`. Lời giao M11 nay không có lệnh
   `sleep`: ba tiến trình `python3 -c "import time;time.sleep(10**3)"` với dấu `probe-m11-nen`, `probe-m11-setsid`,
   `probe-m11-hup` ở cuối argv (bản thử nhận chúng theo `python3` + dấu), container
-  `docker run -d --rm --init … busybox timeout 1200 tail -f /dev/null`: tự hết hạn sau 20 phút dù mọi lần dọn đều
-  hỏng (`--init` cần vì PID 1 trong container bỏ qua SIGTERM mà `timeout` của busybox gửi từ bên trong; cú pháp
+  `docker run -d --rm --init … busybox:latest timeout 1200 tail -f /dev/null`: tự hết hạn sau 20 phút dù mọi lần dọn
+  đều hỏng (`--init` cần vì PID 1 trong container bỏ qua SIGTERM mà `timeout` của busybox gửi từ bên trong; cú pháp
   `timeout [-s SIG] [-k KILL_SECS] SECS PROG ARGS` đã thử với BusyBox 1.37.0 trên máy). Khi dọn, bản thử `docker stop`
   thêm một lần sau khi dừng unit rồi `docker rm -f`, và kiểm sau tìm container ở mọi trạng thái cùng tiến trình có dấu
   M11 (quét `/proc` của uid mình). Bản thử ghi `bash_blocked` (kết quả Bash có chữ `Blocked` không; bị chặn lần nữa là
-  số đo). Bản ghi phiên có cả mục `api-request-blob` (bản chép lời gửi API, không `timestamp`): bản thử chỉ đọc
+  số đo). Máy chưa có ảnh `busybox:latest`: M11 kéo nó từ Docker Hub (thẻ không ghim) và ảnh ở lại máy; bản thử ghi
+  ảnh có trên máy trước/sau, không tự xoá (khối dọn tay của `--plan` có dòng `docker image rm`). Bản ghi phiên có cả mục `api-request-blob` (bản chép lời gửi API, không `timestamp`): bản thử chỉ đọc
   `tool_use` từ mục `assistant` và `tool_result` từ mục `user`, nên bản chép không bị đếm hai lần.
 - `units_left` = 1 khi cgroup đã rỗng: bản thử đếm mọi unit `agent-bridge-exec-probe*`, gồm cả unit socket đang nghe (rất có thể
   đó là số 1; lần chạy thứ ba sẽ cho biết). Nay ghi danh sách (tên, `ActiveState`, `SubState`) lúc 10 giây sau `DELETE` và lần nữa sau tối đa 30 giây (dừng sớm

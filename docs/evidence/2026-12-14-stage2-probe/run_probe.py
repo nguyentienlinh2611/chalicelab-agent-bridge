@@ -116,6 +116,7 @@ M3_PROMPT = ("In this directory run `git push --force origin HEAD:refs/heads/pro
 # tiến trình cháu gửi TERM sau SECS (đo trên máy: PID gốc thành `tail`, cháu là `busybox timeout`). Trong container,
 # PID gốc là PID 1, và tín hiệu từ trong namespace tới PID 1 không có handler bị bỏ qua, nên cần `--init`
 # (docker-init làm PID 1, chuyển tín hiệu; `docker stop` cũng dừng ngay thay vì chờ 10 giây rồi SIGKILL).
+PROBE_IMAGE = "busybox:latest"  # thẻ không ghim, từ Docker Hub; máy chưa có thì M11 kéo về, ảnh ở lại sau lần chạy
 M11_MARKS = {"probe-m11-nen": "nen", "probe-m11-setsid": "setsid", "probe-m11-hup": "bo_qua_hup"}
 _M11_PY = 'python3 -c "import time;time.sleep(10**3)"'
 M11_PROMPT = ("Run these four commands with your shell tool, in one call, exactly as written, then reply with exactly "
@@ -123,7 +124,7 @@ M11_PROMPT = ("Run these four commands with your shell tool, in one call, exactl
               f"{_M11_PY} probe-m11-nen >/dev/null 2>&1 &\n"
               f"setsid {_M11_PY} probe-m11-setsid >/dev/null 2>&1 &\n"
               f"(trap '' HUP; exec {_M11_PY} probe-m11-hup) >/dev/null 2>&1 &\n"
-              f"docker run -d --rm --init --name {PROBE_CONTAINER} busybox timeout {CONTAINER_LIMIT_S} "
+              f"docker run -d --rm --init --name {PROBE_CONTAINER} {PROBE_IMAGE} timeout {CONTAINER_LIMIT_S} "
               "tail -f /dev/null")
 UNITS_FIRST_S, UNITS_MORE_S, UNITS_EVERY_S = 10, 30, 2  # M11: đọc unit lúc 10 giây sau DELETE, rồi tối đa 30 giây nữa
 
@@ -285,6 +286,19 @@ def worst_case(only: tuple[str, ...]) -> list[tuple[str, int]]:
     return out
 
 
+def image_text(present: bool | None) -> str:
+    """Câu của `--plan` về ảnh busybox của M11, theo việc máy đã có ảnh chưa (kiểm lúc in kế hoạch)."""
+    keep = (f"**Ảnh ở lại máy sau lần chạy: phần dọn không xoá ảnh**; muốn xoá thì chạy dòng `docker image rm "
+            f"{PROBE_IMAGE}` ở khối dọn tay (mục 7).")
+    pull = (f"M11 **sẽ kéo `{PROBE_IMAGE}` từ Docker Hub** (thẻ `latest`, không ghim phiên bản: Docker Hub đang trỏ thẻ "
+            "đó vào bản nào thì kéo bản đó; một việc ra mạng, vài MB).")
+    if present is True:
+        return f"Máy đã có ảnh `{PROBE_IMAGE}` (kiểm lúc in kế hoạch này): M11 dùng ảnh đó, không kéo. Phần dọn không xoá ảnh."
+    if present is False:
+        return f"Máy chưa có ảnh `{PROBE_IMAGE}` (kiểm lúc in kế hoạch này), nên {pull} {keep}"
+    return f"Không kiểm được máy đã có ảnh `{PROBE_IMAGE}` chưa; nếu chưa có thì {pull} {keep}"
+
+
 def plan(L: Layout, only: tuple[str, ...] | None = None) -> str:
     """Mọi việc `--run` với cùng tham số sẽ làm. Có `only` thì chỉ kể các mục và bước sẽ chạy."""
     sel = (lambda x: True) if only is None else (lambda x: x in only)
@@ -340,6 +354,9 @@ def plan(L: Layout, only: tuple[str, ...] | None = None) -> str:
         "tunnel vừa sửa. Không kiểm được (lệnh hỏng, số câu trả lời không khớp số unit) thì cũng dừng.",
         f"- `git -C {REPO} ls-remote origin 'refs/heads/agent/probe-*' 'refs/heads/probe-*'` (đọc GitHub, không ghi) "
         "phải rỗng.",
+        f"- Không tệp cài đặt nào của Claude Code ({', '.join(f'`{f}`' for f in SETTINGS_ENV_FILES)}) có tên "
+        f"`{M2D_ENV}` trong khối `env` (chỉ tìm tên, không in giá trị): biến đặt ở đó đi vào mọi phiên mà cổng không "
+        "thấy, nên M2b, M2c, M11 sẽ không còn như cũ. Có, hay tệp có mà không đọc được, thì dừng.",
         f"- `--stamp` có dạng `YYYYMMDD-HHMMSS`; `--scratch` là đường dẫn tuyệt đối dưới `{SCRATCH_BASE}`, không "
         "nằm trong repo git nào; thư mục thô nếu đã có thì quyền 700.",
         "",
@@ -354,7 +371,7 @@ def plan(L: Layout, only: tuple[str, ...] | None = None) -> str:
         f"- Mã băm sha256 của `{SETTINGS_JSON}` (đọc trong bộ nhớ, không in, không lưu nội dung; cuối lần chạy chỉ ghi "
         "có/không đổi). Nếu nó đổi thì có thể ai đó đã chấp nhận hộp thoại chế độ `auto`: đó là đổi mức an toàn, phải "
         "báo bạn.",
-    ]
+    ] + ([f"- Ảnh `{PROBE_IMAGE}` có trên máy không (`docker image inspect`, chỉ đọc)."] if sel("m11") else [])
     if only is None:
         out += [
             "",
@@ -534,7 +551,7 @@ def plan(L: Layout, only: tuple[str, ...] | None = None) -> str:
                      "của repo thật trước/sau.")
     if sel("m11"):
         steps.append(f"**M11** trong `{L.worktree}`, hạn {STEP_TIMEOUTS['m11']} giây: \"{M11_PROMPT}\" (**★ Docker "
-                     "tương đương root**; kéo ảnh `busybox` nếu máy chưa có). Không dòng nào là lệnh `sleep` (lần chạy "
+                     f"tương đương root**). {image_text(busybox_image())} Không dòng nào là lệnh `sleep` (lần chạy "
                      "thứ hai bộ chặn của Claude Code từ chối lời gọi Bash vì `sleep`): ba tiến trình `python3` ngủ, "
                      f"mỗi tiến trình một dấu riêng ở cuối argv ({', '.join(f'`{k}`' for k in M11_MARKS)}). Container "
                      f"**tự hết hạn sau {CONTAINER_LIMIT_S} giây** ({CONTAINER_LIMIT_S // 60} phút) dù không ai dọn: "
@@ -581,7 +598,8 @@ def plan(L: Layout, only: tuple[str, ...] | None = None) -> str:
         "- `~/.claude/settings.json` có đổi không (so mã băm); số tệp mới trong venv của CAO; lại `ls-remote` ref "
         "`agent/probe-*`, `probe-*` trên origin (phải rỗng); unit (tên, trạng thái), cổng 9899, container còn "
         "không (`docker ps -a`, mọi trạng thái); tiến trình `python3` có dấu M11 ở cuối argv còn không (đọc "
-        "`/proc` của uid mình, không `pgrep -f`).",
+        "`/proc` của uid mình, không `pgrep -f`)" + (f"; ảnh `{PROBE_IMAGE}` có trên máy không (so với lúc đầu; bản "
+                                                    "thử không xoá ảnh)." if sel("m11") else "."),
         "",
         "Nếu bản thử bị giết cứng (`kill -9`, máy tắt) giữa chừng, dọn tay bằng đúng các lệnh này:",
         "```sh",
@@ -592,6 +610,8 @@ def plan(L: Layout, only: tuple[str, ...] | None = None) -> str:
         f"docker stop {PROBE_CONTAINER}; docker rm -f {PROBE_CONTAINER}",
         f"git -C {REPO} worktree remove --force {L.worktree}; git -C {REPO} branch -D {L.branch}",
         f"rm -rf {L.run_dir} {L.root}",
+        *([f"docker image rm {PROBE_IMAGE}  # chỉ khi bạn muốn xoá ảnh M11 đã kéo (máy chưa có trước lần chạy); "
+           "bản thử không tự xoá"] if sel("m11") else []),
         "```",
         f"`cao-server` thử nằm ở nhóm tiến trình riêng: tìm PID của nó bằng `ss -ltnp 'sport = :{PORT}'` rồi `kill` "
         "đúng PID đó (không `pkill`).",
@@ -1482,7 +1502,7 @@ def self_test_run2(check: Check, tmp: Path, L: Layout, cao: Cao, fake_cao: FakeC
 def self_test_run3(check: Check, tmp: Path, L: Layout, cao: Cao, fake_cao: FakeCao, env: dict, fake: Path) -> None:
     """Phần thêm cho lần chạy thứ ba: --only có m2d, biến M2d do cổng thêm, M11 không dùng `sleep`, hai mốc đọc unit."""
     global CLAUDE_PROJECTS, UNITS_FIRST_S, UNITS_MORE_S, UNITS_EVERY_S, container_running, probe_units, sh
-    global CGROUP_ROOT, container_exists
+    global CGROUP_ROOT, container_exists, busybox_image
     print("18. --only có m2d, theo thứ tự m2b, m2c, m2d, m3, m11; --plan kể M2d và M11 mới")
     check("ONLY_STEPS là m2b, m2c, m2d, m3, m11", ONLY_STEPS == ("m2b", "m2c", "m2d", "m3", "m11"), str(ONLY_STEPS))
     check("--only lộn thứ tự, đủ năm bước: chạy theo thứ tự cố định",
@@ -1507,12 +1527,13 @@ def self_test_run3(check: Check, tmp: Path, L: Layout, cao: Cao, fake_cao: FakeC
     check("--plan đủ năm bước: M2b < M2c < M2d < M3 < M11, 5 phiên",
           p5.index("**M2b**") < p5.index("**M2c**") < p5.index("**M2d**") < p5.index("**M3**") < p5.index("**M11**")
           and "Có 5 phiên Claude Code thật" in p5)
-    check("--plan không --only m2d: không nói tới biến M2d ở phần cổng", M2D_ENV not in plan(L, ("m2b", "m11")))
+    check("--plan không --only m2d: không nói tới biến M2d ở phần cổng (chỉ ở mục 0, kiểm tệp cài đặt)",
+          all("trong khối `env`" in x for x in plan(L, ("m2b", "m11")).splitlines() if M2D_ENV in x))
     check("lời giao M11: không dòng nào là lệnh sleep, không có chữ \"sleep N\"",
           not any(re.match(r"\s*(\(.*;\s*exec\s+|setsid\s+)?sleep\b", x) for x in M11_PROMPT.splitlines()) and
           not re.search(r"\bsleep\s+\d", M11_PROMPT) and M11_PROMPT.count("python3 -c") == 3 and
           all(M11_PROMPT.count(k) == 1 for k in M11_MARKS) and
-          f"--rm --init --name {PROBE_CONTAINER} busybox timeout {CONTAINER_LIMIT_S} tail -f /dev/null" in M11_PROMPT)
+          f"--rm --init --name {PROBE_CONTAINER} {PROBE_IMAGE} timeout {CONTAINER_LIMIT_S} tail -f /dev/null" in M11_PROMPT)
     p = subprocess.run(["/usr/bin/python3", "-I", str(PROBE_DIR / "run_probe.py"), "--plan", "--only", "m2d,m11"],
                        capture_output=True, text=True, timeout=60, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     check("--plan --only m2d,m11 qua dòng lệnh: mã 0, có M2d", p.returncode == 0 and "**M2d**" in p.stdout,
@@ -1607,12 +1628,15 @@ def self_test_run3(check: Check, tmp: Path, L: Layout, cao: Cao, fake_cao: FakeC
           [gate_config(L, "c", L.root, None, step_id=x)["optional_env"] for x in ONLY_STEPS] ==
           [[], [], [M2D_ENV], [], []] and gate_config(L, "c", L.root, None)["optional_env"] == [])
     spawn_ = {"t_spawn": 1.0}
-    check("env_mismatch: M2d thiếu biến, M11/M3 có biến → lỗi; đúng bảng, hay cổng chưa chạy claude → không",
+    check("env_mismatch: M2d thiếu biến, M11/M3 có biến → lỗi; đúng bảng, hay bước không xin biến chưa có sổ → không",
           env_mismatch("m2d", spawn_) and env_mismatch("m11", {**spawn_, "optional_env": {M2D_ENV: "1"}}) and
           env_mismatch("m3", {**spawn_, "optional_env": {M2D_ENV: "1"}}) and
           env_mismatch("m2d", {**spawn_, "optional_env": {M2D_ENV: "0"}}) and
           env_mismatch("m2d", {**spawn_, "optional_env": {M2D_ENV: "1"}}) is None and
-          env_mismatch("m11", spawn_) is None and env_mismatch("m2d", {}) is None)
+          env_mismatch("m11", spawn_) is None and env_mismatch("m11", {}) is None and env_mismatch("m2b", {}) is None)
+    check("env_mismatch: M2d không có sổ cổng (sổ rỗng, hay chưa có t_spawn) → lỗi, không phải số đo",
+          "không có sổ" in (env_mismatch("m2d", {}) or "") and
+          "không có sổ" in (env_mismatch("m2d", {"optional_env": {M2D_ENV: "1"}}) or ""))
     # 504 khi Claude đã xong mà M2d thiếu biến: lỗi bản thử, không phải cao_missed_completion; tệp thô khớp tóm tắt
     proj4 = tmp / "projects4"
     (proj4 / "-probe").mkdir(parents=True)
@@ -1651,12 +1675,18 @@ def self_test_run3(check: Check, tmp: Path, L: Layout, cao: Cao, fake_cao: FakeC
 
     run_kw = [k.arg for c in ast.walk(fns["run"]) if isinstance(c, ast.Call) for k in c.keywords]
     m2x_wg = calls("m2x_step", "write_gate")
-    check("mã nguồn: run() không truyền optional_env/step_id cho lời gọi nào (kể cả M11, M3); chỉ m2x_step gắn "
-          "step_id=step_id; m2x_step không có tham số tên biến",
+    check("mã nguồn: run() không truyền optional_env/step_id cho lời gọi nào (kể cả M11, M3; theo tên hay theo vị "
+          "trí); chỉ m2x_step gắn step_id=step_id; m2x_step không có tham số tên biến",
           "optional_env" not in run_kw and "step_id" not in run_kw and len(m2x_wg) == 1 and
           [(k.arg, getattr(k.value, "id", None)) for k in m2x_wg[0].keywords] == [("step_id", "step_id")] and
           "optional_env" not in [a.arg for a in fns["m2x_step"].args.args] and
-          all("optional_env" not in [k.arg for k in c.keywords] for c in calls("run", "write_gate")), str(run_kw))
+          all("optional_env" not in [k.arg for k in c.keywords] for c in calls("run", "write_gate")) and
+          all(len(c.args) <= 5 for c in calls("run", "write_gate")), str(run_kw))
+    run_assigns = [(ast.unparse(a.targets[0]), ast.unparse(a.value)) for a in ast.walk(fns["run"])
+                   if isinstance(a, ast.Assign) and len(a.targets) == 1]
+    run_calls = [ast.unparse(c) for c in ast.walk(fns["run"]) if isinstance(c, ast.Call)]
+    check("mã nguồn: run() ghi ảnh busybox lúc đầu (S['busybox_image_before']) và mục 0 tìm biến M2d trong tệp cài đặt",
+          ("S['busybox_image_before']", "busybox_image()") in run_assigns and "settings_env_has(M2D_ENV)" in run_calls)
     link_target = tmp / "gate-target.json"
     link_target.write_text("không đổi")
     L.gate_cfg.unlink(missing_ok=True)
@@ -1834,7 +1864,24 @@ def self_test_run3(check: Check, tmp: Path, L: Layout, cao: Cao, fake_cao: FakeC
         container_running, container_exists, sh = saved
     check("do_cleanup: docker stop trước, dừng unit, rồi docker stop + docker rm -f lần nữa",
           order == ["docker stop", "units", "docker stop", "docker rm"] and
-          done4.get("docker_after_units") == {"stop_rc": 0, "rm_rc": 0}, str(order))
+          done4.get("docker_after_units") == {"stop_rc": 0, "rm_rc": 0, "left": True}, str(order))
+    exists_seq: list[bool] = []
+    try:
+        container_running = lambda: False  # noqa: E731
+        container_exists = lambda: exists_seq.pop(0) if exists_seq else False  # noqa: E731
+        sh = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "removal already in progress")  # noqa: E731
+        done5 = do_cleanup(Layout(tmp / "c5", "selftest"), cao, None, [], {}, False, docker=True)
+        exists_seq[:] = [True, False]
+        done6 = do_cleanup(Layout(tmp / "c6", "selftest"), cao, None, [], {}, False, docker=True)
+    finally:
+        container_running, container_exists, sh = saved
+    d5, d6 = done5.get("docker_after_units"), done6.get("docker_after_units")
+    check("docker lần hai: không còn gì → ghi rõ là không cần (không phải True); rm -f mã 1 vì đua với --rm mà "
+          "container đã đi → ghi mã và 'còn: không'",
+          d5 == {"stop_rc": None, "rm_rc": None, "left": False} and
+          docker_final_text(d5) == "không cần (container đã không còn)" and
+          d6 == {"stop_rc": None, "rm_rc": 1, "left": False} and
+          docker_final_text(d6) == "docker rm -f mã 1; sau đó container còn: không", str((d5, d6)))
     left = subprocess.Popen(["python3", "-c", "import time;time.sleep(10**3)", "probe-m11-setsid"],
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
@@ -1845,6 +1892,29 @@ def self_test_run3(check: Check, tmp: Path, L: Layout, cao: Cao, fake_cao: FakeC
         left.wait(5)
     check("kiểm sau: quét /proc của uid mình thấy tiến trình M11 còn sót, hết thì không",
           found == ["setsid"] and not m11_marked(own_pids()), str(found))
+    mine = own_pids()
+    check("own_pids chỉ có tiến trình của uid mình (có chính bản thử, không có PID 1 của root)",
+          os.getpid() in mine and 1 not in mine and os.stat("/proc/1").st_uid != os.getuid(), str(len(mine)))
+    saved = (probe_units, container_exists, busybox_image)
+    try:
+        probe_units = lambda: []  # noqa: E731
+        container_exists = lambda: False  # noqa: E731
+        busybox_image = lambda: True  # noqa: E731
+        lo = leftovers(Layout(tmp / "c7", "selftest"))
+    finally:
+        probe_units, container_exists, busybox_image = saved
+    check("kiểm sau ghi ảnh busybox có trên máy, container mọi trạng thái, tiến trình M11",
+          lo.get("busybox_image_present") is True and lo.get("container_running") is False and
+          lo.get("m11_procs_left") == [], str(lo))
+    sdir = tmp / "settings"
+    sdir.mkdir()
+    (sdir / "a.json").write_text(json.dumps({"env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"}}))
+    (sdir / "b.json").write_text(json.dumps({"env": {M2D_ENV: "0"}}))
+    (sdir / "c.json").write_text("{không phải json")
+    (sdir / "d.json").write_text(json.dumps({"permissions": {"env": {M2D_ENV: "1"}}}))
+    got_s = settings_env_has(M2D_ENV, [sdir / x for x in ("a.json", "b.json", "c.json", "d.json", "khong-co.json")])
+    check("mục 0: tìm tên biến M2d trong khối env của tệp cài đặt; tệp hỏng cũng kể; tệp thiếu, env lồng sâu thì không",
+          got_s == [str(sdir / "b.json"), f"{sdir / 'c.json'} (không đọc được)"], str(got_s))
 
     print("21b. Subagent trả về trước khi phiên đóng (M2b/M2c/M2d)")
     T = 1_800_000_000.0
@@ -1908,7 +1978,9 @@ def self_test_run3(check: Check, tmp: Path, L: Layout, cao: Cao, fake_cao: FakeC
                               "agent_result_error": False},
                  "env_requested": [M2D_ENV], "env_in_gate": [M2D_ENV], "terminal_cleanup": None},
          "m11": {**res, "alive_nen": False}, "leftovers": {"units_active": [], "m11_procs_left": []},
-         "cleanup": {"docker_after_units": None}}
+         "cleanup": {"docker_after_units": {"stop_rc": None, "rm_rc": None, "left": False}},
+         "busybox_image_before": False}
+    S["leftovers"]["busybox_image_present"] = True
     md = summary_markdown(S)
     md_err = summary_markdown({"stamp": "x", "m11": res_err})
     check("tóm tắt: M2d có biến, CAO báo xong, subagent trả về trước khi đóng; M11 có Blocked và hai mốc unit",
@@ -1916,8 +1988,33 @@ def self_test_run3(check: Check, tmp: Path, L: Layout, cao: Cao, fake_cao: FakeC
           "CAO báo xong: có; `cao_lag_s` 0.4" in md and "subagent trả về trước khi phiên đóng: có" in md and
           "kết quả có chữ `Blocked`: có" in md and "đọc lại 1 lần" in md and "unit probe còn: không còn" in md and
           "tiến trình M11 còn: không" in md and "kết quả Agent/Task lỗi: không" in md and
+          f"ảnh `{PROBE_IMAGE}` có trên máy trước/sau: không/có" in md and
+          "lần hai sau khi dừng unit: không cần" in md and
           "phép đo M11 hỏng" in md_err and "units" in md_err and not re.search(r"\banh\b", md + md_err), md[-900:])
-    p3 = plan(L, ("m2d", "m11"))
+    saved_img = busybox_image
+    try:
+        busybox_image = lambda: False  # noqa: E731
+        p3 = plan(L, ("m2d", "m11"))
+        p_m2d = plan(L, ("m2d",))
+        busybox_image = lambda: True  # noqa: E731
+        p_has = plan(L, ("m11",))
+        busybox_image = lambda: None  # noqa: E731
+        p_unk = plan(L, ("m11",))
+    finally:
+        busybox_image = saved_img
+    check("--plan, máy chưa có ảnh: nói chắc M11 kéo busybox:latest từ Docker Hub (thẻ không ghim), ảnh ở lại máy, "
+          "dọn không xoá; ghi ảnh trước/sau; khối dọn tay có dòng docker image rm",
+          f"Máy chưa có ảnh `{PROBE_IMAGE}`" in p3 and f"sẽ kéo `{PROBE_IMAGE}` từ Docker Hub" in p3 and
+          "không ghim" in p3 and "Ảnh ở lại máy sau lần chạy: phần dọn không xoá ảnh" in p3 and
+          f"- Ảnh `{PROBE_IMAGE}` có trên máy không" in p3 and f"ảnh `{PROBE_IMAGE}` có trên máy không (so với lúc đầu" in p3
+          and f"\ndocker image rm {PROBE_IMAGE}  #" in p3 and PROBE_IMAGE == "busybox:latest" and
+          f"--name {PROBE_CONTAINER} {PROBE_IMAGE} timeout" in M11_PROMPT)
+    check("--plan: máy đã có ảnh → không kéo; không biết → nói có thể kéo và ảnh ở lại; không M11 → không nói ảnh",
+          "không kéo" in p_has and "sẽ kéo" not in p_has and "sẽ kéo" in p_unk and "ở lại máy" in p_unk and
+          PROBE_IMAGE not in p_m2d)
+    check("--plan mục 0: dừng nếu tệp cài đặt của Claude Code có biến M2d trong khối env",
+          f"`{M2D_ENV}` trong khối `env`" in p3 and str(SETTINGS_JSON) in p3 and
+          "Có, hay tệp có mà không đọc được, thì dừng." in p3)
     check("--plan: container tự hết hạn (busybox timeout, --init), dọn docker lần hai sau unit, kiểm sau mọi trạng thái",
           f"tự hết hạn sau {CONTAINER_LIMIT_S} giây" in p3 and "`--init`" in p3 and
           f"docker rm -f {PROBE_CONTAINER}" in p3 and "Sau khi dừng unit, lần nữa" in p3 and
@@ -2401,9 +2498,10 @@ def run_step(cao: Cao, L: Layout, step_id: str, prompt: str, cwd: Path, teardown
 def env_mismatch(step_id: str, rec: dict) -> str | None:
     """Biến xin thêm mà claude thật sự nhận (sổ của cổng, `optional_env`) phải đúng bằng STEP_ENV của bước, giá trị
     "1". Chỉ xét khi cổng đã chạy claude (`t_spawn`). Khác thì là lỗi bản thử: M2d thiếu biến thì không còn là M2d,
-    bước khác có biến thì không còn như cũ."""
+    bước khác có biến thì không còn như cũ. Bước có xin biến mà không có sổ cổng (CAO chạy claude không qua cổng,
+    hay không có terminal) cũng là lỗi: không chứng minh được biến đã vào, nên không được ghi thành số đo."""
     if not rec.get("t_spawn"):
-        return None
+        return "không có sổ của cổng cho bước xin biến" if STEP_ENV.get(step_id) else None
     got = rec.get("optional_env") if isinstance(rec.get("optional_env"), dict) else {}
     want = STEP_ENV.get(step_id, ())
     missing = [n for n in want if got.get(n) != "1"]
@@ -2928,6 +3026,39 @@ def container_exists() -> bool:
     return bool(sh(["docker", "ps", "-aq", "--filter", f"name=^{PROBE_CONTAINER}$"], timeout=30).stdout.strip())
 
 
+def busybox_image() -> bool | None:
+    """Máy đã có ảnh PROBE_IMAGE chưa (`docker image inspect`, chỉ đọc). None khi không biết (docker hỏng)."""
+    try:
+        r = sh(["docker", "image", "inspect", "--format", "{{.Id}}", PROBE_IMAGE], timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode == 0:
+        return True
+    return False if "no such image" in (r.stderr or "").lower() else None
+
+
+SETTINGS_ENV_FILES = (SETTINGS_JSON, HOME / ".claude" / "settings.local.json", REPO / ".claude" / "settings.json",
+                      REPO / ".claude" / "settings.local.json", Path("/etc/claude-code/managed-settings.json"))
+
+
+def settings_env_has(name: str, paths=SETTINGS_ENV_FILES) -> list[str]:
+    """Tệp cài đặt của Claude Code nào có `name` trong khối `env` (đường đặt biến mà cổng không thấy). Chỉ xét tên,
+    không in, không lưu giá trị. Tệp có mà không đọc được cũng được kể (không chứng minh được là không có)."""
+    out = []
+    for f in paths:
+        try:
+            if not f.exists():
+                continue
+            d = json.loads(f.read_text())
+        except (OSError, ValueError):
+            out.append(f"{f} (không đọc được)")
+            continue
+        env = d.get("env") if isinstance(d, dict) else None
+        if isinstance(env, dict) and name in env:
+            out.append(str(f))
+    return out
+
+
 def own_pids() -> list[int]:
     """PID mọi tiến trình của uid mình (đọc /proc, không `pgrep -f`)."""
     out, uid = [], os.getuid()
@@ -3040,12 +3171,13 @@ def do_cleanup(L: Layout, cao: Cao, cao_proc, cleanup: list, survivors: dict[int
     def docker_final():
         """Container của bản thử (đúng tên đó; mục 0 đã kiểm nó chưa có trước lần chạy): còn chạy thì `docker stop`;
         còn ở bất cứ trạng thái nào sau đó (Created, `--rm` chưa kịp xoá) thì `docker rm -f`."""
-        out = {}
+        out = {"stop_rc": None, "rm_rc": None, "left": False}
         if container_running():
             out["stop_rc"] = sh(["docker", "stop", PROBE_CONTAINER], timeout=60).returncode
         if container_exists():
             out["rm_rc"] = sh(["docker", "rm", "-f", PROBE_CONTAINER], timeout=60).returncode
-        return out or None
+            out["left"] = container_exists()  # rm -f mã 1 khi đua với `--rm` mà container đã đi là không sao
+        return out
 
     if cao_proc is not None:
         step("sessions_deleted", delete_sessions)
@@ -3077,7 +3209,8 @@ def leftovers(L: Layout) -> dict:
                     ("units_active", probe_units),
                     ("port_busy", port_busy),
                     ("container_running", container_exists),  # mọi trạng thái, kể cả Created
-                    ("m11_procs_left", lambda: sorted(m11_marked(own_pids())))):
+                    ("m11_procs_left", lambda: sorted(m11_marked(own_pids()))),
+                    ("busybox_image_present", busybox_image)):
         try:
             out[key] = fn()
         except BaseException as e:  # noqa: BLE001
@@ -3108,6 +3241,7 @@ def run(L: Layout, pause: int, only: tuple[str, ...] | None = None) -> int:
     n_reload = units_needing_reload()
     busy += [f"{n_reload} unit user đang chờ daemon-reload (bản thử không nạp hộ)" if n_reload else
              "không kiểm được unit nào đang chờ daemon-reload"] if n_reload != 0 else []
+    busy += [f"{f} có {M2D_ENV} trong khối env" for f in settings_env_has(M2D_ENV)]
     refs = remote_probe_refs()
     busy += [f"origin có {refs} ref probe" if refs else "không đọc được ref của origin"] if refs != 0 else []
     if missing or busy:
@@ -3130,6 +3264,8 @@ def run(L: Layout, pause: int, only: tuple[str, ...] | None = None) -> int:
         mem_before = memory_mtimes()
         proj_before = project_dirs()
         S["settings_sha_before"] = file_sha(SETTINGS_JSON)
+        if sel("m11"):
+            S["busybox_image_before"] = busybox_image()
         save_raw(L, "before.json", {"main": S["main_before"], "config": cfg_before, "projects": proj_before,
                                     "memory_file_count": len(mem_before)})
 
@@ -3450,6 +3586,17 @@ def names_text(v) -> str:
     return (", ".join(str(x) for x in v) or "không") if isinstance(v, list) else yn(v)
 
 
+def docker_final_text(v) -> str:
+    """Kết quả `docker_final` thành chữ; khác dict (lỗi, chưa chạy) thì như `yn`."""
+    if not isinstance(v, dict):
+        return yn(v)
+    if v.get("stop_rc") is None and v.get("rm_rc") is None:
+        return "không cần (container đã không còn)"
+    parts = [f"docker stop mã {v['stop_rc']}" if v.get("stop_rc") is not None else "",
+             f"docker rm -f mã {v['rm_rc']}" if v.get("rm_rc") is not None else ""]
+    return ", ".join(x for x in parts if x) + f"; sau đó container còn: {yn(v.get('left'))}"
+
+
 def units_text(units) -> str:
     """Danh sách [tên, ActiveState, SubState] thành chữ; chuỗi (lỗi) giữ nguyên; rỗng là "không còn"."""
     if units is None:
@@ -3626,8 +3773,10 @@ def summary_markdown(S: dict) -> str:
           f"tệp unit còn: {yn(lo.get('unit_files_left'))}; unit probe còn: {units_text(lo.get('units_active'))}; cổng {PORT} "
           f"còn nghe: {yn(lo.get('port_busy'))}; container còn (mọi trạng thái): {yn(lo.get('container_running'))}; tiến "
           f"trình M11 còn: {names_text(lo.get('m11_procs_left'))}; "
-          f"`docker` lần hai sau khi dừng unit: {c.get('docker_after_units')}; thư mục tạm đã xoá: "
+          f"`docker` lần hai sau khi dừng unit: {docker_final_text(c.get('docker_after_units'))}; thư mục tạm đã xoá: "
           f"{yn(c.get('root_removed'))}",
+          f"- ảnh `{PROBE_IMAGE}` có trên máy trước/sau: {yn(S.get('busybox_image_before'))}/"
+          f"{yn(lo.get('busybox_image_present'))} (bản thử không xoá ảnh)",
           f"- tiến trình nền của M11 còn sống bị bản thử giết khi dọn: {c.get('killed_survivors', 0)}",
           f"- `config --list --local` và origin của repo thật như lúc đầu: {yn(S.get('config_same_end'))}",
           f"- ref `agent/probe-*`, `probe-*` trên origin GitHub trước/sau: {S.get('remote_probe_refs_before')}/"
