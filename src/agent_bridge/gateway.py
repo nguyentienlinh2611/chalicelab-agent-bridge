@@ -178,15 +178,90 @@ def _rounds(max_rounds: int, step_timeout: int) -> int:
                   f"The most rounds that fit: {fit}")
 
 
+# Thư mục worktree của run `host`. Task 3 chuyển nó sang runs.RUNS_ROOT; ở đây chỉ để kiểm lúc khởi động.
+RUNS_ROOT = Path.home() / "Documents" / "chalicelab-runs"
+
+
+def _host_config(name: str, cfg: dict) -> dict:
+    """Cấu hình một workspace `host` đã kiểm, hoặc ValueError(lý do). Cấu hình là của Linh nhưng vẫn kiểm chặt:
+    nó quyết định thư mục thật nào được đưa cho người làm."""
+    if not NAME.fullmatch(name):
+        raise ValueError("workspace name is not valid")
+    repos = cfg.get("repos")
+    if not isinstance(repos, dict) or len(repos) != 1:
+        raise ValueError("a host workspace has exactly one repo before stage 3")
+    if "check_cmd" in cfg:
+        raise ValueError("check_cmd belongs to each repo, not to the workspace")
+    deliver = cfg.get("max_deliver", "branch")
+    if deliver not in options.DELIVER_LEVELS:
+        raise ValueError(f"max_deliver must be one of {list(options.DELIVER_LEVELS)}")
+    if deliver != "branch":
+        raise ValueError(f"max_deliver {deliver} is not available before stage 3")
+    rounds = cfg.get("max_rounds", options.HOST_DEFAULT_ROUNDS)
+    if type(rounds) is not int or not 1 <= rounds <= 5:
+        raise ValueError("max_rounds must be 1-5")
+    out = {}
+    for rname, r in repos.items():
+        r = r if isinstance(r, dict) else {}
+        src = r.get("source")
+        docs = Path.home() / "Documents"
+        try:
+            ok = (isinstance(src, str) and Path(src).is_absolute() and Path(src).resolve() == Path(src)
+                  and Path(src).is_relative_to(docs) and (Path(src) / ".git").is_dir()
+                  and not (Path(src) / ".git").is_symlink())
+        except (OSError, RuntimeError):
+            ok = False
+        if not ok:
+            raise ValueError("source must be a git repository under ~/Documents (an absolute path, no symlink, "
+                             "the main checkout and not a worktree)")
+        if rname != Path(src).name or not NAME.fullmatch(rname):
+            raise ValueError("repo name must equal the folder name")
+        cmd = r.get("check_cmd") or ""
+        if not isinstance(cmd, str) or len(cmd) > 2000:
+            raise ValueError("check_cmd must be a string of at most 2000 characters")
+        t = r.get("check_timeout", options.CHECK_TIMEOUT_DEFAULT)
+        if type(t) is not int or not 1 <= t <= options.CHECK_TIMEOUT_MAX:
+            raise ValueError(f"check_timeout must be 1-{options.CHECK_TIMEOUT_MAX}")
+        out[rname] = {"source": Path(src), "check_cmd": cmd, "check_timeout": t}
+    primary = cfg.get("primary", next(iter(out)))
+    if primary not in out:
+        raise ValueError("primary must be one of the repos")
+    return {"primary": primary, "repos": out, "max_deliver": deliver, "default_rounds": rounds}
+
+
 def _check_config() -> None:
-    """Gateway không khởi động khi mặc định của một workspace (3 vòng, hạn bước mặc định) đã vượt trần: mọi
-    start_workflow không tham số của workspace đó sẽ bị từ chối. Chỉ xét mặc định; tổ hợp ChatGPT chọn có _rounds chặn."""
-    for name, cfg in _config().items():
+    """Gateway không khởi động khi mặc định của một workspace (số vòng và hạn bước mặc định; với `host` thêm các lệnh
+    kiểm) đã vượt trần: mọi start_workflow không tham số của workspace đó sẽ bị từ chối. Chỉ xét mặc định; tổ hợp
+    ChatGPT chọn có _rounds chặn."""
+    cfgs, hosts = _config(), 0
+    for name, cfg in cfgs.items():
+        mode = cfg.get("mode", "box") if isinstance(cfg, dict) else "box"
+        if mode not in ("box", "host"):
+            sys.exit(f"workspace {name!r}: mode must be box or host")
+        if mode == "host":
+            hosts += 1
+            t = _timeout_range(cfg)["default"]
+            try:
+                h = _host_config(name, cfg)
+            except ValueError as e:
+                sys.exit(f"workspace {name!r}: {e}")
+            checks = [r["check_timeout"] for r in h["repos"].values() if r["check_cmd"]]
+            worst = options.worst_case_host(h["default_rounds"], t, checks)
+            if worst > options.RUN_CEILING_SECONDS:
+                sys.exit(f"workspace {name!r}: {h['default_rounds']} rounds with a {t}s step limit can take {worst}s, "
+                         f"over the {options.RUN_CEILING_SECONDS}s limit; lower step_timeout, max_rounds or check_timeout")
+            continue
         t = _timeout_range(cfg if isinstance(cfg, dict) else {})["default"]
         worst = options.worst_case_seconds(options.DEFAULT_ROUNDS, t)
         if worst > options.RUN_CEILING_SECONDS:
             sys.exit(f"workspace {name!r}: {options.DEFAULT_ROUNDS} rounds with a {t}s step limit can take {worst}s, "
                      f"over the {options.RUN_CEILING_SECONDS}s limit; lower step_timeout")
+    if hosts:  # một cấp symlink trên đường tới thư mục run là đủ để `clean` xoá nhầm chỗ khác
+        p = RUNS_ROOT
+        while p != p.parent and p != Path.home():
+            if p.is_symlink():
+                sys.exit(f"{p} is a symlink; the run folder must not pass through one")
+            p = p.parent
 
 
 def _cooldown(runs: list[dict]) -> None:

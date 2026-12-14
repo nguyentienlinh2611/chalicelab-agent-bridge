@@ -5,6 +5,7 @@ Chỉ dùng thư viện chuẩn: bước cài chạy tệp này bằng Python c�
 import os
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 BASE = {"executor": "claude_executor", "reviewer": "codex_reviewer"}
@@ -17,6 +18,14 @@ STEP_TIMEOUT_MIN = 120  # giây. Bước ở poc1 mất 19–38 giây (đo 09/12
 RUN_CEILING_SECONDS = 8400  # CAO giết kịch bản ở 8.700 giây; chừa 300 giây. Vượt thì từ chối, không tự hạ
 DEFAULT_ROUNDS = 3
 COOLDOWN_SECONDS = 120  # kịch bản đóng terminal của bước quá hạn ngay (13/12); khoảng nghỉ này chỉ phòng khi việc đóng hỏng
+# Chế độ `host` (chặng 2): người làm chạy trên máy, trên một nhánh của repo thật.
+DELIVER_LEVELS = ("branch", "pr", "merge")  # mức giao; chặng 2 chỉ cho `branch`
+HOST_DEFAULT_ROUNDS = 2
+CHECK_TIMEOUT_DEFAULT = 300  # giây, lệnh kiểm của một repo khi cấu hình không đặt
+CHECK_TIMEOUT_MAX = 1800
+GATE_JOB_SECONDS = 60  # một việc ngắn của cổng chạy lệnh (snapshot, finish)
+HOST_STEP_OVERHEAD = 30  # đo chặng 2: lớn nhất 16,9 giây, làm tròn lên 30
+CAO_KILL_SECONDS = 8700  # CAO giết kịch bản ở đây; RUN_CEILING_SECONDS chừa 300 giây
 
 
 def allowed(raw: object) -> dict[str, dict[str, list[str]]]:
@@ -40,6 +49,23 @@ def worst_case_seconds(max_rounds: int, step_timeout: int) -> int:
 def max_rounds_within(step_timeout: int, ceiling: int = RUN_CEILING_SECONDS) -> int:
     """Số vòng lớn nhất trong 1-5 mà thời lượng dài nhất không quá trần; 0 nếu hạn bước này không vòng nào vừa."""
     return max((n for n in range(1, 6) if worst_case_seconds(n, step_timeout) <= ceiling), default=0)
+
+
+def worst_case_host(max_rounds: int, step_timeout: int, check_timeouts: Sequence[int], ship_timeout: int = 0,
+                    step_overhead: int = HOST_STEP_OVERHEAD) -> int:
+    """Thời lượng dài nhất của run `host`: hai bước kế hoạch và hai bước mỗi vòng (mỗi bước cộng phần chờ thêm), một
+    việc 60 giây của cổng cho mỗi snapshot (trước review-proposal, trước mỗi review-N) và cho `finish`, cộng hạn mọi
+    lệnh kiểm (chỉ repo có check_cmd) và bước giao nếu có."""
+    o = step_overhead
+    return ((2 + 2 * max_rounds) * (step_timeout + o) + GATE_JOB_SECONDS * (max_rounds + 2) + sum(check_timeouts)
+            + (ship_timeout + o if ship_timeout else 0))
+
+
+def max_rounds_within_host(step_timeout: int, check_timeouts: Sequence[int], ship_timeout: int = 0,
+                           ceiling: int = RUN_CEILING_SECONDS) -> int:
+    """Số vòng lớn nhất trong 1-5 mà worst_case_host không quá trần; 0 nếu hạn bước này không vòng nào vừa."""
+    return max((n for n in range(1, 6) if worst_case_host(n, step_timeout, check_timeouts, ship_timeout) <= ceiling),
+               default=0)
 
 
 def variant_name(role: str, effort: str) -> str:

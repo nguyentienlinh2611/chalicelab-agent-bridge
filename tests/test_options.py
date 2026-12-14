@@ -111,3 +111,14 @@ def test_setup_generates_variants_where_the_box_cannot_write():
 def test_ceiling_and_the_most_rounds_that_fit():
     assert options.RUN_CEILING_SECONDS == 8400 and options.DEFAULT_ROUNDS == 3
     assert [options.max_rounds_within(t) for t in (600, 645, 646, 900, 982, 983, 1995, 1996)] == [5, 5, 4, 3, 3, 2, 1, 0]
+
+
+def test_host_worst_case_and_the_most_rounds_that_fit():
+    w = options.worst_case_host
+    assert (w(2, 900, [300]), w(3, 900, [300]), w(3, 900, [700]), w(5, 600, []), w(2, 900, [300], 900)) \
+        == (6120, 8040, 8440, 7980, 7050)
+    m = options.max_rounds_within_host
+    assert (m(900, [300]), m(900, [700]), m(900, [1800]), m(2000, [1800])) == (3, 2, 2, 0)
+    assert options.HOST_DEFAULT_ROUNDS == 2 and options.DELIVER_LEVELS == ("branch", "pr", "merge")
+    assert (options.CHECK_TIMEOUT_DEFAULT, options.CHECK_TIMEOUT_MAX, options.GATE_JOB_SECONDS,
+            options.HOST_STEP_OVERHEAD, options.CAO_KILL_SECONDS) == (300, 1800, 60, 30, 8700)

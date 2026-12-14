@@ -1722,3 +1722,87 @@ def test_the_conversation_note_and_no_screen_do_not_name_a_cause(state):
         assert "be read" in text and "screen" in text and "transcript" in text
         for cause in ("closed", "restarted", "expired", "deleted", "because", "get_agent_conversation"):
             assert cause not in text, (cause, text)
+
+
+# ---------------------------------------------------------------- workspace `host`: cấu hình kiểm lúc khởi động
+@pytest.fixture
+def home_repo(tmp_path, monkeypatch):
+    """HOME giả với một repo git thật `~/Documents/r`; Path.home() trỏ vào đó."""
+    home = tmp_path.resolve() / "home"
+    repo = home / "Documents" / "r"
+    repo.mkdir(parents=True)
+    git(repo, "init", "-q", "-b", "main")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(gateway, "RUNS_ROOT", home / "Documents" / "chalicelab-runs")
+    return repo
+
+
+def host_cfg(repo, max_rounds=None, check_timeout=None, check_cmd="pytest -q", **top):
+    r = {"source": str(repo), "check_cmd": check_cmd}
+    if check_timeout is not None:
+        r["check_timeout"] = check_timeout
+    cfg = {"mode": "host", "repos": {repo.name: r}, **top}
+    if max_rounds is not None:
+        cfg["max_rounds"] = max_rounds
+    return cfg
+
+
+def set_workspaces(state, **extra):
+    cfg = json.loads((state.root / "gateway.json").read_text())
+    cfg["workspaces"].update(extra)
+    (state.root / "gateway.json").write_text(json.dumps(cfg))
+
+
+@pytest.mark.parametrize("cfg, msg", [
+    ({"mode": "lab"}, "mode must be box or host"),
+    ({"mode": "host", "repos": {}}, "exactly one repo before stage 3"),
+    ({"mode": "host", "repos": {"a": {}, "b": {}}}, "exactly one repo before stage 3"),
+    ({"mode": "host", "max_deliver": "pr", "repos": "<one>"}, "max_deliver pr is not available before stage 3"),
+    ({"mode": "host", "repos": {"x": {"source": "<repo elsewhere>"}}}, "repo name must equal the folder name"),
+    ({"mode": "host", "repos": {"r": {"source": "/tmp/r"}}}, "source must be a git repository under ~/Documents"),
+    ({"mode": "host", "repos": "<one>", "primary": "other"}, "primary must be one of the repos"),
+    ({"mode": "host", "repos": "<one, check_timeout 1801>"}, "check_timeout must be 1-1800"),
+    ({"mode": "host", "repos": "<one>", "max_rounds": 6}, "max_rounds must be 1-5"),
+    ({"mode": "host", "repos": "<one>", "check_cmd": "x"}, "check_cmd belongs to each repo"),
+])
+def test_host_config_is_checked_at_startup(state, home_repo, cfg, msg):
+    elsewhere = home_repo.parent / "elsewhere"
+    elsewhere.mkdir()
+    git(elsewhere, "init", "-q")
+    if cfg.get("repos") == "<one>":
+        cfg = {**cfg, "repos": host_cfg(home_repo)["repos"]}
+    elif cfg.get("repos") == "<one, check_timeout 1801>":
+        cfg = {**cfg, "repos": host_cfg(home_repo, check_timeout=1801)["repos"]}
+    elif cfg.get("repos", {}).get("x", {}).get("source") == "<repo elsewhere>":
+        cfg = {**cfg, "repos": {"x": {"source": str(elsewhere)}}}
+    set_workspaces(state, cl=cfg)
+    with pytest.raises(SystemExit, match=msg):
+        gateway._check_config()
+
+
+def test_host_default_over_the_ceiling_stops_the_gateway(state, home_repo):
+    set_workspaces(state, cl=host_cfg(home_repo, max_rounds=3, check_timeout=700))   # 8440 > 8400
+    with pytest.raises(SystemExit, match=r"cl.*8440.*8400"):
+        gateway._check_config()
+    set_workspaces(state, cl=host_cfg(home_repo))                                    # 2 vòng, 900, 300 = 6120
+    gateway._check_config()
+    set_workspaces(state, cl=host_cfg(home_repo, max_rounds=3, check_timeout=700, check_cmd=""))  # lệnh rỗng: không tính
+    gateway._check_config()                                                          # 7740
+
+
+def test_host_config_returns_the_checked_values(state, home_repo):
+    cfg = gateway._host_config("cl", host_cfg(home_repo, check_timeout=120))
+    assert cfg == {"primary": "r", "max_deliver": "branch", "default_rounds": 2,
+                   "repos": {"r": {"source": home_repo, "check_cmd": "pytest -q", "check_timeout": 120}}}
+
+
+def test_a_symlinked_runs_root_stops_the_gateway_only_with_a_host_workspace(state, home_repo, monkeypatch):
+    real = home_repo.parent / "real"
+    real.mkdir()
+    link = home_repo.parent / "link"
+    link.symlink_to(real)
+    monkeypatch.setattr(gateway, "RUNS_ROOT", link / "chalicelab-runs")
+    gateway._check_config()                                   # chưa có workspace host: không xét
+    set_workspaces(state, cl=host_cfg(home_repo))
+    with pytest.raises(SystemExit, match="symlink"):
+        gateway._check_config()

@@ -40,6 +40,15 @@ $T kill-server 2>/dev/null
 """
 
 
+def probe_workspace(workspaces: object) -> str:
+    """Workspace để mở Claude đo banner: cái đầu tiên (theo tên) không phải `host`. Claude trong hộp chỉ chạy ở
+    workspace của hộp; `host` chạy trên máy nên không dùng được. Không có thì rỗng."""
+    if not isinstance(workspaces, dict):
+        return ""
+    return next((n for n in sorted(workspaces)
+                 if not (isinstance(workspaces[n], dict) and workspaces[n].get("mode") == "host")), "")
+
+
 def claude_screens(todo: list[tuple[str, str]], workspace: str) -> list[str]:
     """Màn hình khởi động của Claude cho từng (model, mức), trong MỘT hộp thử. Giá trị đã qua options.allowed
     (chỉ chữ, số, `.`, `_`, `-`), nên ghép vào dòng lệnh shell được."""
@@ -70,9 +79,13 @@ def main() -> int:
         cache = None
     claude = [(m, e) for role, m, e in todo if role == "executor"]
     try:  # workspace luôn lấy từ cấu hình thật: đó là nơi người làm chạy và nơi Claude đã được tin cậy
-        workspace = sorted(json.loads((STATE / "gateway.json").read_text())["workspaces"])[0]
-    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        workspace = probe_workspace(json.loads((STATE / "gateway.json").read_text())["workspaces"])
+    except (OSError, ValueError, KeyError, TypeError):
         workspace = ""
+    if claude and not workspace:  # chỉ còn workspace `host` (hoặc không có): không có hộp để mở Claude
+        print("Bỏ phần đo Claude: gateway.json không có workspace chế độ box để mở Claude trong hộp.\n")
+        todo = [c for c in todo if c[0] != "executor"]
+        claude = []
     screens = dict(zip(claude, claude_screens(claude, workspace))) if claude and workspace else {}
 
     rows = []
