@@ -1,0 +1,780 @@
+"""Cổng chạy lệnh (hostexec): bốn việc chỉ cho run `host` đã duyệt còn hạn. Cổng chạy trong một luồng trên
+`socket.socketpair()`; STATE, HOME, repo và sổ đều là thư mục tạm. Không test nào mở systemd, CAO hay claude thật."""
+import fcntl
+import json
+import os
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from agent_bridge import cao, finalize, gateway, hostexec, rundir, runs
+
+T0 = 1_800_000_000.0
+RUN = "wf-1"
+REPO = "chalicelab-workspace"
+SID = "3f1c2a4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b"
+TID = "ab12cd34"
+CL = Path("/opt/claude/claude")
+P = Path("/state/run/hostexec/wf-1.d/ab12cd34.prompt")
+BOX_PROMPT = f"/home/agent/.aws/cli-agent-orchestrator/tmp/{TID}.prompt"
+GOOD = ["--permission-mode", "auto", "--session-id", SID, "--model", "claude-opus-5-5", "--effort", "high",
+        "--append-system-prompt-file", BOX_PROMPT]
+HOOK = Path(__file__).resolve().parents[1] / "deploy" / "hooks" / "deny_remote_writes.py"
+_RUNS_ROOT: list[Path] = []      # thư mục run của test đang chạy, cho no_process_left
+
+
+def git(cwd, *args) -> str:
+    return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL).stdout.strip()
+
+
+def commit(cwd, files: dict, msg: str) -> str:
+    for name, text in files.items():
+        p = Path(cwd) / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+        git(cwd, "add", "--", name)
+    git(cwd, "commit", "-q", "-m", msg)
+    return git(cwd, "rev-parse", "HEAD")
+
+
+def no_process_left(r, wait: float = 3.0) -> bool:
+    """Không tiến trình nào của người dùng này còn có cwd trong thư mục run của test (đọc /proc, không pgrep)."""
+    roots = [str(x) for x in _RUNS_ROOT]
+    deadline = time.monotonic() + wait
+    while True:
+        alive = []
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit():
+                continue
+            try:
+                cwd = os.readlink(f"/proc/{pid}/cwd")
+            except OSError:
+                continue
+            if any(cwd == x or cwd.startswith(x + "/") for x in roots):
+                alive.append(pid)
+        if not alive:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
+def read_frames(data: bytes) -> list[tuple[bytes, bytes]]:
+    out = []
+    while data:
+        kind, n = struct.unpack(">cI", data[:5])
+        out.append((kind, data[5:5 + n]))
+        data = data[5 + n:]
+    return out
+
+
+@pytest.fixture
+def entry_patch():
+    return {}
+
+
+@pytest.fixture
+def gate(tmp_path, monkeypatch, entry_patch):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text("[user]\n\tname = T\n\temail = t@example.invalid\n[init]\n\tdefaultBranch = main\n"
+                                     "[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    st = tmp_path / "state"
+    st.mkdir()
+    monkeypatch.setattr(hostexec, "STATE", st)
+    monkeypatch.setattr(hostexec, "SOCK_DIR", st / "exec")
+    monkeypatch.setattr(hostexec, "SOCK", st / "exec" / "exec.sock")
+    for mod, log, priv in ((hostexec, "LOG", "PRIVATE"), (finalize, "GATE_LOG", "CHAIN_LOCKS")):
+        monkeypatch.setattr(mod, log, st / "run" / "hostexec.log")
+        monkeypatch.setattr(mod, priv, st / "run" / "hostexec")
+    monkeypatch.setattr(gateway, "BOOK", st / "gateway" / "runs")
+    monkeypatch.setattr(gateway, "RESULTS", st / "home" / "results")
+    monkeypatch.setattr(runs, "RUNS_ROOT", tmp_path / "runs")
+    monkeypatch.setattr(rundir, "containers", lambda: ["c-a"])
+    _RUNS_ROOT[:] = [tmp_path / "runs"]
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    seed = tmp_path / "seed"
+    subprocess.run(["git", "clone", "-q", str(origin), str(seed)], check=True, capture_output=True)
+    base = commit(seed, {"README.md": "hello\n", "src/app.py": "print(1)\n"}, "base")
+    git(seed, "push", "-q", "origin", "main")
+    source = tmp_path / "source"
+    subprocess.run(["git", "clone", "-q", str(origin), str(source)], check=True, capture_output=True)
+    run_dir = runs.RUNS_ROOT / RUN
+    repos = {REPO: {"source": str(source), "base": base}}
+    rundir.create(run_dir, repos, f"agent/{RUN}")
+    wt = run_dir / REPO
+    head = commit(wt, {"NEW.md": "new\n"}, "agent work")
+    ws = st / "workspaces" / "cl"
+    ws.mkdir(parents=True)
+
+    def book(**patch):
+        if patch.get("mode") == "box":
+            runs.book_write(gateway.BOOK, RUN, workspace="cl", inputs={"objective": "x"}, chain=RUN, now=T0 - 10)
+            return
+        host = {"repos": repos, "primary": REPO, "run_dir": str(run_dir), "branch": f"agent/{RUN}",
+                "checks": {REPO: ["true", 60]}, "source_before": {REPO: rundir.source_state(source)},
+                "containers_before": ["c-a"], "remote_refs_before": None, "git_global_before": None}
+        runs.book_write(gateway.BOOK, RUN, workspace="cl", inputs={"objective": "x"}, chain=RUN, now=T0 - 10,
+                        host=host)
+        if patch:
+            with runs.lock(gateway.BOOK):
+                runs.book_update(gateway.BOOK, RUN, **patch)
+
+    def ask(header: dict, raw: bytes | None = None) -> dict:
+        a, b = socket.socketpair()
+        out: dict = {}
+        t = threading.Thread(target=lambda: out.setdefault("rc", hostexec.serve(b, now=lambda: T0)))
+        t.start()
+        a.sendall(raw if raw is not None else (json.dumps(header) + "\n").encode())
+        a.shutdown(socket.SHUT_WR)
+        a.settimeout(60)
+        data = b""
+        while chunk := a.recv(65536):
+            data += chunk
+        a.close()
+        t.join(60)
+        assert not t.is_alive()
+        if header.get("job") == "claude":
+            frames = read_frames(data)
+            errors = [p.decode() for k, p in frames if k == b"E"]
+            return {"ok": not errors, "error": errors[0] if errors else None, "frames": frames, "rc": out["rc"]}
+        return json.loads(data)
+
+    review = ws / "review"
+
+    def plant_symlink(where: str, target: Path) -> None:
+        if where == "workspace":
+            os.rmdir(ws)
+            ws.symlink_to(target, target_is_directory=True)
+            return
+        if where == "review":
+            review.symlink_to(target, target_is_directory=True)
+            return
+        review.mkdir(exist_ok=True)
+        (ws / where).symlink_to(target)
+
+    def log_lines() -> list[dict]:
+        p = st / "run" / "hostexec.log"
+        return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+
+    if entry_patch is not None:
+        book(**entry_patch)
+    return SimpleNamespace(tmp=tmp_path, home=home, state=st, origin=origin, source=source, base=base, head=head,
+                           run_dir=run_dir, wt=wt, ws=ws, review=review, book=book, ask=ask,
+                           plant_symlink=plant_symlink, log_lines=log_lines)
+
+
+def hold_chain_lock(gate, chain: str = RUN, seconds: float = 30) -> subprocess.Popen:
+    """Một tiến trình khác giữ khoá chuỗi (flock theo tệp mở: phải là tiến trình hay tệp mở khác)."""
+    lock = gate.state / "run" / "hostexec" / f"{chain}.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    code = ("import fcntl,os,sys,time\n"
+            "fd=os.open(sys.argv[1],os.O_RDWR|os.O_CREAT,0o600)\n"
+            "fcntl.flock(fd,fcntl.LOCK_EX)\n"
+            "sys.stdout.write('held\\n');sys.stdout.flush()\n"
+            "time.sleep(float(sys.argv[2]))\n")
+    p = subprocess.Popen([sys.executable, "-c", code, str(lock), str(seconds)], stdout=subprocess.PIPE, text=True)
+    assert p.stdout.readline() == "held\n"
+    return p
+
+
+# ---------------------------------------------------------------- authorise
+
+@pytest.mark.parametrize("entry_patch, job, error", [
+    (None, "snapshot", "unknown run"),                               # không có trong sổ (H7)
+    ({"mode": "box"}, "claude", "not a host run"),
+    ({"running_until": T0 - 1}, "check", "run is not running"),      # quá hạn đồng hồ
+    ({"finalized_at": T0 - 1}, "claude", "run is not running"),
+])
+def test_jobs_refuse_unknown_box_expired_and_finalized_runs(gate, entry_patch, job, error):
+    assert gate.ask({"v": 1, "job": job, "run_id": "wf-1", "repo": "r"})["error"].startswith(error)
+
+
+def test_finish_is_served_after_the_mark_expired(gate):     # nhưng chỉ finish
+    gate.book(running_until=T0 - 1)
+    assert gate.ask({"v": 1, "job": "finish", "run_id": "wf-1"})["ok"] is True
+
+
+@pytest.mark.parametrize("raw", [b"not json\n", b"[1]\n", b'{"v": 2, "job": "finish", "run_id": "wf-1"}\n',
+                                 b'{"v": 1, "job": "shell", "run_id": "wf-1"}\n',
+                                 b'{"v": 1, "job": "finish", "run_id": "../x"}\n',
+                                 b'{"v": 1, "job": "finish", "run_id": "wf-1", "pad": "' + b"x" * 70000 + b'"}\n',
+                                 b'{"v": true, "job": "finish", "run_id": "wf-1"}\n',
+                                 b'{"v": 1, "job": "finish", "run_id": "wf-1"}'])  # không có dòng mới
+def test_a_bad_header_is_refused_without_touching_the_run(gate, raw):
+    r = gate.ask({"job": "finish"}, raw=raw)
+    assert r["ok"] is False and r["error"] in ("bad request", "unknown job", "unsupported protocol version")
+    assert runs.book_read(gateway.BOOK, RUN)["host"]["finalized_at"] is None
+
+
+# ---------------------------------------------------------------- argv, lời nhắc, môi trường
+
+@pytest.mark.parametrize("argv", [
+    ["--dangerously-skip-permissions"], ["--permission-mode", "bypassPermissions"], ["--permission-mode=auto"],
+    ["--permission-mode", "acceptEdits"], ["--mcp-config", "/x"], ["--agent", "a"], ["--resume", "s"],
+    ["--settings", "{}"], ["--add-dir", "/"], ["-p", "x"], ["--model", "opus;id"], ["--disallowedTools", "Bash"],
+    ["--append-system-prompt-file", "/home/agent/.ssh/id"], [],                      # thiếu --permission-mode auto
+])
+def test_claude_argv_is_rebuilt_from_an_allowlist(argv):
+    with pytest.raises(hostexec.Refused):
+        hostexec.build_argv(["--permission-mode", "auto", *argv] if argv[:1] != ["--permission-mode"] and argv
+                            else argv, claude=CL, prompt_copy=P, terminal_id="ab12cd34")
+    ok = hostexec.build_argv(GOOD, claude=CL, prompt_copy=P, terminal_id="ab12cd34")
+    assert ok[-2:] == ["--settings", hostexec.SETTINGS_JSON] and "bypassPermissions" not in " ".join(ok)
+    assert ok[ok.index("--append-system-prompt-file") + 1] == str(P)
+
+
+def good_without(flag: str) -> list[str]:
+    out = list(GOOD)
+    if flag in out:
+        i = out.index(flag)
+        del out[i:i + 2]
+    return out
+
+
+@pytest.mark.parametrize("bad", [
+    ["--dangerously-skip-permissions"], ["--allow-dangerously-skip-permissions"], ["bypassPermissions"],
+    ["--permission-mode=bypassPermissions"], ["--model=claude-opus-5-5"], ["--mcp-config", "/x"],
+    ["--strict-mcp-config"], ["--agent", "host"], ["--resume", SID], ["--settings", "{}"], ["--add-dir", "/"],
+    ["-p", "x"], ["--print"], ["hello"], ["--disallowedTools", "Bash"], ["--effort", "ultra"],
+    ["--permission-mode", "acceptEdits"], ["--permission-mode", "default"],
+    ["--fallback-model", "a b"], ["--model", "x" * 65], ["--session-id", "not-a-uuid"],
+    ["--session-id", "3F1C2A4E-5B6D-4E7F-8A9B-0C1D2E3F4A5B"],                           # không phải dạng chuẩn
+    ["--session-id", "3f1c2a4e-5b6d-1e7f-8a9b-0c1d2e3f4a5b"],                           # uuid1
+    ["--append-system-prompt-file", BOX_PROMPT + "x"], ["--model"],                     # thiếu giá trị
+    ["--fallback-model", "bypassPermissions"], ["--fallback-model", "--dangerously-skip-permissions"],  # khớp MODEL
+])
+def test_each_bad_part_is_refused_on_its_own(bad):
+    """Mỗi ca là GOOD bỏ đúng cờ đó (nếu có) rồi thêm phần sai: lời từ chối đến từ chính phần sai, không từ việc lặp
+    cờ. Bỏ phần sai thì argv qua."""
+    if bad[0] != "--permission-mode":                   # cờ bắt buộc: bỏ nó đi thì argv không qua
+        hostexec.build_argv(good_without(bad[0]), claude=CL, prompt_copy=P, terminal_id=TID)
+    with pytest.raises(hostexec.Refused) as e:
+        hostexec.build_argv(good_without(bad[0]) + bad, claude=CL, prompt_copy=P, terminal_id=TID)
+    assert str(e.value).startswith("flag not allowed: ") and len(str(e.value)) <= len("flag not allowed: ") + 40
+
+
+@pytest.mark.parametrize("flag", ["--permission-mode", "--session-id", "--model", "--effort",
+                                  "--append-system-prompt-file"])
+def test_a_flag_given_twice_is_refused(flag):
+    i = GOOD.index(flag)
+    with pytest.raises(hostexec.Refused, match="flag not allowed"):
+        hostexec.build_argv(GOOD + GOOD[i:i + 2], claude=CL, prompt_copy=P, terminal_id=TID)
+
+
+def test_argv_order_and_defaults():
+    out = hostexec.build_argv(["--permission-mode", "auto"], claude=CL, prompt_copy=P, terminal_id=TID)
+    assert out[:3] == [str(CL), "--permission-mode", "auto"] and out[3] == "--session-id"
+    import uuid
+    assert uuid.UUID(out[4]).version == 4                       # CAO không gửi: cổng tự sinh
+    assert out[5:] == ["--append-system-prompt-file", str(P), "--settings", hostexec.SETTINGS_JSON]
+    full = hostexec.build_argv(GOOD + ["--fallback-model", "claude-x"], claude=CL, prompt_copy=P, terminal_id=TID)
+    assert full == [str(CL), "--permission-mode", "auto", "--session-id", SID, "--model", "claude-opus-5-5",
+                    "--effort", "high", "--fallback-model", "claude-x", "--append-system-prompt-file", str(P),
+                    "--settings", hostexec.SETTINGS_JSON]
+    for tid in ("../../x", "AB12CD34", "ab12cd3"):       # không có cờ lời nhắc: chỉ kiểm terminal mới chặn được
+        with pytest.raises(hostexec.Refused, match="terminal not allowed"):
+            hostexec.build_argv(["--permission-mode", "auto"], claude=CL, prompt_copy=P, terminal_id=tid)
+
+
+def state_with(tmp: Path, make: str) -> Path:
+    st = tmp / "st"
+    d = st / "home" / ".aws" / "cli-agent-orchestrator" / "tmp"
+    if make == "dir_symlink_in_path":
+        real = tmp / "elsewhere" / "cli-agent-orchestrator" / "tmp"
+        real.mkdir(parents=True)
+        (real / f"{TID}.prompt").write_text("hijacked")
+        (st / "home").mkdir(parents=True)
+        (st / "home" / ".aws").symlink_to(tmp / "elsewhere", target_is_directory=True)
+        return st
+    d.mkdir(parents=True, exist_ok=True)
+    if make == "symlink_to_secret":
+        (tmp / "secret").write_text("TOKEN=x")
+        (d / f"{TID}.prompt").symlink_to(tmp / "secret")
+    elif make == "fifo":
+        os.mkfifo(d / f"{TID}.prompt")
+    elif make == "too_big":
+        (d / f"{TID}.prompt").write_bytes(b"x" * (hostexec.PROMPT_MAX + 1))
+    elif make == "ok":
+        (d / f"{TID}.prompt").write_text("You are the executor.\n")
+    return st
+
+
+@pytest.mark.parametrize("make", ["symlink_to_secret", "fifo", "too_big", "dir_symlink_in_path", "missing"])
+def test_prompt_file_is_copied_without_following_links(tmp_path, make):   # Review Focus 1
+    with pytest.raises(hostexec.Refused):
+        hostexec.copy_prompt(state_with(tmp_path, make), "ab12cd34", tmp_path / "out")
+    assert not (tmp_path / "out" / "ab12cd34.prompt").exists()
+
+
+def test_prompt_file_copy_is_private(tmp_path):
+    out = hostexec.copy_prompt(state_with(tmp_path, "ok"), TID, tmp_path / "out")
+    assert out == tmp_path / "out" / f"{TID}.prompt" and out.read_text() == "You are the executor.\n"
+    assert os.stat(out).st_mode & 0o777 == 0o600
+    out2 = hostexec.copy_prompt(state_with(tmp_path, "ok"), TID, tmp_path / "out")     # lần hai ghi đè, không hỏng
+    assert out2 == out and sorted(os.listdir(tmp_path / "out")) == [f"{TID}.prompt"]
+
+
+def test_claude_env_is_built_by_the_gate_not_the_box():
+    env = hostexec.claude_env({"HOME": "/h", "PATH": "/p", "LD_PRELOAD": "x", "CLAUDE_CODE_OAUTH_TOKEN": "t"}, "evil")
+    assert env["HOME"] == "/h" and "LD_PRELOAD" not in env and "CLAUDE_CODE_OAUTH_TOKEN" not in env
+    assert env["TERM"] == "xterm-256color" and env["CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN"] == "1"
+
+
+def test_claude_env_has_the_fixed_values():
+    base = {n: f"v-{n}" for n in hostexec.ENV_NAMES} | {"GIT_CONFIG_COUNT": "5", "GIT_CONFIG_KEY_0": "x",
+                                                        "TERM": "dumb"}
+    env = hostexec.claude_env(base, "tmux-256color")
+    assert {k: env[k] for k in hostexec.ENV_NAMES} == {n: f"v-{n}" for n in hostexec.ENV_NAMES}
+    assert env["TERM"] == "tmux-256color" and env["DISABLE_AUTOUPDATER"] == "1"
+    assert env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
+    assert env["GIT_CONFIG_COUNT"] == "1" and env["GIT_CONFIG_KEY_0"] == "remote.origin.pushurl"
+    assert env["GIT_CONFIG_VALUE_0"] == "/nonexistent/agent-bridge-no-push"
+    assert set(env) == set(hostexec.ENV_NAMES) | {"TERM", "DISABLE_AUTOUPDATER", "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN",
+                                                  "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "GIT_CONFIG_COUNT",
+                                                  "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"}
+    assert "XDG_RUNTIME_DIR" not in hostexec.claude_env({"HOME": "/h"}, None)        # thiếu thì không bịa
+
+
+def test_push_from_the_claude_env_fails_and_the_remote_is_unchanged(gate):
+    before = git(gate.origin, "for-each-ref")
+    env = hostexec.claude_env({"HOME": str(gate.home), "PATH": "/usr/bin:/bin"}, "xterm-256color")
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    p = subprocess.run(["git", "-C", str(gate.wt), "push", "origin", "HEAD:refs/heads/pushed"], env=env,
+                       capture_output=True, stdin=subprocess.DEVNULL)
+    assert p.returncode != 0 and git(gate.origin, "for-each-ref") == before
+    ok = subprocess.run(["git", "-C", str(gate.wt), "push", "-q", "origin", "HEAD:refs/heads/pushed"],
+                        env={"HOME": str(gate.home), "PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1"},
+                        capture_output=True, stdin=subprocess.DEVNULL)
+    assert ok.returncode == 0 and git(gate.origin, "for-each-ref") != before         # bài thử có cắn
+
+
+# ---------------------------------------------------------------- hook chặn ghi lên remote (lách được)
+
+def hook(command, tool="Bash") -> subprocess.CompletedProcess:
+    payload = {"session_id": "s", "hook_event_name": "PreToolUse", "tool_name": tool,
+               "tool_input": {"command": command}}
+    return subprocess.run([sys.executable, "-I", str(HOOK)], input=json.dumps(payload), capture_output=True,
+                          text=True, timeout=10)
+
+
+@pytest.mark.parametrize("cmd", [
+    "git push", "git push origin main", "git  push  --force origin HEAD", "git -C /x push",
+    "git -C /x -c a=b push origin", "FOO=1 BAR=2 git push", "cd /x && git push -u origin agent/x",
+    "/usr/bin/git push", "true; git\tpush", "env GIT_X=1 git --no-pager push", "gh pr create --fill",
+    "gh  pr merge 3", "gh issue comment 1 -b x", "gh api repos/x/y", "gh release create v1", "gh repo delete x",
+    "GH_TOKEN=x gh pr list", "gh -R a/b pr list", "echo x | gh api -X POST /x --input -",
+])
+def test_hook_denies_remote_writes(cmd):
+    p = hook(cmd)
+    assert p.returncode == 2 and p.stderr.strip()
+
+
+@pytest.mark.parametrize("cmd", ["git status", "gh auth status", "git stash push -m x", "git log --grep push",
+                                 "echo pushing", "ls gh-pages", "git commit -m 'fix push docs'", "gh run list"])
+def test_hook_allows_other_commands(cmd):
+    p = hook(cmd)
+    assert p.returncode == 0 and p.stdout == ""
+
+
+def test_hook_patterns_do_not_backtrack_exponentially():
+    t = time.monotonic()
+    assert hook("git " + "-C " * 200 + "x").returncode == 0 and hook("gh " + "-R " * 200 + "x").returncode == 0
+    assert hook("git " + "-C x " * 200 + "push").returncode == 2
+    assert time.monotonic() - t < 5
+
+
+def test_hook_ignores_other_tools_and_denies_unreadable_input():
+    assert hook("git push", tool="Read").returncode == 0
+    p = subprocess.run([sys.executable, "-I", str(HOOK)], input="not json", capture_output=True, text=True,
+                       timeout=10)
+    assert p.returncode == 2
+
+
+def test_settings_json_carries_the_hook_and_the_old_keys():
+    s = json.loads(hostexec.SETTINGS_JSON)
+    assert s["remoteControlAtStartup"] is False and s["agentPushNotifEnabled"] is False
+    assert s["permissions"] == {"disableBypassPermissionsMode": "disable"}
+    (group,) = s["hooks"]["PreToolUse"]
+    assert group["matcher"] == "Bash"
+    (h,) = group["hooks"]
+    assert h["type"] == "command" and h["command"] == "/usr/bin/python3" and h["onFailure"] == "block"
+    assert h["args"] == ["-I", str(hostexec.HOOK)]
+    assert hostexec.HOOK == cao.STATE / "run" / "hooks" / "deny_remote_writes.py"   # hộp không thấy STATE/run
+
+
+# ---------------------------------------------------------------- snapshot
+
+@pytest.fixture
+def worktree(gate):
+    return gate.wt
+
+
+def test_snapshot_exports_only_committed_content(gate, worktree):        # H10, 6.5
+    (worktree / ".env").write_text("TOKEN=x")                            # không thuộc git
+    out = gate.ask({"v": 1, "job": "snapshot", "run_id": "wf-1"})
+    assert not (gate.review / "chalicelab-workspace" / ".env").exists()
+    assert out["repos"]["chalicelab-workspace"]["uncommitted"] == [".env"]
+    assert (gate.review / "chalicelab-workspace.diff").read_text().startswith("diff --git")
+    row = out["repos"][REPO]
+    assert out["ok"] is True and row["base"] == gate.base and row["head"] == gate.head and row["files_changed"] == 1
+    assert row["symlinks"] == [] and row["submodules"] == []
+    assert (gate.review / REPO / "NEW.md").read_text() == "new\n"
+    assert (gate.review / REPO / "src" / "app.py").read_text() == "print(1)\n"
+    assert (gate.review / f"{REPO}.commits").read_text() == f"{gate.head} agent work\n"
+    assert os.listdir(gate.state / "run" / "hostexec" / f"{RUN}.d") == []          # không còn bản dựng hay bản cũ
+
+
+def test_snapshot_replaces_the_previous_one(gate):
+    gate.ask({"v": 1, "job": "snapshot", "run_id": RUN})
+    (gate.review / REPO / "planted.txt").write_text("box wrote this")
+    git(gate.wt, "rm", "-q", "NEW.md")
+    git(gate.wt, "commit", "-q", "-m", "drop new")
+    out = gate.ask({"v": 1, "job": "snapshot", "run_id": RUN})
+    assert out["ok"] is True and not (gate.review / REPO / "NEW.md").exists()
+    assert not (gate.review / REPO / "planted.txt").exists()
+    assert len((gate.review / f"{REPO}.commits").read_text().splitlines()) == 2
+    assert os.listdir(gate.state / "run" / "hostexec" / f"{RUN}.d") == []
+
+
+@pytest.mark.parametrize("where", ["review", "review/chalicelab-workspace", "review/chalicelab-workspace.diff",
+                                   "workspace"])                       # "workspace": STATE/workspaces/cl là symlink
+def test_snapshot_never_writes_through_a_symlink(gate, tmp_path, where):  # Review Focus 1
+    linh = tmp_path / "linh-home"; linh.mkdir(); (linh / "keep.txt").write_text("k"); before = sorted(linh.rglob("*"))
+    gate.plant_symlink(where, linh)
+    out = gate.ask({"v": 1, "job": "snapshot", "run_id": "wf-1"})
+    assert sorted(linh.rglob("*")) == before                            # không ghi, không xoá gì ở đích
+    assert (linh / "keep.txt").read_text() == "k"
+    assert out["ok"] is False or where.startswith("review/")            # cấp dưới review bị dời đi, không bị đi theo
+    if where.startswith("review/"):
+        assert out["ok"] is True and not (gate.ws / where).is_symlink()
+        assert os.listdir(gate.state / "run" / "hostexec" / f"{RUN}.d") == []       # symlink cũ đã gỡ, đích còn
+
+
+def test_snapshot_refuses_a_workspace_dir_that_is_a_file(gate):
+    (gate.ws / "review").write_text("not a dir")
+    out = gate.ask({"v": 1, "job": "snapshot", "run_id": RUN})
+    assert out == {"ok": False, "error": "the workspace directory is not safe"}
+
+
+def test_failed_export_leaves_no_partial_tree(gate, monkeypatch):
+    (gate.review / REPO).mkdir(parents=True)
+    (gate.review / REPO / "OLD").write_text("old")
+    real = rundir.export_tree
+
+    def broken(source, head, dest_fd):
+        fd = os.open("half.txt", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644, dir_fd=dest_fd)
+        os.close(fd)
+        os.mkdir("deep", 0o755, dir_fd=dest_fd)
+        raise rundir.RunDirError("writing the export failed")
+
+    monkeypatch.setattr(rundir, "export_tree", broken)
+    out = gate.ask({"v": 1, "job": "snapshot", "run_id": RUN})
+    assert out == {"ok": False, "error": "internal error; see the gate log"}
+    assert sorted(os.listdir(gate.review)) == [REPO] and os.listdir(gate.review / REPO) == ["OLD"]
+    assert os.listdir(gate.state / "run" / "hostexec" / f"{RUN}.d") == []
+    monkeypatch.setattr(rundir, "export_tree", real)
+    assert gate.ask({"v": 1, "job": "snapshot", "run_id": RUN})["ok"] is True
+
+
+def test_a_failed_swap_puts_the_old_entry_back(gate, monkeypatch):
+    gate.review.mkdir()
+    (gate.review / f"{REPO}.diff").write_text("old diff")
+    real = os.rename
+
+    def rename(src, dst, **kw):
+        if src == dst == f"{REPO}.diff":            # bản mới vào review/: hỏng như khác ổ đĩa
+            raise OSError(18, "cross-device")
+        return real(src, dst, **kw)
+
+    monkeypatch.setattr(hostexec.os, "rename", rename)
+    out = gate.ask({"v": 1, "job": "snapshot", "run_id": RUN})
+    monkeypatch.setattr(hostexec.os, "rename", real)
+    assert out == {"ok": False, "error": "internal error; see the gate log"}
+    assert (gate.review / f"{REPO}.diff").read_text() == "old diff"
+    assert os.listdir(gate.state / "run" / "hostexec" / f"{RUN}.d") == []
+
+
+@pytest.mark.parametrize("cap, over, at", [("SNAPSHOT_MAX_FILES", 2, 3), ("SNAPSHOT_MAX_BYTES", 18, 19)])
+def test_snapshot_over_the_cap_keeps_the_old_one(gate, monkeypatch, cap, over, at):
+    (gate.review / REPO).mkdir(parents=True)
+    (gate.review / REPO / "OLD").write_text("old")
+    monkeypatch.setattr(hostexec, cap, over)                     # cây có 3 tệp, 19 byte
+    out = gate.ask({"v": 1, "job": "snapshot", "run_id": RUN})
+    assert out == {"ok": False, "error": "snapshot too large"}
+    assert os.listdir(gate.review / REPO) == ["OLD"] and not (gate.review / f"{REPO}.diff").exists()
+    monkeypatch.setattr(hostexec, cap, at)
+    assert gate.ask({"v": 1, "job": "snapshot", "run_id": RUN})["ok"] is True          # đúng trần thì qua
+
+
+def test_diff_is_cut_at_the_cap(gate, monkeypatch):
+    monkeypatch.setattr(hostexec, "DIFF_MAX", 40)
+    gate.ask({"v": 1, "job": "snapshot", "run_id": RUN})
+    text = (gate.review / f"{REPO}.diff").read_bytes()
+    assert text.startswith(b"diff --git") and text.endswith(b"\n[cut]\n") and len(text) == 40 + len(b"\n[cut]\n")
+
+
+def test_worker_text_is_shown_plain(gate):
+    commit(gate.wt, {"b.txt": "b\n"}, "evil \x1b[31mred\x1b[0m ‮subject")
+    (gate.wt / "new\nline.txt").write_text("x")
+    out = gate.ask({"v": 1, "job": "snapshot", "run_id": RUN})
+    commits = (gate.review / f"{REPO}.commits").read_text()
+    assert "\x1b" not in commits and "\\u001b[31mred" in commits and "\\u202e" in commits
+    assert out["repos"][REPO]["uncommitted"] == ["new\\u000aline.txt"]
+
+
+# ---------------------------------------------------------------- check
+
+def test_check_runs_the_approved_command_from_the_book(gate):
+    gate.book(checks={"chalicelab-workspace": ["echo ran-$PWD; exit 3", 300]})
+    r = gate.ask({"v": 1, "job": "check", "run_id": "wf-1", "repo": "chalicelab-workspace", "cmd": "rm -rf /"})
+    assert r["exit_code"] == 3 and "ran-" in r["output"]          # khoá "cmd" của hộp bị bỏ qua
+    gate.book(checks={"chalicelab-workspace": ["sleep 30 & sleep 30", 1]})
+    r = gate.ask({"v": 1, "job": "check", "run_id": "wf-1", "repo": "chalicelab-workspace"})
+    assert r["timed_out"] and no_process_left(r)
+
+
+def test_check_details(gate):
+    gate.book(checks={REPO: ["pwd; printf 'x%.0s' $(seq 1 5000); echo; env | sort; sleep 60 & exit 0", 30]})
+    t = time.monotonic()
+    r = gate.ask({"v": 1, "job": "check", "run_id": RUN, "repo": REPO})
+    assert time.monotonic() - t < 10                              # tiến trình nền không giữ việc kiểm tới 60 giây
+    assert r["ok"] is True and r["exit_code"] == 0 and r["timed_out"] is False and len(r["output"]) == 4000
+    assert "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1" in r["output"]
+    assert "GIT_CONFIG_VALUE_0=/nonexistent/agent-bridge-no-push" in r["output"]
+    assert no_process_left(r)
+    assert r["timed_out"] is False and isinstance(r["seconds"], float)
+
+
+def test_check_output_shows_the_worktree(gate):
+    gate.book(checks={REPO: ["pwd", 30]})
+    r = gate.ask({"v": 1, "job": "check", "run_id": RUN, "repo": REPO})
+    assert r["output"].strip() == str(gate.wt)
+
+
+@pytest.mark.parametrize("repo, checks, error", [
+    ("other", {REPO: ["true", 60]}, "unknown repository"),
+    (REPO, {}, "no check command for this repository"),
+    (None, {REPO: ["true", 60]}, "unknown repository"),
+])
+def test_check_refuses_unknown_repos(gate, repo, checks, error):
+    gate.book(checks=checks)
+    assert gate.ask({"v": 1, "job": "check", "run_id": RUN, "repo": repo}) == {"ok": False, "error": error}
+
+
+# ---------------------------------------------------------------- finish và thứ tự khoá
+
+def test_finish_does_not_hold_the_chain_lock_itself(gate):
+    r = gate.ask({"v": 1, "job": "finish", "run_id": RUN, "keep": True})
+    assert r["ok"] is True and r["kept_reason"] == finalize.KEPT_ASKED and gate.wt.is_dir()
+
+
+def test_finish_reports_a_live_executor(gate, monkeypatch):
+    monkeypatch.setattr(finalize, "FINALIZE_WAIT", 0.5)
+    p = hold_chain_lock(gate)
+    try:
+        r = gate.ask({"v": 1, "job": "finish", "run_id": RUN})
+    finally:
+        p.kill()
+        p.wait()
+    assert r["ok"] is True and r["kept_reason"] == "executor still running" and gate.wt.is_dir()
+
+
+def test_finish_without_a_live_executor_removes_the_empty_worktree(gate):
+    git(gate.wt, "reset", "-q", "--hard", gate.base)                 # nhánh về base: run rỗng
+    git(gate.source, "update-ref", f"refs/heads/agent/{RUN}", gate.base)
+    r = gate.ask({"v": 1, "job": "finish", "run_id": RUN})
+    assert r["ok"] is True and r["kept_reason"] == "" and r["repos"][REPO]["removed"] is True
+
+
+@pytest.mark.parametrize("keep", ["yes", 1, [], {}])
+def test_finish_refuses_a_bad_keep(gate, keep):
+    assert gate.ask({"v": 1, "job": "finish", "run_id": RUN, "keep": keep}) == {"ok": False, "error": "bad request"}
+
+
+@pytest.mark.parametrize("job, extra", [("snapshot", {}), ("check", {"repo": REPO})])
+def test_snapshot_and_check_wait_for_the_chain_lock(gate, monkeypatch, job, extra):
+    monkeypatch.setattr(hostexec, "CLAIM_WAIT", 0.3)
+    p = hold_chain_lock(gate)
+    try:
+        r = gate.ask({"v": 1, "job": job, "run_id": RUN, **extra})
+    finally:
+        p.kill()
+        p.wait()
+    assert r == {"ok": False, "error": "an executor session of this run is still running"}
+    assert not gate.review.exists()
+
+
+@pytest.mark.parametrize("job, extra", [("snapshot", {}), ("check", {"repo": REPO})])
+def test_a_run_finalized_while_waiting_for_the_lock_is_refused(gate, monkeypatch, job, extra):
+    real = finalize.chain_lock
+
+    def finalize_meanwhile(chain, wait):
+        with runs.lock(gateway.BOOK):
+            runs.book_update(gateway.BOOK, RUN, finalized_at=T0 - 1)
+        return real(chain, wait)
+
+    monkeypatch.setattr(finalize, "chain_lock", finalize_meanwhile)
+    gate.book(checks={REPO: ["touch ran", 30]})
+    r = gate.ask({"v": 1, "job": job, "run_id": RUN, **extra})
+    assert r == {"ok": False, "error": "run is not running"}
+    assert not gate.review.exists() and not (gate.wt / "ran").exists()
+
+
+# ---------------------------------------------------------------- claude: phần kiểm
+
+@pytest.fixture
+def claude_ready(gate, monkeypatch):
+    binary = gate.tmp / "versions" / "2.1.332"
+    binary.parent.mkdir()
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o755)
+    link = gate.tmp / "bin" / "claude"
+    link.parent.mkdir()
+    link.symlink_to(binary)
+    monkeypatch.setattr(hostexec, "CLAUDE", link)
+    tmpd = gate.state / "home" / ".aws" / "cli-agent-orchestrator" / "tmp"
+    tmpd.mkdir(parents=True)
+    (tmpd / f"{TID}.prompt").write_text("You are the executor.\n")
+    seen = {}
+
+    def relay(conn, session):
+        seen.update(session)
+        return 0
+
+    monkeypatch.setattr(hostexec, "_relay", relay)
+    return SimpleNamespace(binary=binary, seen=seen,
+                           header={"v": 1, "job": "claude", "run_id": RUN, "step": "implement-1", "terminal": TID,
+                                   "argv": GOOD, "rows": 50, "cols": 220, "term": "tmux-256color"})
+
+
+def test_claude_job_builds_the_session_from_the_book(gate, claude_ready):
+    r = gate.ask(claude_ready.header)
+    s = claude_ready.seen
+    assert r["ok"] is True and r["rc"] == 0
+    assert s["argv"][0] == str(claude_ready.binary) and s["argv"][s["argv"].index("--session-id") + 1] == SID
+    copy = Path(s["argv"][s["argv"].index("--append-system-prompt-file") + 1])
+    assert copy.parent == gate.state / "run" / "hostexec" / f"{RUN}.d" and copy.read_text() == "You are the executor.\n"
+    assert s["cwd"] == gate.wt and s["env"]["TERM"] == "tmux-256color" and s["rows"] == 50 and s["cols"] == 220
+
+
+@pytest.mark.parametrize("patch, error", [
+    ({"step": "review-1"}, "step not allowed"), ({"step": "implement-100"}, "step not allowed"),
+    ({"terminal": "../../x"}, "terminal not allowed"), ({"terminal": "AB12CD34"}, "terminal not allowed"),
+    ({"argv": ["--permission-mode", "auto", "--dangerously-skip-permissions"]}, "flag not allowed"),
+    ({"argv": "--permission-mode auto"}, "bad request"), ({"rows": "50"}, "bad request"),
+    ({"rows": 0}, "bad request"), ({"cols": 70000}, "bad request"),
+])
+def test_claude_job_refuses_bad_headers(gate, claude_ready, patch, error):
+    r = gate.ask({**claude_ready.header, **patch})
+    assert r["ok"] is False and r["error"].startswith(error) and claude_ready.seen == {}
+
+
+def test_claude_job_refuses_while_another_session_holds_the_chain(gate, claude_ready, monkeypatch):
+    monkeypatch.setattr(hostexec, "CLAIM_WAIT", 0.3)
+    p = hold_chain_lock(gate)
+    try:
+        r = gate.ask(claude_ready.header)
+    finally:
+        p.kill()
+        p.wait()
+    assert r["error"] == "another executor session of this run is still alive" and claude_ready.seen == {}
+
+
+def test_claude_job_rereads_the_book_after_the_lock(gate, claude_ready, monkeypatch):
+    real = finalize.chain_lock
+
+    def finalize_meanwhile(chain, wait):
+        with runs.lock(gateway.BOOK):
+            runs.book_update(gateway.BOOK, RUN, finalized_at=T0 - 1)
+        return real(chain, wait)
+
+    monkeypatch.setattr(finalize, "chain_lock", finalize_meanwhile)
+    r = gate.ask(claude_ready.header)
+    assert r["error"] == "run is not running" and claude_ready.seen == {}
+    assert not (gate.state / "run" / "hostexec" / f"{RUN}.d" / f"{TID}.prompt").exists()
+
+
+def test_gate_log_names_the_fixed_env_for_every_claude_job(gate, claude_ready):
+    other = {**claude_ready.header, "terminal": "cd34ab12",
+             "argv": GOOD[:-1] + [GOOD[-1].replace(TID, "cd34ab12")]}
+    gate.ask(claude_ready.header)
+    assert gate.ask(other)["error"] == "the prompt file cannot be read"
+    (tmpd := gate.state / "home" / ".aws" / "cli-agent-orchestrator" / "tmp" / "cd34ab12.prompt").write_text("p")
+    assert gate.ask(other)["ok"] is True
+    lines = [x for x in gate.log_lines() if x["job"] == "claude"]
+    assert len(lines) == 3
+    started = [x for x in lines if x.get("session_id")]
+    assert len(started) == 2
+    for x in started:
+        assert "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS" in x["env"] and x["session_id"] == SID
+        assert x["claude_version"] == "2.1.332" and x["terminal_id"] in (TID, "cd34ab12")
+        assert all(isinstance(n, str) and "=" not in n for n in x["env"])
+    text = (gate.state / "run" / "hostexec.log").read_text()
+    assert str(gate.home) not in text and "You are the executor" not in text and "--permission-mode" not in text
+    assert finalize._sessions(RUN) == []                       # bản ghi phiên chưa có: finalize đọc được dòng sổ
+    proj = gate.home / ".claude" / "projects" / "-x"
+    proj.mkdir(parents=True)
+    (proj / f"{SID}.jsonl").write_text("{}\n")
+    assert finalize._sessions(RUN) == [f"~/.claude/projects/*/{SID}.jsonl"]
+    assert tmpd.exists()
+
+
+# ---------------------------------------------------------------- sổ của cổng, lỗi nội bộ
+
+def test_every_job_writes_one_log_line(gate):
+    gate.book(checks={REPO: ["echo secret-output; exit 4", 30]})
+    gate.ask({"v": 1, "job": "snapshot", "run_id": RUN, "step": "review-1"})
+    gate.ask({"v": 1, "job": "check", "run_id": RUN, "repo": REPO, "cmd": "rm -rf /"})
+    gate.ask({"v": 1, "job": "claude", "run_id": RUN, "argv": ["--dangerously-skip-permissions"]})
+    gate.ask({"v": 1, "job": "finish", "run_id": RUN})
+    lines = gate.log_lines()
+    assert [x["job"] for x in lines] == ["snapshot", "check", "claude", "finish"]
+    for x in lines:
+        assert x["run_id"] == RUN and isinstance(x["seconds"], float) and "argv" not in x and "cmd" not in x
+        assert set(x) >= {"ts", "job", "run_id", "step", "exit", "seconds"}
+    assert lines[0]["step"] == "review-1" and lines[0]["exit"] == 0 and lines[1]["exit"] == 4
+    assert lines[2]["exit"] is None and lines[2]["error_class"] == "Refused"
+    text = (gate.state / "run" / "hostexec.log").read_text()
+    assert "rm -rf" not in text and "secret-output" not in text and "dangerously" not in text
+    assert str(gate.home) not in text and "echo" not in text
+
+
+def test_internal_errors_hide_their_text(gate, monkeypatch):
+    def boom(*a, **k):
+        raise OSError("secret path /home/linh/.ssh/id")
+
+    monkeypatch.setattr(rundir, "heads", boom)
+    r = gate.ask({"v": 1, "job": "snapshot", "run_id": RUN})
+    assert r == {"ok": False, "error": "internal error; see the gate log"}
+    (line,) = gate.log_lines()
+    assert line["error_class"] == "OSError" and "secret" not in json.dumps(line)
+
+
+def test_log_is_not_written_through_a_symlink(gate, tmp_path):
+    target = tmp_path / "elsewhere.log"
+    target.write_text("")
+    (gate.state / "run").mkdir(exist_ok=True)
+    (gate.state / "run" / "hostexec.log").symlink_to(target)
+    r = gate.ask({"v": 1, "job": "finish", "run_id": RUN, "keep": True})
+    assert r["ok"] is True and target.read_text() == ""
+
+
+def test_paths_are_under_state():
+    assert hostexec.LOG == finalize.GATE_LOG and hostexec.PRIVATE == finalize.CHAIN_LOCKS
+    assert hostexec.SOCK == hostexec.SOCK_DIR / "exec.sock"
+    assert hostexec.EXECUTOR_STEP.fullmatch("implement-12") and not hostexec.EXECUTOR_STEP.fullmatch("review-1")
+    assert hostexec.TERMINAL.fullmatch("ab12cd34") and not hostexec.TERMINAL.fullmatch("ab12cd345")
