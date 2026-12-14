@@ -206,7 +206,7 @@ def _host_config(name: str, cfg: dict) -> dict:
         src = r.get("source")
         docs = Path.home() / "Documents"
         try:
-            ok = (isinstance(src, str) and Path(src).is_absolute() and Path(src).resolve() == Path(src)
+            ok = (isinstance(src, str) and Path(src).resolve() == Path(src)  # cũng loại đường dẫn tương đối
                   and Path(src).is_relative_to(docs) and (Path(src) / ".git").is_dir()
                   and not (Path(src) / ".git").is_symlink())
         except (OSError, RuntimeError):

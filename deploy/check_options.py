@@ -79,7 +79,7 @@ def main() -> int:
         cache = None
     claude = [(m, e) for role, m, e in todo if role == "executor"]
     try:  # workspace luôn lấy từ cấu hình thật: đó là nơi người làm chạy và nơi Claude đã được tin cậy
-        workspace, why = probe_workspace(json.loads((STATE / "gateway.json").read_text())["workspaces"]), ""
+        workspace = probe_workspace(json.loads((STATE / "gateway.json").read_text())["workspaces"])
         why = "" if workspace else "gateway.json không có workspace chế độ box để mở Claude trong hộp"
     except (OSError, ValueError, KeyError, TypeError):
         workspace, why = "", "không đọc được gateway.json thật để chọn workspace mở Claude"

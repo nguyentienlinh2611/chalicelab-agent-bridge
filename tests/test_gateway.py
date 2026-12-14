@@ -1810,6 +1810,8 @@ def test_a_symlinked_runs_root_stops_the_gateway_only_with_a_host_workspace(stat
 
 @pytest.mark.parametrize("how, msg", [
     ("symlink", "source must be a git repository under ~/Documents"),
+    ("outside_documents", "under ~/Documents"),
+    ("relative", "source must be a git repository under ~/Documents"),
     ("worktree", "source must be a git repository under ~/Documents"),
     ("git_symlink", "source must be a git repository under ~/Documents"),
     ("cmd_not_str", "check_cmd must be a string"),
@@ -1823,6 +1825,12 @@ def test_host_source_and_command_rules_each_have_a_guard(state, home_repo, how, 
     if how == "symlink":
         (docs / "lnk").symlink_to(home_repo)
         repo = docs / "lnk"
+    elif how == "outside_documents":
+        repo = docs.parent / "elsewhere-repo"          # repo git thật, trong HOME nhưng ngoài ~/Documents
+        repo.mkdir()
+        git(repo, "init", "-q")
+    elif how == "relative":
+        pass                                           # đặt sau khi dựng cấu hình
     elif how == "worktree":
         git(home_repo, "commit", "-q", "--allow-empty", "-m", "x")
         git(home_repo, "worktree", "add", "-q", str(docs / "wt"))
@@ -1836,6 +1844,8 @@ def test_host_source_and_command_rules_each_have_a_guard(state, home_repo, how, 
         (mirror / ".git").symlink_to(other / ".git")
         repo = mirror
     cfg = host_cfg(repo)
+    if how == "relative":
+        cfg["repos"][repo.name]["source"] = "r"
     if how == "cmd_not_str":
         cfg["repos"][repo.name]["check_cmd"] = 5
     elif how == "cmd_false":
