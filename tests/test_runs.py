@@ -246,3 +246,25 @@ def test_open_questions_lists_every_chain():
                "wf-c1": {"status": "approved"}}
     got = runs.open_questions(entries, results.get)
     assert [q["run_id"] for q in got] == ["wf-a2", "wf-b1"] and runs.open_questions([], results.get) == []
+
+
+def test_book_write_refuses_a_row_it_could_not_read_back(tmp_path):
+    host_book(tmp_path)
+    before = (tmp_path / "wf-1.json").read_text()
+    bad = {**HOST, "checks": {"a": ["c", 3600]}}
+    with pytest.raises(ValueError):
+        runs.book_write(tmp_path, "wf-1", workspace="cl", inputs={}, chain="wf-1", now=T0 + 5, host=bad)
+    assert (tmp_path / "wf-1.json").read_text() == before and runs.book_read(tmp_path, "wf-1") is not None
+    with pytest.raises(ValueError):
+        runs.book_write(tmp_path, "wf-new", workspace="cl", inputs={}, chain="wf-1", now=T0, host=bad)
+    assert not (tmp_path / "wf-new.json").exists()
+
+
+def test_book_update_refuses_a_row_it_could_not_read_back(tmp_path):
+    host_book(tmp_path)
+    before = runs.book_read(tmp_path, "wf-1")
+    for bad in ({"final": "done"}, {"running_until": None}, {"run_dir": "rel"}):
+        with runs.lock(tmp_path):
+            with pytest.raises(ValueError):
+                runs.book_update(tmp_path, "wf-1", **bad)
+        assert runs.book_read(tmp_path, "wf-1") == before

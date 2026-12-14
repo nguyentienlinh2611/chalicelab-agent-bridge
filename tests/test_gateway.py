@@ -1733,7 +1733,7 @@ def home_repo(tmp_path, monkeypatch):
     repo.mkdir(parents=True)
     git(repo, "init", "-q", "-b", "main")
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setattr(gateway, "RUNS_ROOT", home / "Documents" / "chalicelab-runs")
+    monkeypatch.setattr(runs, "RUNS_ROOT", home / "Documents" / "chalicelab-runs")
     return repo
 
 
@@ -1801,7 +1801,7 @@ def test_a_symlinked_runs_root_stops_the_gateway_only_with_a_host_workspace(stat
     real.mkdir()
     link = home_repo.parent / "link"
     link.symlink_to(real)
-    monkeypatch.setattr(gateway, "RUNS_ROOT", link / "chalicelab-runs")
+    monkeypatch.setattr(runs, "RUNS_ROOT", link / "chalicelab-runs")
     gateway._check_config()                                   # chưa có workspace host: không xét
     set_workspaces(state, cl=host_cfg(home_repo))
     with pytest.raises(SystemExit, match="symlink"):

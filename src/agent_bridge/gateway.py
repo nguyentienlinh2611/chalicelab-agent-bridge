@@ -178,9 +178,6 @@ def _rounds(max_rounds: int, step_timeout: int) -> int:
                   f"The most rounds that fit: {fit}")
 
 
-RUNS_ROOT = runs.RUNS_ROOT   # một định nghĩa, ở runs; tên này để test đổi được
-
-
 def _host_config(name: str, cfg: dict) -> dict:
     """Cấu hình một workspace `host` đã kiểm, hoặc ValueError(lý do). Cấu hình là của Linh nhưng vẫn kiểm chặt:
     nó quyết định thư mục thật nào được đưa cho người làm."""
@@ -256,7 +253,7 @@ def _check_config() -> None:
             sys.exit(f"workspace {name!r}: {options.DEFAULT_ROUNDS} rounds with a {t}s step limit can take {worst}s, "
                      f"over the {options.RUN_CEILING_SECONDS}s limit; lower step_timeout")
     if hosts:  # một cấp symlink trên đường tới thư mục run là đủ để `clean` xoá nhầm chỗ khác
-        p = RUNS_ROOT
+        p = runs.RUNS_ROOT
         while p != p.parent and p != Path.home():
             if p.is_symlink():
                 sys.exit(f"{p} is a symlink; the run folder must not pass through one")

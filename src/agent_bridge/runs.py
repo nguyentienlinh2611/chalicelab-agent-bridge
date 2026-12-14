@@ -199,16 +199,20 @@ def book_write(root: Path, run_id: str, *, workspace: str, inputs: dict, chain: 
         d["mode"] = "host"
         d["host"] = {"containers_before": None, "source_before": {}, **host, "started_at": now,
                      "running_until": now + options.CAO_KILL_SECONDS, "finalized_at": None, "final": None}
+    if not _book_ok(d, run_id):  # dòng không đọc lại được làm run vô hình: không ghi gì, dòng cũ giữ nguyên
+        raise ValueError("run book row would not read back")
     _write(path, d)
 
 
 def book_update(root: Path, run_id: str, **fields) -> dict | None:
     """Gộp `fields` vào `host` của dòng sổ rồi ghi lại. Không có dòng (hay không phải `host`) thì None.
-    Người gọi giữ lock(root)."""
+    Người gọi giữ lock(root). Dòng sau khi gộp mà sai khuôn thì ValueError, không ghi."""
     d = book_read(root, run_id)
     if d is None or d.get("mode") != "host":
         return None
     d = {**d, "host": {**d["host"], **fields}}
+    if not _book_ok(d, run_id):
+        raise ValueError("run book row would not read back")
     _write(_file(root, run_id), d)
     return d
 
