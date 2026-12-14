@@ -266,8 +266,85 @@ def state(worktree: Path, base: str) -> dict:
     return {"head": head, "dirty": len(paths), "digest": "sha256:" + h.hexdigest()}
 
 
+def _refs_digest(source: Path | str) -> str:
+    """sha256 của mọi ref dùng chung mà người làm ghi được từ worktree của nó và git của Linh đọc: nhánh, tag, stash,
+    notes, replace. Trừ `refs/heads/agent/*` (nhánh của các run) và `refs/remotes/*` (fetch được phép ghi)."""
+    p = _git(source, "for-each-ref", "--format=%(refname)%00%(objectname)",
+             "refs/heads", "refs/tags", "refs/stash", "refs/notes", "refs/replace")
+    if not _ok(p):
+        raise RunDirError("reading the repository state failed")
+    lines = sorted(x for x in p.stdout.split(b"\n") if x and not x.startswith(b"refs/heads/agent/"))
+    return "sha256:" + hashlib.sha256(b"\n".join(lines)).hexdigest()
+
+
+# Tệp trong thư mục .git chung mà git của Linh đọc ở lệnh kế tiếp: cấu hình (core.fsmonitor, core.hooksPath, alias
+# chạy chương trình), loại trừ và thuộc tính (che tệp mới, đổi bộ lọc), grafts và sparse-checkout (đổi thứ git cho
+# thấy). Không gồm thứ git tự ghi trong lúc làm việc bình thường (index, packed-refs, info/refs, commit-graph).
+_GITDIR_FILES = (b"config", b"config.worktree", b"info/exclude", b"info/attributes", b"info/grafts",
+                 b"info/sparse-checkout")
+_HOOKS_MAX = 2000
+
+
+def _open_dir(root_fd: int, rel: bytes) -> int:
+    d = root_fd
+    for comp in rel.split(b"/"):
+        nd = os.open(comp, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=d)
+        if d != root_fd:
+            os.close(d)
+        d = nd
+    return d
+
+
+def _gitdir_digest(source: Path | str) -> str:
+    """sha256 của các tệp trong `_GITDIR_FILES` và tên cùng nội dung mọi thứ dưới `hooks/`, trong thư mục .git chung.
+    Không đi theo symlink ở cấp nào (symlink thì băm chữ đích của nó); tệp không có ghi là `absent`."""
+    p = _git(source, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    common = p.stdout.rstrip(b"\n") if _ok(p) else b""
+    if not common.startswith(b"/"):
+        raise RunDirError("reading the repository state failed")
+    try:
+        root = os.open(common, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        raise RunDirError("reading the repository state failed") from None
+    h = hashlib.sha256()
+
+    def add(rel: bytes) -> bytes:
+        e = _entry(root, rel)
+        h.update(rel + b"\0" + (b"absent" if e == b"deleted" else e) + b"\0")
+        return e
+
+    try:
+        for rel in _GITDIR_FILES:
+            add(rel)
+        todo, seen = [b"hooks"], 0
+        while todo:
+            rel = todo.pop()
+            if add(rel) != b"directory":
+                continue
+            try:
+                fd = _open_dir(root, rel)
+            except OSError:
+                h.update(rel + b"\0unreadable\0")
+                continue
+            try:
+                names = sorted(os.fsencode(n) for n in os.listdir(fd))
+            finally:
+                os.close(fd)
+            seen += len(names)
+            if seen > _HOOKS_MAX:                 # một thư mục khổng lồ không làm treo việc chốt run
+                h.update(b"too many entries\0")
+                break
+            todo.extend(rel + b"/" + n for n in reversed(names))
+    finally:
+        os.close(root)
+    return "sha256:" + h.hexdigest()
+
+
 def source_state(source: Path) -> dict:
-    """`{"head", "branch", "status"}` của checkout chính: chỉ đọc tên và trạng thái, không đọc nội dung tệp."""
+    """`{"head", "branch", "status", "refs", "gitdir"}` của checkout chính. Chỉ đọc, không ghi gì vào repo.
+    head, branch, status: nhánh đang mở và tệp chưa commit (tên và trạng thái, không đọc nội dung tệp).
+    refs, gitdir: phần dùng chung với mọi worktree, người làm ghi được từ worktree của nó (R41): ref của Linh (commit
+    lên main, stash) và tệp trong thư mục .git chung (cấu hình, hook, info/exclude)."""
     head = _sha(source, "HEAD") or ""
     ref = _git(source, "symbolic-ref", "--quiet", "--short", "HEAD")
     branch = ref.stdout.decode(errors="replace").strip() if _ok(ref) else ""
@@ -275,7 +352,8 @@ def source_state(source: Path) -> dict:
     st = _git(source, "status", "--porcelain=v1", "-z", "--untracked-files=all")
     if ref is None or not _ok(st):              # ref None: quá hạn; mã 1 của symbolic-ref là HEAD tách rời
         raise RunDirError("reading the repository state failed")
-    return {"head": head, "branch": branch, "status": "sha256:" + hashlib.sha256(st.stdout).hexdigest()}
+    return {"head": head, "branch": branch, "status": "sha256:" + hashlib.sha256(st.stdout).hexdigest(),
+            "refs": _refs_digest(source), "gitdir": _gitdir_digest(source)}
 
 
 def _is_agent_file(rel: bytes) -> bool:

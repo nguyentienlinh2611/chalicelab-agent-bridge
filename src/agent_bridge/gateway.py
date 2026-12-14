@@ -5,6 +5,8 @@
     python -m agent_bridge.gateway pending     (người, trên máy) liệt kê kế hoạch đang chờ duyệt
     python -m agent_bridge.gateway approve ID  (người, trên máy) xem rồi duyệt một kế hoạch
     python -m agent_bridge.gateway telegram-enroll  (người, trên máy, một lần) ghi danh bot Telegram để duyệt bằng nút
+    python -m agent_bridge.gateway finish RUN  (người, trên máy) chốt một run `host` nếu chưa chốt, in bảng đã chốt
+    python -m agent_bridge.gateway clean RUN|--all  (người, trên máy) dọn worktree và nhánh; hỏi 'xoa' trước khi xoá
 
 Luật của lớp này (đầu vào từ ChatGPT là dữ liệu lạ; nội dung repo và lời agent cũng vậy):
   - chỉ workspace có tên trong STATE/gateway.json; thiếu tệp đó thì mọi công cụ đều từ chối;
@@ -38,7 +40,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from agent_bridge import cao, options, runs, telegram
+from agent_bridge import cao, finalize, options, runs, telegram
 from agent_bridge.redact import redact
 
 STATE = cao.STATE
@@ -1032,10 +1034,91 @@ GONE = "Kế hoạch không còn (không có hoặc đã hết hạn 30 phút). 
 _plain = runs.plain
 
 
+_PARTS = {"head": "commit đang mở", "branch": "nhánh đang mở", "status": "tệp chưa commit",
+          "refs": "nhánh, tag hay stash của repo", "gitdir": "cấu hình, hook hay info/ trong thư mục .git",
+          "unreadable": "không đọc được", "no_record_before": "không có bản ghi trước run"}
+_KEPT = {finalize.KEPT_RUNNING: "phiên người làm còn chạy", finalize.KEPT_UNREADABLE: "không đọc được bảng đầu nhánh",
+         finalize.KEPT_ASKED: "kịch bản yêu cầu giữ", finalize.KEPT_QUESTION: "run dừng để hỏi anh",
+         finalize.KEPT_CONTINUATION: "lượt nối tiếp kết thúc mà chưa được duyệt"}
+_REMOTE = {"absent": "không có", "present": "CÓ", "unknown": "không hỏi được"}
+
+
+def _final_lines(e: dict) -> list[str]:
+    """Bảng đã chốt của một run, tiếng Việt. Chữ do người làm điều khiển đã hiện ký tự lạ lúc lưu; in lại qua _plain."""
+    h, f = e["host"], e["host"].get("final") or {}
+    at = time.strftime("%Y-%m-%d %H:%M:%S %z", time.localtime(h["finalized_at"])) if h.get("finalized_at") else "?"
+    out = [f"Run {e['run_id']} (chuỗi {e['chain']}), chốt lúc {at}."]
+    if "error" in f:
+        out.append(f"Lỗi lúc chốt: {f['error']}")
+    if f.get("repos") is None and "repos" in f:
+        out.append("Không đọc được bảng đầu nhánh.")
+    for name, r in (f.get("repos") or {}).items():
+        head = (r.get("head") or "?")[:12]
+        out.append(f"Repo {name}: gốc {str(r.get('base'))[:12]}, đầu nhánh {head}, {len(r.get('commits') or [])} "
+                   f"commit, {len(r.get('uncommitted') or [])} tệp chưa commit; worktree "
+                   + ("đã gỡ." if r.get("removed") else "còn."))
+        out += [f"  commit {c[:12]}{c[40:]}" for c in r.get("commits") or []]
+        out += [f"  chưa commit: {x}" for x in r.get("uncommitted") or []]
+        out += [f"  tệp chỉ dẫn agent đã đổi: {x}" for x in r.get("agent_files") or []]
+    for name, v in (f.get("remote_branch") or {}).items():
+        out.append(f"Nhánh {h['branch']} của {name} trên origin: {_REMOTE.get(v, v)}.")
+    if "kept_worktrees" in f:
+        out.append("Giữ worktree: " + (f"có ({_KEPT.get(f.get('kept_reason'), f.get('kept_reason'))})."
+                                        if f.get("kept_worktrees") else "không."))
+    if "containers_new" in f:
+        c = f["containers_new"]
+        out.append("Container mới: " + ("không đọc được docker." if c is None else ", ".join(c) or "không có.")
+                   + (" Chỉ liệt kê, không dừng." if c else ""))
+    for name, parts in (f.get("source_changed_parts") or {}).items():
+        out.append(f"Repo thật {name} đã đổi trong lúc run: " + ", ".join(_PARTS.get(p, p) for p in parts)
+                   + ". Chỉ báo, không sửa gì.")
+    if f.get("remote_refs_changed") is True:
+        out.append("CẢNH BÁO: ref trên origin đã đổi trong lúc run mở: có thứ đã được push lên remote (bởi run này "
+                   "hay người khác). Kiểm remote.")
+    elif "remote_refs_changed" in f and f["remote_refs_changed"] is None:
+        out.append("Không so được ref trên origin trước và sau run.")
+    if f.get("memory_changed"):
+        out.append("Tệp ghi nhớ đổi trong lúc run (có thể gồm thay đổi của phiên khác của anh): "
+                   + ", ".join(f["memory_changed"]))
+    out += [f"Bản ghi phiên: {x}" for x in f.get("sessions") or []]
+    return out
+
+
+def _clean_ask(target: str):
+    def ask(question: str) -> bool:
+        t0 = time.time()
+        typed = input(_plain(question))
+        _audit("clean@terminal", {"target": target, "question": question, "typed": typed}, t0, None)
+        return typed.strip() == "xoa"
+    return ask
+
+
 def _human(argv: list[str]) -> int:
     """Lệnh của người trên máy. Tệp chờ duyệt mang nonce và mã kế hoạch của CAO: không dòng nào in ra hai thứ đó."""
     if argv[0] == "telegram-enroll":
         return telegram.enroll()
+    if argv[0] == "finish":
+        run_id = _name(argv[1], "run id")
+        e = runs.book_read(BOOK, run_id)
+        if e is None or e.get("mode") != "host":
+            print(f"Không có run host tên {run_id} trong sổ.", file=sys.stderr)
+            return 1
+        if runs.book_running(e, _now()):
+            print("Run đang chạy: chưa chốt. Huỷ từ ChatGPT, hoặc chờ run kết thúc (gateway tự chốt).",
+                  file=sys.stderr)
+            return 1
+        if e["host"].get("final") is None:
+            finalize.finalize(BOOK, run_id, now=_now(), result_of=_result_file)
+            e = runs.book_read(BOOK, run_id)
+        print(_plain("\n".join(_final_lines(e))))
+        return 0
+    if argv[0] == "clean":
+        target = argv[1] if argv[1] == "--all" else _name(argv[1], "run id")
+        t0 = time.time()
+        lines = finalize.clean(BOOK, target, ask=_clean_ask(target), now=_now())
+        _audit("clean@terminal", {"target": target, "done": " | ".join(lines)}, t0, None)
+        print(_plain("\n".join(lines)))
+        return 0
     if argv[0] == "pending":
         for ref in sorted(f.stem for f in PENDING.glob("*.json")) if PENDING.is_dir() else []:
             d = runs.pending_load(PENDING, ref, _now())  # tệp hết hạn hay hỏng: xoá, không liệt kê
@@ -1101,7 +1184,7 @@ def _serve(path: Path) -> None:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] and sys.argv[1] in ("pending", "approve", "telegram-enroll"):  # lệnh của người: không cần cấu hình
+    if sys.argv[1:2] and sys.argv[1] in ("pending", "approve", "telegram-enroll", "finish", "clean"):  # lệnh của người
         sys.exit(_human(sys.argv[1:]))
     _check_config()  # cả hai lối khởi động (serve và stdio)
     sys.exit(_serve(Path(sys.argv[2])) if sys.argv[1:2] == ["serve"] else mcp.run())

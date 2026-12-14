@@ -454,3 +454,39 @@ def test_a_forged_commit_graph_does_not_change_what_is_shown(origin_and_source):
     assert h["agent_files"] == ["CLAUDE.md"]
     assert sorted(h["uncommitted"]) == ["CLAUDE.md", "README.md", "install.sh"]
     assert rundir.state(wt, o.base)["dirty"] == 3
+
+
+def test_source_state_pins_refs_and_the_shared_git_dir(origin_and_source):
+    """Worktree dùng chung ref và thư mục .git chung với repo thật: commit lên main, stash, cấu hình, hook, info/exclude
+    ghi từ worktree đều phải hiện ra; nhánh agent/* và origin/* (do fetch) thì không. Đọc thôi, không ghi gì."""
+    o = origin_and_source
+    run_dir = o.tmp / "runs" / "wf-1"
+    rundir.create(run_dir, {"source": {"source": str(o.source), "base": o.base}}, "agent/wf-1")
+    wt = run_dir / "source"
+    index = o.source / ".git" / "index"
+    m0 = mtime(index)
+    s0 = rundir.source_state(o.source)
+    assert s0["refs"].startswith("sha256:") and s0["gitdir"].startswith("sha256:")
+    assert rundir.source_state(o.source) == s0 and mtime(index) == m0
+    commit(wt, {"agent.txt": "x\n"}, "on the agent branch")                 # nhánh agent/: không tính
+    git(o.seed, "push", "-q", "origin", "main:refs/heads/other")
+    git(o.source, "fetch", "-q", "origin")                                   # origin/*: không tính
+    assert rundir.source_state(o.source)["refs"] == s0["refs"]
+    git(wt, "branch", "-f", "main", "HEAD")                                  # main của Linh dời từ worktree
+    s1 = rundir.source_state(o.source)
+    assert s1["refs"] != s0["refs"] and s1["gitdir"] == s0["gitdir"] and s1["head"] == s0["head"]
+    git(wt, "config", "alias.st", "!touch /tmp/never")                       # .git/config chung
+    s2 = rundir.source_state(o.source)
+    assert s2["gitdir"] != s1["gitdir"]
+    hooks = o.source / ".git" / "hooks"
+    (hooks / "pre-push").symlink_to(o.tmp / "a")
+    s3 = rundir.source_state(o.source)
+    assert s3["gitdir"] != s2["gitdir"]
+    (hooks / "pre-push").unlink()
+    (hooks / "pre-push").symlink_to(o.tmp / "b")                              # đổi đích symlink: khác
+    assert rundir.source_state(o.source)["gitdir"] != s3["gitdir"]
+    assert not (o.tmp / "a").exists() and not (o.tmp / "b").exists()         # không đi theo symlink
+    (o.source / ".git" / "info" / "attributes").write_text("* -diff\n")       # tệp chưa có thành có
+    s4 = rundir.source_state(o.source)
+    (o.source / ".git" / "info" / "attributes").unlink()
+    assert rundir.source_state(o.source)["gitdir"] != s4["gitdir"]

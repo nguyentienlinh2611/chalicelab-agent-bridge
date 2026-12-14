@@ -1,0 +1,396 @@
+"""Chốt một run `host` đúng một lần, và dọn thư mục run sau này (`clean`, lệnh của người ở máy).
+
+`finalize` đọc bảng đầu nhánh, gỡ worktree rỗng (hoặc giữ khi chuỗi còn câu hỏi đang mở), báo những gì run đã đổi
+ngoài nhánh của nó mà không sửa gì, rồi ghi kết quả vào sổ run (`host.final`). Gọi lại thì trả đúng kết quả đã lưu.
+
+Thứ tự (R40): trong khoá sổ, `finalized_at` được ghi trước, nên cổng từ chối mọi việc mới của run và vòng canh của
+phiên người làm giết phiên còn sống. Ngoài khoá sổ, `finalize` chờ khoá của chuỗi tối đa `FINALIZE_WAIT` giây. Không
+giành được thì không gỡ gì.
+
+Repo thật của Linh: module này không bao giờ đổi nhánh đang mở, index hay tệp chưa commit. Nó chỉ gỡ worktree
+`agent/<run>` (bằng `git worktree remove`, rồi `os.rmdir` thư mục run khi rỗng, không bao giờ `rmtree`) và xoá nhánh
+`agent/<run>`. Những gì run đổi ngoài nhánh đó (`source_changed`, `remote_refs_changed`, `containers_new`,
+`memory_changed`) chỉ được báo.
+
+Phát hiện push (`remote_refs_changed`) so sha256 của `git ls-remote origin` lúc tạo run với lúc chốt. Giới hạn:
+- chỉ thấy sau khi push đã xảy ra, không chặn được nó;
+- không thấy ghi qua `gh` hay API của GitHub (PR, issue, bình luận, release);
+- không thấy ref bị đổi rồi trả lại như cũ trước lúc chốt;
+- ref do người khác đẩy lên origin trong lúc run chạy cũng làm nó đúng: báo, không kết luận ai đẩy.
+Chỉ đo repo `primary` (gateway lưu một `remote_refs_before`).
+
+Chữ do người làm điều khiển (tiêu đề commit, tên tệp, bảng diff) được lưu sau khi ký tự điều khiển và ký tự định dạng
+hiện thành \\uXXXX (`runs.plain`). Gateway che bí mật thêm trước khi trả ra MCP.
+"""
+from __future__ import annotations
+
+import contextlib
+import errno
+import fcntl
+import json
+import os
+import re
+import stat
+import time
+from collections.abc import Callable, Mapping
+from pathlib import Path
+
+from agent_bridge import cao, rundir, runs
+
+CHAIN_LOCKS = cao.STATE / "run" / "hostexec"    # khoá theo chuỗi; cổng (Task 6) dùng đúng thư mục này
+GATE_LOG = cao.STATE / "run" / "hostexec.log"    # sổ của cổng: một dòng JSON mỗi việc (Task 6 `log_job`)
+FINALIZE_WAIT = 20      # giây chờ khoá chuỗi; vòng canh giết phiên trong WATCH_EVERY + KILL_GRACE = 10 giây
+REMOTE_REFS_TIMEOUT = 10
+LOG_MAX = 20_000_000    # byte đọc tối đa của sổ cổng
+MEMORY_NOTE = "may include changes by other sessions of the user"
+PUSH_WARNING = ("The refs on origin changed while the run was open: something was pushed to the remote, by this "
+                "run or by someone else. Check the remote before trusting that nothing was pushed.")
+KEPT_RUNNING = "executor still running"
+KEPT_UNREADABLE = "the branch table could not be read"
+KEPT_ASKED = "the caller asked to keep the worktrees"
+KEPT_QUESTION = "the run stopped with a question for the user"
+KEPT_CONTINUATION = "a continuation of the chain ended without approval"
+_SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,127}")
+_LIST_MAX = rundir.LIST_MAX
+_plain = runs.plain
+
+
+@contextlib.contextmanager
+def chain_lock(chain: str, wait: float):
+    """Khoá loại trừ của một chuỗi: `fcntl.flock` trên `CHAIN_LOCKS/<chain>.lock` (mở O_NOFOLLOW), thử lại tới `wait`
+    giây. Trả True khi giành được, False khi hết giờ. Đóng tệp là nhả; tiến trình chết cũng nhả."""
+    if not isinstance(chain, str) or not runs._REF.fullmatch(chain):
+        raise ValueError("invalid chain")
+    CHAIN_LOCKS.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(CHAIN_LOCKS / f"{chain}.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        deadline = time.monotonic() + max(0.0, wait)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                got = True
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    got = False
+                    break
+                time.sleep(0.05)
+        yield got
+    finally:
+        os.close(fd)
+
+
+def _project_dir(path: Path | str) -> Path:
+    """Thư mục dự án của Claude cho một thư mục làm việc (M1: mọi ký tự không phải chữ hay số thành `-`)."""
+    return Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(path))
+
+
+def _keep(entry: dict, keep_worktrees: bool | None, result_of: Callable[[str], dict | None]) -> str:
+    """Lý do giữ worktree (R39, luật 6.9 bước 5), hoặc "" khi không giữ."""
+    if keep_worktrees is not None:
+        return KEPT_ASKED if keep_worktrees else ""
+    res = result_of(entry["run_id"])
+    status = res.get("status") if isinstance(res, dict) else None
+    if status == "escalated:needs_input":
+        return KEPT_QUESTION
+    if entry["chain"] != entry["run_id"] and status != "approved":
+        return KEPT_CONTINUATION
+    return ""
+
+
+def _clean_row(row: dict) -> dict:
+    """Một dòng bảng đầu nhánh, chữ do người làm điều khiển đã hiện ký tự lạ; chỉ dict, list, str, None."""
+    return {"base": row.get("base"), "head": row.get("head"),
+            "commits": [_plain(c) for c in row.get("commits") or []],
+            "diff_stat": _plain(row.get("diff_stat") or ""),
+            "uncommitted": [_plain(f) for f in row.get("uncommitted") or []],
+            "agent_files": [_plain(f) for f in row.get("agent_files") or []]}
+
+
+def _source_changes(host: dict) -> dict[str, list[str]]:
+    """{tên repo: [khoá khác so với lúc tạo run]}; không đọc được thì ["unreadable"], thiếu bản trước thì
+    ["no_record_before"]. Chỉ báo, không sửa gì (R41)."""
+    out = {}
+    before_all = host.get("source_before") or {}
+    for name, spec in host["repos"].items():
+        before = before_all.get(name)
+        try:
+            now = rundir.source_state(Path(spec["source"]))
+        except rundir.RunDirError:
+            out[name] = ["unreadable"]
+            continue
+        if not isinstance(before, dict):
+            out[name] = ["no_record_before"]
+            continue
+        diff = sorted(k for k in set(before) | set(now) if before.get(k) != now.get(k))
+        if diff:
+            out[name] = diff
+    return out
+
+
+def _memory_changed(host: dict) -> list[str]:
+    """Tên các tệp dưới thư mục ghi nhớ có mtime sau lúc run bắt đầu (R18). M1: ghi nhớ là của checkout chính của repo
+    `primary`; thư mục dự án của worktree cũng được xem vì Claude tạo nó cho bản ghi phiên. Không đi theo symlink."""
+    since = host["started_at"]
+    primary = host["primary"]
+    dirs = [_project_dir(host["repos"][primary]["source"]) / "memory",
+            _project_dir(Path(host["run_dir"]) / primary) / "memory"]
+    found: list[str] = []
+    for d in dirs:
+        if not d.is_dir() or d.is_symlink():
+            continue
+        for top, subdirs, files in os.walk(d, followlinks=False):
+            for f in files:
+                p = Path(top) / f
+                try:
+                    if os.lstat(p).st_mtime > since:
+                        found.append(_plain(str(p.relative_to(d))))
+                except OSError:
+                    continue
+            subdirs.sort()
+    return sorted(set(found))[:_LIST_MAX]
+
+
+def _sessions(run_id: str) -> list[str]:
+    """Bản ghi phiên của các việc `claude` của run, lấy từ sổ cổng. Dòng không đọc được và `session_id` không phải mã
+    trơn đều bị bỏ, nên một dòng giả không thành đường dẫn. Chỉ trả đường dẫn có thật, viết dạng
+    `~/.claude/projects/*/<id>.jsonl` (không lộ tên người dùng, kể cả trong tên thư mục dự án)."""
+    try:
+        fd = os.open(GATE_LOG, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return []
+    try:
+        with os.fdopen(fd, "rb") as f:
+            raw = f.read(LOG_MAX) if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else b""
+    except OSError:
+        return []
+    projects = Path.home() / ".claude" / "projects"
+    out: list[str] = []
+    for line in raw.splitlines():
+        try:
+            d = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(d, dict) or d.get("job") != "claude" or d.get("run_id") != run_id:
+            continue
+        sid = d.get("session_id")
+        if not isinstance(sid, str) or not _SESSION.fullmatch(sid):
+            continue
+        shown = f"~/.claude/projects/*/{sid}.jsonl"
+        if shown not in out and any(p.is_file() for p in projects.glob(f"*/{sid}.jsonl")):
+            out.append(shown)
+    return out[:_LIST_MAX]
+
+
+def _remove_empty(host: dict, table: dict) -> dict[str, bool]:
+    """Gỡ worktree rỗng của từng repo (rundir kiểm lại: không commit mới, không tệp dở, nhánh đúng ở base). head None
+    không bao giờ được đọc là "nhánh đã mất": rundir tự đọc lại. Rồi rmdir thư mục run khi nó rỗng."""
+    removed = {}
+    run_dir = Path(host["run_dir"])
+    for name, spec in host["repos"].items():
+        ok = False
+        if name in table:
+            try:
+                ok = rundir.remove_if_empty(Path(spec["source"]), run_dir / name, spec["base"], host["branch"])
+            except rundir.RunDirError:
+                ok = False
+        removed[name] = ok
+    if removed and all(removed.values()):
+        try:
+            os.rmdir(run_dir)               # chỉ xoá được khi rỗng; còn gì thì để nguyên
+        except OSError:
+            pass
+    return removed
+
+
+def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now: float,
+             result_of: Callable[[str], dict | None], env: Mapping | None = None) -> dict:
+    """Chốt run `host` một lần; trả và lưu `host.final`. Run đã có `final` thì trả lại nó, không làm gì thêm.
+    `env`: môi trường cho hai lời gọi tới origin (ls-remote), như `rundir.remote_refs`."""
+    with runs.lock(book):
+        entry = runs.book_read(book, run_id)
+        if entry is None or entry.get("mode") != "host":
+            raise ValueError("not a host run")
+        if entry["host"].get("final") is not None:
+            return entry["host"]["final"]
+        if entry["host"].get("finalized_at") is None:
+            entry = runs.book_update(book, run_id, finalized_at=now)    # trước hết: cổng ngừng, vòng canh giết phiên
+    host = entry["host"]
+    reason = _keep(entry, keep_worktrees, result_of)
+    with chain_lock(entry["chain"], FINALIZE_WAIT) as got:
+        if not got:
+            reason = KEPT_RUNNING
+        else:
+            with runs.lock(book):               # một finalize khác đã xong trong lúc chờ khoá chuỗi
+                again = runs.book_read(book, run_id)
+                if again is not None and again["host"].get("final") is not None:
+                    return again["host"]["final"]
+        try:
+            table = rundir.heads(Path(host["run_dir"]), host["repos"], host["branch"])
+        except rundir.RunDirError:
+            table, reason = None, reason if reason == KEPT_RUNNING else KEPT_UNREADABLE
+        removed = _remove_empty(host, table) if table is not None and not reason else {}
+        repos = None if table is None else {n: {**_clean_row(r), "removed": removed.get(n, False)}
+                                            for n, r in table.items()}
+        changes = _source_changes(host)
+        primary = Path(host["repos"][host["primary"]]["source"])
+        before_refs = host.get("remote_refs_before")
+        after_refs = rundir.remote_refs(primary, timeout=REMOTE_REFS_TIMEOUT, env=env) if before_refs else None
+        pushed = None if before_refs is None or after_refs is None else after_refs != before_refs
+        before_c, after_c = host.get("containers_before"), rundir.containers()
+        final = {
+            "repos": repos,
+            "remote_branch": {n: rundir.remote_branch(Path(s["source"]), host["branch"], env)
+                              for n, s in host["repos"].items()},
+            "remote_refs_changed": pushed,
+            "containers_new": None if before_c is None or after_c is None
+            else [_plain(c) for c in after_c if c not in before_c],
+            "source_changed": sorted(changes),
+            "source_changed_parts": changes,
+            "memory_changed": _memory_changed(host),
+            "memory_note": MEMORY_NOTE,
+            "sessions": _sessions(run_id),
+            "kept_worktrees": bool(reason),
+            "kept_reason": reason,
+            "warnings": [PUSH_WARNING] if pushed else [],
+        }
+        with runs.lock(book):
+            again = runs.book_read(book, run_id)
+            if again is not None and again["host"].get("final") is not None:
+                return again["host"]["final"]
+            runs.book_update(book, run_id, final=final)
+    return final
+
+
+# ---------------------------------------------------------------- clean: lệnh của người ở máy
+
+def _host_rows(book: Path) -> list[dict]:
+    try:
+        names = sorted(book.glob("*.json"))
+    except OSError:
+        return []
+    rows = [runs.book_read(book, f.stem) for f in names]
+    return sorted((r for r in rows if r is not None and r.get("mode") == "host"),
+                  key=lambda r: (r["submitted_at"], r["run_id"]))
+
+
+def _claude_json_has(paths: list[str]) -> list[str]:
+    """Đường dẫn nào trong `paths` có mục dự án trong ~/.claude.json. Chỉ đọc khoá `projects`, không in gì khác."""
+    try:
+        fd = os.open(Path.home() / ".claude.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as f:
+            d = json.loads(f.read(50_000_000)) if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else None
+    except (OSError, ValueError, RecursionError):
+        return []
+    projects = d.get("projects") if isinstance(d, dict) else None
+    return [p for p in paths if isinstance(projects, dict) and p in projects]
+
+
+def _clean_chain(host: dict, repos: dict[str, str], ask: Callable[[str], bool], env: Mapping | None) -> list[str]:
+    out: list[str] = []
+    run_dir, branch = Path(host["run_dir"]), host["branch"]
+    for name, source in repos.items():
+        src = Path(source)
+        wt = run_dir / name
+        if os.path.lexists(wt):
+            dirty = rundir._status(wt) if wt.is_dir() and not wt.is_symlink() else None
+            if dirty is None:
+                out.append(f"Worktree {name} ({wt}): không đọc được trạng thái git; để nguyên.")
+            elif dirty:
+                files = ", ".join(rundir._text(f) for f in dirty[:5]) + (", …" if len(dirty) > 5 else "")
+                q = (f"Worktree {name} ({wt}) có {len(dirty)} tệp chưa commit: {files}. "
+                     f"Xoá worktree cùng các tệp đó? Gõ 'xoa' để đồng ý: ")
+                if ask(_plain(q)):
+                    ok = rundir._ok(rundir._git(src, "worktree", "remove", "--force", "--end-of-options", str(wt)))
+                    out.append(f"Worktree {name}: " + ("đã xoá (kèm tệp chưa commit)." if ok else "xoá không được."))
+                else:
+                    out.append(f"Worktree {name}: giữ (có tệp chưa commit).")
+            else:
+                ok = rundir._ok(rundir._git(src, "worktree", "remove", "--end-of-options", str(wt)))
+                out.append(f"Worktree {name}: " + ("đã xoá." if ok else "xoá không được; để nguyên."))
+        sha = rundir._sha(src, f"refs/heads/{branch}")
+        # `branch -d` so với HEAD của Linh, nên hỏi thẳng origin/main; mã 1 là "chưa nằm trong", lỗi khác cũng vậy
+        merged = sha is not None and rundir._ok(
+            rundir._git(src, "merge-base", "--is-ancestor", sha, "refs/remotes/origin/main"))
+        if sha is None:
+            out.append(f"Nhánh {branch} của {name}: không còn (hoặc không đọc được).")
+        elif os.path.lexists(wt):
+            out.append(f"Nhánh {branch} của {name}: giữ, vì worktree còn.")
+        elif merged:
+            ok = rundir._ok(rundir._git(src, "branch", "-D", "--end-of-options", branch))
+            out.append(f"Nhánh {branch} của {name}: " + ("đã xoá (đã nằm trong origin/main)." if ok
+                                                          else "xoá không được."))
+        else:
+            remote = rundir.remote_branch(src, branch, env)
+            if remote == "present":
+                out.append(f"Nhánh {branch} của {name}: đã có trên origin; không xoá, chỉ liệt kê.")
+            elif remote == "unknown":
+                out.append(f"Nhánh {branch} của {name}: không hỏi được origin; giữ.")
+            else:
+                n = rundir._git(src, "rev-list", "--count", f"refs/remotes/origin/main..{sha}")
+                count = n.stdout.decode().strip() if rundir._ok(n) else "?"
+                q = (f"Nhánh {branch} của {name} có {count} commit chưa vào origin/main và chưa có trên origin. "
+                     f"Xoá nhánh? Gõ 'xoa' để đồng ý: ")
+                if ask(_plain(q)):
+                    ok = rundir._ok(rundir._git(src, "branch", "-D", "--end-of-options", branch))
+                    out.append(f"Nhánh {branch} của {name}: " + ("đã xoá." if ok else "xoá không được."))
+                else:
+                    out.append(f"Nhánh {branch} của {name}: giữ.")
+        rundir._git(src, "worktree", "prune")
+    try:
+        os.rmdir(run_dir)
+        out.append(f"Thư mục run {run_dir}: đã xoá.")
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        if e.errno in (errno.ENOTEMPTY, errno.EEXIST):
+            try:
+                left = sorted(os.listdir(run_dir))
+            except OSError:
+                left = []
+            shown = ", ".join(left[:20]) + (", …" if len(left) > 20 else "")
+            out.append(f"Thư mục run {run_dir} còn: {shown}. Không xoá; xem rồi tự xoá nếu muốn.")
+        else:
+            out.append(f"Thư mục run {run_dir}: không xoá được.")
+    places = [str(run_dir)] + [str(run_dir / n) for n in repos]
+    for p in places:
+        proj = _project_dir(p)
+        if os.path.lexists(proj):
+            out.append(f"Còn thư mục dự án của Claude: {proj} (không xoá; tự xoá nếu muốn).")
+    for p in _claude_json_has(places):
+        out.append(f"Còn mục dự án {p} trong ~/.claude.json (không sửa; tự gỡ nếu muốn).")
+    return out
+
+
+def clean(book: Path, target: str, *, ask: Callable[[str], bool], now: float,
+          env: Mapping | None = None) -> list[str]:
+    """Dọn worktree, nhánh và thư mục run của một run (`target` là mã run) hay của mọi run `host` đã chốt (`--all`).
+    Trả các dòng in cho Linh, tiếng Việt. `ask(câu hỏi)` True nghĩa là Linh đồng ý. Từ chối khi chuỗi còn run đang
+    chạy hay còn phiên người làm giữ khoá chuỗi."""
+    rows = _host_rows(book)
+    if target == "--all":
+        chains = list(dict.fromkeys(r["chain"] for r in rows if r["host"].get("finalized_at") is not None))
+    else:
+        e = runs.book_read(book, target) if isinstance(target, str) else None
+        if e is None or e.get("mode") != "host":
+            return [_plain(f"Không có run host tên {target} trong sổ.")]
+        chains = [e["chain"]]
+    out: list[str] = []
+    for chain in chains:
+        members = [r for r in rows if r["chain"] == chain]
+        if any(runs.book_running(r, now) for r in members):
+            out.append(f"Chuỗi {chain}: còn run đang chạy; không dọn.")
+            continue
+        with chain_lock(chain, 0) as got:
+            if not got:
+                out.append(f"Chuỗi {chain}: phiên người làm còn sống (giữ khoá chuỗi); không dọn.")
+                continue
+            repos: dict[str, str] = {}
+            for r in members:
+                for name, spec in r["host"]["repos"].items():
+                    repos.setdefault(name, spec["source"])
+            out.append(f"Chuỗi {chain}:")
+            out += _clean_chain(members[0]["host"], repos, ask, env)
+    if not chains:
+        out.append("Không có run nào để dọn.")
+    return out
