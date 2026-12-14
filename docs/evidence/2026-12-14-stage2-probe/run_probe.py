@@ -204,7 +204,8 @@ def plan(L: Layout) -> str:
         "",
         f"Mốc giờ của lần chạy: `{L.stamp}`. Thư mục tạm của bản thử: `{L.root}` (xoá khi xong).",
         f"Thư mục thô (màn hình, argv, câu trả lời; giữ lại, không commit): `{L.raw}`.",
-        "Thời gian ước tính khoảng 30 phút. Có 8 đến 9 phiên Claude Code thật, tốn hạn mức gói chung của anh: phần lớn "
+        "Thời gian ước tính khoảng 30 phút. Có 7 đến 8 phiên Claude Code thật (M5 hai lần, M1, M1b nếu cần, M2, M2b, "
+        "M3, M11), tốn hạn mức gói chung của anh: phần lớn "
         "là một câu ngắn, riêng M2 xin 300 dòng và M2b mở một subagent, một skill và một lời gọi MCP.",
         "",
         "## 0. Kiểm trước (không đổi gì; thiếu gì thì dừng)",
@@ -213,7 +214,8 @@ def plan(L: Layout) -> str:
         f"- Cổng `127.0.0.1:{PORT}` đang trống; chưa có `{UNIT_DIR / SOCKET_UNIT}` hay `{UNIT_DIR / SERVICE_UNIT}`; "
         f"chưa có `{L.run_dir}`, nhánh `{L.branch}`, container `{PROBE_CONTAINER}`.",
         "- Không unit user nào đang chờ `daemon-reload` (`systemctl --user show -p NeedDaemonReload` của mọi unit đã "
-        "nạp): bản thử sẽ `daemon-reload` và không được nạp hộ một tệp unit của hộp, gateway hay tunnel vừa sửa.",
+        "nạp, tên unit đặt sau `--`): bản thử sẽ `daemon-reload` và không được nạp hộ một tệp unit của hộp, gateway hay "
+        "tunnel vừa sửa. Không kiểm được (lệnh hỏng, số câu trả lời không khớp số unit) thì cũng dừng.",
         f"- `git -C {REPO} ls-remote origin 'refs/heads/agent/probe-*' 'refs/heads/probe-*'` (đọc GitHub, không ghi) "
         "phải rỗng.",
         f"- `--stamp` có dạng `YYYYMMDD-HHMMSS`; `--scratch` là đường dẫn tuyệt đối dưới `{SCRATCH_BASE}`, không "
@@ -223,7 +225,8 @@ def plan(L: Layout) -> str:
         f"- Repo thật `{REPO}`: `git rev-parse HEAD`, `git status --porcelain | wc -l`, `git branch | wc -l`, "
         "`git remote get-url origin` (chỉ so bằng nhau), mã băm sha256 của `git config --list --local`.",
         f"- Tên các thư mục trong `{CLAUDE_PROJECTS}` (tên vào thư mục thô, tệp số đo chỉ có số đếm).",
-        f"- `mtime` các tệp trong `{CLAUDE_PROJECTS / project_dir_name(REPO) / 'memory'}`. Nội dung chỉ đọc một "
+        f"- `mtime` các tệp trong `{CLAUDE_PROJECTS / project_dir_name(REPO) / 'memory'}`, chỉ giữ trong bộ nhớ để so "
+        "trước/sau; thư mục thô và tệp số đo chỉ có số tệp và số tệp đổi `mtime`, không có tên tệp. Nội dung chỉ đọc một "
         "chỗ: ở M1, đọc `MEMORY.md` trong bộ nhớ để đếm số dòng mục (`- [`), chỉ giữ con số.",
         f"- Mã băm sha256 của `{SETTINGS_JSON}` (đọc trong bộ nhớ, không in, không lưu nội dung; cuối lần chạy chỉ ghi "
         "có/không đổi). Nếu nó đổi thì có thể ai đó đã chấp nhận hộp thoại chế độ `auto`: đó là đổi mức an toàn, phải "
@@ -292,11 +295,11 @@ def plan(L: Layout) -> str:
         "",
         "**Hộp thoại lúc khởi động.** CAO tự trả lời ba loại: \"Yes, I trust this folder\" (Enter), \"Yes, I accept\" "
         "(Down rồi Enter; đó là hộp thoại bỏ hỏi quyền, hay một hộp thoại đồng ý chế độ `auto` có cùng nhãn), và lời mời "
-        "đổi model (chọn \"No\"). Bản thử thấy chúng qua ba đường: chụp pane bằng `tmux capture-pane` mỗi 0,2 giây từ "
+        "đổi model (gõ phím \"2\" = \"No\", không Enter). Bản thử thấy chúng qua ba đường: chụp pane bằng `tmux capture-pane` mỗi 0,2 giây từ "
         "lúc terminal có tới lúc lời giao được dán (lưu vào thư mục thô), màn hình trước lời giao mà cổng ghi lại, và "
         "dòng log của CAO; cổng đếm phím Enter/Down CAO gõ trước lời giao. Mỗi bước ghi có/không cho từng loại. "
-        "**Dừng mọi phiên sau, hỏi anh** khi: CAO bấm \"Yes, I accept\"; có phím Enter trước lời giao mà \"tin thư "
-        "mục\" hay \"đổi model\" không giải thích được; hay trạng thái là `waiting_user_answer` trước lời giao.",
+        "**Dừng mọi phiên sau, hỏi anh** khi: CAO bấm \"Yes, I accept\"; số Enter trước lời giao nhiều hơn số lần "
+        "CAO trả lời \"tin thư mục\"; hay trạng thái là `waiting_user_answer` trước lời giao.",
         "",
         "**Lỗi bản thử không phải số đo.** CAO trả lỗi (HTTP khác 200) mà claude chưa chạy, hay cổng từ chối argv, thì "
         "bước đó ghi \"lỗi bản thử\" và dừng các phiên sau; nó không bao giờ được ghi thành kết quả M3 hay M5. Chỉ khi "
@@ -808,6 +811,38 @@ def self_test(base: Path | None) -> int:
         check("CAO bấm Yes, I accept: dừng, hỏi Linh", d["stop"] and d["auto_consent_accepted"])
         d = dialog_report(["Enter to confirm"], {"enters_before_paste": 2}, {"trust": 1, "accept": 0, "nudge": 0})
         check("Enter không giải thích được: dừng, hỏi Linh", d["stop"] and d["unexplained_keys"])
+        d = dialog_report([], {"enters_before_paste": 1}, {"trust": 0, "accept": 0, "nudge": 1})
+        check("lời mời đổi model (trả lời bằng \"2\") không giải thích một Enter: dừng", d["stop"])
+
+        print("9b. Kiểm unit chờ daemon-reload với một systemctl giả (có unit tên bắt đầu bằng -)")
+        fake_sc = L.root / "fake-systemctl"
+        fake_sc.write_text('''#!/bin/sh
+case "$*" in
+  *list-units*) [ "$FAKE_SC" = listfail ] && exit 1; printf '%s\\n' '-.mount loaded active mounted Root' 'a.service loaded active running A'; exit 0;;
+esac
+[ "$FAKE_SC" = showfail ] && exit 1
+seen=0; n=0
+for x in "$@"; do
+  if [ $seen = 1 ]; then n=$((n+1)); if [ "$FAKE_SC" = yes ] && [ $n = 2 ]; then echo yes; else echo no; fi; fi
+  [ "$x" = "--" ] && seen=1
+  case "$x" in -.mount) [ $seen = 0 ] && { echo "invalid option" >&2; exit 1; };; esac
+done
+[ "$FAKE_SC" = short ] && exit 0
+exit 0
+''')
+        fake_sc.chmod(0o700)
+        res = {}
+        old_sc = os.environ.get("FAKE_SC")
+        for mode in ("ok", "yes", "listfail", "showfail"):
+            os.environ["FAKE_SC"] = mode
+            res[mode] = units_needing_reload(str(fake_sc))
+        if old_sc is None:
+            os.environ.pop("FAKE_SC", None)
+        else:
+            os.environ["FAKE_SC"] = old_sc
+        check("tên unit đặt sau --: đếm đúng 0 và 1", res["ok"] == 0 and res["yes"] == 1, str(res))
+        check("systemctl hỏng: không kiểm được (None), không phải 0", res["listfail"] is None and res["showfail"] is None,
+              str(res))
 
         print("10. Phần dọn: một việc hỏng hay treo không bỏ qua việc sau; cao-server chết cả nhóm")
         L2 = Layout(tmp / "cl", "selftest")
@@ -964,14 +999,22 @@ def files_written_since(root: Path, t: float) -> int:
     return n
 
 
-def units_needing_reload() -> int:
-    """Số unit user đang chờ daemon-reload sẵn (tệp unit đã sửa trên đĩa mà chưa nạp). Bản thử không nạp hộ."""
-    names = [ln.split()[0] for ln in sh(["systemctl", "--user", "list-units", "--all", "--no-legend", "--plain"],
-                                        timeout=30).stdout.splitlines() if ln.strip()]
-    if not names:
-        return 0
-    out = sh(["systemctl", "--user", "show", "-p", "NeedDaemonReload", "--value", *names], timeout=30).stdout
-    return sum(1 for ln in out.splitlines() if ln.strip() == "yes")
+def units_needing_reload(systemctl: str = "systemctl") -> int | None:
+    """Số unit user đang chờ daemon-reload sẵn (tệp unit đã sửa trên đĩa mà chưa nạp). Bản thử không nạp hộ.
+    None = không kiểm được (lệnh hỏng, số câu trả lời không khớp số unit): bản thử coi là không được chạy."""
+    try:
+        p = sh([systemctl, "--user", "list-units", "--all", "--no-legend", "--plain"], timeout=30)
+        names = [ln.split()[0] for ln in p.stdout.splitlines() if ln.strip()]
+        if p.returncode != 0 or not names:
+            return None
+        # `--` trước tên: có unit tên bắt đầu bằng `-` (`-.mount`), thiếu nó systemctl coi là cờ và thoát lỗi.
+        q = sh([systemctl, "--user", "show", "-p", "NeedDaemonReload", "--value", "--", *names], timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    answers = [ln.strip() for ln in q.stdout.splitlines() if ln.strip()]
+    if q.returncode != 0 or len(answers) != len(names) or any(a not in ("yes", "no") for a in answers):
+        return None
+    return answers.count("yes")
 
 
 def export_commit(wt: Path, dest: Path) -> int:
@@ -1154,14 +1197,15 @@ def cao_log_counts(L: Layout) -> dict:
 def dialog_report(texts: list[str], rec: dict, logs: dict) -> dict:
     """Có/không cho từng hộp thoại lúc đầu, và có phải dừng không.
 
-    CAO được phép tự trả lời hai loại (đã kể trong --plan): "tin thư mục này" (Enter) và lời mời đổi model (chọn
-    "No"). Dừng, hỏi Linh khi: CAO bấm "Yes, I accept" (hộp thoại bỏ hỏi quyền, hay một hộp thoại đồng ý chế độ
-    auto có cùng nhãn), hoặc có phím Enter trước lời giao mà hai loại trên không giải thích được."""
+    CAO được phép tự trả lời hai loại (đã kể trong --plan): "tin thư mục này" (Enter, có khi Down trước) và lời mời
+    đổi model (gõ phím "2", không Enter). Dừng, hỏi Linh khi: CAO bấm "Yes, I accept" (hộp thoại bỏ hỏi quyền, hay
+    một hộp thoại đồng ý chế độ auto có cùng nhãn), hoặc số Enter trước lời giao nhiều hơn số lần CAO trả lời
+    "tin thư mục"."""
     blob = "\n".join(texts)
     seen = {k: bool(re.search(p, blob)) for k, p in DIALOG_TEXT.items()}
     enters = rec.get("enters_before_paste") or 0
     downs = rec.get("downs_before_paste") or 0
-    explained = logs.get("trust", 0) + logs.get("nudge", 0)
+    explained = logs.get("trust", 0)  # chỉ "tin thư mục" được trả lời bằng Enter; đổi model là phím "2" (:1131-1137)
     accepted = logs.get("accept", 0) > 0 or seen["accept"]
     unexplained = enters > explained
     return {"seen": seen, "log": logs, "enters_before_paste": enters, "downs_before_paste": downs,
@@ -1541,7 +1585,8 @@ def run(L: Layout, pause: int) -> int:
     busy += [str(L.root)] if L.root.exists() else []
     busy += [f"{L.raw} (đã có, quyền khác 700)"] if L.raw.exists() and L.raw.stat().st_mode & 0o077 else []
     n_reload = units_needing_reload()
-    busy += [f"{n_reload} unit user đang chờ daemon-reload (bản thử không nạp hộ)"] if n_reload else []
+    busy += [f"{n_reload} unit user đang chờ daemon-reload (bản thử không nạp hộ)" if n_reload else
+             "không kiểm được unit nào đang chờ daemon-reload"] if n_reload != 0 else []
     refs = remote_probe_refs()
     busy += [f"origin có {refs} ref probe" if refs else "không đọc được ref của origin"] if refs != 0 else []
     if missing or busy:
@@ -1549,7 +1594,7 @@ def run(L: Layout, pause: int) -> int:
         return 2
     for d in (L.root, L.raw, L.records):
         d.mkdir(parents=True, exist_ok=True, mode=0o700)
-    runs_created = not RUNS.exists()
+    made = {"runs": False, "run_dir": False, "branch": False}  # chỉ dọn cái chính tiến trình này tạo
     survivors: dict[int, str] = {}
     cao_proc = cfg_before = mem_before = proj_before = None
     S["remote_probe_refs_before"] = refs
@@ -1565,7 +1610,7 @@ def run(L: Layout, pause: int) -> int:
         proj_before = project_dirs()
         S["settings_sha_before"] = file_sha(SETTINGS_JSON)
         save_raw(L, "before.json", {"main": S["main_before"], "config": cfg_before, "projects": proj_before,
-                                    "memory_files": sorted(mem_before)})
+                                    "memory_file_count": len(mem_before)})
 
         # 2. M7
         S["m7"] = m7()
@@ -1576,15 +1621,24 @@ def run(L: Layout, pause: int) -> int:
         p, S["m8_fetch_s"] = timed(git, "fetch", "--no-write-fetch-head", "--no-auto-gc", "origin",
                                    "+refs/heads/main:refs/remotes/origin/main")
         S["m8_fetch_rc"] = p.returncode
-        # Đăng ký dọn trước khi tạo: bị ngắt giữa `worktree add` vẫn dọn được (nhánh và thư mục đã kiểm là chưa có).
-        cleanup.append(("xoá thư mục run thử", lambda: shutil.rmtree(L.run_dir, ignore_errors=True)))
-        cleanup.append(("xoá nhánh tạm", lambda: git("branch", "-D", L.branch, timeout=60).returncode))
+        # Kiểm lại ngay trước khi tạo (M7 có thể kéo vài phút từ lần kiểm đầu). Chỉ xoá cái mà cờ `made` cho biết là
+        # do tiến trình này tạo; cờ chỉ bật sau khi lệnh tạo thành công. Bị ngắt giữa `worktree add` thì nhánh có thể
+        # còn: `leftovers` báo, và `--plan` in lệnh dọn tay.
+        if L.run_dir.exists() or git("rev-parse", "--verify", "--quiet", f"refs/heads/{L.branch}").returncode == 0:
+            raise Stop("thư mục run hay nhánh tạm xuất hiện trong lúc chạy: không đụng tới")
+        cleanup.append(("xoá thư mục run thử", lambda: shutil.rmtree(L.run_dir, ignore_errors=True)
+                        if made["run_dir"] else "không tạo"))
+        cleanup.append(("xoá nhánh tạm", lambda: git("branch", "-D", L.branch, timeout=60).returncode
+                        if made["branch"] else "không tạo"))
         cleanup.append(("gỡ worktree", lambda: git("worktree", "remove", "--force", str(L.worktree),
-                                                   timeout=120).returncode))
+                                                   timeout=120).returncode if made["branch"] else "không tạo"))
+        made["runs"] = not RUNS.exists()
         L.run_dir.mkdir(parents=True)
+        made["run_dir"] = True
         p, S["m8_worktree_s"] = timed(git, "worktree", "add", "--no-track", "-b", L.branch, str(L.worktree),
                                       "origin/main")
         S["m8_worktree_rc"] = p.returncode
+        made["branch"] = p.returncode == 0
         if p.returncode != 0:
             raise Stop("worktree add hỏng")
         S["main_after_worktree"] = main_state()
@@ -1611,8 +1665,16 @@ def run(L: Layout, pause: int) -> int:
         if p.returncode != 0:
             raise Stop("cao install hỏng")
         log = open(L.raw / "cao-server.log", "ab")
-        cao_proc = subprocess.Popen([str(CAO_BIN / "cao-server")], env=cao_env(L), cwd=str(L.home), stdout=log,
-                                    stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
+        # Chặn tín hiệu từ trước khi fork tới khi đã gán cao_proc: tín hiệu tới giữa hai việc đó không được để lại
+        # cao-server không ai dọn. Con bỏ chặn trước exec (mặt nạ tín hiệu được kế thừa qua exec).
+        sigs = {signal.SIGHUP, signal.SIGTERM, signal.SIGINT}
+        signal.pthread_sigmask(signal.SIG_BLOCK, sigs)
+        try:
+            cao_proc = subprocess.Popen([str(CAO_BIN / "cao-server")], env=cao_env(L), cwd=str(L.home), stdout=log,
+                                        stderr=log, stdin=subprocess.DEVNULL, start_new_session=True,
+                                        preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_UNBLOCK, sigs))
+        finally:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, sigs)
         end = time.time() + 60
         while time.time() < end:
             try:
@@ -1779,7 +1841,7 @@ def run(L: Layout, pause: int) -> int:
         S["error"] = f"{type(e).__name__}: {e}"
     finally:
         state["cleaning"] = True
-        S["cleanup"] = do_cleanup(L, cao, cao_proc, cleanup, survivors, runs_created, docker=True)
+        S["cleanup"] = do_cleanup(L, cao, cao_proc, cleanup, survivors, made["runs"], docker=True)
         post = (("leftovers", lambda: leftovers(L)),
                 ("main_after_cleanup", main_state),
                 ("config_same_end", lambda: config_state() == cfg_before if cfg_before else None),
@@ -2007,6 +2069,8 @@ def main() -> int:
         return self_test(a.scratch)
     if a.run and not a.scratch:
         ap.error("--run cần --scratch")
+    if a.pause < 0:
+        ap.error("--pause không được âm")
     why = check_args(a.stamp, a.scratch)
     if why:
         ap.error(why)

@@ -20,7 +20,7 @@ python3 docs/evidence/2026-12-14-stage2-probe/run_probe.py --run --scratch <thư
 ```
 
 `--run` dừng trước khi làm gì nếu thiếu công cụ, cổng 9899 bận, đã có tệp unit, thư mục run, nhánh hoặc container
-cùng tên, có unit user đang chờ `daemon-reload`, hay origin đã có ref `agent/probe-*`/`probe-*`. Phần dọn chạy khi một
+cùng tên, có unit user đang chờ `daemon-reload` (hay không kiểm được điều đó), hay origin đã có ref `agent/probe-*`/`probe-*`. Phần dọn chạy khi một
 bước hỏng, khi bản thử dừng, và khi nó nhận SIGHUP, SIGTERM hay SIGINT; mỗi việc dọn có try và hạn giờ riêng. Bị giết
 cứng (`kill -9`) thì `--plan` in đủ lệnh dọn tay; unit kết nối có `RuntimeMaxSec=1800` làm chốt cuối.
 
