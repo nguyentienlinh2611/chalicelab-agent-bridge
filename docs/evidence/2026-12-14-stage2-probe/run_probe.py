@@ -747,6 +747,7 @@ def wait_exit(pid: int, timeout: float) -> int | None:
 def load_gate():
     """Nạp probe_gate.py làm module (python -I không đặt thư mục của script vào sys.path)."""
     import importlib.util
+    sys.dont_write_bytecode = True  # `python3 -I` bỏ qua PYTHONDONTWRITEBYTECODE: .pyc cũ cạnh mã làm hỏng thử đột biến
     spec = importlib.util.spec_from_file_location("probe_gate", GATE)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
