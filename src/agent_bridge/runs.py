@@ -22,12 +22,17 @@ import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 
+from agent_bridge import options
+
 PENDING_TTL = 1800              # giây: chờ duyệt quá 30 phút, hoặc đã duyệt mà 30 phút không chạy
 INPUT_BUDGET = 32_768 - 512     # CAO từ chối input quá 32.768 byte; chừa 512 byte cho khác biệt cách đếm
 QUESTION_MAX = 1000             # như deploy/box/workflows/review_loop.py
 _REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")   # như gateway.NAME: không "/", không bắt đầu bằng "."
 _PLAN = re.compile(r"plan-v2:[0-9a-f]{64}")
 _MAX_FILE = 1_000_000
+_HEX40 = re.compile(r"[0-9a-f]{40}")
+# Thư mục run của workspace `host`; `clean` xoá theo nó nên `_book_ok` đòi đúng RUNS_ROOT/<chuỗi>.
+RUNS_ROOT = Path.home() / "Documents" / "chalicelab-runs"
 
 
 def normalise(s: str) -> str:
@@ -145,20 +150,81 @@ def pending_drop(root: Path, ref: str) -> None:
         path.unlink()
 
 
+def _abs(v: object) -> bool:
+    return isinstance(v, str) and "\0" not in v and Path(v).is_absolute()
+
+
+def _host_ok(h: object, chain: str) -> bool:
+    """Khuôn của `host`. Sai một chỗ thì cả dòng sổ bỏ: `clean` xoá theo `run_dir`, không tin dòng sổ hỏng."""
+    if not isinstance(h, dict) or not _abs(h.get("run_dir")) or Path(h["run_dir"]) != RUNS_ROOT / chain:
+        return False
+    repos, checks = h.get("repos"), h.get("checks")
+    branch = h.get("branch")
+    return (isinstance(branch, str) and branch.startswith("agent/") and bool(_REF.fullmatch(branch[6:]))
+            and isinstance(repos, dict) and isinstance(checks, dict) and isinstance(h.get("primary"), str)
+            and h["primary"] in repos
+            and all(isinstance(n, str) and isinstance(r, dict) and _abs(r.get("source"))
+                    and isinstance(r.get("base"), str) and _HEX40.fullmatch(r["base"]) for n, r in repos.items())
+            and all(isinstance(n, str) and isinstance(c, list) and len(c) == 2 and isinstance(c[0], str)
+                    and type(c[1]) is int and 1 <= c[1] <= 1800 for n, c in checks.items())
+            and _time(h.get("running_until")) and _time(h.get("started_at"))
+            and (h.get("finalized_at") is None or _time(h["finalized_at"]))
+            and (h.get("containers_before") is None
+                 or (isinstance(h["containers_before"], list) and all(isinstance(x, str) for x in h["containers_before"])))
+            and isinstance(h.get("source_before"), dict)
+            and (h.get("final") is None or isinstance(h["final"], dict))
+            and (h.get("remote_refs_before") is None or isinstance(h["remote_refs_before"], str)))
+
+
 def _book_ok(d: object, stem: str) -> bool:
-    return (isinstance(d, dict) and d.get("run_id") == stem and isinstance(d.get("workspace"), str)
-            and _time(d.get("submitted_at")) and isinstance(d.get("chain"), str) and bool(_REF.fullmatch(d["chain"]))
-            and isinstance(d.get("inputs"), dict))
+    ok = (isinstance(d, dict) and d.get("run_id") == stem and isinstance(d.get("workspace"), str)
+          and _time(d.get("submitted_at")) and isinstance(d.get("chain"), str) and bool(_REF.fullmatch(d["chain"]))
+          and isinstance(d.get("inputs"), dict))
+    if not ok or d.get("mode", "box") == "box":
+        return ok
+    return d["mode"] == "host" and _host_ok(d.get("host"), d["chain"])
 
 
-def book_write(root: Path, run_id: str, *, workspace: str, inputs: dict, chain: str, now: float) -> None:
+def book_write(root: Path, run_id: str, *, workspace: str, inputs: dict, chain: str, now: float,
+               host: dict | None = None) -> None:
     """Một dòng sổ cho một run đã nộp: workspace, giờ nộp, chuỗi (mã run đầu; run thường là chính nó) và input đã nộp.
-    Không bao giờ giữ `nonce`. Ném OSError nếu không ghi được, ValueError nếu mã run không phải tên tệp hợp lệ."""
+    Không bao giờ giữ `nonce`. Ném OSError nếu không ghi được, ValueError nếu mã run không phải tên tệp hợp lệ.
+    Có `host`: ghi thêm mode "host" và các trường của nó; `running_until` là giờ nộp cộng CAO_KILL_SECONDS (R37)."""
     path = _file(root, run_id)
     if path is None or _file(root, chain) is None:
         raise ValueError("invalid run id")
-    _write(path, {"run_id": run_id, "workspace": workspace, "submitted_at": now, "chain": chain,
-                  "inputs": {k: v for k, v in inputs.items() if k != "nonce"}})
+    d = {"run_id": run_id, "workspace": workspace, "submitted_at": now, "chain": chain,
+         "inputs": {k: v for k, v in inputs.items() if k != "nonce"}}
+    if host is not None:
+        d["mode"] = "host"
+        d["host"] = {"containers_before": None, "source_before": {}, **host, "started_at": now,
+                     "running_until": now + options.CAO_KILL_SECONDS, "finalized_at": None, "final": None}
+    _write(path, d)
+
+
+def book_update(root: Path, run_id: str, **fields) -> dict | None:
+    """Gộp `fields` vào `host` của dòng sổ rồi ghi lại. Không có dòng (hay không phải `host`) thì None.
+    Người gọi giữ lock(root)."""
+    d = book_read(root, run_id)
+    if d is None or d.get("mode") != "host":
+        return None
+    d = {**d, "host": {**d["host"], **fields}}
+    _write(_file(root, run_id), d)
+    return d
+
+
+def book_drop(root: Path, run_id: str) -> None:
+    """Xoá dòng sổ của run mà CAO chắc chắn không nhận (403, 409). Người gọi giữ lock(root)."""
+    path = _file(root, run_id)
+    if path is not None:
+        path.unlink(missing_ok=True)
+
+
+def book_running(entry: dict, now: float) -> bool:
+    """Run `host` còn được coi là đang chạy: chưa chốt và chưa quá hạn CAO giết kịch bản."""
+    h = entry.get("host")
+    return entry.get("mode") == "host" and isinstance(h, dict) and h.get("finalized_at") is None \
+        and now < h["running_until"]
 
 
 def book_read(root: Path, run_id: str) -> dict | None:
@@ -187,9 +253,18 @@ def open_question(entries: list[dict], result_of: Callable[[str], dict | None]) 
     `escalated:needs_input` kèm câu hỏi là chuỗi không rỗng thì mở (hoặc thay) câu hỏi; `approved` thì đóng; mọi
     trạng thái khác (hết hạn bước, lượt nối tiếp bị giết, không có kết quả) giữ nguyên. Tệp kết quả do hộp ghi: kiểu
     sai thì không phải câu hỏi."""
-    if not entries:
-        return None
-    chain, found = entries[-1]["chain"], None
+    return _chain_question(entries, entries[-1]["chain"], result_of) if entries else None
+
+
+def open_questions(entries: list[dict], result_of: Callable[[str], dict | None]) -> list[dict]:
+    """Câu hỏi đang mở của mọi chuỗi (mỗi chuỗi một phần tử, theo thứ tự chuỗi xuất hiện), cùng luật `open_question`.
+    Dùng cho `host`, nơi nhiều chuỗi chạy song song trên một workspace (R8)."""
+    chains = list(dict.fromkeys(e["chain"] for e in entries))
+    return [q for c in chains if (q := _chain_question(entries, c, result_of)) is not None]
+
+
+def _chain_question(entries: list[dict], chain: str, result_of: Callable[[str], dict | None]) -> dict | None:
+    found = None
     for e in entries:
         if e["chain"] != chain:
             continue

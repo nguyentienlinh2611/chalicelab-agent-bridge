@@ -178,8 +178,7 @@ def _rounds(max_rounds: int, step_timeout: int) -> int:
                   f"The most rounds that fit: {fit}")
 
 
-# Thư mục worktree của run `host`. Task 3 chuyển nó sang runs.RUNS_ROOT; ở đây chỉ để kiểm lúc khởi động.
-RUNS_ROOT = Path.home() / "Documents" / "chalicelab-runs"
+RUNS_ROOT = runs.RUNS_ROOT   # một định nghĩa, ở runs; tên này để test đổi được
 
 
 def _host_config(name: str, cfg: dict) -> dict:
