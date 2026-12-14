@@ -58,8 +58,18 @@ ONCE = {"--permission-mode", "--session-id", "--append-system-prompt-file"}
 PROMPT_MAX = 256 * 1024
 HEADER_MAX = 64 * 1024
 ANSI = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
-BANNER = re.compile(rb"Welcome to|Claude Code v\d")
 PASTE_OPEN, PASTE_CLOSE = b"\x1b[200~", b"\x1b[201~"
+# Claude Code vẽ khoảng trắng bằng mã dời con trỏ sang phải (CSI n C): bỏ hết mã ANSI thì banner thật thành
+# "ClaudeCodev2.1.332" và mẫu cũ "Claude Code v\d" không bao giờ khớp (lần chạy thứ nhất: t_banner trống ở mọi bước).
+# `plain` đổi CSI n C thành n khoảng trắng trước khi bỏ mã ANSI; mẫu vẫn cho phép thiếu khoảng trắng (phòng khi
+# khoảng trắng được vẽ bằng một mã khác, như đặt cột tuyệt đối).
+CUF = re.compile(rb"\x1b\[(\d{0,4})C")
+BANNER = re.compile(rb"Welcome\s*to|Claude\s*Code\s*v\d")
+
+
+def plain(data: bytes) -> bytes:
+    """Chữ trên màn hình: mã dời con trỏ sang phải thành khoảng trắng, mọi mã ANSI khác bỏ đi."""
+    return ANSI.sub(b"", CUF.sub(lambda m: b" " * min(int(m.group(1) or 1) or 1, 512), data))
 
 
 def frame(kind: bytes, data: bytes = b"") -> bytes:
@@ -306,7 +316,7 @@ def relay(sock: socket.socket, cfg: dict, rec: Record, hdr: dict, pid: int, mast
         pre_saved = True
         fd = os.open(rec.path[:-5] + ".pre.txt", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "wb") as f:
-            f.write(ANSI.sub(b"", bytes(pre_out)))
+            f.write(plain(bytes(pre_out)))
     exit_code, reason = None, None
     while True:
         for kind, data in frames(inbuf):
@@ -371,7 +381,7 @@ def relay(sock: socket.socket, cfg: dict, rec: Record, hdr: dict, pid: int, mast
                     pre_out += data
                 if "t_banner" not in rec.data:
                     tail_out = (tail_out + data)[-8192:]
-                    if BANNER.search(ANSI.sub(b"", tail_out)):
+                    if BANNER.search(plain(tail_out)):
                         rec.set(t_banner=time.time())
         elif exit_code is not None and master is not None:
             os.close(master)  # claude đã thoát và màn hình đã rút hết

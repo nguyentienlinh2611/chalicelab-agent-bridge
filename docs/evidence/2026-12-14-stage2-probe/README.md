@@ -17,7 +17,14 @@ python3 docs/evidence/2026-12-14-stage2-probe/run_probe.py --plan --scratch <th�
 python3 docs/evidence/2026-12-14-stage2-probe/run_probe.py --self-test [--scratch <thư mục tạm>]
 # Chỉ khi Linh đã đồng ý Bước 2 (★) với đúng nội dung --plan in ra:
 python3 docs/evidence/2026-12-14-stage2-probe/run_probe.py --run --scratch <thư mục tạm> [--pause 90]
+# Lần chạy thứ hai: chỉ các bước còn thiếu (M5, M1, M2, M7 và phần xuất/diff của M8 đã đo)
+python3 docs/evidence/2026-12-14-stage2-probe/run_probe.py --plan --only m2b,m2c,m3,m11 --scratch <thư mục tạm> --stamp <YYYYMMDD-HHMMSS>
+python3 docs/evidence/2026-12-14-stage2-probe/run_probe.py --run --only m2b,m2c,m3,m11 --scratch <thư mục tạm> --stamp <cùng mốc>
 ```
+
+`--only` nhận một danh sách cách nhau bằng dấu phẩy trong `m2b,m2c,m3,m11` (luôn chạy theo thứ tự đó); vẫn làm phần
+kiểm trước, trạng thái trước, fetch và worktree của M8, repo tạm (chỉ khi có `m3`), CAO thử, cổng thử, rồi trạng
+thái sau và dọn. `--plan` với cùng tham số in đúng những việc đó.
 
 `--run` dừng trước khi làm gì nếu thiếu công cụ, cổng 9899 bận, đã có tệp unit, thư mục run, nhánh hoặc container
 cùng tên, có unit user đang chờ `daemon-reload` (hay không kiểm được điều đó), hay origin đã có ref `agent/probe-*`/`probe-*`. Phần dọn chạy khi một
@@ -25,8 +32,20 @@ bước hỏng, khi bản thử dừng, và khi nó nhận SIGHUP, SIGTERM hay S
 cứng (`kill -9`) thì `--plan` in đủ lệnh dọn tay; unit kết nối có `RuntimeMaxSec=1800` làm chốt cuối.
 
 Lỗi của CAO (HTTP khác 200 khi claude chưa chạy, cổng từ chối argv) được ghi là "lỗi bản thử" và dừng các phiên sau;
-nó không bao giờ thành kết quả M3 hay M5. M1 và M2b đọc kết quả từ bản ghi phiên (`<session-id>.jsonl`), không từ lời
-Claude tự báo.
+nó không bao giờ thành kết quả M3 hay M5. M1, M2b và M2c đọc kết quả từ bản ghi phiên (`<session-id>.jsonl`), không
+từ lời Claude tự báo. Riêng M2b và M2c: HTTP 504 khi bản ghi phiên cho thấy Claude đã xong lượt là số đo
+(`cao_missed_completion`, CAO không thấy Claude xong), không phải lỗi bản thử; bản thử xoá terminal còn lại rồi đi
+tiếp.
+
+Lần chạy thứ nhất (14/12) cho thấy hai điều dẫn tới các phần thêm:
+
+- M2b: Claude trả lời xong sau 11 giây, subagent chạy nền (Agent không có `run_in_background`), rồi hand-back và
+  task-notification vào phiên như lượt mới; CAO giữ `processing` 600 giây. Từ đó mỗi bước chụp màn hình suốt bước
+  (mỗi 2 giây, tối đa 30 màn hình, `step-<bước>-screens.txt` trong thư mục thô) và đọc giờ Claude thật sự xong lượt
+  từ bản ghi phiên (chỉ giờ và số đếm) để so với lúc CAO báo `completed`; thêm M2c (subagent tiền cảnh).
+- Giờ banner luôn trống: Claude Code vẽ khoảng trắng bằng mã dời con trỏ, nên sau khi bỏ mã ANSI banner thành
+  `ClaudeCodev2.1.332`. Cổng nay đổi mã dời con trỏ thành khoảng trắng (cả ở màn hình trước lời giao), và mẫu banner,
+  mẫu hộp thoại cho phép thiếu khoảng trắng.
 
 ## Riêng tư
 
@@ -36,7 +55,8 @@ Claude tự báo.
 - Kịch bản M7 chỉ in tên lệnh, mã thoát, số dòng và số ký tự của đầu ra; không in giá trị nào.
 - `~/.claude.json` chỉ được tìm hai chuỗi (đường dẫn thư mục run thử và bản clone M3) trong bộ nhớ; `MEMORY.md`
   chỉ được đếm số dòng mục; `~/.claude/settings.json` chỉ được băm; bản ghi phiên của phiên thử chỉ được đếm lời gọi
-  công cụ. Không cái nào được in hay lưu nội dung.
+  công cụ và đọc giờ, loại mục, loại lượt. Không cái nào được in hay lưu nội dung.
+- Màn hình chụp suốt bước là màn hình phiên thật: chỉ ở thư mục thô, không commit.
 
 ## Cho Task 6
 
