@@ -1,4 +1,7 @@
 """Ranh giới của hộp, đo trên hộp thật (cần bwrap, socat và đã chạy deploy/setup.sh)."""
+import importlib.util
+import json
+import os
 import shutil
 import socket
 import stat
@@ -10,8 +13,13 @@ import pytest
 
 BOX = Path(__file__).parents[1] / "deploy/box.py"
 STATE = Path("~/.local/share/chalicelab-agent-bridge").expanduser()
-pytestmark = pytest.mark.skipif(not (shutil.which("bwrap") and (STATE / "venv/bin/cao-server").exists()),
-                                reason="chưa dựng hộp (deploy/setup.sh)")
+BOX_READY = bool(shutil.which("bwrap") and (STATE / "venv/bin/cao-server").exists())
+
+
+def needs_box(test):
+    """Test đo trên hộp thật: bỏ qua khi chưa dựng hộp. Test không có dấu này chạy ở mọi máy (không mở bwrap)."""
+    return pytest.mark.skipif(not BOX_READY, reason="chưa dựng hộp (deploy/setup.sh)")(
+        pytest.mark.usefixtures("probe_workspace")(test))
 
 
 def box(script: str) -> subprocess.CompletedProcess:
@@ -19,18 +27,20 @@ def box(script: str) -> subprocess.CompletedProcess:
                           capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL)
 
 
-@pytest.fixture(scope="module", autouse=True)
+@pytest.fixture(scope="module")
 def probe_workspace():
     (STATE / "workspaces/boxtest").mkdir(parents=True, exist_ok=True)
     (STATE / "workspaces/boxtest/a.txt").write_text("hello\n")
 
 
+@needs_box
 def test_host_secrets_and_privilege_absent():
     r = box("ls ~/.ssh ~/.kube ~/.config /run/docker.sock /var/run/docker.sock 2>&1; sudo -n true 2>&1; id -u; grep NoNewPrivs /proc/self/status")
     assert r.stdout.count("No such file or directory") == 5
     assert "no new privileges" in r.stdout and "NoNewPrivs:\t1" in r.stdout and "\n0\n" not in r.stdout
 
 
+@needs_box
 def test_network_only_through_allowlist():
     r = box("ls /sys/class/net 2>/dev/null; awk 'NR>2{print $1}' /proc/net/dev;"
             "curl -s -m 5 -o /dev/null -w 'direct:%{http_code}\\n' https://api.anthropic.com/;"
@@ -42,6 +52,7 @@ def test_network_only_through_allowlist():
     assert "anthropic:404" in r.stdout or "anthropic:200" in r.stdout
 
 
+@needs_box
 def test_shims_refuse_permission_bypass():
     r = box("cd /workspace/boxtest;"
             "codex --yolo; echo a=$?; codex --dangerously-bypass-approvals-and-sandbox; echo b=$?;"
@@ -52,6 +63,7 @@ def test_shims_refuse_permission_bypass():
         assert want in r.stdout, r.stdout + r.stderr
 
 
+@needs_box
 def test_landlock_confines_reads_and_writes():
     r = box("mkdir -p /tmp/a /tmp/b; echo s > /tmp/b/s;"
             "/opt/box/landlock.py --ro /usr --ro /etc --rw /dev --rw /tmp/a -- sh -c '"
@@ -61,6 +73,7 @@ def test_landlock_confines_reads_and_writes():
     assert r.stdout.strip().endswith("a.txt")
 
 
+@needs_box
 def test_reviewer_commands_cannot_write_or_reach_network():
     r = box("cd /workspace/boxtest; codex sandbox -c features.use_legacy_landlock=true /bin/sh -c '"
             "cat a.txt; touch b.txt; echo y > /tmp/zz;"
@@ -74,6 +87,7 @@ AGENT = "--ro /usr --ro /etc --ro /opt --ro /proc --rw /dev --rw /tmp --rw /work
 NET = "--connect 8118 --no-unix"                                                                # và phần mạng của nó
 
 
+@needs_box
 def test_agents_cannot_borrow_tmux_or_call_the_orchestrator():
     """tmux và cao-server chạy ngoài Landlock. Chỉ với luật tệp, agent mượn được cả hai (hai dòng `open` chứng minh
     bài thử có cắn); với luật mạng của shim thì không: không unix socket, TCP chỉ tới proxy."""
@@ -95,6 +109,7 @@ def test_agents_cannot_borrow_tmux_or_call_the_orchestrator():
         assert NET in (BOX.parent / "box/shims" / shim).read_text()
 
 
+@needs_box
 def test_orchestrator_git_is_confined():
     """cao-server và kịch bản workflow gọi git trên repo do executor viết. Cấu hình repo chạy được chương trình:
     với git bị giới hạn nó không ghi được ra ngoài và không đọc được HOME; với git trần thì được (bài thử có cắn)."""
@@ -111,6 +126,7 @@ def test_orchestrator_git_is_confined():
     assert "confined=0,0" in r.stdout and "bare=1,7" in r.stdout, r.stdout + r.stderr
 
 
+@needs_box
 def test_host_run_dir_and_api_socket_stay_outside_the_box(tmp_path):
     """Hộp chỉ thấy tệp socket của proxy, không thấy thư mục STATE/run. Socket API do máy chủ mở và chuyển fd vào:
     máy chủ gọi được CAO qua nó, còn trong hộp không có đường dẫn tới nó và không tiến trình nào ngoài socat cầm fd."""
@@ -152,6 +168,7 @@ print("bad:", bad["output"].replace(chr(10), " | "))
 TEST_A = "import unittest\nclass T(unittest.TestCase):\n    def test_a(self): self.assertTrue(True)\n"
 
 
+@needs_box
 def test_check_command_runs_with_the_executors_rights():
     """Hàm check() thật của kịch bản, chạy trong hộp: lệnh kiểm bình thường chạy được (python3, git của hệ thống),
     còn mã kiểm thử thù địch không ghi được ra ngoài workspace, không đọc được HOME, không gọi CAO, không mượn tmux."""
@@ -177,6 +194,7 @@ def test_check_command_runs_with_the_executors_rights():
     assert "S3CR3T" not in bad_line and "api=000" in bad_line and bad_line.count("Permission denied") >= 3
 
 
+@needs_box
 def test_repo_cannot_carry_agent_config_into_the_box():
     """Codex nạp cấu hình từ .codex/.agents của repo "tin cậy". Trong hộp hai thư mục ấy là mount rỗng chỉ-đọc:
     thứ có sẵn trên đĩa bị che, và không ai trong hộp ghi, gỡ hay đổi tên được. Workspace chưa ghim: codex không chạy."""
@@ -196,3 +214,167 @@ def test_repo_cannot_carry_agent_config_into_the_box():
     # Hai thứ nữa reviewer nhận từ repo: AGENTS.md (tắt nạp tự động, đo 09/12/2026 bằng từ khoá cài sẵn) và git.
     assert "project_doc_max_bytes = 0" in (BOX.parent / "box/seed/.codex/reviewer.config.toml").read_text()
     assert "PATH=/opt/box/confined:" in (BOX.parent / "box/shims/codex").read_text()
+
+
+# ---------------------------------------------------------------- cổng chạy lệnh (workspace `host`)
+
+REVIEWER = "--ro / --rw /dev --rw /tmp --rw /home/agent/.codex --connect 8118 --no-unix"   # luật của shim codex
+PROBE = ("import socket, sys\n"
+         "s = socket.socket(socket.AF_UNIX)\n"
+         "try:\n    s.connect('/tmp/gate.sock'); print(sys.argv[1] + '=DUOC')\n"
+         "except OSError:\n    print(sys.argv[1] + '=chan')\n")
+
+
+@needs_box
+def test_agents_cannot_reach_the_exec_gate():
+    """H6. Cổng chạy lệnh là một socket unix trong hộp (/run/bridge/exec/exec.sock). Người làm của `poc1` và người soát
+    chạy dưới Landlock `--no-unix`: không nối được. Không có `--no-unix` thì nối được (bài thử có cắn)."""
+    r = box("cd /workspace/boxtest; rm -f /tmp/gate.sock;"
+            "python3 -c 'import socket, time; s = socket.socket(socket.AF_UNIX); s.bind(\"/tmp/gate.sock\");"
+            " s.listen(8); time.sleep(20)' & sleep 0.8;"
+            f"cat > /tmp/probe.py <<'EOF'\n{PROBE}EOF\n"
+            f"A='{AGENT}'; N='{NET}'; R='{REVIEWER}';"
+            "/opt/box/landlock.py $A $N -- /usr/bin/python3 /tmp/probe.py executor;"
+            "/opt/box/landlock.py $R -- /usr/bin/python3 /tmp/probe.py reviewer;"
+            "/opt/box/landlock.py $A -- /usr/bin/python3 /tmp/probe.py open")
+    assert "executor=chan" in r.stdout and "reviewer=chan" in r.stdout, r.stdout + r.stderr
+    assert "open=DUOC" in r.stdout, r.stdout + r.stderr
+    assert NET in (BOX.parent / "box/shims/claude").read_text()
+    assert REVIEWER in (BOX.parent / "box/shims/codex").read_text()
+
+
+def load_box(state: Path, monkeypatch):
+    """Một bản `deploy/box.py` mới, đọc STATE tạm (STATE và venv tính lúc import). Không mở bwrap."""
+    (state / "venv" / "bin").mkdir(parents=True)
+    (state / "venv" / "bin" / "python").symlink_to(sys.executable)
+    (state / "workspaces" / "poc1").mkdir(parents=True)
+    monkeypatch.setenv("BRIDGE_STATE", str(state))
+    spec = importlib.util.spec_from_file_location("box_under_test", BOX)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def mounts(argv: list[str]) -> list[tuple[str, str, str]]:
+    out = []
+    for i, a in enumerate(argv):
+        if a in ("--bind", "--ro-bind", "--dev-bind"):
+            out.append((a, argv[i + 1], argv[i + 2]))
+    return out
+
+
+def test_box_mounts_exec_dir_only_with_a_host_workspace(tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    boxmod = load_box(state, monkeypatch)
+    proxy = tmp_path / "p.sock"
+    # Không có workspace host: không gắn gì, không ghi gì, như trước.
+    (state / "gateway.json").write_text(json.dumps({"workspaces": {"poc1": {"mode": "box"}, "x": {}}}))
+    argv = boxmod.bwrap(proxy)
+    assert not [m for m in mounts(argv) if "/run/bridge/exec" in m[2] or m[1].startswith(str(state / "exec"))]
+    assert not (state / "exec").exists() and boxmod.host_workspaces() == []
+    # Có workspace host mà cổng chưa cài: dừng với lời chỉ cách cài.
+    (state / "gateway.json").write_text(json.dumps({"workspaces": {"poc1": {"mode": "box"},
+                                                                   "chalicelab": {"mode": "host"},
+                                                                   "../evil": {"mode": "host"}}}))
+    assert boxmod.host_workspaces() == ["chalicelab"]
+    with pytest.raises(SystemExit) as e:
+        boxmod.bwrap(proxy)
+    assert "hostexec_units.py install" in str(e.value)
+    # Cổng đã cài: gắn cả THƯ MỤC, chỉ đọc (socket tạo lại sau khi hộp chạy vẫn thấy), và danh sách workspace host.
+    (state / "exec").mkdir(mode=0o700)
+    srv = socket.socket(socket.AF_UNIX)
+    srv.bind(str(state / "exec" / "exec.sock"))
+    try:
+        argv = boxmod.bwrap(proxy)
+    finally:
+        srv.close()
+    exec_mounts = [m for m in mounts(argv) if m[2].startswith("/run/bridge/exec") or m[1].startswith(str(state / "exec"))]
+    assert exec_mounts == [("--ro-bind", str(state / "exec"), "/run/bridge/exec")]
+    assert argv.index("/run/bridge/exec") > argv.index("/run/bridge/proxy.sock")      # sau --tmpfs /run
+    listed = state / "exec" / "host-workspaces"
+    assert listed.read_text() == "chalicelab\n" and stat.S_IMODE(listed.stat().st_mode) == 0o644
+    assert not [p for p in (state / "exec").iterdir() if p.name.startswith(".")]      # không sót tệp tạm
+
+
+def test_box_never_writes_the_host_list_through_a_symlink(tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    boxmod = load_box(state, monkeypatch)
+    (state / "gateway.json").write_text(json.dumps({"workspaces": {"chalicelab": {"mode": "host"}}}))
+    (state / "exec").mkdir(mode=0o700)
+    victim = tmp_path / "victim"
+    victim.write_text("keep")
+    (state / "exec" / "host-workspaces").symlink_to(victim)
+    srv = socket.socket(socket.AF_UNIX)
+    srv.bind(str(state / "exec" / "exec.sock"))
+    try:
+        boxmod.bwrap(tmp_path / "p.sock")
+    finally:
+        srv.close()
+    assert victim.read_text() == "keep" and not (state / "exec" / "host-workspaces").is_symlink()
+
+
+SHIM = BOX.parent / "box/shims/claude"
+
+
+@pytest.fixture
+def shim(tmp_path):
+    """Bản chép của shim `claude` với các đường dẫn tuyệt đối của hộp đổi sang thư mục tạm: /workspace/, /run/bridge,
+    /opt/box, /run/secrets và /usr/bin/python3 (một python3 giả ghi lại argv). Không cần hộp."""
+    root = tmp_path / "root"
+    for d in ("workspace/poc1", "workspace/chalicelab/sub", "run/bridge/exec", "opt/box", "run/secrets", "bin",
+              "home/agent"):
+        (root / d).mkdir(parents=True)
+    log = tmp_path / "calls.log"
+    for name in ("python3", "landlock.py"):
+        f = (root / "bin" / name) if name == "python3" else (root / "opt/box" / name)
+        f.write_text(f'#!/bin/sh\necho "{name} $*" >> {log}\nexit 0\n')
+        f.chmod(0o755)
+    text = SHIM.read_text()
+    for old, new in (("/usr/bin/python3", f"{root}/bin/python3"), ("/workspace/", f"{root}/workspace/"),
+                     ("/run/bridge/", f"{root}/run/bridge/"), ("/opt/box/", f"{root}/opt/box/"),
+                     ("/run/secrets/", f"{root}/run/secrets/"), ("/home/agent/", f"{root}/home/agent/")):
+        text = text.replace(old, new)
+    copy = tmp_path / "claude"
+    copy.write_text(text)
+    copy.chmod(0o755)
+
+    def run(cwd: str, *args: str) -> tuple[int, list[str], str]:
+        log.unlink(missing_ok=True)
+        r = subprocess.run(["/bin/sh", str(copy), *args], cwd=root / cwd, capture_output=True, text=True, timeout=10,
+                           env={"PATH": "/usr/bin:/bin", "HOME": str(root / "home/agent")})
+        return r.returncode, log.read_text().splitlines() if log.exists() else [], r.stderr
+
+    return type("Shim", (), {"run": staticmethod(run), "root": root})
+
+
+def test_claude_shim_forwards_only_for_host_workspaces(shim):
+    assert subprocess.run(["sh", "-n", str(SHIM)], capture_output=True).returncode == 0
+    root = shim.root
+    (root / "run/secrets/claude-token").write_text("tok")
+    # Không có danh sách: nhánh hộp như hôm nay (Landlock, token).
+    rc, calls, _ = shim.run("workspace/chalicelab", "--model", "m")
+    assert rc == 0 and calls == [f"landlock.py --ro /usr --ro /etc --ro /opt --ro /proc --rw /dev --rw /tmp --ro "
+                                 f"{root}/run/secrets/claude-token --ro {root}/home/agent/.gitconfig --ro "
+                                 f"{root}/home/agent/.aws/cli-agent-orchestrator/tmp --rw {root}/home/agent/.claude "
+                                 f"--rw {root}/workspace/chalicelab --connect 8118 --no-unix -- /opt/claude/claude "
+                                 f"--model m"]
+    (root / "run/bridge/exec/host-workspaces").write_text("chalicelab\nother\n")
+    # Workspace có tên trong danh sách (kể cả thư mục con): sang client, trước khi nạp token (token vắng vẫn chạy).
+    (root / "run/secrets/claude-token").unlink()
+    for cwd in ("workspace/chalicelab", "workspace/chalicelab/sub"):
+        rc, calls, _ = shim.run(cwd, "--permission-mode", "auto", "--model", "m")
+        assert rc == 0 and calls == [f"python3 -I {root}/opt/box/hostexec_client.py claude --permission-mode auto "
+                                     f"--model m"], calls
+    # poc1 không có tên: nhánh hộp (token vắng thì dừng 65, không bao giờ tới client).
+    rc, calls, err = shim.run("workspace/poc1", "--model", "m")
+    assert rc == 65 and calls == [] and "thiếu token" in err
+    # Tên khớp phải trọn dòng: `chalice` không phải `chalicelab`.
+    (root / "workspace/chalice").mkdir()
+    rc, calls, _ = shim.run("workspace/chalice")
+    assert rc == 65 and calls == []
+    # Cờ cấm bị chặn trước, ở cả hai nhánh.
+    for cwd in ("workspace/chalicelab", "workspace/poc1"):
+        for bad in (["--dangerously-skip-permissions"], ["--permission-mode", "bypassPermissions"],
+                    ["--permission-mode=bypassPermissions"]):
+            rc, calls, err = shim.run(cwd, *bad)
+            assert rc == 64 and calls == [] and "cờ bị cấm" in err

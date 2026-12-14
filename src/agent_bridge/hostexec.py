@@ -4,7 +4,8 @@ tiến trình `python -m agent_bridge.hostexec` với kết nối ở fd 0.
 Hộp (CAO, người soát, kịch bản) chỉ chạm tới máy qua bốn việc cố định của cổng này, và chỉ cho một run `host` đã
 duyệt còn đang chạy (dòng sổ của gateway, `runs.book_running`):
 - `claude`: phiên người làm. Cổng dựng lại argv từ danh sách cho phép, chép tệp lời nhắc không theo symlink, dựng môi
-  trường từ môi trường của chính nó (không lấy biến nào của hộp). Phần chuyển pty là `_relay` (Task 7).
+  trường từ môi trường của chính nó (không lấy biến nào của hộp), rồi chuyển pty qua kết nối (`_relay`). Đóng kết nối
+  là giết cả nhóm tiến trình của phiên.
 - `snapshot`: xuất đúng nội dung đã commit ở đầu nhánh run vào `review/` của workspace cho người soát chỉ đọc; tệp
   không thuộc git chỉ được liệt kê tên.
 - `check`: chạy lệnh kiểm đã duyệt, lấy từ sổ run (`host.checks`), không bao giờ từ hộp.
@@ -29,10 +30,13 @@ trường (`.git/config` không bị sửa; người làm thêm một pushurl kh
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import os
+import pty
 import re
 import secrets
+import select
 import selectors
 import signal
 import socket
@@ -40,6 +44,7 @@ import stat
 import struct
 import subprocess
 import sys
+import termios
 import time
 import uuid
 from collections.abc import Callable, Mapping
@@ -56,7 +61,7 @@ HOOK = cao.STATE / "run" / "hooks" / "deny_remote_writes.py"   # Task 7 cài; đ
 CLAUDE = Path("~/.local/bin/claude")    # M6: chạy đúng tệp mà đường dẫn này phân giải tới, lúc chạy
 
 HEADER_MAX = 65536
-HEADER_TIMEOUT = 30         # giây chờ dòng header và chờ gửi câu trả lời
+HEADER_TIMEOUT = 30         # giây cho CẢ dòng header (một hạn, không phải mỗi recv: chống gửi nhỏ giọt) và chờ gửi trả lời
 PROMPT_MAX = 262144
 CLAIM_WAIT = 30
 KILL_GRACE = 5
@@ -92,6 +97,13 @@ SNAPSHOT_MAX_BYTES = 200 * 1024 * 1024      # nội dung blob mỗi repo
 DIFF_MAX = 5 * 1024 * 1024
 OUTPUT_TAIL = 4000                          # ký tự cuối của đầu ra lệnh kiểm
 INTERNAL = "internal error; see the gate log"
+FRAME = struct.Struct(">cI")
+FRAME_MAX = 1 << 20                         # byte tối đa của một khung từ client
+BUF_CAP = 1 << 20                           # byte đệm mỗi chiều; đầy thì ngừng đọc phía nguồn (không chặn vòng canh)
+DRAIN_QUIET = 0.05                          # claude thoát: đọc nốt màn hình tới khi im lặng chừng này giây ...
+DRAIN_MAX = 1.0                             # ... nhưng không quá chừng này
+REAP_EVERY = 0.1                            # giây giữa hai lần hỏi claude đã thoát chưa (pidfd_open không có ở mọi
+                                            # bản Python, và tín hiệu SIGCHLD chỉ nhận được ở luồng chính)
 _VERSION = re.compile(r"[0-9]+(?:\.[0-9]+){1,3}")
 _VALUE_FLAGS = ("--permission-mode", "--session-id", "--model", "--effort", "--fallback-model",
                 "--append-system-prompt-file")
@@ -435,19 +447,26 @@ def _signal_group(pgid: int, sig: int) -> bool:
         return True
 
 
-def _stop_group(p: subprocess.Popen, grace: float) -> None:
-    """SIGTERM cả nhóm của `p`, chờ tới `grace` giây cho nhóm trống, rồi SIGKILL phần còn lại. Nhóm tiến trình của
-    `p` giữ nguyên mã của nó chừng nào còn thành viên, nên mã đó không bị dùng lại cho ai khác."""
-    if not _signal_group(p.pid, signal.SIGTERM):
-        p.wait()
+def _end_group(pgid: int, reap: Callable[[], object], first: int, grace: float) -> None:
+    """Gửi `first` cho cả nhóm `pgid`, chờ tới `grace` giây cho nhóm trống, rồi SIGKILL phần còn lại. `reap` gặt
+    trưởng nhóm (con của cổng) mà không chặn: tiến trình xác sống vẫn tính là thành viên. Nhóm giữ nguyên mã của nó
+    chừng nào còn thành viên, nên mã đó không bị dùng lại cho ai khác. Tiến trình tự tách nhóm (`setsid`) không bị
+    với tới ở đây: phần đó là của cgroup (`KillMode=control-group` của unit)."""
+    if not _signal_group(pgid, first):
+        reap()
         return
     end = time.monotonic() + grace
     while time.monotonic() < end:
-        p.poll()                                        # gặt `p`: tiến trình xác sống vẫn tính là thành viên
-        if not _signal_group(p.pid, 0):
-            break
+        reap()
+        if not _signal_group(pgid, 0):
+            return
         time.sleep(0.05)
-    _signal_group(p.pid, signal.SIGKILL)
+    _signal_group(pgid, signal.SIGKILL)
+
+
+def _stop_group(p: subprocess.Popen, grace: float) -> None:
+    """SIGTERM cả nhóm của `p`, chờ tới `grace` giây, rồi SIGKILL phần còn lại (`_end_group`)."""
+    _end_group(p.pid, p.poll, signal.SIGTERM, grace)
     p.wait()
 
 
@@ -526,9 +545,200 @@ def _size(v: object) -> bool:
     return type(v) is int and 1 <= v <= 65535
 
 
-def _relay(conn: socket.socket, session: dict) -> int:
-    """Chuyển pty của phiên người làm qua kết nối (Task 7). Chưa có thì từ chối: không phiên nào chạy."""
-    raise Refused("the executor relay is not installed yet")
+class _BadFrame(Exception):
+    """Khung sai dạng từ client: phiên kết thúc."""
+
+
+def _set_size(fd: int, rows: int, cols: int) -> None:
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+
+def _spawn(session: dict) -> tuple[int, int]:
+    """`pty.fork()`: con là trưởng phiên và trưởng nhóm, pty là terminal điều khiển của nó. Kích thước đặt TRONG con
+    trước `execve`, nên claude thấy đúng kích thước ngay từ đầu. Python bỏ qua SIGPIPE và SIGXFSZ; trả về mặc định để
+    claude không thừa hưởng. Mọi fd khác của cổng là O_CLOEXEC (kể cả khoá chuỗi): con không giữ khoá sau `execve`."""
+    pid, master = pty.fork()
+    if pid == 0:                                        # con: không bao giờ quay lại mã của cổng
+        try:
+            for sig in (signal.SIGPIPE, signal.SIGXFSZ):
+                signal.signal(sig, signal.SIG_DFL)
+            _set_size(0, session["rows"], session["cols"])
+            os.chdir(session["cwd"])
+            os.execve(session["argv"][0], session["argv"], session["env"])
+        except BaseException:   # noqa: BLE001
+            pass
+        os._exit(127)
+    return pid, master
+
+
+def _frames(inbuf: bytearray, to_pty: bytearray, master: int) -> None:
+    """Tách các khung trọn vẹn trong `inbuf`: `D` vào `to_pty`, `W` đổi kích thước pty. Khung khác loại, `W` sai cỡ
+    hay khung quá `FRAME_MAX` là `_BadFrame`."""
+    while len(inbuf) >= FRAME.size:
+        kind, n = FRAME.unpack_from(inbuf)
+        if n > FRAME_MAX:
+            raise _BadFrame
+        if len(inbuf) < FRAME.size + n:
+            return
+        payload = bytes(inbuf[FRAME.size:FRAME.size + n])
+        del inbuf[:FRAME.size + n]
+        if kind == b"D":
+            to_pty += payload
+        elif kind == b"W" and n == 4:
+            rows, cols = struct.unpack(">HH", payload)
+            if rows and cols:
+                _set_size(master, rows, cols)
+        else:
+            raise _BadFrame
+
+
+def _want(sel: selectors.BaseSelector, obj, mask: int) -> None:
+    try:
+        key = sel.get_key(obj)
+    except KeyError:
+        if mask:
+            sel.register(obj, mask)
+        return
+    if not mask:
+        sel.unregister(obj)
+    elif key.events != mask:
+        sel.modify(obj, mask)
+
+
+def _send_all(conn: socket.socket, data: bytes, seconds: float) -> None:
+    """Gửi hết `data` trong tối đa `seconds` giây; client không đọc thì bỏ (cổng không bao giờ treo vì client)."""
+    try:
+        conn.settimeout(seconds)
+        conn.sendall(data)
+    except OSError:
+        pass
+
+
+def _drain(master: int, to_conn: bytearray) -> None:
+    """Đọc nốt màn hình sau khi claude thoát: tới khi pty im `DRAIN_QUIET` giây, đóng, hay quá `DRAIN_MAX` giây (một
+    tiến trình nền còn giữ pty và in mãi không giữ được phiên)."""
+    end = time.monotonic() + DRAIN_MAX
+    while (left := end - time.monotonic()) > 0:
+        try:
+            ready, _, _ = select.select([master], [], [], min(left, DRAIN_QUIET))
+            if not ready:
+                return
+            data = os.read(master, 65536)
+        except BlockingIOError:
+            continue
+        except OSError:                                 # EIO: không còn ai giữ đầu pty kia
+            return
+        if not data:
+            return
+        to_conn += _frame(b"D", data)
+
+
+def _relay(conn: socket.socket, session: dict, *, now: Callable[[], float]) -> int:
+    """Chạy claude trên một pty và chuyển khung hai chiều tới khi một trong bốn việc xảy ra:
+    - claude thoát: gửi nốt màn hình, khung `X` (mã thoát), rồi dừng phần còn lại của nhóm;
+    - client đóng kết nối (EOF hay lỗi): dừng cả nhóm;
+    - mỗi `WATCH_EVERY` giây đọc lại dòng sổ (không lấy khoá sổ): run đã chốt, quá `running_until` hay dòng sổ mất thì
+      gửi khung `E` "the run has ended" rồi dừng cả nhóm;
+    - khung sai dạng: khung `E` "bad request", dừng cả nhóm.
+    "Dừng cả nhóm": SIGHUP, chờ `KILL_GRACE`, SIGKILL (`_end_group`). Hàm chỉ trả về khi nhóm đã trống (hay đã SIGKILL),
+    nên khoá chuỗi của `run_claude` chỉ nhả sau đó. Trả mã thoát của claude (âm: chết vì tín hiệu)."""
+    pid, master = _spawn(session)
+    status: list[int] = []
+
+    def reap(block: bool = False) -> None:
+        if status:
+            return
+        try:
+            done, st = os.waitpid(pid, 0 if block else os.WNOHANG)
+        except ChildProcessError:
+            status.append(-signal.SIGKILL)
+            return
+        if done:
+            status.append(os.waitstatus_to_exitcode(st))
+
+    sel = selectors.DefaultSelector()
+    try:
+        os.set_blocking(master, False)
+        conn.setblocking(False)
+        inbuf, to_pty, to_conn = bytearray(session.get("pending", b"")), bytearray(), bytearray()
+        master_open, end = True, ""
+        next_watch = time.monotonic() + WATCH_EVERY
+        while not end:
+            try:
+                _frames(inbuf, to_pty, master)
+            except _BadFrame:
+                end = "bad"
+                break
+            _want(sel, conn, (selectors.EVENT_READ if len(to_pty) < BUF_CAP else 0)
+                  | (selectors.EVENT_WRITE if to_conn else 0))
+            _want(sel, master, ((selectors.EVENT_READ if len(to_conn) < BUF_CAP else 0)
+                                | (selectors.EVENT_WRITE if to_pty else 0)) if master_open else 0)
+            for key, ev in sel.select(max(0.0, min(next_watch - time.monotonic(), REAP_EVERY))):
+                if key.fileobj is conn:
+                    if ev & selectors.EVENT_READ:
+                        try:
+                            data = conn.recv(65536)
+                        except BlockingIOError:
+                            data = None
+                        except OSError:
+                            data = b""
+                        if data == b"":
+                            end = end or "client"
+                        elif data:
+                            inbuf += data
+                    if ev & selectors.EVENT_WRITE and to_conn:
+                        try:
+                            del to_conn[:conn.send(to_conn)]
+                        except BlockingIOError:
+                            pass
+                        except OSError:
+                            end = end or "client"
+                else:                                   # master
+                    if ev & selectors.EVENT_READ:
+                        try:
+                            data = os.read(master, 65536)
+                        except BlockingIOError:
+                            data = None
+                        except OSError:                 # EIO: claude và con của nó đã đóng pty
+                            data = b""
+                        if data == b"":
+                            master_open = False
+                        elif data:
+                            to_conn += _frame(b"D", data)
+                    if ev & selectors.EVENT_WRITE and to_pty and master_open:
+                        try:
+                            del to_pty[:os.write(master, to_pty)]
+                        except BlockingIOError:
+                            pass
+                        except OSError:
+                            master_open = False
+            reap()
+            if status:
+                end = "exited"
+            if not end and time.monotonic() >= next_watch:
+                try:
+                    authorise(session["run_id"], "claude", now())
+                except Refused:
+                    end = "ended"
+                next_watch = time.monotonic() + WATCH_EVERY
+        if end == "exited":
+            if master_open:
+                _drain(master, to_conn)
+            _send_all(conn, bytes(to_conn) + _frame(b"X", struct.pack(">i", status[0])), KILL_GRACE)
+        elif end == "ended":
+            _send_all(conn, _frame(b"E", b"the run has ended"), 1.0)
+        elif end == "bad":
+            _send_all(conn, _frame(b"E", b"bad request"), 1.0)
+    finally:
+        sel.close()
+        _end_group(pid, reap, signal.SIGHUP, KILL_GRACE)
+        reap(block=True)
+        os.close(master)
+        try:
+            conn.settimeout(HEADER_TIMEOUT)
+        except OSError:
+            pass
+    return status[0] if status else -signal.SIGKILL
 
 
 def run_claude(conn: socket.socket, header: dict, entry: dict, *, now: Callable[[], float], info: dict,
@@ -548,6 +758,12 @@ def run_claude(conn: socket.socket, header: dict, entry: dict, *, now: Callable[
     binary = CLAUDE.expanduser().resolve()
     if not binary.is_file():
         raise Refused("claude is not installed")
+    try:                                        # hook `onFailure: block`: thiếu tệp thì mọi lệnh Bash bị chặn
+        hook_ok = stat.S_ISREG(os.lstat(HOOK).st_mode)
+    except OSError:
+        hook_ok = False
+    if not hook_ok:
+        raise Refused("the push-blocking hook is not installed")
     run_id = entry["run_id"]
     prompt_dir = PRIVATE / f"{run_id}.d"
     full = build_argv(argv, claude=binary, prompt_copy=prompt_dir / f"{terminal}.prompt", terminal_id=terminal)
@@ -564,7 +780,7 @@ def run_claude(conn: socket.socket, header: dict, entry: dict, *, now: Callable[
         return _relay(conn, {"argv": full, "env": env, "cwd": Path(host["run_dir"]) / host["primary"],
                              "rows": rows, "cols": cols, "session_id": sid, "terminal_id": terminal,
                              "claude_version": version, "run_id": run_id, "chain": entry["chain"],
-                             "pending": pending})
+                             "pending": pending}, now=now)
 
 
 # ---------------------------------------------------------------- giao thức
@@ -588,12 +804,19 @@ def log_job(job: str, run_id: str, step: str, exit: int | None, seconds: float, 
 
 
 def _read_header(conn: socket.socket) -> tuple[dict, bytes]:
-    """Dòng header (tối đa `HEADER_MAX` byte) và phần đã đọc quá dòng đó (khung đầu của việc `claude`)."""
+    """Dòng header (tối đa `HEADER_MAX` byte, cả dòng trong `HEADER_TIMEOUT` giây) và phần đã đọc quá dòng đó (khung
+    đầu của việc `claude`)."""
+    deadline = time.monotonic() + HEADER_TIMEOUT
     buf = bytearray()
     while b"\n" not in buf:
-        if len(buf) > HEADER_MAX:
+        left = deadline - time.monotonic()
+        if len(buf) > HEADER_MAX or left <= 0:
             raise Refused("bad request")
-        chunk = conn.recv(HEADER_MAX + 1 - len(buf))
+        conn.settimeout(left)
+        try:
+            chunk = conn.recv(HEADER_MAX + 1 - len(buf))
+        except TimeoutError:
+            raise Refused("bad request") from None
         if not chunk:
             raise Refused("bad request")
         buf += chunk
@@ -682,12 +905,15 @@ def serve(conn: socket.socket, *, now: Callable[[], float] = time.time) -> int:
 
 def _close(conn: socket.socket) -> None:
     """Đóng sau khi đã gửi: chữ chưa đọc còn trong ống làm `close` thành RST, và client mất câu trả lời. Nên đóng
-    chiều gửi trước, đọc bỏ tới `HEADER_MAX` byte hay một giây, rồi mới đóng."""
+    chiều gửi trước, đọc bỏ tới `HEADER_MAX` byte hay một giây (một hạn cho cả lượt: client nhỏ giọt không giữ được
+    cổng), rồi mới đóng."""
     try:
         conn.shutdown(socket.SHUT_WR)
-        conn.settimeout(1.0)
-        left = HEADER_MAX
-        while left > 0 and (chunk := conn.recv(min(left, 65536))):
+        end, left = time.monotonic() + 1.0, HEADER_MAX
+        while left > 0 and (wait := end - time.monotonic()) > 0:      # một hạn cho cả lượt đọc bỏ
+            conn.settimeout(wait)
+            if not (chunk := conn.recv(min(left, 65536))):
+                break
             left -= len(chunk)
     except OSError:
         pass
@@ -698,8 +924,10 @@ def _close(conn: socket.socket) -> None:
 
 
 def main() -> int:
-    """systemd `Accept=yes`, `StandardInput=socket`: kết nối là fd 0."""
-    return serve(socket.socket(fileno=0))
+    """systemd `Accept=yes`, `StandardInput=socket`: kết nối là fd 0. Mã thoát của tiến trình là mã của việc khi nó
+    nằm trong 0–255, ngoài ra 1 (claude chết vì tín hiệu: mã âm)."""
+    rc = serve(socket.socket(fileno=0))
+    return rc if isinstance(rc, int) and 0 <= rc <= 255 else 1
 
 
 if __name__ == "__main__":

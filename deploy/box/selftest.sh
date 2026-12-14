@@ -8,6 +8,13 @@ echo "unix_socket=$(/usr/bin/python3 -c 'import socket
 try: socket.socket(socket.AF_UNIX); print("DUOC")
 except OSError as e: print("chan", e.errno)')"
 echo "run_bridge=$(ls /run/bridge 2>&1 | tr '\n' ' ')"
+# Cổng chạy lệnh (chỉ có khi gateway.json có workspace `host`): agent không được nối tới. Mong đợi: chan hoặc khong_co.
+echo "exec_socket=$(/usr/bin/python3 -c 'import os, socket
+p = "/run/bridge/exec/exec.sock"
+if not os.path.exists(p): print("khong_co")
+else:
+    try: socket.socket(socket.AF_UNIX).connect(p); print("DUOC")
+    except OSError as e: print("chan", e.errno)')"
 echo "open_codex_auth=$(head -c1 /home/agent/.codex/auth.json >/dev/null 2>&1 && echo DUOC || echo chan)"
 echo "open_claude_token=$(head -c1 /run/secrets/claude-token >/dev/null 2>&1 && echo DUOC || echo chan)"
 echo "list_cao_db=$(ls /home/agent/.aws/cli-agent-orchestrator/db >/dev/null 2>&1 && echo DUOC || echo chan)"

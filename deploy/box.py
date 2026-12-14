@@ -11,10 +11,12 @@ Ranh giới mà hộp ép (tmux và git worktree KHÔNG phải ranh giới):
   - mạng: network namespace riêng, không có đường ra nào ngoài proxy CONNECT theo danh sách ALLOW;
   - tiến trình: PID namespace riêng, tắt hộp là chết hết; không root, không sudo (no_new_privs).
 Cổng vào duy nhất: API của cao-server qua unix socket STATE/run/cao.sock (quyền 600).
+Cổng ra duy nhất ngoài proxy: khi gateway.json có workspace `host`, thư mục STATE/exec (socket của cổng chạy lệnh,
+deploy/hostexec_units.py) gắn chỉ đọc ở /run/bridge/exec; agent chạy dưới Landlock --no-unix nên không nối được.
 STATE/run là của riêng máy chủ: hộp KHÔNG thấy thư mục này (chỉ thấy đúng tệp socket của proxy), nên mọi thứ
 máy chủ ghi ở đó (nhật ký đường ra, tệp pid, socket) không bị thứ gì trong hộp đổi thành symlink hay sửa được.
 """
-import asyncio, ipaddress, json, os, signal, socket, subprocess, sys, threading, time
+import asyncio, ipaddress, json, os, re, secrets, signal, socket, subprocess, sys, threading, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -26,6 +28,8 @@ VENV = STATE / "venv"
 _py = VENV / "bin" / "python"  # symlink tới CPython do uv quản lý, đi qua một thư mục bí danh
 PYTHON_DIRS = {Path(os.readlink(_py)).parent.parent, _py.resolve().parent.parent}
 TOKEN = Path("~/.config/chalicelab/agent-bridge-oauth-token").expanduser()
+EXEC_DIR = STATE / "exec"  # thư mục của socket cổng chạy lệnh (unit systemd tạo, quyền 700); hộp thấy chỉ đọc
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")  # như gateway.NAME: một dòng của host-workspaces là một tên
 
 # Danh sách đích được phép đi ra. Thêm một dòng = mở một đường ra: cân nhắc như sửa tường lửa.
 ALLOW = {
@@ -129,6 +133,44 @@ def pins():
     return a
 
 
+def host_workspaces():
+    """Tên các workspace `mode: host` trong gateway.json (tên sai dạng bị bỏ). Không có tệp thì rỗng."""
+    try:
+        cfg = json.loads((STATE / "gateway.json").read_text())
+    except FileNotFoundError:
+        return []
+    ws = cfg.get("workspaces") if isinstance(cfg, dict) else None
+    if not isinstance(ws, dict):
+        return []
+    return sorted(n for n, c in ws.items() if isinstance(c, dict) and c.get("mode") == "host" and NAME.fullmatch(n))
+
+
+def exec_mount():
+    """Có workspace `host`: ghi `STATE/exec/host-workspaces` (lớp bọc `claude` đọc nó để chuyển sang cổng) và gắn cả
+    THƯ MỤC `STATE/exec` chỉ đọc ở /run/bridge/exec (Quyết định R10: gắn thư mục, nên socket mà systemd tạo lại sau
+    khi hộp đã chạy vẫn thấy). Ai nối được socket là CAO, kịch bản và lớp bọc; người làm và người soát chạy dưới
+    Landlock `--no-unix`. Không có workspace `host`: không gắn gì, như trước."""
+    names = host_workspaces()
+    if not names:
+        return []
+    if not (EXEC_DIR / "exec.sock").is_socket():
+        sys.exit("cổng chạy lệnh chưa cài: python3 deploy/hostexec_units.py install")
+    fd = os.open(EXEC_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    tmp = f".host-workspaces.{secrets.token_hex(4)}.tmp"
+    try:
+        w = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=fd)
+        with os.fdopen(w, "w") as f:
+            f.write("".join(n + "\n" for n in names))
+        os.replace(tmp, "host-workspaces", src_dir_fd=fd, dst_dir_fd=fd)  # symlink sẵn ở đích bị thay, không ghi xuyên
+    finally:
+        try:
+            os.unlink(tmp, dir_fd=fd)
+        except FileNotFoundError:
+            pass
+        os.close(fd)
+    return ["--ro-bind", str(EXEC_DIR), "/run/bridge/exec"]
+
+
 def bwrap(proxy_sock):
     ro = lambda src, dst=None: ["--ro-bind", str(src), str(dst or src)]
     a = ["bwrap", "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try",
@@ -144,7 +186,7 @@ def bwrap(proxy_sock):
          "--bind", str(STATE / "home"), "/home/agent",
          "--bind", str(STATE / "workspaces"), "/workspace", *pins(),
          *ro(proxy_sock, "/run/bridge/proxy.sock"),  # chỉ tệp socket này, không phải cả STATE/run
-         "--chdir", "/workspace"]
+         *exec_mount(), "--chdir", "/workspace"]
     if TOKEN.exists():
         a += ro(TOKEN, "/run/secrets/claude-token")
     return a

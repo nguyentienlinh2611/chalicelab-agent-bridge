@@ -3,12 +3,16 @@
 import fcntl
 import json
 import os
+import select
+import signal
 import socket
 import struct
 import subprocess
 import sys
+import termios
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -217,6 +221,36 @@ def test_finish_is_served_after_the_mark_expired(gate):     # nhưng chỉ finis
 def test_a_bad_header_is_refused_without_touching_the_run(gate, raw):
     r = gate.ask({"job": "finish"}, raw=raw)
     assert r["ok"] is False and r["error"] in ("bad request", "unknown job", "unsupported protocol version")
+    assert runs.book_read(gateway.BOOK, RUN)["host"]["finalized_at"] is None
+
+
+def test_header_has_one_deadline_for_the_whole_line(gate, monkeypatch):
+    """Slowloris: một byte mỗi 0,1 giây không kéo dài hạn đọc header; hạn tính cho cả dòng, không cho từng recv."""
+    monkeypatch.setattr(hostexec, "HEADER_TIMEOUT", 0.6)
+    a, b = socket.socketpair()
+    out: dict = {}
+    t = threading.Thread(target=lambda: out.setdefault("rc", hostexec.serve(b, now=lambda: T0)), daemon=True)
+    t0 = time.monotonic()
+    t.start()
+    try:
+        for byte in b'{"v": 1, "job": "finish", "run_id": "wf-1"':
+            if not t.is_alive():
+                break
+            try:
+                a.sendall(bytes([byte]))
+            except OSError:
+                break
+            time.sleep(0.1)
+        t.join(5)
+        took = time.monotonic() - t0
+        a.settimeout(5)
+        data = b""
+        while chunk := a.recv(65536):
+            data += chunk
+    finally:
+        a.close()
+    assert not t.is_alive() and took < 2.0, took
+    assert json.loads(data) == {"ok": False, "error": "bad request"} and out["rc"] == 1
     assert runs.book_read(gateway.BOOK, RUN)["host"]["finalized_at"] is None
 
 
@@ -675,16 +709,37 @@ def claude_ready(gate, monkeypatch):
     tmpd = gate.state / "home" / ".aws" / "cli-agent-orchestrator" / "tmp"
     tmpd.mkdir(parents=True)
     (tmpd / f"{TID}.prompt").write_text("You are the executor.\n")
+    hook = gate.state / "run" / "hooks" / "deny_remote_writes.py"
+    hook.parent.mkdir(parents=True)
+    hook.write_text("# hook\n")
+    monkeypatch.setattr(hostexec, "HOOK", hook)
     seen = {}
 
-    def relay(conn, session):
+    def relay(conn, session, **kw):
         seen.update(session)
         return 0
 
     monkeypatch.setattr(hostexec, "_relay", relay)
-    return SimpleNamespace(binary=binary, seen=seen,
+    return SimpleNamespace(binary=binary, seen=seen, hook=hook,
                            header={"v": 1, "job": "claude", "run_id": RUN, "step": "implement-1", "terminal": TID,
                                    "argv": GOOD, "rows": 50, "cols": 220, "term": "tmux-256color"})
+
+
+@pytest.mark.parametrize("make", ["missing", "symlink", "dir", "fifo"])
+def test_claude_job_refuses_without_the_hook_file(gate, claude_ready, make):
+    """Hook đặt `onFailure: block`: thiếu tệp thì mọi lệnh Bash của phiên bị chặn. Từ chối to, không chạy gì."""
+    hook = claude_ready.hook
+    hook.unlink()
+    if make == "symlink":
+        (gate.tmp / "real-hook.py").write_text("# hook\n")
+        hook.symlink_to(gate.tmp / "real-hook.py")
+    elif make == "dir":
+        hook.mkdir()
+    elif make == "fifo":
+        os.mkfifo(hook)
+    r = gate.ask(claude_ready.header)
+    assert r["error"] == "the push-blocking hook is not installed" and claude_ready.seen == {}
+    assert [k for k, _ in r["frames"]] == [b"E"]
 
 
 def test_claude_job_builds_the_session_from_the_book(gate, claude_ready):
@@ -757,6 +812,442 @@ def test_gate_log_names_the_fixed_env_for_every_claude_job(gate, claude_ready):
     (proj / f"{SID}.jsonl").write_text("{}\n")
     assert finalize._sessions(RUN) == [f"~/.claude/projects/*/{SID}.jsonl"]
     assert tmpd.exists()
+
+
+# ---------------------------------------------------------------- claude: chuyển pty
+
+# `claude` giả: tự đặt tty thô như Claude Code thật (TCSANOW: không bỏ chữ đã gõ sẵn), in kích thước, TERM, argv, pid
+# của nó và của một `sleep` con cùng nhóm; in lại từng dòng nhận được; `SIZE rxc` khi có SIGWINCH. Dòng `exit N` thì
+# thoát N; dòng `ignore-hup` thì nó (không phải `sleep`) bỏ qua SIGHUP; dòng `stubborn` bật thêm một con cùng nhóm bỏ
+# qua SIGHUP (không chết theo SIGHUP mà kernel gửi khi trưởng phiên thoát; chỉ SIGKILL của cổng giết được).
+FAKE_CLAUDE = r'''#!@PY@
+import fcntl, json, os, signal, struct, subprocess, sys, termios, tty
+tty.setraw(0, termios.TCSANOW)
+def size():
+    r, c = struct.unpack("HHHH", fcntl.ioctl(0, termios.TIOCGWINSZ, bytes(8)))[:2]
+    return "%dx%d" % (r, c)
+def out(s):
+    os.write(1, (s + "\n").encode())
+out("START " + size() + " TERM=" + os.environ.get("TERM", ""))
+signal.signal(signal.SIGWINCH, lambda *a: out("SIZE " + size()))
+child = subprocess.Popen(["sleep", "300"])
+out("ARGV " + json.dumps(sys.argv[1:]))
+out("PIDS %d %d" % (os.getpid(), child.pid))
+buf = b""
+while True:
+    data = os.read(0, 4096)
+    if not data:
+        break
+    buf += data
+    while True:
+        cuts = [i for i in (buf.find(b"\r"), buf.find(b"\n")) if i >= 0]
+        if not cuts:
+            break
+        line, buf = buf[:min(cuts)], buf[min(cuts) + 1:]
+        if line.startswith(b"exit "):
+            os._exit(int(line[5:]))
+        if line == b"ignore-hup":
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        if line == b"stubborn":
+            p = subprocess.Popen(["sh", "-c", "trap '' HUP; exec sleep 300"])
+            out("STUBBORN %d" % p.pid)
+        out("GOT " + repr(line))
+'''
+
+
+def gone(pid: int) -> bool:
+    """Tiến trình không còn: kill(pid, 0) ném ProcessLookupError (hay chỉ còn xác chờ người khác gặt)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"
+    except (OSError, IndexError):
+        return True
+
+
+def wait_gone(pids, seconds: float) -> bool:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if all(gone(p) for p in pids):
+            return True
+        time.sleep(0.02)
+    return all(gone(p) for p in pids)
+
+
+def kill_leftovers() -> list[int]:
+    """SIGKILL mọi tiến trình còn cwd trong thư mục run của test (dọn sau test hỏng); trả danh sách đã gặp."""
+    roots = [str(x) for x in _RUNS_ROOT]
+    found = []
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            cwd = os.readlink(f"/proc/{pid}/cwd")
+        except OSError:
+            continue
+        if any(cwd == x or cwd.startswith(x + "/") for x in roots):
+            found.append(int(pid))
+            try:
+                os.kill(int(pid), signal.SIGKILL)
+            except OSError:
+                pass
+    return found
+
+
+class Live:
+    """Một kết nối `claude` tới cổng chạy trong luồng; phía test là client đọc khung."""
+
+    def __init__(self, header: dict, pending: bytes = b""):
+        self.a, b = socket.socketpair()
+        self.out: dict = {}
+        self.t = threading.Thread(target=lambda: self.out.setdefault("rc", hostexec.serve(b, now=lambda: T0)),
+                                  daemon=True)
+        self.t.start()
+        self.a.sendall((json.dumps(header) + "\n").encode() + pending)
+        self.raw = b""
+        self.eof = False
+
+    @property
+    def frames(self) -> list[tuple[bytes, bytes]]:
+        out, data = [], self.raw
+        while len(data) >= 5:
+            kind, n = struct.unpack(">cI", data[:5])
+            if len(data) < 5 + n:
+                break
+            out.append((kind, data[5:5 + n]))
+            data = data[5 + n:]
+        return out
+
+    @property
+    def screen(self) -> bytes:
+        return b"".join(p for k, p in self.frames if k == b"D")
+
+    def kinds(self, kind: bytes) -> list[bytes]:
+        return [p for k, p in self.frames if k == kind]
+
+    def pump(self, until: Callable[["Live"], bool], seconds: float = 10) -> "Live":
+        end = time.monotonic() + seconds
+        while not until(self):
+            left = end - time.monotonic()
+            assert left > 0 and not self.eof, (self.frames, self.eof)
+            self.a.settimeout(min(left, 0.2))
+            try:
+                chunk = self.a.recv(65536)
+            except TimeoutError:
+                continue
+            except OSError:
+                chunk = b""
+            if not chunk:
+                self.eof = True
+            self.raw += chunk
+        return self
+
+    def line(self, prefix: bytes, seconds: float = 10) -> bytes:
+        """Dòng đầu tiên của màn hình bắt đầu bằng `prefix` (chờ tới khi có)."""
+        def found(s):
+            return any(x.startswith(prefix) for x in s.screen.split(b"\n")[:-1])
+        self.pump(found, seconds)
+        return next(x for x in self.screen.split(b"\n")[:-1] if x.startswith(prefix))
+
+    def pids(self) -> list[int]:
+        return [int(x) for x in self.line(b"PIDS ").split()[1:]]
+
+    def send(self, data: bytes) -> None:
+        self.a.sendall(struct.pack(">cI", b"D", len(data)) + data)
+
+    def winch(self, rows: int, cols: int) -> None:
+        self.a.sendall(struct.pack(">cI", b"W", 4) + struct.pack(">HH", rows, cols))
+
+    def wait_end(self, seconds: float = 10) -> "Live":
+        self.pump(lambda s: s.eof, seconds)
+        self.t.join(seconds)
+        assert not self.t.is_alive()
+        return self
+
+    def close(self) -> None:
+        try:
+            self.a.close()
+        except OSError:
+            pass
+
+
+@pytest.fixture
+def live(gate, monkeypatch):
+    """Cổng thật tới `_relay` thật, với `claude` giả; hạn nhỏ để test nhanh. Dọn mọi tiến trình sót khi test xong."""
+    fake = gate.tmp / "versions" / "claude-fake"
+    fake.parent.mkdir()
+    fake.write_text(FAKE_CLAUDE.replace("@PY@", sys.executable))
+    fake.chmod(0o755)
+    link = gate.tmp / "bin" / "claude"
+    link.parent.mkdir()
+    link.symlink_to(fake)
+    monkeypatch.setattr(hostexec, "CLAUDE", link)
+    tmpd = gate.state / "home" / ".aws" / "cli-agent-orchestrator" / "tmp"
+    tmpd.mkdir(parents=True)
+    (tmpd / f"{TID}.prompt").write_text("You are the executor.\n")
+    hook = gate.state / "run" / "hooks" / "deny_remote_writes.py"
+    hook.parent.mkdir(parents=True)
+    hook.write_text("# hook\n")
+    monkeypatch.setattr(hostexec, "HOOK", hook)
+    monkeypatch.setattr(hostexec, "KILL_GRACE", 1.0)
+    monkeypatch.setattr(hostexec, "WATCH_EVERY", 0.3)
+    monkeypatch.setattr(hostexec, "CLAIM_WAIT", 1.0)
+    sessions: list[Live] = []
+    header = {"v": 1, "job": "claude", "run_id": RUN, "step": "implement-1", "terminal": TID, "argv": GOOD,
+              "rows": 50, "cols": 220, "term": "tmux-256color"}
+
+    def start(pending: bytes = b"", **patch) -> Live:
+        s = Live({**header, **patch}, pending)
+        sessions.append(s)
+        return s
+
+    yield SimpleNamespace(start=start, header=header)
+    for s in sessions:
+        s.close()
+    for s in sessions:
+        s.t.join(10)
+    left = kill_leftovers()
+    assert all(not s.t.is_alive() for s in sessions) and left == [], left
+
+
+def test_relay_carries_bytes_and_window_size(live):
+    s = live.start()
+    first = s.line(b"START ")
+    assert first == b"START 50x220 TERM=tmux-256color"             # kích thước của header có trước dòng đầu tiên
+    assert s.screen.startswith(b"START 50x220")
+    argv = json.loads(s.line(b"ARGV ")[5:])
+    assert argv[:2] == ["--permission-mode", "auto"] and argv[-2] == "--settings"
+    s.pids()
+    s.winch(40, 160)
+    assert s.line(b"SIZE ") == b"SIZE 40x160"
+    s.send(b"hello\r")
+    s.send(b"\x1b[200~pasted text\x1b[201~\x03 tail\r")           # nguyên byte: \x03 không thành tín hiệu ở cổng
+    assert s.line(b"GOT b'hello'") == b"GOT b'hello'"
+    assert s.line(b"GOT b'\\x1b") == b"GOT b'\\x1b[200~pasted text\\x1b[201~\\x03 tail'"
+
+
+def test_pending_bytes_reach_the_relay(live):
+    """Chữ client gửi ngay sau header (trước khi pty có) không mất."""
+    s = live.start(pending=struct.pack(">cI", b"D", 11) + b"early line\r")
+    assert s.line(b"GOT ") == b"GOT b'early line'"
+
+
+def test_closing_the_connection_kills_the_session_group(live):
+    s = live.start()
+    pids = s.pids()
+    assert not any(gone(p) for p in pids)
+    t0 = time.monotonic()
+    s.close()
+    assert wait_gone(pids, hostexec.KILL_GRACE + 1), pids
+    s.t.join(5)
+    assert not s.t.is_alive() and time.monotonic() - t0 < hostexec.KILL_GRACE + 2
+    assert no_process_left(None, 1.0)
+
+
+def test_a_session_that_ignores_sighup_is_killed_after_the_grace(live, monkeypatch):
+    """SIGHUP cả nhóm trước (`sleep` chết ngay), chờ KILL_GRACE, rồi SIGKILL (tiến trình bỏ qua SIGHUP cũng chết)."""
+    monkeypatch.setattr(hostexec, "KILL_GRACE", 1.5)
+    s = live.start()
+    script, sleeper = s.pids()
+    s.send(b"ignore-hup\r")
+    s.line(b"GOT b'ignore-hup'")
+    s.close()
+    assert wait_gone([sleeper], 0.6)                    # SIGHUP tới cả nhóm, không đợi hết hạn
+    assert not gone(script)                             # chưa SIGKILL trước KILL_GRACE
+    assert wait_gone([script], 1.5 + 1)
+    s.t.join(5)
+    assert not s.t.is_alive()
+
+
+def test_claude_exit_code_reaches_the_client(live, gate):
+    s = live.start()
+    pids = s.pids()
+    s.send(b"stubborn\r")
+    stubborn = int(s.line(b"STUBBORN ").split()[1])
+    s.send(b"exit 7\r")
+    s.wait_end(hostexec.KILL_GRACE + 5)                 # luồng của cổng chỉ xong khi cả nhóm đã chết
+    assert s.kinds(b"X") == [struct.pack(">i", 7)] and s.kinds(b"E") == []
+    assert s.frames[-1][0] == b"X" and s.out["rc"] == 7
+    assert wait_gone(pids + [stubborn], 0.5)            # phần còn lại của nhóm chết trước khi khoá được nhả
+    (line,) = [x for x in gate.log_lines() if x["job"] == "claude"]
+    assert line["exit"] == 7 and line["session_id"] == SID
+
+
+def test_one_executor_session_per_chain(live, gate):
+    first = live.start()
+    first.pids()
+    t0 = time.monotonic()
+    second = live.start().wait_end(5)                    # cùng run
+    assert second.kinds(b"E") == [b"another executor session of this run is still alive"]
+    assert time.monotonic() - t0 >= hostexec.CLAIM_WAIT - 0.1 and b"START" not in second.screen
+    host = runs.book_read(gateway.BOOK, RUN)["host"]
+    runs.book_write(gateway.BOOK, "wf-2", workspace="cl", inputs={"objective": "x"}, chain=RUN, now=T0 - 5,
+                    host={k: host[k] for k in ("repos", "primary", "run_dir", "branch", "checks", "source_before",
+                                               "containers_before", "remote_refs_before", "git_global_before")})
+    nxt = live.start(run_id="wf-2").wait_end(5)          # lượt nối tiếp cùng chuỗi
+    assert nxt.kinds(b"E") == [b"another executor session of this run is still alive"]
+    first.close()
+    first.t.join(5)
+    third = live.start()                                 # nhóm đã chết, khoá đã nhả: phiên mới chạy
+    assert third.line(b"START ").startswith(b"START 50x220")
+
+
+@pytest.mark.parametrize("how", ["finalized_at", "running_until", "missing"])
+def test_run_claude_stops_when_run_finalized(live, how):
+    s = live.start()
+    pids = s.pids()
+    if how == "missing":
+        with runs.lock(gateway.BOOK):
+            runs.book_drop(gateway.BOOK, RUN)
+    else:
+        with runs.lock(gateway.BOOK):
+            runs.book_update(gateway.BOOK, RUN, **{how: T0 - 1})
+    t0 = time.monotonic()
+    s.wait_end(hostexec.WATCH_EVERY + hostexec.KILL_GRACE + 1)
+    assert s.kinds(b"E") == [b"the run has ended"] and s.kinds(b"X") == []
+    assert time.monotonic() - t0 < hostexec.WATCH_EVERY + hostexec.KILL_GRACE + 1
+    assert wait_gone(pids, 1)
+
+
+@pytest.mark.parametrize("frame", [struct.pack(">cI", b"Q", 1) + b"x", struct.pack(">cI", b"W", 3) + b"abc",
+                                   struct.pack(">cI", b"D", (1 << 20) + 1)], ids=["unknown-kind", "short-W", "oversized"])
+def test_a_bad_frame_ends_the_session(live, frame):
+    s = live.start()
+    pids = s.pids()
+    s.a.sendall(frame)
+    s.wait_end()
+    assert s.kinds(b"E") == [b"bad request"] and wait_gone(pids, 1)
+
+
+# ---------------------------------------------------------------- client trong hộp (deploy/box/hostexec_client.py)
+
+CLIENT = Path(__file__).resolve().parents[1] / "deploy" / "box" / "hostexec_client.py"
+LAUNCH = ("import importlib.util, sys\n"
+          "spec = importlib.util.spec_from_file_location('hostexec_client', sys.argv[1])\n"
+          "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+          "m.SOCK = sys.argv[2]\n"
+          "sys.exit(m.main(sys.argv[3:]))\n")
+
+
+class Client:
+    """Client thật, chạy như tiến trình con trên một pty (terminal của tmux), nối tới một cổng thật trong luồng."""
+
+    def __init__(self, tmp: Path, argv: list[str], env: dict, rows: int = 50, cols: int = 220):
+        self.path = tmp / "gate.sock"
+        self.srv = socket.socket(socket.AF_UNIX)
+        self.srv.bind(str(self.path))
+        self.srv.listen(1)
+        self.srv.settimeout(10)
+        self.out: dict = {}
+
+        def accept():
+            try:
+                conn, _ = self.srv.accept()
+            except OSError:
+                return
+            self.out["rc"] = hostexec.serve(conn, now=lambda: T0)
+
+        self.t = threading.Thread(target=accept, daemon=True)
+        self.t.start()
+        self.master, slave = os.openpty()
+        self.resize(rows, cols)
+        self.p = subprocess.Popen([sys.executable, "-c", LAUNCH, str(CLIENT), str(self.path), *argv],
+                                  stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True)
+        os.close(slave)
+        self.seen = b""
+
+    def resize(self, rows: int, cols: int) -> None:
+        fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+    def until(self, want: bytes, seconds: float = 10) -> bytes:
+        end = time.monotonic() + seconds
+        while want not in self.seen:
+            left = end - time.monotonic()
+            assert left > 0, self.seen
+            if select.select([self.master], [], [], min(left, 0.2))[0]:
+                try:
+                    self.seen += os.read(self.master, 65536)
+                except OSError:
+                    assert want in self.seen, self.seen
+        return self.seen
+
+    def type(self, data: bytes) -> None:
+        os.write(self.master, data)
+
+    def finish(self, seconds: float = 10) -> int:
+        rc = self.p.wait(seconds)
+        try:
+            while True:
+                if not select.select([self.master], [], [], 0.2)[0]:
+                    break
+                chunk = os.read(self.master, 65536)
+                if not chunk:
+                    break
+                self.seen += chunk
+        except OSError:
+            pass
+        return rc
+
+    def close(self) -> None:
+        if self.p.poll() is None:
+            self.p.kill()
+            self.p.wait(5)
+        os.close(self.master)
+        self.srv.close()
+        self.t.join(10)
+
+
+@pytest.fixture
+def client(live, gate):
+    made: list[Client] = []
+    env = {"PATH": "/usr/bin:/bin", "TERM": "tmux-256color", "CAO_WORKFLOW_RUN_ID": RUN,
+           "CAO_WORKFLOW_STEP_ID": "implement-1", "CAO_TERMINAL_ID": TID}
+
+    def start(argv=None, **patch) -> Client:
+        c = Client(gate.tmp, ["claude", *(GOOD if argv is None else argv)], {**env, **patch})
+        made.append(c)
+        return c
+
+    yield start
+    for c in made:
+        c.close()
+
+
+def test_client_relays_a_whole_session(client):
+    c = client()
+    c.until(b"START 50x220 TERM=tmux-256color")
+    c.until(b"PIDS ")
+    c.type(b"hello\r")                                  # terminal của client ở chế độ thô: \r đi nguyên
+    c.until(b"GOT b'hello'")
+    c.resize(40, 160)
+    os.kill(c.p.pid, signal.SIGWINCH)
+    c.until(b"SIZE 40x160")
+    c.type(b"exit 7\r")
+    assert c.finish() == 7 and b"bridge: claude exited code 7" in c.seen
+    c.t.join(10)
+    assert c.out["rc"] == 7
+
+
+def test_client_hangup_ends_the_session(client):
+    c = client()
+    c.until(b"PIDS ")
+    line = next(x for x in c.seen.split(b"\n") if x.startswith(b"PIDS "))
+    pids = [int(x) for x in line.split()[1:]]
+    os.kill(c.p.pid, signal.SIGHUP)
+    assert c.finish() == 129
+    assert wait_gone(pids, hostexec.KILL_GRACE + 1)
+
+
+def test_client_reports_a_refusal(client):
+    c = client(CAO_WORKFLOW_STEP_ID="review-1")
+    assert c.finish() == 66 and b"bridge: step not allowed" in c.seen
+
+
+def test_client_outside_a_workflow_step(client):
+    c = client(CAO_WORKFLOW_RUN_ID="")
+    assert c.finish() == 66 and b"bridge: not a workflow step" in c.seen and "rc" not in c.out
 
 
 # ---------------------------------------------------------------- sổ của cổng, lỗi nội bộ
