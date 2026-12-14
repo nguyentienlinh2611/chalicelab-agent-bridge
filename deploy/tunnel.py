@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Hộp chạy tunnel-client của OpenAI: đường để ChatGPT.com gọi vào MỘT máy chủ MCP.
 
-    tunnel.py up gateway      gateway 11 công cụ sau tunnel (tiền cảnh; Ctrl-C hoặc `down` để tắt)
+    tunnel.py up gateway      gateway 11 công cụ sau tunnel (tiền cảnh; Ctrl-C hoặc `down` để tắt), cùng approver
+                              (nút Duyệt/Từ chối trên Telegram) nếu đã ghi danh Telegram
     tunnel.py up probe        máy chủ thử hai công cụ sau tunnel (cổng 5), không chạm tới CAO
     tunnel.py run -- CMD...   chạy một lệnh trong hộp giống hệt nhưng KHÔNG có mã tunnel và khoá (để đo ranh giới)
     tunnel.py down            tắt
@@ -96,16 +97,16 @@ def main():
     sock = RUN / ("tunnel-proxy.sock" if cmd == "up" else f"tunnel-proxy-{os.getpid()}.sock")
     probe = mode == "probe"
     inner = CLIENT + (PROBE if probe else GATEWAY) if cmd == "up" else sys.argv[3:] if sys.argv[2:3] == ["--"] else sys.argv[2:]
-    gateway = None
+    gateway = approver = None
     if cmd == "up":
         env |= secrets()
         (DIR / "health.sock").unlink(missing_ok=True)
         if not probe:  # gateway ở ngoài hộp, bằng uid này; hộp chỉ thấy socket của nó
             gw_sock = GW_SOCK
             gw_sock.unlink(missing_ok=True)
-            gateway = subprocess.Popen([str(PY), "-m", "agent_bridge.gateway", "serve", str(gw_sock)],
-                                       env={"PATH": "/usr/bin:/bin", "HOME": os.environ["HOME"], "PYTHONPATH": str(REPO / "src"),
-                                            **({"BRIDGE_STATE": os.environ["BRIDGE_STATE"]} if "BRIDGE_STATE" in os.environ else {})},
+            host_env = {"PATH": "/usr/bin:/bin", "HOME": os.environ["HOME"], "PYTHONPATH": str(REPO / "src"),
+                        **({"BRIDGE_STATE": os.environ["BRIDGE_STATE"]} if "BRIDGE_STATE" in os.environ else {})}
+            gateway = subprocess.Popen([str(PY), "-m", "agent_bridge.gateway", "serve", str(gw_sock)], env=host_env,
                                        stdin=subprocess.DEVNULL, stderr=open(RUN / "gateway.log", "a"))
             for _ in range(100):
                 if gw_sock.exists() or gateway.poll() is not None:
@@ -114,6 +115,11 @@ def main():
             if not gw_sock.exists():
                 gateway.kill()
                 sys.exit("gateway không lên; xem " + str(RUN / "gateway.log"))
+            # Cùng gốc STATE với telegram.CONF (không nhập agent_bridge: deploy/ không có src trên đường nhập).
+            # Approver cũng ở ngoài hộp: nó gọi api.telegram.org và giữ token. Nó thoát sớm thì tunnel vẫn chạy.
+            if (box.STATE / "gateway" / "telegram.json").exists():
+                approver = subprocess.Popen([str(PY), "-m", "agent_bridge.approver"], env=host_env,
+                                            stdin=subprocess.DEVNULL, stderr=open(RUN / "approver.log", "a"))
     box.start_proxy(sock)
     p = subprocess.Popen(bwrap(sock) + ["/opt/box/init.sh"] + inner, env=env, stdin=subprocess.DEVNULL if cmd == "up" else None)
     if cmd == "up":
@@ -126,6 +132,8 @@ def main():
         return p.wait()
     finally:
         sock.unlink(missing_ok=True)
+        if approver:
+            approver.terminate()
         if gateway:
             gateway.terminate()
             GW_SOCK.unlink(missing_ok=True)

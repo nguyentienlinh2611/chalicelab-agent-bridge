@@ -106,3 +106,8 @@ def test_variants_are_never_written_through_a_symlink(tmp_path):
 def test_setup_generates_variants_where_the_box_cannot_write():
     setup = (Path(__file__).parents[1] / "deploy/setup.sh").read_text()
     assert 'variants "$HERE/box/profiles" "$HERE/box/profile-variants"' in setup and '"$HOME"/profile-variants' not in setup
+
+
+def test_ceiling_and_the_most_rounds_that_fit():
+    assert options.RUN_CEILING_SECONDS == 8400 and options.DEFAULT_ROUNDS == 3
+    assert [options.max_rounds_within(t) for t in (600, 645, 646, 900, 982, 983, 1995, 1996)] == [5, 5, 4, 3, 3, 2, 1, 0]

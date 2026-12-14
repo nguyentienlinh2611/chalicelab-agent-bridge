@@ -91,7 +91,7 @@ chức của tunnel, hoặc thêm một dòng `org-...` vào tệp (đường n�
 
 ```bash
 python3 deploy/tunnel.py up probe   # máy chủ thử hai công cụ (cổng 5 đã đo bằng chế độ này)
-python3 deploy/tunnel.py up gateway # gateway 11 công cụ sau tunnel (Phase 3; cần Linh duyệt, cần hộp CAO đang chạy)
+python3 deploy/tunnel.py up gateway # gateway 11 công cụ sau tunnel, cùng approver nếu đã ghi danh Telegram (cần Linh duyệt, cần hộp CAO đang chạy)
 python3 deploy/tunnel.py down       # nhật ký của tunnel-client ở ~/.local/share/chalicelab-agent-bridge/tunnel/
 ```
 
@@ -103,6 +103,10 @@ Binary của bên thứ ba vì vậy chỉ nói được MCP với 11 công cụ
 cụ) và `list_workspaces`; Host khác `gateway` bị 421, có `Origin` lạ bị 403. Đo 09/12 khi chạy `up gateway` (Linh duyệt): `tunnel-client` 0.0.22 nhận cờ `unix-socket=`, nhật ký ghi
 `mcp session initialized … server_name=chalicelab-agent-bridge`, và `/health?details=true` báo `control-plane`
 `status: ok` sau lần poll đầu.
+
+Nếu lúc bật tunnel `gateway/telegram.json` đã có (Linh đã ghi danh Telegram, xem `README.vi.md`), `tunnel.py` chạy
+thêm `python -m agent_bridge.approver` cạnh gateway, cũng ngoài hộp (nó giữ token bot và gọi `api.telegram.org`),
+nhật ký `run/approver.log`. Tắt tunnel là tắt cả hai.
 
 Từ 09/12: `up` trần chỉ in cách dùng, phải gõ rõ `up gateway` hay `up probe`. Socket, nhật ký của gateway và
 tệp pid nằm ở `run/`, thư mục hộp tunnel không thấy; trong hộp chỉ có hai tệp socket (proxy, gateway). Thư mục
@@ -235,6 +239,22 @@ Hai điều lúc đó chưa kiểm (giữ lại để biết đường nếu g�
 
 Người thêm máy chủ trong ChatGPT cũng cần quyền Tunnels Read + Use; "Allow up to 30 minutes for a new
 role assignment to propagate."
+
+## Sau khi gateway khởi động lại
+
+- **Làm mới kết nối trên ChatGPT sau mỗi lần gateway khởi động lại với danh sách công cụ đổi.** Từ 12/12/2026
+  gateway có mười một công cụ: `approve_plan`, công cụ duyệt bằng mã sáu số của bản đầu chặng 1, bị bỏ vì ngày
+  11/12/2026 ChatGPT từ chối chuyển mã. ChatGPT có thể giữ danh sách công cụ đã đọc lúc kết nối; chưa làm mới thì nó
+  có thể vẫn thấy công cụ cũ hoặc gọi theo lược đồ cũ (chưa đo cách ChatGPT xử lý). Gateway chạy không giữ phiên
+  (`stateless_http`), nên khởi động lại không làm mất kế hoạch đang chờ duyệt: chúng nằm trong tệp ở
+  `gateway/pending/`.
+- **Không còn công cụ duyệt nào trên ChatGPT, nên không có hộp thoại xác nhận nào phải đọc.** Linh đọc kế hoạch trong
+  tin Telegram (gateway dựng tin từ tệp chờ duyệt của nó, không từ lời ChatGPT kể trong khung chat; mục tiêu, tiêu
+  chí và câu trả lời trong tin vẫn là chữ ChatGPT đã chuyển, nên đọc chúng như dữ liệu không tin cậy) hoặc ở
+  terminal (`approve <plan_ref>`), rồi bảo ChatGPT gọi lại `start_workflow`.
+- **Approver chỉ được bật cùng tunnel.** `up gateway` chạy approver khi `gateway/telegram.json` đã có lúc đó. Ghi danh
+  lần đầu thì bật (lại) tunnel sau khi ghi danh; ghi danh lại thì tắt tunnel trước (`README.vi.md`, mục "Duyệt kế
+  hoạch"). Approver dừng hẳn khi tệp ghi danh đổi hay bị xoá, và tunnel không chạy lại nó.
 
 ## Giới hạn ảnh hưởng tới thiết kế
 

@@ -90,6 +90,15 @@ rảnh. Workflow của ta không dùng: kịch bản chuyển chữ giữa các 
 kết quả cũ, hoặc chạy lại, hoặc **dừng chờ người** khi kết cục không rõ. Bước `implement-N` của ta khai
 `recovery="manual"` (làm lại có thể ghi đè repo), bước review khai `idempotent`.
 
+Hết hạn bước: CAO trả 504 và **không** đóng terminal (đọc mã CAO 2.6.0), nên `review_loop.py` tự gọi
+`DELETE /terminals/{id}` (loopback, không token) trước khi dừng với `escalated:step_timeout`; kết quả ghi
+`terminal_closed`. CAO chụp scrollback trước khi đóng nên `/transcript` của bước có bản ghi lúc hết hạn.
+
+**Cài lại kịch bản sau khi sửa mã.** `GET /workflows/review_loop` lấy `content_hash`, rồi
+`PUT /workflows/review_loop` với `{"source": <nội dung tệp>, "expected_hash": <content_hash>}`. `plan_id` băm cả mã
+nguồn kịch bản (`source_hash` trong `manifest_freeze.py`), nên kế hoạch đã duyệt mà chưa chạy mất hiệu lực khi kịch
+bản đổi: phải gọi lại `start_workflow` và duyệt lại.
+
 ## 3. Cổng duyệt kế hoạch của CAO
 
 Lượt chạy đầu của một kế hoạch bị từ chối `403 approval_required` kèm `plan_id` (đã đo). `plan_id` băm

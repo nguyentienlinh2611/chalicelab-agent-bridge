@@ -1,0 +1,14 @@
+[1mSummary: changed nothing yet.[0m
+
+  NEEDS_INPUT: Nên giữ tên hàm cũ `parse` hay đổi thành `parse_line`? Việc này đổi cả API công khai. Nên giữ tên hàm cũ `parse` hay đổi thành `parse_line`? Việc này đổi cả API công khai. Nên giữ tên hàm cũ `parse` hay
+  đổi thành `parse_line`? Việc này đổi cả API công khai. Nên giữ tên hàm cũ `parse` hay đổi thành `parse_line`? Việc này đổi cả API công khai. Nên giữ tên hàm cũ `parse` hay đổi thành `parse_line`? Việc này đổi cả API
+  công khai. Nên giữ tên hàm cũ `parse` hay đổi thành `parse_line`? Việc này đổi cả API công khai. Nên giữ tên hàm cũ `parse` hay đổi thành `parse_line`? Việc này đổi cả API công khai. Nên giữ tên hàm cũ `parse` hay
+  đổi thành `parse_line`? Việc này đổi cả API công khai. Nên giữ tên hàm cũ `parse` hay đổi thành `parse_line`? Việc này đổi cả API công khai. Nên giữ tên hàm cũ `parse` hay đổi thành `parse_line`? Việc này đổi cả API
+  công khai.
+
+✻ Crunched for 15s · done 7:20 AM
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ accept edits on (shift+tab to cycle)
