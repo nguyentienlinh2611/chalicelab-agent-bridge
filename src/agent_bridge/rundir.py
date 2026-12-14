@@ -30,7 +30,9 @@ from typing import Literal
 # khác với commit thật mà rev-parse vẫn trả (R38).
 GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_REPLACE_OBJECTS": "1",
            "GIT_GRAFT_FILE": "/dev/null"}
-GIT_FLAGS = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
+# core.commitGraph=false: objects/info/commit-graph giữ cây gốc và cha của mỗi commit, git đọc mà không kiểm, và người
+# làm ghi được nó từ worktree (thư mục chung); một graph giả làm log/diff/status cho thấy cây khác commit thật.
+GIT_FLAGS = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.commitGraph=false")
 # Biến làm git đọc repo khác với `-C <đường dẫn>`: bỏ khỏi env của người gọi.
 _REPO_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
               "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE")
@@ -269,7 +271,8 @@ def source_state(source: Path) -> dict:
     head = _sha(source, "HEAD") or ""
     ref = _git(source, "symbolic-ref", "--quiet", "--short", "HEAD")
     branch = ref.stdout.decode(errors="replace").strip() if _ok(ref) else ""
-    st = _git(source, "status", "--porcelain=v1", "-z")
+    # --untracked-files=all ghi rõ: .git/config dùng chung với worktree, người làm đặt được status.showUntrackedFiles
+    st = _git(source, "status", "--porcelain=v1", "-z", "--untracked-files=all")
     if ref is None or not _ok(st):              # ref None: quá hạn; mã 1 của symbolic-ref là HEAD tách rời
         raise RunDirError("reading the repository state failed")
     return {"head": head, "branch": branch, "status": "sha256:" + hashlib.sha256(st.stdout).hexdigest()}

