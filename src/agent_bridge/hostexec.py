@@ -102,6 +102,11 @@ FRAME_MAX = 1 << 20                         # byte tối đa của một khung t
 BUF_CAP = 1 << 20                           # byte đệm mỗi chiều; đầy thì ngừng đọc phía nguồn (không chặn vòng canh)
 DRAIN_QUIET = 0.05                          # claude thoát: đọc nốt màn hình tới khi im lặng chừng này giây ...
 DRAIN_MAX = 1.0                             # ... nhưng không quá chừng này
+END_SEND = 1.0                              # giây gửi nốt màn hình + khung E khi run chốt hay khung sai
+SWEEP_MAX = 5.0                             # giây chờ cgroup của unit trống trước khi nhả khoá chuỗi
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+SELF_CGROUP = Path("/proc/self/cgroup")
+UNIT_CGROUP = re.compile(r"agent-bridge-exec@[^/]+\.service")     # chỉ quét cgroup của chính unit cổng
 REAP_EVERY = 0.1                            # giây giữa hai lần hỏi claude đã thoát chưa (pidfd_open không có ở mọi
                                             # bản Python, và tín hiệu SIGCHLD chỉ nhận được ở luồng chính)
 _VERSION = re.compile(r"[0-9]+(?:\.[0-9]+){1,3}")
@@ -451,7 +456,7 @@ def _end_group(pgid: int, reap: Callable[[], object], first: int, grace: float) 
     """Gửi `first` cho cả nhóm `pgid`, chờ tới `grace` giây cho nhóm trống, rồi SIGKILL phần còn lại. `reap` gặt
     trưởng nhóm (con của cổng) mà không chặn: tiến trình xác sống vẫn tính là thành viên. Nhóm giữ nguyên mã của nó
     chừng nào còn thành viên, nên mã đó không bị dùng lại cho ai khác. Tiến trình tự tách nhóm (`setsid`) không bị
-    với tới ở đây: phần đó là của cgroup (`KillMode=control-group` của unit)."""
+    với tới ở đây: việc `claude` quét chúng bằng `_sweep_cgroup` trước khi nhả khoá chuỗi."""
     if not _signal_group(pgid, first):
         reap()
         return
@@ -556,7 +561,8 @@ def _set_size(fd: int, rows: int, cols: int) -> None:
 def _spawn(session: dict) -> tuple[int, int]:
     """`pty.fork()`: con là trưởng phiên và trưởng nhóm, pty là terminal điều khiển của nó. Kích thước đặt TRONG con
     trước `execve`, nên claude thấy đúng kích thước ngay từ đầu. Python bỏ qua SIGPIPE và SIGXFSZ; trả về mặc định để
-    claude không thừa hưởng. Mọi fd khác của cổng là O_CLOEXEC (kể cả khoá chuỗi): con không giữ khoá sau `execve`."""
+    claude không thừa hưởng. Con đóng mọi fd từ 3 trở lên trước `execve`: kết nối systemd đưa ở fd 3 (LISTEN_FDS)
+    không có O_CLOEXEC, và claude không được giữ nó (giả khung `X` tới hộp) hay khoá chuỗi."""
     pid, master = pty.fork()
     if pid == 0:                                        # con: không bao giờ quay lại mã của cổng
         try:
@@ -564,6 +570,7 @@ def _spawn(session: dict) -> tuple[int, int]:
                 signal.signal(sig, signal.SIG_DFL)
             _set_size(0, session["rows"], session["cols"])
             os.chdir(session["cwd"])
+            os.closerange(3, os.sysconf("SC_OPEN_MAX"))
             os.execve(session["argv"][0], session["argv"], session["env"])
         except BaseException:   # noqa: BLE001
             pass
@@ -633,6 +640,57 @@ def _drain(master: int, to_conn: bytearray) -> None:
         to_conn += _frame(b"D", data)
 
 
+def _hung_up(conn: socket.socket) -> bool:
+    """Client đã đóng (hay đóng chiều gửi) dù còn chữ chưa đọc trong socket: POLLRDHUP/POLLHUP/POLLERR, không chờ."""
+    p = select.poll()
+    p.register(conn, select.POLLRDHUP)
+    return any(ev & (select.POLLRDHUP | select.POLLHUP | select.POLLERR) for _, ev in p.poll(0))
+
+
+def _unit_cgroup() -> Path | None:
+    """Thư mục cgroup v2 của tiến trình này khi nó là một instance `agent-bridge-exec@*.service`; khác thì None (test,
+    shell của dev: không bao giờ quét cgroup của người khác)."""
+    try:
+        lines = SELF_CGROUP.read_text().splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        if line.startswith("0::/") and UNIT_CGROUP.fullmatch(line.rsplit("/", 1)[-1]):
+            return CGROUP_ROOT / line[4:]
+    return None
+
+
+def _sweep_cgroup() -> bool:
+    """SIGKILL mọi tiến trình khác cổng trong cgroup của unit, đọc lại `cgroup.procs` tới khi chỉ còn cổng, tối đa
+    `SWEEP_MAX` giây. Tiến trình tự tách nhóm (`setsid`, fork kép) sống qua killpg của `_relay`; `KillMode` của unit
+    chỉ giết chúng SAU khi cổng thoát, tức là sau khi khoá chuỗi đã nhả (R40). True khi trống (hay không phải unit)."""
+    cg = _unit_cgroup()
+    if cg is None:
+        return True
+    me, end = os.getpid(), time.monotonic() + SWEEP_MAX
+    while True:
+        try:
+            others = [int(x) for x in (cg / "cgroup.procs").read_text().split() if int(x) != me]
+        except (OSError, ValueError):
+            return False
+        if not others:
+            return True
+        if time.monotonic() >= end:
+            return False
+        for pid in others:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        time.sleep(0.05)
+
+
+def _exit_holding_lock() -> None:
+    """cgroup không trống sau `SWEEP_MAX`: thoát ngay, không nhả khoá chuỗi bằng đường thường (systemd dừng nốt unit)."""
+    print("hostexec: unit cgroup not empty; exiting with the chain lock held", file=sys.stderr, flush=True)
+    os._exit(1)
+
+
 def _relay(conn: socket.socket, session: dict, *, now: Callable[[], float]) -> int:
     """Chạy claude trên một pty và chuyển khung hai chiều tới khi một trong bốn việc xảy ra:
     - claude thoát: gửi nốt màn hình, khung `X` (mã thoát), rồi dừng phần còn lại của nhóm;
@@ -640,8 +698,10 @@ def _relay(conn: socket.socket, session: dict, *, now: Callable[[], float]) -> i
     - mỗi `WATCH_EVERY` giây đọc lại dòng sổ (không lấy khoá sổ): run đã chốt, quá `running_until` hay dòng sổ mất thì
       gửi khung `E` "the run has ended" rồi dừng cả nhóm;
     - khung sai dạng: khung `E` "bad request", dừng cả nhóm.
-    "Dừng cả nhóm": SIGHUP, chờ `KILL_GRACE`, SIGKILL (`_end_group`). Hàm chỉ trả về khi nhóm đã trống (hay đã SIGKILL),
-    nên khoá chuỗi của `run_claude` chỉ nhả sau đó. Trả mã thoát của claude (âm: chết vì tín hiệu)."""
+    "Dừng cả nhóm": SIGHUP, chờ `KILL_GRACE`, SIGKILL (`_end_group`). Hàm chỉ trả về khi nhóm đã trống (hay đã
+    SIGKILL); tiến trình đã tự tách nhóm thì `run_claude` quét bằng `_sweep_cgroup` trước khi nhả khoá chuỗi. Khi đầu
+    vào cho claude đầy (`BUF_CAP`), cổng thôi đọc kết nối nhưng vẫn hỏi poll xem client đã đóng chưa. Trả mã thoát của
+    claude (âm: chết vì tín hiệu)."""
     pid, master = _spawn(session)
     status: list[int] = []
 
@@ -673,6 +733,9 @@ def _relay(conn: socket.socket, session: dict, *, now: Callable[[], float]) -> i
                   | (selectors.EVENT_WRITE if to_conn else 0))
             _want(sel, master, ((selectors.EVENT_READ if len(to_conn) < BUF_CAP else 0)
                                 | (selectors.EVENT_WRITE if to_pty else 0)) if master_open else 0)
+            if len(to_pty) >= BUF_CAP and _hung_up(conn):     # không đọc nữa thì EOF không bao giờ tới recv
+                end = "client"
+                break
             for key, ev in sel.select(max(0.0, min(next_watch - time.monotonic(), REAP_EVERY))):
                 if key.fileobj is conn:
                     if ev & selectors.EVENT_READ:
@@ -725,10 +788,9 @@ def _relay(conn: socket.socket, session: dict, *, now: Callable[[], float]) -> i
             if master_open:
                 _drain(master, to_conn)
             _send_all(conn, bytes(to_conn) + _frame(b"X", struct.pack(">i", status[0])), KILL_GRACE)
-        elif end == "ended":
-            _send_all(conn, _frame(b"E", b"the run has ended"), 1.0)
-        elif end == "bad":
-            _send_all(conn, _frame(b"E", b"bad request"), 1.0)
+        elif end in ("ended", "bad"):                  # phần màn hình còn đợi đi trước: không cắt đôi một khung D
+            why = b"the run has ended" if end == "ended" else b"bad request"
+            _send_all(conn, bytes(to_conn) + _frame(b"E", why), END_SEND)
     finally:
         sel.close()
         _end_group(pid, reap, signal.SIGHUP, KILL_GRACE)
@@ -744,8 +806,9 @@ def _relay(conn: socket.socket, session: dict, *, now: Callable[[], float]) -> i
 def run_claude(conn: socket.socket, header: dict, entry: dict, *, now: Callable[[], float], info: dict,
                pending: bytes = b"") -> int:
     """Phần kiểm của việc `claude`, rồi `_relay`. Kiểm header, bước, terminal và argv trước (không tác dụng phụ); rồi
-    giành khoá chuỗi (một phiên người làm mỗi chuỗi, R40), đọc lại sổ, chép lời nhắc, dựng môi trường. `info` nhận các
-    trường cho sổ của cổng."""
+    giành khoá chuỗi (một phiên người làm mỗi chuỗi, R40), đọc lại sổ, chép lời nhắc, dựng môi trường. Khoá chỉ nhả khi
+    nhóm của phiên đã chết VÀ cgroup của unit chỉ còn cổng (`_sweep_cgroup`); không được thì thoát khi còn giữ khoá.
+    `info` nhận các trường cho sổ của cổng."""
     argv, rows, cols, term = header.get("argv"), header.get("rows"), header.get("cols"), header.get("term")
     if not (isinstance(argv, list) and all(isinstance(a, str) for a in argv) and _size(rows) and _size(cols)
             and (term is None or isinstance(term, str))):
@@ -777,10 +840,14 @@ def run_claude(conn: socket.socket, header: dict, entry: dict, *, now: Callable[
         version = binary.name if _VERSION.fullmatch(binary.name) else "unknown"
         info.update(session_id=sid, claude_version=version, terminal_id=terminal, env=sorted(env))
         host = entry["host"]
-        return _relay(conn, {"argv": full, "env": env, "cwd": Path(host["run_dir"]) / host["primary"],
-                             "rows": rows, "cols": cols, "session_id": sid, "terminal_id": terminal,
-                             "claude_version": version, "run_id": run_id, "chain": entry["chain"],
-                             "pending": pending}, now=now)
+        try:
+            return _relay(conn, {"argv": full, "env": env, "cwd": Path(host["run_dir"]) / host["primary"],
+                                 "rows": rows, "cols": cols, "session_id": sid, "terminal_id": terminal,
+                                 "claude_version": version, "run_id": run_id, "chain": entry["chain"],
+                                 "pending": pending}, now=now)
+        finally:
+            if not _sweep_cgroup():
+                _exit_holding_lock()
 
 
 # ---------------------------------------------------------------- giao thức

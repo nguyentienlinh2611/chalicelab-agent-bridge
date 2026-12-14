@@ -819,9 +819,19 @@ def test_gate_log_names_the_fixed_env_for_every_claude_job(gate, claude_ready):
 # `claude` giả: tự đặt tty thô như Claude Code thật (TCSANOW: không bỏ chữ đã gõ sẵn), in kích thước, TERM, argv, pid
 # của nó và của một `sleep` con cùng nhóm; in lại từng dòng nhận được; `SIZE rxc` khi có SIGWINCH. Dòng `exit N` thì
 # thoát N; dòng `ignore-hup` thì nó (không phải `sleep`) bỏ qua SIGHUP; dòng `stubborn` bật thêm một con cùng nhóm bỏ
-# qua SIGHUP (không chết theo SIGHUP mà kernel gửi khi trưởng phiên thoát; chỉ SIGKILL của cổng giết được).
+# qua SIGHUP (không chết theo SIGHUP mà kernel gửi khi trưởng phiên thoát; chỉ SIGKILL của cổng giết được); dòng
+# `escape` bật một con tự tách phiên (`setsid`) bỏ qua SIGHUP và SIGTERM: killpg của cổng không với tới; dòng `deaf`
+# thì thôi đọc đầu vào; dòng `flood N` in N byte rồi `FLOODED`. Đầu phiên in thêm thư mục làm việc, biến `GATE_ONLY_PROBE` và các fd
+# ≥ 3 nó thừa hưởng.
 FAKE_CLAUDE = r'''#!@PY@
-import fcntl, json, os, signal, struct, subprocess, sys, termios, tty
+import fcntl, json, os, signal, struct, subprocess, sys, termios, time, tty
+fds = []
+for fd in range(3, 1024):
+    try:
+        os.fstat(fd)
+        fds.append(str(fd))
+    except OSError:
+        pass
 tty.setraw(0, termios.TCSANOW)
 def size():
     r, c = struct.unpack("HHHH", fcntl.ioctl(0, termios.TIOCGWINSZ, bytes(8)))[:2]
@@ -833,6 +843,9 @@ signal.signal(signal.SIGWINCH, lambda *a: out("SIZE " + size()))
 child = subprocess.Popen(["sleep", "300"])
 out("ARGV " + json.dumps(sys.argv[1:]))
 out("PIDS %d %d" % (os.getpid(), child.pid))
+out("CWD " + os.getcwd())
+out("LEAK " + os.environ.get("GATE_ONLY_PROBE", "-"))
+out("FDS " + (" ".join(fds) or "-"))
 buf = b""
 while True:
     data = os.read(0, 4096)
@@ -851,6 +864,15 @@ while True:
         if line == b"stubborn":
             p = subprocess.Popen(["sh", "-c", "trap '' HUP; exec sleep 300"])
             out("STUBBORN %d" % p.pid)
+        if line == b"escape":
+            p = subprocess.Popen(["sh", "-c", "trap '' HUP TERM; exec sleep 300"], start_new_session=True)
+            out("ESCAPEE %d" % p.pid)
+        if line == b"deaf":
+            out("DEAF")
+            time.sleep(300)
+        if line.startswith(b"flood "):
+            os.write(1, b"F" * int(line[6:]))
+            out("FLOODED")
         out("GOT " + repr(line))
 '''
 
@@ -994,6 +1016,11 @@ def live(gate, monkeypatch):
     monkeypatch.setattr(hostexec, "KILL_GRACE", 1.0)
     monkeypatch.setattr(hostexec, "WATCH_EVERY", 0.3)
     monkeypatch.setattr(hostexec, "CLAIM_WAIT", 1.0)
+
+    def exit_holding_lock():                    # os._exit thật sẽ giết pytest, bỏ lại tiến trình sót
+        raise AssertionError("the gate would exit holding the chain lock")
+
+    monkeypatch.setattr(hostexec, "_exit_holding_lock", exit_holding_lock)
     sessions: list[Live] = []
     header = {"v": 1, "job": "claude", "run_id": RUN, "step": "implement-1", "terminal": TID, "argv": GOOD,
               "rows": 50, "cols": 220, "term": "tmux-256color"}
@@ -1055,6 +1082,7 @@ def test_a_session_that_ignores_sighup_is_killed_after_the_grace(live, monkeypat
     s.line(b"GOT b'ignore-hup'")
     s.close()
     assert wait_gone([sleeper], 0.6)                    # SIGHUP tới cả nhóm, không đợi hết hạn
+    time.sleep(0.3)
     assert not gone(script)                             # chưa SIGKILL trước KILL_GRACE
     assert wait_gone([script], 1.5 + 1)
     s.t.join(5)
@@ -1079,9 +1107,11 @@ def test_one_executor_session_per_chain(live, gate):
     first = live.start()
     first.pids()
     t0 = time.monotonic()
-    second = live.start().wait_end(5)                    # cùng run
+    second = live.start().pump(lambda s: s.kinds(b"E"), 5)        # cùng run
+    waited = time.monotonic() - t0                       # tới lúc khung E tới, không tới lúc luồng xong (_close chờ 1 s)
+    second.wait_end(5)
     assert second.kinds(b"E") == [b"another executor session of this run is still alive"]
-    assert time.monotonic() - t0 >= hostexec.CLAIM_WAIT - 0.1 and b"START" not in second.screen
+    assert waited >= hostexec.CLAIM_WAIT - 0.1 and b"START" not in second.screen
     host = runs.book_read(gateway.BOOK, RUN)["host"]
     runs.book_write(gateway.BOOK, "wf-2", workspace="cl", inputs={"objective": "x"}, chain=RUN, now=T0 - 5,
                     host={k: host[k] for k in ("repos", "primary", "run_dir", "branch", "checks", "source_before",
@@ -1119,6 +1149,152 @@ def test_a_bad_frame_ends_the_session(live, frame):
     s.a.sendall(frame)
     s.wait_end()
     assert s.kinds(b"E") == [b"bad request"] and wait_gone(pids, 1)
+
+
+def test_session_runs_in_the_run_dir_with_only_the_gate_env_and_no_extra_fd(live, gate, monkeypatch):
+    """claude chạy trong run_dir/<primary>, chỉ với môi trường cổng dựng (không có biến nào khác của cổng), và không
+    thừa hưởng fd nào ngoài 0–2: kết nối systemd đưa ở fd 3 (LISTEN_FDS) không có CLOEXEC."""
+    monkeypatch.setenv("GATE_ONLY_PROBE", "leaked")
+    r, w = os.pipe()
+    os.set_inheritable(w, True)
+    try:
+        s = live.start()
+        assert s.line(b"CWD ") == b"CWD " + str(gate.wt).encode()
+        assert s.line(b"LEAK ") == b"LEAK -"
+        assert s.line(b"FDS ") == b"FDS -"
+    finally:
+        os.close(r)
+        os.close(w)
+
+
+def test_client_close_is_seen_while_input_to_claude_is_full(live, monkeypatch):
+    """claude thôi đọc, đầu vào dồn tới BUF_CAP nên cổng ngừng đọc kết nối; client đóng vẫn phải giết phiên."""
+    monkeypatch.setattr(hostexec, "BUF_CAP", 1 << 16)
+    s = live.start()
+    pids = s.pids()
+    s.send(b"deaf\r")
+    s.line(b"DEAF")
+    s.a.settimeout(5)
+    for _ in range(4):
+        s.send(b"x" * 50_000)                       # quá BUF_CAP + đệm pty: cổng thôi đọc, phần còn lại nằm ở socket
+    time.sleep(0.3)
+    assert not any(gone(p) for p in pids)
+    s.close()
+    assert wait_gone(pids, hostexec.KILL_GRACE + 1), pids
+    s.t.join(5)
+    assert not s.t.is_alive()
+
+
+def test_the_end_frame_follows_the_pending_screen(live, monkeypatch):
+    """Run chốt khi client chưa đọc kịp màn hình: phần màn hình cổng đã đọc từ pty (còn trong to_conn) đi hết, khung E
+    đi nguyên vẹn sau nó."""
+    monkeypatch.setattr(hostexec, "END_SEND", 3.0)
+    s = live.start()
+    s.pids()
+    s.send(b"flood 600000\r")                        # < BUF_CAP: claude in xong, phần socket không chứa nằm ở to_conn
+    time.sleep(0.5)                                  # client không đọc
+    with runs.lock(gateway.BOOK):
+        runs.book_update(gateway.BOOK, RUN, finalized_at=T0 - 1)
+    time.sleep(hostexec.WATCH_EVERY + 1.5)           # cổng đã thấy run chốt, đang gửi khung E quá 1 s
+    s.wait_end(10)
+    frames = s.frames
+    assert sum(5 + len(x) for _, x in frames) == len(s.raw)
+    assert frames[-1] == (b"E", b"the run has ended") and s.kinds(b"E") == [b"the run has ended"]
+    assert b"F" * 600000 + b"FLOODED\n" in s.screen
+
+
+def test_the_gate_lets_go_of_the_chain_before_finalize_gives_up():
+    """Run chốt: vòng canh thấy trong WATCH_EVERY, gửi khung E (END_SEND), dừng nhóm (KILL_GRACE), quét cgroup
+    (SWEEP_MAX); tổng phải dưới FINALIZE_WAIT, nếu không finalize bỏ cuộc trong khi phiên đáng lẽ đã chết."""
+    total = (hostexec.WATCH_EVERY + hostexec.REAP_EVERY + hostexec.END_SEND + hostexec.KILL_GRACE
+             + hostexec.SWEEP_MAX)
+    assert total < finalize.FINALIZE_WAIT
+
+
+def _fake_cgroup(tmp: Path, monkeypatch, name: str) -> Path:
+    """`/proc/self/cgroup` và cây cgroup giả: cổng (luồng của pytest) nằm trong `name`."""
+    me = tmp / "self-cgroup"
+    me.write_text(f"0::/user.slice/user-1000.slice/user@1000.service/app.slice/{name}\n")
+    cg = tmp / "cgroup" / "user.slice" / "user-1000.slice" / "user@1000.service" / "app.slice" / name
+    cg.mkdir(parents=True)
+    monkeypatch.setattr(hostexec, "SELF_CGROUP", me, raising=False)
+    monkeypatch.setattr(hostexec, "CGROUP_ROOT", tmp / "cgroup", raising=False)
+    return cg / "cgroup.procs"
+
+
+def test_chain_lock_is_kept_until_the_unit_cgroup_is_empty(live, gate, monkeypatch):
+    """Tiến trình tự tách phiên (killpg không tới) bỏ qua SIGTERM: cổng SIGKILL mọi tiến trình khác trong cgroup của
+    unit mình, và chỉ nhả khoá chuỗi khi cgroup.procs chỉ còn chính nó."""
+    procs = _fake_cgroup(gate.tmp, monkeypatch, "agent-bridge-exec@3-1234-1000.service")
+    s = live.start()
+    s.pids()
+    s.send(b"escape\r")
+    esc = int(s.line(b"ESCAPEE ").split()[1])
+    procs.write_text(f"{os.getpid()}\n{esc}\n")
+    seen: dict = {}
+
+    def watch():                                     # vai cgroup thật: bỏ pid khỏi danh sách 0,3 s sau khi nó chết
+        died = None
+        end = time.monotonic() + 15
+        while time.monotonic() < end:
+            if died is None and gone(esc):
+                died = time.monotonic()
+            if died is not None and time.monotonic() - died > 0.3 and str(esc) in procs.read_text():
+                procs.write_text(f"{os.getpid()}\n")
+            with finalize.chain_lock(RUN, 0) as got:
+                if got:
+                    seen.update(alive=not gone(esc), listed=str(esc) in procs.read_text(),
+                                late=died is not None and time.monotonic() - died > 0.3)
+                    return
+            time.sleep(0.01)
+
+    th = threading.Thread(target=watch, daemon=True)
+    th.start()
+    s.close()
+    s.t.join(10)
+    th.join(15)
+    assert seen == {"alive": False, "listed": False, "late": True}, seen
+
+
+def test_a_foreign_cgroup_is_never_swept(live, gate, monkeypatch):
+    """cgroup không phải `agent-bridge-exec@*.service` (pytest, shell của dev): cổng không gửi tín hiệu cho ai."""
+    procs = _fake_cgroup(gate.tmp, monkeypatch, "vte-spawn-1234.scope")
+    s = live.start()
+    s.pids()
+    s.send(b"escape\r")
+    esc = int(s.line(b"ESCAPEE ").split()[1])
+    procs.write_text(f"{os.getpid()}\n{esc}\n")
+    s.close()
+    s.t.join(10)
+    try:
+        assert not s.t.is_alive() and not gone(esc)
+    finally:
+        os.kill(esc, signal.SIGKILL)
+        assert wait_gone([esc], 2)
+
+
+def test_a_cgroup_that_will_not_empty_exits_with_the_lock_held(live, gate, monkeypatch):
+    """Hết SWEEP_MAX mà cgroup chưa trống: cổng thoát ngay trong lúc còn giữ khoá chuỗi (systemd dừng nốt unit),
+    không bao giờ nhả khoá rồi đi tiếp."""
+    procs = _fake_cgroup(gate.tmp, monkeypatch, "agent-bridge-exec@4-1234-1000.service")
+    monkeypatch.setattr(hostexec, "SWEEP_MAX", 0.3)
+    held: list[bool] = []
+
+    class Exited(Exception):
+        pass
+
+    def exit_holding_lock():
+        with finalize.chain_lock(RUN, 0) as got:
+            held.append(not got)
+        raise Exited
+
+    monkeypatch.setattr(hostexec, "_exit_holding_lock", exit_holding_lock)
+    s = live.start()
+    s.pids()
+    procs.write_text(f"{os.getpid()}\n999999999\n")    # một pid không bao giờ rời danh sách (kill báo ESRCH)
+    s.close()
+    s.t.join(10)
+    assert held == [True]
 
 
 # ---------------------------------------------------------------- client trong hộp (deploy/box/hostexec_client.py)
@@ -1295,3 +1471,14 @@ def test_paths_are_under_state():
     assert hostexec.SOCK == hostexec.SOCK_DIR / "exec.sock"
     assert hostexec.EXECUTOR_STEP.fullmatch("implement-12") and not hostexec.EXECUTOR_STEP.fullmatch("review-1")
     assert hostexec.TERMINAL.fullmatch("ab12cd34") and not hostexec.TERMINAL.fullmatch("ab12cd345")
+
+
+def test_client_sets_raw_mode_and_restores_the_terminal(client):
+    c = client()
+    before = termios.tcgetattr(c.master)
+    c.until(b"PIDS ")
+    c.type(b"a\x03b\r")                                  # thô: \x03 không thành SIGINT, \r không thành \n
+    c.until(b"GOT b'a\\x03b'")
+    c.type(b"exit 0\r")
+    assert c.finish() == 0
+    assert termios.tcgetattr(c.master) == before

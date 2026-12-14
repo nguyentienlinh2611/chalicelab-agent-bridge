@@ -66,7 +66,7 @@ from agent_bridge import cao, rundir, runs
 
 CHAIN_LOCKS = cao.STATE / "run" / "hostexec"    # khoá theo chuỗi; cổng (Task 6) dùng đúng thư mục này
 GATE_LOG = cao.STATE / "run" / "hostexec.log"    # sổ của cổng: một dòng JSON mỗi việc (Task 6 `log_job`)
-FINALIZE_WAIT = 20      # giây chờ khoá chuỗi; vòng canh giết phiên trong WATCH_EVERY + KILL_GRACE = 10 giây
+FINALIZE_WAIT = 20      # giây chờ khoá chuỗi; cổng nhả trong WATCH_EVERY + END_SEND + KILL_GRACE + SWEEP_MAX = 16 giây
 REMOTE_REFS_TIMEOUT = 10
 LOG_MAX = 20_000_000    # byte đọc tối đa của sổ cổng
 MEMORY_NOTE = "may include changes by other sessions of the user"

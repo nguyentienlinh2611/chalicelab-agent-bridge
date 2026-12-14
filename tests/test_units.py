@@ -75,6 +75,7 @@ def test_units_render_with_socket_activation_and_cgroup_kill(host):
     assert v["StandardInput"] == ["socket"] and v["KillMode"] == ["control-group"]
     assert v["StandardOutput"] == ["journal"] and v["StandardError"] == ["journal"]
     assert v["TimeoutStopSec"] == ["10"] and v["RuntimeMaxSec"] == ["8700"] and v["NoNewPrivileges"] == ["yes"]
+    assert s["WantedBy"] == ["sockets.target"] and v["CollectMode"] == ["inactive-or-failed"]
     for text in (sock, svc):
         assert not re.search(r"@[A-Z]+@", text) and "sudo" not in text
     calls = [c.split("|")[0] for c in host.calls()]
