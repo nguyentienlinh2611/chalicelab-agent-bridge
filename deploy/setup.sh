@@ -34,7 +34,7 @@ python3 "$HERE/box.py" run -- sh -c '
   # Biến thể của một mức đã bỏ khỏi tập thì gỡ: tập profile đã cài phải đúng bằng gốc cộng biến thể hiện hành,
   # vì mọi profile đã cài đều nằm trong mã kế hoạch.
   store="$HOME/.aws/cli-agent-orchestrator/agent-store"
-  for f in "$store"/claude_executor_*.md "$store"/codex_reviewer_*.md; do
+  for f in "$store"/claude_executor_*.md "$store"/claude_host_executor_*.md "$store"/codex_reviewer_*.md; do
     n=$(basename "$f" .md)
     if [ -e "$f" ] && [ ! -e "/opt/box/profile-variants/$n.md" ]; then
       cao profile remove "$n" --yes >/dev/null 2>&1 && echo "removed: $n"; fi

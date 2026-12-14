@@ -9,6 +9,9 @@ from collections.abc import Sequence
 from pathlib import Path
 
 BASE = {"executor": "claude_executor", "reviewer": "codex_reviewer"}
+# Gốc riêng của người làm ở chế độ `host` (R30): có biến thể theo mức như gốc của hộp, nhưng không phải một vai mới,
+# nên allowed() và cases() không đổi.
+HOST_BASE = {"executor": "claude_host_executor"}
 # Mức nào có ở đây thì có biến thể profile `<gốc>_<mức>`; gateway chỉ nhận mức nằm trong tập này.
 EFFORTS = {"executor": ("low", "medium", "high", "xhigh", "max"),
            "reviewer": ("low", "medium", "high", "xhigh", "max", "ultra")}
@@ -72,15 +75,16 @@ def variant_name(role: str, effort: str) -> str:
     return f"{BASE[role]}_{effort}"
 
 
-def variant_text(base_text: str, role: str, effort: str) -> str:
+def variant_text(base_text: str, role: str, effort: str, base_name: str | None = None) -> str:
     """Profile gốc cộng một mức suy luận: chỉ đổi dòng `name` và thêm đúng một trường vào cuối phần đầu tệp.
-    Công cụ được phép, chế độ quyền, codexProfile và lời dặn giữ nguyên từng ký tự."""
+    Công cụ được phép, chế độ quyền, codexProfile và lời dặn giữ nguyên từng ký tự. `base_name` là tên của profile gốc
+    (mặc định BASE[role]; HOST_BASE[role] cho người làm của `host`)."""
     key, field = EFFORT_FIELD[role]
     lines = base_text.split("\n")
     if effort not in EFFORTS[role] or lines[0] != "---" or "---" not in lines[1:]:
         raise ValueError(f"cannot make a {role} variant for effort {effort!r}")
     end = lines.index("---", 1)
-    head, name = lines[1:end], f"name: {BASE[role]}"
+    head, name = lines[1:end], f"name: {base_name or BASE[role]}"
     if head.count(name) != 1 or any(line.split(":")[0] == key for line in head):
         raise ValueError(f"base profile of {role} must have one {name!r} line and no {key}")
     head = [f"{line}_{effort}" if line == name else line for line in head]
@@ -89,8 +93,9 @@ def variant_text(base_text: str, role: str, effort: str) -> str:
 
 def write_variants(src_dir: Path, out_dir: Path) -> list[str]:
     """Ghi mọi biến thể vào out_dir, bỏ tệp .md cũ ở đó, và trả tên các biến thể."""
-    texts = {variant_name(role, effort): variant_text((Path(src_dir) / f"{BASE[role]}.md").read_text(), role, effort)
-             for role in BASE for effort in EFFORTS[role]}  # dựng hết trước: profile gốc hỏng thì không xoá gì
+    bases = [*BASE.items(), *HOST_BASE.items()]  # profile gốc tự nó không phải biến thể: setup.sh cài từ profiles/
+    texts = {f"{base}_{effort}": variant_text((Path(src_dir) / f"{base}.md").read_text(), role, effort, base)
+             for role, base in bases for effort in EFFORTS[role]}  # dựng hết trước: profile gốc hỏng thì không xoá gì
     out_dir = Path(out_dir)
     if out_dir.is_symlink():  # tệp chạy trên máy: không bao giờ xoá hay ghi qua một symlink
         raise ValueError(f"{out_dir} is a symlink")

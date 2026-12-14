@@ -32,18 +32,50 @@ PROFILES = Path(__file__).parents[1] / "deploy/box/profiles"
 def test_variants_differ_from_base_only_by_name_and_effort(tmp_path):
     (tmp_path / "claude_executor_bogus.md").write_text("cũ")          # biến thể của một mức đã bỏ
     names = options.write_variants(PROFILES, tmp_path)
-    assert sorted(names) == sorted(p.stem for p in tmp_path.glob("*.md")) and len(names) == 11
-    for role, base in options.BASE.items():
+    assert sorted(names) == sorted(p.stem for p in tmp_path.glob("*.md")) and len(names) == 16
+    for role, base in [*options.BASE.items(), *options.HOST_BASE.items()]:
         base_lines = (PROFILES / f"{base}.md").read_text().splitlines()
         key, field = options.EFFORT_FIELD[role]
         for effort in options.EFFORTS[role]:
-            name = options.variant_name(role, effort)
-            assert name == f"{base}_{effort}"
+            name = f"{base}_{effort}"
+            assert base not in options.BASE.values() or name == options.variant_name(role, effort)
             lines = (tmp_path / f"{name}.md").read_text().splitlines()
             i = lines.index(f"{key}:")
             assert lines[i + 1] == f"  {field}: {effort}" and lines[i + 2] == "---" and lines.index("---", 1) == i + 2
             restored = [f"name: {base}" if x == f"name: {name}" else x for x in lines[:i] + lines[i + 2:]]
             assert restored == base_lines                               # công cụ, quyền, codexProfile, lời dặn: y nguyên
+
+
+
+EFFORTS_X = ("low", "medium", "high", "xhigh", "max")
+BOX_VARIANTS = {f"claude_executor_{e}" for e in EFFORTS_X} | {
+    f"codex_reviewer_{e}" for e in (*EFFORTS_X, "ultra")}
+
+
+def test_host_variants_keep_auto_and_star(tmp_path):
+    """Profile của `host` là một gốc riêng (R30): năm biến thể mới, quyền `auto` và mọi công cụ giữ nguyên; biến thể
+    của hộp không đổi một byte; profile gốc được cài như mọi tệp trong profiles/, không phải biến thể."""
+    names = options.write_variants(PROFILES, tmp_path)
+    host = {f"claude_host_executor_{e}" for e in EFFORTS_X}
+    assert len(names) == len(set(names)) and set(names) == BOX_VARIANTS | host
+    assert sorted(p.stem for p in tmp_path.glob("*.md")) == sorted(names)
+    assert options.HOST_BASE == {"executor": "claude_host_executor"} and set(options.BASE) == {"executor", "reviewer"}
+    for e in EFFORTS_X:
+        text = (tmp_path / f"claude_host_executor_{e}.md").read_text()
+        head = text.split("\n---\n", 1)[0].splitlines()
+        assert head[0] == "---" and "permissionMode: auto" in head and 'allowedTools: ["*"]' in head
+        assert "skills: []" in head and "provider: claude_code" in head and head[-2:] == ["claudeConfig:", f"  effort: {e}"]
+        assert [x for x in text.splitlines() if x.startswith("name:")] == [f"name: claude_host_executor_{e}"]
+        assert not any(w in text for w in ("mcpServers", "bypassPermissions", "dangerously"))
+    for role, base, key, field, efforts in (("executor", "claude_executor", "claudeConfig", "effort", EFFORTS_X),
+                                            ("reviewer", "codex_reviewer", "codexConfig", "model_reasoning_effort",
+                                             (*EFFORTS_X, "ultra"))):
+        src = (PROFILES / f"{base}.md").read_text()
+        for e in efforts:
+            want = src.replace(f"\nname: {base}\n", f"\nname: {base}_{e}\n", 1).replace(
+                "\n---\n", f"\n{key}:\n  {field}: {e}\n---\n", 1)
+            assert (tmp_path / f"{base}_{e}.md").read_bytes() == want.encode()      # hộp: từng byte như trước
+            assert options.variant_text(src, role, e) == want                       # lời gọi cũ không đổi nghĩa
 
 
 def test_variant_refuses_a_base_that_already_sets_the_field():
@@ -106,6 +138,8 @@ def test_variants_are_never_written_through_a_symlink(tmp_path):
 def test_setup_generates_variants_where_the_box_cannot_write():
     setup = (Path(__file__).parents[1] / "deploy/setup.sh").read_text()
     assert 'variants "$HERE/box/profiles" "$HERE/box/profile-variants"' in setup and '"$HOME"/profile-variants' not in setup
+    # biến thể của một mức đã bỏ được gỡ ở cả gốc của `host`
+    assert 'for f in "$store"/claude_executor_*.md "$store"/claude_host_executor_*.md "$store"/codex_reviewer_*.md' in setup
 
 
 def test_ceiling_and_the_most_rounds_that_fit():
