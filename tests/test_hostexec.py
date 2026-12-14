@@ -256,6 +256,8 @@ def good_without(flag: str) -> list[str]:
     ["--session-id", "3f1c2a4e-5b6d-1e7f-8a9b-0c1d2e3f4a5b"],                           # uuid1
     ["--append-system-prompt-file", BOX_PROMPT + "x"], ["--model"],                     # thiếu giá trị
     ["--fallback-model", "bypassPermissions"], ["--fallback-model", "--dangerously-skip-permissions"],  # khớp MODEL
+    ["--fallback-model", "xbypassPermissions"], ["--model", "bypassPermissions-x"],   # chữ con, không chỉ nguyên chữ
+    ["--fallback-model", "--allow-dangerously-skip-permissions"],
 ])
 def test_each_bad_part_is_refused_on_its_own(bad):
     """Mỗi ca là GOOD bỏ đúng cờ đó (nếu có) rồi thêm phần sai: lời từ chối đến từ chính phần sai, không từ việc lặp
@@ -557,6 +559,30 @@ def test_check_details(gate):
     assert "GIT_CONFIG_VALUE_0=/nonexistent/agent-bridge-no-push" in r["output"]
     assert no_process_left(r)
     assert r["timed_out"] is False and isinstance(r["seconds"], float)
+
+
+def test_check_output_is_plain_text(gate):
+    gate.book(checks={REPO: [r"printf '\033[31mred \342\200\256rev\033]52;c;aGk=\007\nline2\n'", 30]})
+    out = gate.ask({"v": 1, "job": "check", "run_id": RUN, "repo": REPO})["output"]
+    assert "\x1b" not in out and "\u202e" not in out and "\x07" not in out
+    assert "\\u001b[31mred \\u202erev\\u001b]52;c;aGk=\\u0007\nline2\n" == out
+
+
+def test_check_honours_the_booked_timeout(gate):
+    gate.book(checks={REPO: ["sleep 30", 1]})
+    r = gate.ask({"v": 1, "job": "check", "run_id": RUN, "repo": REPO})
+    assert r["timed_out"] is True and r["seconds"] < 1.9
+
+
+def test_check_sends_sigterm_before_sigkill(gate):
+    gate.book(checks={REPO: ["trap 'echo got-term; exit 0' TERM; sleep 30 & wait", 1]})
+    r = gate.ask({"v": 1, "job": "check", "run_id": RUN, "repo": REPO})
+    assert r["timed_out"] is True and "got-term" in r["output"]
+
+
+def test_check_output_includes_stderr(gate):
+    gate.book(checks={REPO: ["echo to-stderr >&2", 30]})
+    assert "to-stderr" in gate.ask({"v": 1, "job": "check", "run_id": RUN, "repo": REPO})["output"]
 
 
 def test_check_output_shows_the_worktree(gate):

@@ -470,7 +470,7 @@ def check(entry: dict, repo: str) -> dict:
     """Chạy lệnh kiểm đã duyệt của `repo` (sổ run, `host.checks`, Quyết định R14) bằng `/bin/sh -c` trong worktree,
     nhóm tiến trình riêng, env `claude_env`. Quá hạn: SIGTERM cả nhóm, SIGKILL sau `KILL_GRACE`. Xong (hay quá hạn) thì
     mọi tiến trình còn lại của nhóm cũng bị dừng như vậy; tiến trình tự tách nhóm chỉ được chờ thêm một giây để lấy
-    đầu ra."""
+    đầu ra. Đầu ra qua `runs.plain` (giữ xuống dòng) trước khi về hộp."""
     host = entry["host"]
     if not isinstance(repo, str) or repo not in host["repos"]:
         raise Refused("unknown repository")
@@ -509,7 +509,8 @@ def check(entry: dict, repo: str) -> dict:
         if p.poll() is None:
             _signal_group(p.pid, signal.SIGKILL)
             p.wait()
-    return {"exit_code": None if timed_out else code, "output": tail.decode("utf-8", "replace")[-OUTPUT_TAIL:],
+    output = runs.plain(tail.decode("utf-8", "replace"))[-OUTPUT_TAIL:]   # ESC, BEL, đảo chiều chữ hiện thành \\uXXXX
+    return {"exit_code": None if timed_out else code, "output": output,
             "seconds": round(time.monotonic() - t0, 3), "timed_out": timed_out}
 
 
