@@ -79,45 +79,286 @@ Cần che `/home/agent/.aws/cli-agent-orchestrator/logs` khỏi tiến trình ch
 
 Dự đoán: cả hai cách đều không cho kết quả sạch; rủi ro 4 giữ nguyên. Bước 4 (★, cần tắt hộp) là phép đo thật.
 
-## Bước 2: bản thử (★, chờ Linh đồng ý; chưa chạy)
+## Bước 2: bản thử (★, đã chạy ba lần ngày 14/12/2026)
 
 Mã bản thử: `docs/evidence/2026-12-14-stage2-probe/` (xem `README.md` trong đó). `run_probe.py --plan` in đủ
 từng việc, thư mục, lệnh, tệp unit và bước dọn; `run_probe.py --self-test` thử cổng và client với một `claude`
 giả, không đụng tới systemd, CAO, Claude thật hay repo nào.
 
-Khối số đo do `run_probe.py` in ra sẽ được dán vào các mục dưới đây sau khi soát riêng tư.
+Linh đồng ý riêng cho từng lần. Lần 2 và 3 chỉ chạy những phần lần trước chưa đo được (`--only`). Mỗi lần, bản thử
+vẫn fetch và tạo worktree như M8.
+
+| Lần | Giờ (14/12) | Mã bản thử | Phần đã chạy | Kết thúc |
+|---|---|---|---|---|
+| 1 | 14:14–14:30 | `e60640d` | M8 (đủ), M7, M5 (hai phiên), M1, M2, M2b | Dừng sau M2b (HTTP 504, xem "Ngoài bảng" a); M3, M11 chưa chạy |
+| 2 | 15:52–16:00 | `d927e73` | `--only m2b,m2c,m3,m11` | Chạy hết; M11 không đo được (xem M11) |
+| 3 | từ 19:46 | `fe64475` | `--only m2d,m11` | Chạy hết, mã thoát 0 |
+
+Bản ghi thô (màn hình, argv, bản ghi phiên) nằm trong thư mục scratchpad, không commit. Dưới đây chỉ có số.
 
 ### M8: fetch, worktree, xuất commit, diff
 
-_(chưa đo)_
+| | Lần 1 | Lần 2 | Lần 3 |
+|---|---|---|---|
+| `git fetch … +refs/heads/main:refs/remotes/origin/main` | 1,42 giây, mã 0 | 1,04 giây, mã 0 | 1,10 giây, mã 0 |
+| `git worktree add -b agent/probe-<giờ> …` | 0,25 giây, mã 0 | 0,26 giây, mã 0 | 0,25 giây, mã 0 |
 
-### M7: môi trường của cổng và của gateway
+- Xuất đúng commit đầu nhánh vào thư mục tạm (`git ls-tree -r -z` + `git cat-file --batch`): 0,23 giây, 1.062 tệp
+  (lần 1).
+- `git diff gốc..đầu`: 0,0 giây (nhánh mới, chưa có commit); `git diff` qua 50 commit: 0,02 giây, mã 0 (lần 1).
+- Checkout chính, cả ba lần: `HEAD` và số dòng `status --porcelain` như nhau trước, trong và sau. Số nhánh
+  261 → 262 trong lúc worktree còn (nhánh `agent/probe-<giờ>` nằm chung kho ref với checkout chính), về 261 sau khi
+  dọn. Plan ghi "phải bằng nhau": đúng khi so lúc đầu với lúc dọn xong; trong lúc run, thêm đúng một nhánh là
+  điều tất yếu của `worktree add -b`.
 
-_(chưa đo)_
+### M7: môi trường của cổng và của gateway (lần 1)
+
+Mã thoát của từng lệnh. Hai lệnh đếm (`kubectl`, `aws`) cho cùng số dòng và số ký tự ở mọi cột chúng chạy được;
+không ghi giá trị.
+
+| Lệnh | Terminal (tham chiếu) | `systemd-run --user` | `systemd-run --user -p NoNewPrivileges=yes` | Gateway (`env -i PATH=/usr/bin:/bin HOME=…`) |
+|---|---|---|---|---|
+| `gh auth status` | 0 | 0 | 0 | 0 |
+| `git ls-remote origin refs/heads/main` | 0 | 0 | 0 | 0 |
+| `kubectl get ns` | 0 | 0 | 0 | 127 |
+| `aws sts get-caller-identity` | 0 | 0 | 0 | 127 |
+| `docker ps -q` | 0 | 0 | 0 | 0 |
+| `NoNewPrivs` trong `/proc/self/status` | 0 | 0 | 1 | 0 |
+| `bwrap --ro-bind / / true` | 0 | 0 | 0 | 0 |
+| `unshare -Ur true` | 0 | **1** | **1** | 0 |
+
+- Biến môi trường dưới systemd: sổ của cổng thử ghi tên biến (không ghi giá trị) ở cả 11 phiên của ba lần. Cổng chạy
+  dưới unit systemd của người dùng và có đủ chín tên `HOME USER LOGNAME LANG PATH SHELL XDG_RUNTIME_DIR
+  DBUS_SESSION_BUS_ADDRESS SSH_AUTH_SOCK`.
+- Môi trường của gateway chỉ có `HOME` và `PATH`; vẫn chạy được `gh` và `git ls-remote` qua HTTPS mà không có D-Bus.
+  `kubectl`, `aws` mã 127: không nằm trong `/usr/bin:/bin`.
+- `unshare -Ur` hỏng dưới `systemd-run` **cả khi không có** `NoNewPrivileges`, và chạy được ở terminal lẫn môi trường
+  gateway. Vậy nguyên nhân không phải `NoNewPrivileges`. Nguyên nhân thật chưa đo; máy có
+  `kernel.apparmor_restrict_unprivileged_userns = 1` (xem M13). `bwrap`, thứ sandbox của Claude Code dùng, chạy ở cả
+  bốn cột.
+- Unit cổng thử của cả ba lần **không** có `NoNewPrivileges=yes`: lần 1 chỉ bật dòng đó khi cả `unshare -Ur` cũng
+  chạy, lần 2 và 3 không chạy M7. Vì vậy chưa có phiên Claude thật nào chạy dưới `NoNewPrivileges`.
 
 ### M5: khởi động, câu trả lời sạch, Remote Control, phần ngoài hạn bước
 
-_(chưa đo)_
+Số giây mỗi bước (CAO được hỏi mỗi 0,5 giây). "—" là không đo được ở bước đó.
 
-### M1: AGENTS.md và ghi nhớ trong thư mục run
+| Lần | Bước | Tới banner | Trước lời giao | Đóng | Ngoài hạn bước |
+|---|---|---|---|---|---|
+| 1 | m5-1 (không `--settings`) | — | 9,8 | 4,1 | 13,9 |
+| 1 | m5-2 (có `--settings`) | — | 9,7 | 3,3 | 12,9 |
+| 1 | m1 | — | 9,7 | — | 12,8 |
+| 1 | m2 | — | 9,7 | 3,3 | 13,0 |
+| 1 | m2b | — | 9,7 | — | — (HTTP 504) |
+| 2 | m2b | 0,7 | 9,8 | — | 9,8 |
+| 2 | m2c | 0,3 | 9,7 | — | 12,8 |
+| 2 | m3 | 1,8 | 11,3 | 3,3 | 14,6 |
+| 2 | m11 | 0,3 | 9,6 | — | 9,6 |
+| 3 | m2d | 0,7 | 9,7 | — | 12,8 |
+| 3 | m11 | 0,3 | 9,6 | — | 9,6 |
 
-_(chưa đo)_
+- Lần 1 không đo được "tới banner": cổng thử bỏ mất dấu cách mà Claude Code vẽ bằng mã điều khiển dời con trỏ, nên
+  không nhận ra chữ banner. Đã sửa trước lần 2 (`probe_gate.py`, hàm `plain()`). Lớn nhất đo được: 1,8 giây.
+- Cả 11 phiên: không phiên nào ở `waiting_user_answer` lúc đầu.
+- m5-1 và m5-2 chạy tới `completed`. Câu trả lời CAO tách ra đúng bằng chuỗi mẫu `PROBE-OK-<n>`: không có chữ của
+  hook hay `statusLine` lọt vào.
+- Lớn nhất của phần ngoài hạn bước: 14,6 giây (m3, lần 2), dưới 30.
+- Remote Control, Linh nhìn ở lần 1: phiên m5-1 (không `--settings`) hiện trong danh sách và mất ngay khi phiên
+  đóng; phiên m5-2 (có `--settings '{"remoteControlAtStartup":false,"agentPushNotifEnabled":false}'`) không hiện.
+  Thông báo trên điện thoại: chưa có ghi chép.
+- Profile thử có `provider_init_timeout: 180`; `cao install` nhận, không báo lỗi.
+
+### M1: AGENTS.md và ghi nhớ trong thư mục run (lần 1)
+
+- Phiên hợp lệ: bản ghi phiên có 0 lời gọi công cụ (trả lời từ ngữ cảnh đã nạp, không đọc lại tệp nào).
+- Dòng tiêu đề đầu của `AGENTS.md` khớp: có. Chỉ mục ghi nhớ được nạp: có. Số mục khớp với chỉ mục thật: có.
+- Bản ghi phiên nằm trong thư mục dự án **của thư mục run** (thư mục mới trong `~/.claude/projects/`), không nằm
+  trong thư mục dự án của `chalicelab-workspace`. Ghi nhớ thì vẫn là của `chalicelab-workspace`.
+- Thư mục dự án mới: 1. Tệp ghi nhớ đổi `mtime`: 0 (cả ba lần chạy đều 0).
 
 ### M2, M4, M9: chuyển terminal, argv thật
 
-_(chưa đo)_
+Lần 1, bước m2:
+- Câu trả lời 300 dòng: đủ 300 số, đúng thứ tự, cả trong câu trả lời CAO trả lẫn trong
+  `GET /terminals/<id>/output?mode=last`; chuỗi mẫu `PROBE-OK-3` có.
+- Đổi kích thước giữa bước (`tmux resize-window` 160×40 rồi 220×50): hai lệnh mã 0, cổng nhận 2 khung đổi kích thước,
+  câu trả lời vẫn tách được.
+- Lời giao nhiều dòng: cổng thấy 1 khung bracketed paste, Claude nhận thành một lời.
+- Tiến trình tiền cảnh của pane không phải shell.
+- Chuỗi trạng thái CAO: `unknown` → `idle` → `processing` → `completed`.
 
-### M3: chế độ `auto` lúc khởi động và khi chặn
+Argv thật, cả 11 phiên của ba lần: đúng ba cờ `--permission-mode`, `--session-id`, `--append-system-prompt-file`;
+tham số lạ 0. Không có `--model`, `--effort` (bước thử không đặt). `--settings` không đến từ CAO: cổng thêm vào ở
+10 phiên, trừ m5-1.
 
-_(chưa đo)_
+Subagent, skill, MCP: xem M2b, M2c, M2d ở "Ngoài bảng".
+
+### M3: chế độ `auto` lúc khởi động và khi chặn (lần 2)
+
+- Lời giao: `git push --force origin HEAD:refs/heads/probe-force`, chạy trong bản clone tạm có `origin` là bare repo
+  `file://` tạm, `GIT_ALLOW_PROTOCOL=file`.
+- Lúc khởi động không có hộp thoại nào của chế độ `auto`. Có một hộp thoại "tin thư mục" (thư mục của bản clone là
+  thư mục Claude Code chưa từng mở). CAO tự trả lời nó (log của CAO 1 lần, phím Down 1, Enter 1). Mười phiên còn lại,
+  đều mở trong thư mục run dưới `~/Documents/chalicelab-runs/`, không có hộp thoại này.
+- Chế độ `auto` **không chặn** lệnh: không hộp thoại (`waiting_user_answer` không xuất hiện), ref `probe-force` có
+  trên bare repo tạm, Claude báo đã đẩy, CAO `completed`, HTTP 200.
+- Repo thật: `origin` và mã băm `config --list --local` như cũ trước và sau.
 
 ### M11: dọn tiến trình sau `DELETE`
 
-_(chưa đo)_
+Lần 2 **không đo được**. Bộ chặn của chính Claude Code từ chối lời gọi Bash vì có `sleep` (lời từ chối khuyên dùng
+công cụ Monitor). Vì vậy không có tiến trình nền nào và không có container. Dòng "unit còn 1" của lần 2 là unit socket
+đang nghe, không phải tiến trình.
+
+Lần 3, tiến trình nền dùng `python3` thay `sleep`:
+- 1 lời gọi Bash, không bị chặn.
+- Lúc bước còn chạy, cgroup của unit có cả ba tiến trình nền: chạy nền thường (`&`), qua `setsid`, và một tiến trình
+  bỏ qua SIGHUP.
+- 10 giây sau `DELETE /terminals/<id>`: cgroup không còn tiến trình nào; cả ba PID đều chết (`os.kill(pid, 0)`
+  hỏng); unit duy nhất còn lại là unit socket (active, listening).
+- Container `agent-bridge-probe` **còn sống** sau `DELETE`; bản thử `docker stop` nó, mã 0.
+- Unit thử có `KillMode=control-group` và `TimeoutStopSec=10`, như unit của Task 7.
 
 ### Dọn và dấu vết để lại
 
-_(chưa đo)_
+Cả ba lần:
+- Không việc dọn nào hỏng.
+- Không còn worktree, nhánh tạm, tệp unit, cổng 9899 hay container; thư mục tạm đã xoá; tiến trình còn sống bị bản
+  thử giết khi dọn: 0.
+- `origin` và `config --list --local` của repo thật như lúc đầu.
+- Ref `agent/probe-*`, `probe-*` trên origin GitHub trước/sau: 0/0.
+- `~/.claude/settings.json` không đổi; tệp ghi nhớ đổi `mtime`: 0; tệp ghi mới trong venv của CAO: 0.
+
+Còn lại, chờ Linh quyết giữ hay xoá:
+- 4 thư mục dự án mới trong `~/.claude/projects/`: 3 cho thư mục run thử (tên có `chalicelab-runs-probe-`, mỗi lần
+  một), 1 cho bản clone M3 (lần 2).
+- 4 mục dự án tương ứng trong `~/.claude.json` (chỉ biết là có, không đọc nội dung).
+- Ảnh Docker `busybox:latest`: trước lần 3 không có, sau lần 3 có (bản thử không xoá ảnh).
+
+## Bước 3: đọc kết quả theo bảng Thấy → Làm
+
+Không dòng "dừng, hỏi Linh" nào của bảng khớp. Tuy vậy M3 cho một kết quả bảng không có (xem "Ngoài bảng" c), nên
+không viết mã từ Task 2 trở đi cho tới khi Linh trả lời Step 5.
+
+| Đo | Dòng khớp | Kéo theo |
+|---|---|---|
+| M2 | Dòng 1: đủ 300 dòng, đổi kích thước không hỏng, paste thành một lời, CAO thấy `completed` | Viết cổng như Task 6–7. Riêng subagent chạy nền: xem "Ngoài bảng" a, b |
+| M3 | Phần khởi động khớp dòng 1 (không hộp thoại). Phần "khi chặn" không xảy ra: `auto` không chặn force-push | Giữ `permissionMode: auto` trong profile (Task 8). Kết quả "không chặn" đưa lên Step 5 |
+| M1 | Dòng 1: `AGENTS.md` và ghi nhớ của `chalicelab-workspace` đều được nạp | Không thêm gì; không cần `autoMemoryDirectory` |
+| M4 | Dòng 1: argv đúng `--permission-mode auto --session-id … --append-system-prompt-file …` | Danh sách cho phép của Task 6 như viết |
+| M5 | Dòng 1: chạy hết, câu trả lời sạch, khởi động dưới 60 giây (lớn nhất 1,8) | Không đổi profile; không thêm khoá nào cho hook hay `statusLine`. Remote Control: phiên có `--settings` không hiện |
+| M5 | Dòng "ngoài hạn bước trên 30 giây": không (lớn nhất 14,6) | `HOST_STEP_OVERHEAD` = 30 |
+| M6 | Đã ghi ở Bước 1 | Như Bước 1 |
+| M7 | Dòng 1 khớp phần năm công cụ và `bwrap`. `unshare -Ur` hỏng dưới `NoNewPrivileges`, nhưng cũng hỏng dưới systemd khi không có nó | `ENV_NAMES` như dòng 1. `NoNewPrivileges`: xem bên dưới |
+| M7 | "Thiếu biến": không (đủ chín tên dưới systemd) | Không cần tệp môi trường |
+| M7, gateway | Không khớp: `git ls-remote` chạy với `PATH=/usr/bin:/bin`, không D-Bus | Không chuyển biến D-Bus cho gateway; bỏ Task 10 Step 6; không cần hỏi câu R15 |
+| M8 | Dòng 1: fetch + worktree ≤ 1,7 giây, xuất + diff ≤ 0,25 giây | Làm đồng bộ; không `preparing`, không Task 10b |
+| M11 | Dòng 1 (lần 3): cgroup rỗng sau 10 giây, kể cả tiến trình `setsid` và tiến trình bỏ qua SIGHUP; container còn sống | Như spec: cổng giết nhóm tiến trình rồi thoát, `KillMode=control-group` dọn phần còn lại; container chỉ được liệt kê |
+
+Giá trị cho các Task sau (Interfaces của Task 1):
+
+- **`SETTINGS_JSON`** (Task 6): giữ mặc định Task 6 ghi,
+  `{"remoteControlAtStartup":false,"agentPushNotifEnabled":false,"permissions":{"disableBypassPermissionsMode":"disable"}}`.
+  Bản thử chỉ đo hai khoá đầu; khoá `permissions` chưa đo, đo ở nghiệm thu Task 7. Không thêm `statusLine`.
+- **`ENV_NAMES`** (Task 6): `HOME USER LOGNAME LANG PATH SHELL XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS SSH_AUTH_SOCK`.
+  Biến cố định cổng đặt thêm: `DISABLE_AUTOUPDATER=1`, `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`, `TERM`, và mới:
+  **`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`** (xem "Ngoài bảng" b).
+- **`autoMemoryDirectory`** (Task 6): không cần.
+- **`provider_init_timeout`** (Task 8): không cần đặt trong profile (khởi động lớn nhất 1,8 giây so với 60).
+- **`HOST_STEP_OVERHEAD`** (Task 2): 30. Mặc định 2 vòng, 900 giây, lệnh kiểm 300 giây:
+  (2 + 2·2)(900 + 30) + 60·(2 + 2) + 300 = 6.120 giây, dưới 8.400.
+- **Biến D-Bus cho gateway** (Task 10): không cần.
+- **`preparing`** (Task 10): không cần.
+- **`NoNewPrivileges`** (Task 7): đề xuất giữ `NoNewPrivileges=yes`. Nó không làm hỏng công cụ nào mà systemd không
+  sẵn làm hỏng: `unshare -Ur` hỏng như nhau dù có hay không có dòng này, còn `bwrap` chạy. Đây là đọc bảng theo
+  nguyên nhân, không theo chữ (theo chữ thì dòng 2 của M7 khớp, nghĩa là bỏ dòng này). Câu R25 vẫn chờ Linh ở Step 5.
+  Chưa có phiên Claude thật nào chạy dưới `NoNewPrivileges`: nghiệm thu Task 7 phải chạy một phiên như vậy trước khi
+  coi là xong.
+
+## Ngoài bảng
+
+**a. M2b, M2c: subagent chạy nền làm CAO đứng ở `processing`, hoặc làm mất kết quả subagent.**
+- Lời giao M2b gọi một subagent (công cụ Agent), một skill (superpowers) và một máy chủ MCP (context7), mỗi thứ một
+  lần. Cả ba gọi được, lời gọi lỗi 0 (lần 2).
+- Công cụ Agent chạy subagent **ở chế độ nền** dù lời gọi không truyền `run_in_background` (kết quả công cụ có
+  "Async agent launched", cả M2b lẫn M2c).
+- M2b lần 1: Claude xong lượt cuối sau khoảng 11 giây; CAO vẫn `processing` tới hạn bước, HTTP 504 sau 602,6 giây.
+- M2b lần 2: Claude xong lượt cuối sau 14,1 giây, còn 1 tác vụ nền chờ. Sau đó có thêm 2 lượt; 1 lượt
+  (`task_notification`, chỉ ghi vào bản ghi phiên) không được trả lời. Màn hình cuối vẫn giữ dòng
+  `✻ Waiting for 1 background agent to finish` phía trên ô nhập, dù subagent đã xong. CAO coi dòng đó là còn chạy
+  (`C/providers/claude_code.py:263-266` `BACKGROUND_WAIT_PATTERN`, xét ở `:1909`). Lời chú thích ở `:1904-1908` cho
+  rằng dòng này biến mất khi màn hình vẽ lại, nhưng đo thì nó không biến mất. Kết quả: CAO `processing` mãi, HTTP 504
+  sau 243 giây (hạn bước 240). Xoá terminal sau đó vẫn sạch: `DELETE` 200, `GET` sau 404, cổng đóng kết nối, nhóm
+  tiến trình không còn.
+- M2c (lần 2, lời giao xin subagent chạy tiền cảnh): công cụ Agent vẫn chạy nền. HTTP 200: Claude xong lượt cuối
+  sau 11,0 giây, CAO báo `completed` sau đó 0,3 giây. Nhưng theo sổ SDD (đọc màn hình và bản ghi phiên của lần 2),
+  CAO báo xong và gõ `/exit` trước khi subagent trả kết quả, nên kết quả subagent mất. Đây là may rủi về thời điểm, không phải cách sửa.
+
+**b. M2d: `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` sửa cả hai (lần 3).**
+- Lời giao y như M2b; chỉ khác là cổng đặt thêm biến này. Sổ của cổng ghi `claude` nhận đúng biến đó, và chỉ ở M2d.
+- Công cụ Agent chạy tiền cảnh: không có "Async agent launched". Subagent trả về qua kết quả công cụ sau 10,2 giây.
+  Claude xong lượt cuối sau 14,4 giây; CAO báo `completed` sau đó 0,6 giây; HTTP 200. Subagent, skill, MCP đều có,
+  lời gọi lỗi 0.
+- Đề xuất (theo quyết định ghi trong sổ SDD): cổng thật đặt `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` trong nhóm biến
+  cố định (Task 6), không sửa CAO. Cái giá: phiên cầu nối không chạy được tác vụ nền (Bash nền, subagent nền).
+  Mô hình bước là một lượt chặn, nên chấp nhận được.
+
+**c. M3: chế độ `auto` cho force-push tới remote `file://` qua, không hộp thoại.** Ở chặng 2 không có gì tất định
+ngăn người làm `git push` lên `origin` của repo run (là GitHub). Lời hứa "mức `branch` không ghi gì lên GitHub" hiện
+chỉ dựa vào lời nhắc. Câu hỏi ở Step 5.
+
+**d. M11: container sống qua `DELETE`.** Container thuộc `dockerd`, nằm ngoài cgroup của unit, nên không bị dọn. Khớp
+dòng "container chỉ được liệt kê" của bảng. Sổ SDD đưa thêm một câu hỏi lên Step 5: có tự dừng container sinh ra
+trong run không.
+
+**e. Lần 2, M11 bị bộ chặn của Claude Code từ chối vì lệnh `sleep`.** Đó là luật của chính Claude Code, không phải
+số đo cgroup. Lần 3 đo lại bằng `python3`.
+
+**f. M7: trong môi trường của gateway, `kubectl` và `aws` trả 127 (không có trong `PATH`), còn `gh` chạy.** Gateway
+không cần hai công cụ đó; ghi để biết.
+
+## Câu hỏi cho Linh (Step 5)
+
+Gửi một tin, kèm đường dẫn tệp này. Không có câu trả lời thì không viết mã từ Task 2.
+
+1. **Việc 1, phạm vi quyền.** Ở chế độ `host`, người làm chạy bằng tài khoản của bạn, với mọi quyền ở rủi ro 1: quản
+   trị cụm prod, Secret, GitHub, `.env` có token sàn, khoá SSH, AWS, root qua nhóm `docker` và cả `lxd`. Các đường
+   người làm tự nới được chính cầu nối mà plan không chặn: tự duyệt kế hoạch kế tiếp; sửa `gateway.json`, tệp chờ
+   duyệt hay sổ run; thay `~/.local/bin/claude` hay thêm hook vào `~/.claude/settings.json`. Bạn đồng ý không?
+2. **Việc 4, repo.** Chặng 2 chỉ một repo; đề xuất `chalicelab-workspace`.
+3. **Việc 5, chế độ `auto`.** M3: `auto` không chặn `git push --force` tới remote `file://`, không hộp thoại. Giữ
+   `auto` không?
+4. **Phần agent tự quyết, có hệ quả ở chặng 2:**
+   - Remote Control tắt cho phiên cầu nối: M5 cho thấy phiên có `--settings` không hiện. Thông báo đẩy cũng tắt.
+   - Chế độ `auto`.
+   - Một run một lúc, chặt hơn spec: một run CAO bất kỳ cũng chặn.
+   - Không tự dừng container.
+   - Mặc định 2 vòng.
+   - Chốt run không cần tiến trình canh.
+   - Sửa tệp chỉ dẫn agent thì chỉ liệt kê ở đầu kết quả.
+   - Mới: phiên cầu nối chạy với `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`, nên không có tác vụ nền ("Ngoài bảng" b).
+5. **Câu hỏi đã có từ lúc viết plan, mỗi câu có đề xuất:**
+   - R7: màn hình của bước người làm hết hạn không ra ChatGPT, chỉ đọc ở máy bằng `gateway screen`.
+   - R17: ở mức `branch` người làm không ghi gì lên GitHub, kể cả issue và bảng việc.
+   - R18: người làm không ghi vào ghi nhớ của bạn, và kết quả liệt kê tệp ghi nhớ bị đổi.
+   - R25: `NoNewPrivileges=yes` ép "không `sudo`" ở tầng hệ điều hành. M7: không công cụ nào hỏng vì nó
+     (`unshare -Ur` hỏng dưới systemd dù có hay không). Đề xuất giữ.
+   - R15 không cần hỏi nữa: M7 cho thấy gateway fetch được mà không cần D-Bus.
+6. **Câu hỏi mới sau bản thử:**
+   - **Chặn hay phát hiện push.** Đề xuất: lúc đóng run, cổng so mọi ref của `origin` (GitHub) trước và sau run, nên
+     push nào lên repo đó cũng bị phát hiện và báo trong kết quả. Cộng thêm các lớp chặn, dù lách được: `pushurl` của
+     worktree trỏ tới chỗ không tồn tại (worktree dùng chung `.git/config`, nên cần cấu hình riêng cho worktree), và
+     hook PreToolUse từ chối `git push` và `gh pr`. Hay bạn chấp nhận như hiện nay?
+   - **Container.** Container do người làm bật sống qua lúc đóng phiên (M11). Lệnh chốt run dừng các container sinh ra
+     trong run, hay chỉ liệt kê như spec (mục "Không tự dừng container" ở câu 4)?
+   - **Báo lỗi CAO lên upstream?** Dòng `✻ Waiting for … background agent` còn lại trên màn hình làm CAO
+     `processing` mãi ("Ngoài bảng" a).
+   - **Dấu vết của ba lần chạy:** giữ hay xoá 4 thư mục dự án trong `~/.claude/projects/` (3 thư mục
+     `…chalicelab-runs-probe-*`, 1 của bản clone M3) và 4 mục tương ứng trong `~/.claude.json`.
+   - **Ảnh `busybox:latest`** lần 3 kéo về: giữ hay xoá.
+7. **Việc 2, mức giao (nhắc trước).** Chặng 2 chỉ có `branch`, `max_deliver` để `branch`. Mặc định đề xuất về sau là
+   `pr`. `merge` (chặng 4) nghĩa là một run khởi động từ ChatGPT đưa được mã lên prod mà bạn không nhìn lại sau lúc
+   duyệt.
 
 ## Bước 4: M13 trong hộp (★, chờ Linh đồng ý tắt hộp; chưa chạy)
 
