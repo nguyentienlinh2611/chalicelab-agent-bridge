@@ -402,10 +402,36 @@ Gửi một tin, kèm đường dẫn tệp này. Không có câu trả lời th
    `pr`. `merge` (chặng 4) nghĩa là một run khởi động từ ChatGPT đưa được mã lên prod mà bạn không nhìn lại sau lúc
    duyệt.
 
-## Bước 4: M13 trong hộp (★, chờ Linh đồng ý tắt hộp; chưa chạy)
+## Bước 4: M13 trong hộp (★, Linh đồng ý 14/12, đo 22:34–22:36)
 
-_(chưa đo)_
+Tắt tunnel rồi hộp lúc 22:34:58 (không có phiên CAO nào đang chạy), chạy ba lần `box.py run -- sh -c …` với cùng
+`STATE`, bật lại hộp lúc 22:35:36 (CAO sẵn sau 3 giây) và tunnel lúc 22:35:42. Chỉ ghi mã thoát và số đếm.
+
+| Ca | Cách | Kết quả |
+|---|---|---|
+| A | Không giới hạn (đối chứng) | thư mục `logs` của CAO đọc được, 14 mục |
+| B | `bwrap --dev-bind / / --tmpfs …/logs` lồng trong hộp | mã 1, "No permissions to create a new namespace": **không được** |
+| C1 | Luật hiện nay của shim `codex` (`--ro /` …) | `ls logs` mã 0: reviewer đọc được `logs` (đúng rủi ro 4) |
+| C2 | Như C1, rồi `codex sandbox -c features.use_legacy_landlock=true -- ls /workspace` | mã 0, chạy được (không có cờ cũ thì mã 1, lỗi bwrap như B) |
+| D1 | Landlock không `--ro /`: cho đọc từng anh em dọc đường tới `logs` (42 luật, trừ `logs`) | `ls logs` mã 2, `ls /` mã 2: che được |
+| D2 | Như D1, rồi sandbox của Codex chạy `ls /workspace` (cả khi gọi `/usr/bin/ls`) | mã 101, "Failed to execvp …: Permission denied": sandbox của Codex **không chạy** |
+| D5 | Như D1, `/usr/bin/ls /workspace` không qua sandbox của Codex | mã 0 |
+
+Kết luận: không cách nào vừa che `logs` vừa giữ sandbox của Codex chạy được. Cách D che được, nhưng sandbox Landlock
+cũ của Codex cần quyền đọc rộng hơn (chưa tìm ra đúng đường nào; ghi nhận, không đào thêm). Theo plan: **rủi ro 4 giữ
+nguyên như đã ghi, không có mã nào đổi**, Task 7 không thêm bước che `logs`.
 
 ## Bước 5: câu trả lời của Linh
 
-_(chưa có)_
+Ngày 14/12/2026, nguyên văn: "đồng ý hết đề xuất, M13 cũng đồng ý".
+
+Nghĩa là, theo từng câu ở mục "Câu hỏi cho Linh": (1) chấp nhận phạm vi quyền ở chặng 2, mức `branch`; (2) repo
+`chalicelab-workspace`; (3) và (6, push) thêm phát hiện push lúc chốt run (so ref của `origin` trước/sau) cộng các
+lớp chặn lách được (hook PreToolUse; `pushurl` qua biến `GIT_CONFIG_*` trong môi trường của `claude`, không sửa
+`.git/config` của repo thật); (4) giữ `auto`, chấp nhận cách gỡ M2b bằng `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`,
+và các mục agent tự quyết; (5) R7, R17, R18 như đề xuất, giữ `NoNewPrivileges=yes` (nghiệm thu Task 7 chạy một phiên
+thật, hỏng thì bỏ); (6) container chỉ liệt kê, không tự dừng; không báo lỗi CAO lên upstream; xoá dấu vết của bản thử
+và ảnh `busybox:latest` (đã xoá 14/12 22:3x: 4 thư mục dự án, 1 mục trong `~/.claude.json` — lúc xoá chỉ còn mục của bản clone M3,
+ba thư mục run không còn mục — và ảnh); câu thông báo điện thoại không có câu trả lời riêng, giữ "đã đặt tắt, chưa kiểm".
+Câu 7 (mức giao): ghi thêm rằng spec mục 16 (14/12) đã thêm nút **Gộp** thứ hai trên Telegram trước mỗi lần gộp ở
+chặng 4, nên `merge` không còn là "không nhìn lại sau lúc duyệt".
