@@ -25,7 +25,11 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal
 
-GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
+# GIT_NO_REPLACE_OBJECTS, GIT_GRAFT_FILE: worktree dùng chung ref với repo thật, nên người làm chạy được `git replace`
+# (hay ghi info/grafts) từ worktree của mình; không có hai biến này thì log, diff, ls-tree, cat-file cho thấy nội dung
+# khác với commit thật mà rev-parse vẫn trả (R38).
+GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_REPLACE_OBJECTS": "1",
+           "GIT_GRAFT_FILE": "/dev/null"}
 GIT_FLAGS = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
 # Biến làm git đọc repo khác với `-C <đường dẫn>`: bỏ khỏi env của người gọi.
 _REPO_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
@@ -289,17 +293,24 @@ def heads(run_dir: Path, repos: dict, branch: str) -> dict[str, dict]:
         _check_base(base)
         wt = Path(run_dir) / name
         head = _sha(source, f"refs/heads/{branch}")
+        # Git hỏng hay quá hạn là lỗi, không phải một bảng trống: agent_files rỗng phải nghĩa là "không đổi".
+        err = RunDirError(f"reading the branch table for {name} failed")
         commits, diff_stat, changed = [], "", []
         if head is not None:
-            p = _git(source, "log", "--no-show-signature", "--no-color", f"--max-count={LIST_MAX}",
-                     "--format=%H %s", f"{base}..{head}")
-            commits = _text(p.stdout).splitlines()[:LIST_MAX] if _ok(p) else []
-            p = _git(source, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--stat",
-                     f"--stat-count={LIST_MAX}", base, head)
-            diff_stat = _text(p.stdout) if _ok(p) else ""
-            p = _git(source, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", base, head)
-            changed = [f for f in p.stdout.split(b"\0") if f] if _ok(p) else []
-        dirty = (_status(wt) or []) if wt.is_dir() else []
+            log = _git(source, "log", "--no-show-signature", "--no-color", f"--max-count={LIST_MAX}",
+                       "--format=%H %s", f"{base}..{head}")
+            stat_ = _git(source, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--stat",
+                         f"--stat-count={LIST_MAX}", base, head)
+            names = _git(source, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z",
+                         base, head)
+            if not (_ok(log) and _ok(stat_) and _ok(names)):
+                raise err
+            commits = _text(log.stdout).splitlines()[:LIST_MAX]
+            diff_stat = _text(stat_.stdout)
+            changed = [f for f in names.stdout.split(b"\0") if f]
+        dirty = _status(wt) if wt.is_dir() else []
+        if dirty is None:
+            raise err
         agent = sorted({_text(f) for f in changed + dirty if _is_agent_file(f)})
         out[name] = {"base": base, "head": head, "commits": commits, "diff_stat": diff_stat,
                      "uncommitted": [_text(f) for f in dirty[:LIST_MAX]], "agent_files": agent}
