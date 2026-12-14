@@ -1806,3 +1806,44 @@ def test_a_symlinked_runs_root_stops_the_gateway_only_with_a_host_workspace(stat
     set_workspaces(state, cl=host_cfg(home_repo))
     with pytest.raises(SystemExit, match="symlink"):
         gateway._check_config()
+
+
+@pytest.mark.parametrize("how, msg", [
+    ("symlink", "source must be a git repository under ~/Documents"),
+    ("worktree", "source must be a git repository under ~/Documents"),
+    ("git_symlink", "source must be a git repository under ~/Documents"),
+    ("cmd_not_str", "check_cmd must be a string"),
+    ("cmd_false", "check_cmd must be a string"),
+    ("cmd_long", "check_cmd must be a string of at most 2000"),
+    ("primary_list", "primary must be one of the repos"),
+])
+def test_host_source_and_command_rules_each_have_a_guard(state, home_repo, how, msg):
+    docs = home_repo.parent
+    repo, extra = home_repo, {}
+    if how == "symlink":
+        (docs / "lnk").symlink_to(home_repo)
+        repo = docs / "lnk"
+    elif how == "worktree":
+        git(home_repo, "commit", "-q", "--allow-empty", "-m", "x")
+        git(home_repo, "worktree", "add", "-q", str(docs / "wt"))
+        repo = docs / "wt"
+    elif how == "git_symlink":
+        other = docs / "other"
+        other.mkdir()
+        git(other, "init", "-q")
+        mirror = docs / "mirror"
+        mirror.mkdir()
+        (mirror / ".git").symlink_to(other / ".git")
+        repo = mirror
+    cfg = host_cfg(repo)
+    if how == "cmd_not_str":
+        cfg["repos"][repo.name]["check_cmd"] = 5
+    elif how == "cmd_false":
+        cfg["repos"][repo.name]["check_cmd"] = False
+    elif how == "cmd_long":
+        cfg["repos"][repo.name]["check_cmd"] = "x" * 2001
+    elif how == "primary_list":
+        cfg["primary"] = ["r"]
+    set_workspaces(state, cl=cfg)
+    with pytest.raises(SystemExit, match=msg):
+        gateway._check_config()

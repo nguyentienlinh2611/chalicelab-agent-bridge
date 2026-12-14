@@ -79,13 +79,12 @@ def main() -> int:
         cache = None
     claude = [(m, e) for role, m, e in todo if role == "executor"]
     try:  # workspace luôn lấy từ cấu hình thật: đó là nơi người làm chạy và nơi Claude đã được tin cậy
-        workspace = probe_workspace(json.loads((STATE / "gateway.json").read_text())["workspaces"])
+        workspace, why = probe_workspace(json.loads((STATE / "gateway.json").read_text())["workspaces"]), ""
+        why = "" if workspace else "gateway.json không có workspace chế độ box để mở Claude trong hộp"
     except (OSError, ValueError, KeyError, TypeError):
-        workspace = ""
-    if claude and not workspace:  # chỉ còn workspace `host` (hoặc không có): không có hộp để mở Claude
-        print("Bỏ phần đo Claude: gateway.json không có workspace chế độ box để mở Claude trong hộp.\n")
-        todo = [c for c in todo if c[0] != "executor"]
-        claude = []
+        workspace, why = "", "không đọc được gateway.json thật để chọn workspace mở Claude"
+    if claude and not workspace:  # không có hộp để mở Claude: bỏ phép đo, nhưng ca Claude vẫn TRƯỢT (thoát 1)
+        print(f"Bỏ phần đo Claude: {why}.\n")
     screens = dict(zip(claude, claude_screens(claude, workspace))) if claude and workspace else {}
 
     rows = []
@@ -98,7 +97,7 @@ def main() -> int:
         else:
             seen = options.claude_banner(screens.get((model, effort), ""))
             ok = seen["recognized"] and seen["effort"] == (effort or None)
-            note = "" if ok else ("gateway.json thật không có workspace nào để mở Claude" if not workspace
+            note = "" if ok else (why if not workspace
                                   else "CLI không lên hoặc không nhận model này" if not seen["recognized"]
                                   else f"banner ghi mức {seen['effort'] or 'trống'}, không phải {effort or 'trống'}")
         rows.append((role, model, effort or "-", "ĐẠT" if ok else "TRƯỢT", note))

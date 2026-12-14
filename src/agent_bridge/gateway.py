@@ -216,7 +216,7 @@ def _host_config(name: str, cfg: dict) -> dict:
                              "the main checkout and not a worktree)")
         if rname != Path(src).name or not NAME.fullmatch(rname):
             raise ValueError("repo name must equal the folder name")
-        cmd = r.get("check_cmd") or ""
+        cmd = r.get("check_cmd", "")
         if not isinstance(cmd, str) or len(cmd) > 2000:
             raise ValueError("check_cmd must be a string of at most 2000 characters")
         t = r.get("check_timeout", options.CHECK_TIMEOUT_DEFAULT)
@@ -224,7 +224,7 @@ def _host_config(name: str, cfg: dict) -> dict:
             raise ValueError(f"check_timeout must be 1-{options.CHECK_TIMEOUT_MAX}")
         out[rname] = {"source": Path(src), "check_cmd": cmd, "check_timeout": t}
     primary = cfg.get("primary", next(iter(out)))
-    if primary not in out:
+    if not isinstance(primary, str) or primary not in out:
         raise ValueError("primary must be one of the repos")
     return {"primary": primary, "repos": out, "max_deliver": deliver, "default_rounds": rounds}
 
