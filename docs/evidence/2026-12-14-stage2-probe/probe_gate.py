@@ -18,7 +18,9 @@ Cấu hình (GATE.json, run_probe.py ghi trước mỗi bước):
     claude       đường dẫn tệp chạy (đã phân giải)
     cwd          thư mục chạy claude (không lấy từ client)
     settings     chuỗi JSON cho --settings, hoặc null
-    extra_env    biến thêm cho bước này (ví dụ GIT_ALLOW_PROTOCOL cho M3)
+    extra_env    biến thêm cho bước này (ví dụ GIT_ALLOW_PROTOCOL cho M3); không được trùng tên trong OPTIONAL_ENV
+    optional_env danh sách TÊN biến xin thêm cho bước này, chỉ chọn trong OPTIONAL_ENV (M2d); giá trị luôn lấy từ
+                 OPTIONAL_ENV, không từ cấu hình hay client; tên lạ thì cổng từ chối kết nối. Không có = như cũ.
     prompt_root  thư mục duy nhất được nhận tệp lời nhắc (CAO_HOME_DIR/tmp của CAO thử)
     prompts      thư mục cổng chép lời nhắc sang (600)
     records      thư mục ghi sổ của từng kết nối (thô, không commit)
@@ -47,6 +49,9 @@ import time
 ENV_NAMES = ("HOME", "USER", "LOGNAME", "LANG", "PATH", "SHELL", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
              "SSH_AUTH_SOCK")
 FIXED_ENV = {"CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN": "1", "DISABLE_AUTOUPDATER": "1"}
+# Biến bản thử được xin thêm cho một bước (M2d: tắt tác vụ nền của Claude Code). Danh sách cố định: cấu hình của bước
+# chỉ chọn TÊN trong đây, giá trị luôn là giá trị ở đây; client (CAO) không có đường nào chạm tới.
+OPTIONAL_ENV = {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
 TERMS = ("tmux-256color", "screen-256color", "xterm-256color")
 IDS = re.compile(r"[A-Za-z0-9_-]{1,64}")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -183,13 +188,30 @@ def build_argv(argv_in: list[str], cfg: dict, tid: str, rec: Record) -> list[str
     return out
 
 
+def optional_env(cfg: dict) -> dict:
+    """Biến xin thêm của bước: `optional_env` của cấu hình phải là danh sách tên trong OPTIONAL_ENV (không có = rỗng);
+    giá trị lấy từ OPTIONAL_ENV. Bất cứ thứ gì khác (tên lạ, không phải danh sách, phần tử không phải chuỗi, kể cả
+    một dict tên → giá trị) bị từ chối."""
+    names = cfg.get("optional_env")
+    if names is None:
+        return {}
+    if not isinstance(names, list) or any(not isinstance(n, str) or n not in OPTIONAL_ENV for n in names):
+        raise PermissionError("optional_env chỉ nhận danh sách tên trong OPTIONAL_ENV")
+    return {n: OPTIONAL_ENV[n] for n in names}
+
+
 def build_env(hdr: dict, cfg: dict) -> dict:
+    """Môi trường của claude. Chỉ `term` lấy từ client (theo danh sách); phần còn lại từ cổng và cấu hình của bước."""
     env = {k: os.environ[k] for k in ENV_NAMES if k in os.environ}
     env.update(FIXED_ENV)
     term = hdr.get("term")
     env["TERM"] = term if term in TERMS else "xterm-256color"
-    for k, v in (cfg.get("extra_env") or {}).items():
+    extra = cfg.get("extra_env") or {}
+    if any(str(k) in OPTIONAL_ENV for k in extra):  # biến của OPTIONAL_ENV chỉ đi đường optional_env, giá trị cố định
+        raise PermissionError("extra_env không được đặt biến của OPTIONAL_ENV")
+    for k, v in extra.items():
         env[str(k)] = str(v)
+    env.update(optional_env(cfg))
     return env
 
 
@@ -286,14 +308,16 @@ def serve(sock: socket.socket, cfg: dict) -> int:
         rec.set(sid=sid)  # bản đầy đủ chỉ ở sổ thô, để tìm bản ghi phiên (M1)
     try:
         argv = build_argv(argv_in, cfg, tid, rec)
+        env = build_env(hdr, cfg)
     except (PermissionError, OSError, ValueError) as e:
         msg = f"probe-gate: từ chối: {e}".encode()
         rec.set(refused=str(e), end_reason="refused", exit_code=126)
         sock.sendall(frame(b"E", msg) + frame(b"X", struct.pack(">i", 126)))
         return 126
-    env = build_env(hdr, cfg)
     pid, master = spawn(argv, env, cfg["cwd"], rows, cols)
-    rec.set(t_spawn=time.time(), child_pid=pid, env_names=sorted(env))
+    # optional_env: tên và giá trị (chỉ có thể là giá trị cố định của OPTIONAL_ENV) mà claude thật sự nhận
+    rec.set(t_spawn=time.time(), child_pid=pid, env_names=sorted(env),
+            optional_env={k: env[k] for k in OPTIONAL_ENV if k in env})
     try:
         return relay(sock, cfg, rec, hdr, pid, master)
     except BaseException:
