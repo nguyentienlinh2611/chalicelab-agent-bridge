@@ -54,8 +54,7 @@ WORD = re.compile(r"[A-Za-z0-9._:\[\]-]{1,100}")
 MODES = ("auto", "acceptEdits", "default", "plan")
 VALUE_FLAGS = {"--permission-mode", "--session-id", "--model", "--effort", "--fallback-model",
                "--append-system-prompt-file", "--disallowedTools"}
-REFUSED = re.compile(r"--(?:dangerously-|allow-dangerously-).*|--(?:mcp-config|strict-mcp-config|agent|resume|settings|"
-                     r"plugin-dir|add-dir|continue|print)(?:=.*)?|-[cpr]")
+ONCE = {"--permission-mode", "--session-id", "--append-system-prompt-file"}
 PROMPT_MAX = 256 * 1024
 HEADER_MAX = 64 * 1024
 ANSI = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
@@ -92,7 +91,8 @@ class Record:
     def __init__(self, directory: str, tid: str):
         self.path = os.path.join(directory, f"{tid}-{os.getpid()}.json")
         self.data: dict = {"pid": os.getpid(), "terminal_id": tid, "winsizes": [], "pastes_open": 0,
-                           "pastes_close": 0, "enters": 0, "input_bytes": 0, "output_bytes": 0, "signals": []}
+                           "pastes_close": 0, "enters": 0, "enters_before_paste": 0, "downs_before_paste": 0,
+                           "bytes_before_paste": 0, "input_bytes": 0, "output_bytes": 0, "signals": []}
         try:
             with open("/proc/self/cgroup") as f:
                 self.data["cgroup"] = f.read().strip().split("::", 1)[-1]
@@ -138,33 +138,38 @@ def copy_prompt(path: str, cfg: dict, tid: str) -> str:
 
 
 def build_argv(argv_in: list[str], cfg: dict, tid: str, rec: Record) -> list[str]:
-    """Dựng lại argv từ danh sách cho phép. Cờ lạ không nguy hiểm thì cho qua và ghi lại (bản thử cần biết CAO gửi
-    gì); cờ nguy hiểm thì từ chối."""
-    out, unknown, i = [cfg["claude"]], [], 1
+    """Dựng lại argv chỉ từ danh sách cho phép: mỗi cờ là một đối số riêng trong VALUE_FLAGS, giá trị là đối số kế
+    tiếp và phải qua kiểm. Mọi thứ khác (cờ lạ, dạng `--x=…`, cờ ngắn gộp, đối số không phải cờ, chữ
+    bypassPermissions ở bất cứ đâu) bị từ chối; argv lạ vẫn được ghi vào sổ trước khi từ chối, để M4 biết CAO gửi gì.
+    Task 6 không được chép kiểu cho qua cờ lạ."""
+    out, seen, i = [cfg["claude"]], set(), 1
+    unknown = [a for j, a in enumerate(argv_in[1:], 1)
+               if a not in VALUE_FLAGS and not (j > 1 and argv_in[j - 1] in VALUE_FLAGS)]
+    rec.set(unknown_args=mask(unknown))
+    if any("bypasspermissions" in a.lower() for a in argv_in):
+        raise PermissionError("có bypassPermissions trong argv")
     while i < len(argv_in):
         a = argv_in[i]
-        if REFUSED.fullmatch(a):
-            raise PermissionError(f"cờ bị cấm: {a.split('=', 1)[0]}")
-        if a in VALUE_FLAGS:
-            if i + 1 >= len(argv_in):
-                raise PermissionError(f"thiếu giá trị cho {a}")
-            v = argv_in[i + 1]
-            ok = {"--permission-mode": v in MODES, "--session-id": bool(UUID.fullmatch(v)),
-                  "--append-system-prompt-file": True}.get(a, bool(WORD.fullmatch(v)))
-            if not ok:
-                raise PermissionError(f"giá trị không hợp lệ cho {a}")
-            if a == "--append-system-prompt-file":
-                v = copy_prompt(v, cfg, tid)
-            out += [a, v]
-            i += 2
-            continue
-        unknown.append(a)
-        out.append(a)
-        i += 1
+        if a not in VALUE_FLAGS:
+            raise PermissionError(f"đối số không có trong danh sách cho phép: {a.split('=', 1)[0][:40]}")
+        if a in ONCE and a in seen:
+            raise PermissionError(f"{a} lặp lại")
+        seen.add(a)
+        if i + 1 >= len(argv_in):
+            raise PermissionError(f"thiếu giá trị cho {a}")
+        v = argv_in[i + 1]
+        ok = {"--permission-mode": v in MODES, "--session-id": bool(UUID.fullmatch(v)),
+              "--append-system-prompt-file": v.startswith("/")}.get(a, bool(WORD.fullmatch(v)) and v[0] != "-")
+        if not ok:
+            raise PermissionError(f"giá trị không hợp lệ cho {a}")
+        if a == "--append-system-prompt-file":
+            v = copy_prompt(v, cfg, tid)
+        out += [a, v]
+        i += 2
     if cfg.get("settings"):
         json.loads(cfg["settings"])
         out += ["--settings", cfg["settings"]]
-    rec.set(argv_out=mask(out[1:]), unknown_args=unknown)
+    rec.set(argv_out=mask(out[1:]))
     return out
 
 
@@ -279,10 +284,29 @@ def serve(sock: socket.socket, cfg: dict) -> int:
     env = build_env(hdr, cfg)
     pid, master = spawn(argv, env, cfg["cwd"], rows, cols)
     rec.set(t_spawn=time.time(), child_pid=pid, env_names=sorted(env))
+    try:
+        return relay(sock, cfg, rec, hdr, pid, master)
+    except BaseException:
+        kill_group(pid, float(cfg.get("kill_grace", 3)), rec)  # lỗi giữa chừng: không để claude sống một mình
+        rec.set(end_reason="gate_error", group_alive_after=group_alive(pid))
+        raise
+
+
+def relay(sock: socket.socket, cfg: dict, rec: Record, hdr: dict, pid: int, master: int) -> int:
     os.set_blocking(master, False)
     sock.setblocking(False)
     inbuf, to_master, to_sock = bytearray(hdr["_rest"]), bytearray(), bytearray()
     tail_out, tail_in = b"", b""
+    pre_out, pre_saved = bytearray(), False  # màn hình trước lời giao: run_probe.py tìm hộp thoại lúc đầu trong đó
+
+    def save_pre() -> None:
+        nonlocal pre_saved
+        if pre_saved:
+            return
+        pre_saved = True
+        fd = os.open(rec.path[:-5] + ".pre.txt", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(ANSI.sub(b"", bytes(pre_out)))
     exit_code, reason = None, None
     while True:
         for kind, data in frames(inbuf):
@@ -293,8 +317,14 @@ def serve(sock: socket.socket, cfg: dict) -> int:
                 rec.data["pastes_open"] += scan.count(PASTE_OPEN) - tail_in.count(PASTE_OPEN)
                 rec.data["pastes_close"] += scan.count(PASTE_CLOSE) - tail_in.count(PASTE_CLOSE)
                 rec.data["enters"] += data.count(b"\r")
+                if "t_first_paste" not in rec.data:  # phím CAO gõ trước lời giao = nó trả lời một hộp thoại lúc đầu
+                    pre = data.split(PASTE_OPEN, 1)[0]
+                    rec.data["enters_before_paste"] += pre.count(b"\r")
+                    rec.data["downs_before_paste"] += pre.count(b"\x1b[B") + pre.count(b"\x1bOB")
+                    rec.data["bytes_before_paste"] += len(pre)
                 if PASTE_OPEN in scan and "t_first_paste" not in rec.data:
                     rec.data["t_first_paste"] = time.time()
+                    save_pre()
                 if b"/exit" in scan and "t_exit_typed" not in rec.data:
                     rec.data["t_exit_typed"] = time.time()
                 tail_in = scan[-16:]
@@ -337,6 +367,8 @@ def serve(sock: socket.socket, cfg: dict) -> int:
             elif data:
                 to_sock += frame(b"D", data)
                 rec.data["output_bytes"] += len(data)
+                if not pre_saved and len(pre_out) < (1 << 20):
+                    pre_out += data
                 if "t_banner" not in rec.data:
                     tail_out = (tail_out + data)[-8192:]
                     if BANNER.search(ANSI.sub(b"", tail_out)):
@@ -373,6 +405,7 @@ def serve(sock: socket.socket, cfg: dict) -> int:
             except OSError:
                 reason = "client_closed"
                 break
+    save_pre()
     if reason == "client_closed":
         rec.set(t_eof=time.time())
         kill_group(pid, float(cfg.get("kill_grace", 3)), rec)

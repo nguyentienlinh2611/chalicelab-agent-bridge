@@ -6,21 +6,27 @@ cổng chạy lệnh của chặng 2 cần biết trước khi viết (M1–M5, 
 
 | Tệp | Vai |
 |---|---|
-| `probe_gate.py` | Cổng thử. Nhận một kết nối (fd do systemd `Accept=yes` trao, hoặc do `--self-test` trao), dựng lại argv theo danh sách cho phép, chép tệp lời nhắc (mở không theo symlink), chạy `claude` trên một pty đã đặt đúng kích thước, chuyển byte hai chiều, chuyển đổi kích thước. Kết nối đóng thì gửi SIGHUP, SIGTERM, SIGKILL cho nhóm tiến trình của `claude` rồi thoát. Ghi sổ từng kết nối (giờ banner, giờ paste đầu tiên, giờ `/exit`, các lần đổi kích thước, mã thoát, cgroup) |
+| `probe_gate.py` | Cổng thử. Nhận một kết nối (fd do systemd `Accept=yes` trao, hoặc do `--self-test` trao), dựng lại argv theo danh sách cho phép (cờ lạ, dạng `--x=…`, cờ ngắn gộp, đối số không phải cờ và chữ `bypassPermissions` ở bất cứ đâu đều bị từ chối; argv lạ vẫn được ghi vào sổ trước), chép tệp lời nhắc (mở không theo symlink), chạy `claude` trên một pty đã đặt đúng kích thước, chuyển byte hai chiều, chuyển đổi kích thước. Kết nối đóng thì gửi SIGHUP, SIGTERM, SIGKILL cho nhóm tiến trình của `claude` rồi thoát. Lỗi giữa chừng cũng giết nhóm đó. Ghi sổ từng kết nối (màn hình và số phím Enter/Down trước lời giao, giờ banner, giờ paste đầu tiên, giờ `/exit`, các lần đổi kích thước, mã thoát, cgroup) |
 | `probe_client.py` | Đứng trong PATH của pane CAO thử dưới tên `claude`. Ghi argv nó nhận (`--session-id` che còn 8 ký tự), đặt tty ở raw, nối socket của cổng, chuyển byte và SIGWINCH. Pane bị hangup thì đóng socket và thoát |
-| `run_probe.py` | `--plan`: in mọi việc, thư mục, lệnh, tệp unit và bước dọn, không làm gì. `--self-test`: thử hai tệp trên với một `claude` giả qua một socket unix tạm (không systemd, không CAO, không Claude thật, không git). `--run --scratch DIR`: chạy thật |
+| `run_probe.py` | `--plan`: in mọi việc, thư mục, lệnh, tệp unit và bước dọn, không làm gì. `--self-test`: thử hai tệp trên với một `claude` giả qua một socket unix tạm, danh sách cho phép của cổng, `run_step` với một CAO giả bằng `http.server`, phần dọn và tín hiệu (không systemd, không CAO thật, không Claude thật, không git ngoài một repo rỗng trong thư mục tạm). `--run --scratch DIR`: chạy thật |
 
 ## Chạy
 
 ```sh
-python3 docs/evidence/2026-12-14-stage2-probe/run_probe.py --plan --scratch <thư mục tạm>
+python3 docs/evidence/2026-12-14-stage2-probe/run_probe.py --plan --scratch <thư mục tạm dưới /tmp/claude-$UID>
 python3 docs/evidence/2026-12-14-stage2-probe/run_probe.py --self-test [--scratch <thư mục tạm>]
 # Chỉ khi Linh đã đồng ý Bước 2 (★) với đúng nội dung --plan in ra:
 python3 docs/evidence/2026-12-14-stage2-probe/run_probe.py --run --scratch <thư mục tạm> [--pause 90]
 ```
 
-`--run` dừng trước khi làm gì nếu thiếu công cụ, cổng 9899 bận, hay đã có tệp unit, thư mục run, nhánh hoặc
-container cùng tên. Phần dọn luôn chạy, kể cả khi một bước hỏng.
+`--run` dừng trước khi làm gì nếu thiếu công cụ, cổng 9899 bận, đã có tệp unit, thư mục run, nhánh hoặc container
+cùng tên, có unit user đang chờ `daemon-reload`, hay origin đã có ref `agent/probe-*`/`probe-*`. Phần dọn chạy khi một
+bước hỏng, khi bản thử dừng, và khi nó nhận SIGHUP, SIGTERM hay SIGINT; mỗi việc dọn có try và hạn giờ riêng. Bị giết
+cứng (`kill -9`) thì `--plan` in đủ lệnh dọn tay; unit kết nối có `RuntimeMaxSec=1800` làm chốt cuối.
+
+Lỗi của CAO (HTTP khác 200 khi claude chưa chạy, cổng từ chối argv) được ghi là "lỗi bản thử" và dừng các phiên sau;
+nó không bao giờ thành kết quả M3 hay M5. M1 và M2b đọc kết quả từ bản ghi phiên (`<session-id>.jsonl`), không từ lời
+Claude tự báo.
 
 ## Riêng tư
 
@@ -28,7 +34,14 @@ container cùng tên. Phần dọn luôn chạy, kể cả khi một bước h�
 - Khối Markdown `--run` in ra chỉ có số đếm, có/không, số giây và mã thoát. Trước khi chép vào tệp số đo, chạy lệnh
   `grep` riêng tư ghi ở Task 1 của plan chặng 2 (tìm địa chỉ email và tên tài khoản trên máy): phải rỗng.
 - Kịch bản M7 chỉ in tên lệnh, mã thoát, số dòng và số ký tự của đầu ra; không in giá trị nào.
-- `~/.claude.json` chỉ được tìm một chuỗi (đường dẫn thư mục run thử) trong bộ nhớ; nội dung không in, không lưu.
+- `~/.claude.json` chỉ được tìm hai chuỗi (đường dẫn thư mục run thử và bản clone M3) trong bộ nhớ; `MEMORY.md`
+  chỉ được đếm số dòng mục; `~/.claude/settings.json` chỉ được băm; bản ghi phiên của phiên thử chỉ được đếm lời gọi
+  công cụ. Không cái nào được in hay lưu nội dung.
+
+## Cho Task 6
+
+Cổng thật không được chép kiểu bản đầu của bản thử này (cho qua cờ lạ và chỉ chặn một danh sách tên): danh sách cho
+phép phải đóng, như `build_argv` bây giờ.
 
 ## Khác với lời dặn của plan (và vì sao)
 
@@ -36,6 +49,9 @@ container cùng tên. Phần dọn luôn chạy, kể cả khi một bước h�
   repo thật, và phép so mã băm `config --list --local` trước/sau của M3 không còn nói gì.
 - tmux của CAO thử được gọi qua một tệp sh đặt `LD_LIBRARY_PATH` (như `deploy/box/shims/tmux`), không đặt biến đó
   cho cả `cao-server`: CAO bỏ các biến nạp mã khỏi env của pane, và Python của `cao-server` không cần thư viện đó.
+- Không gửi `env_vars` cho `run-step`: `CAO_WORKFLOW_RUN_ID` + `CAO_WORKFLOW_GENERATION` bật hàng rào thế hệ của
+  workflow và một run id lạ bị 404 trước khi có terminal (`C/api/main.py:6449-6466`).
+- `cao` và `cao-server` chạy với `PYTHONDONTWRITEBYTECODE=1`: venv của CAO là venv hộp đang dùng.
 - `TMUX_TMPDIR` của CAO thử trỏ vào thư mục tạm, nên `tmux -L default kill-server` với biến đó chỉ dừng đúng máy chủ
   tmux của CAO thử.
 - Bước M5 giữ terminal sống `--pause` giây sau khi trả lời (để Linh nhìn Remote Control), rồi tự gửi `/exit` và xoá
