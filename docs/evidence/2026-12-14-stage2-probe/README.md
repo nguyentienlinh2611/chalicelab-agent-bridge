@@ -61,13 +61,21 @@ Lần chạy thứ hai (14/12 15:52–16:00) dẫn tới các phần thêm cho l
   to finish`, khớp mẫu chờ tác vụ nền của CAO, nên CAO giữ `processing` tới 504. M2c: Claude không truyền
   `run_in_background`, subagent vẫn chạy nền, CAO báo xong 0,3 giây sau Claude và gõ `/exit` trước khi subagent trả về.
   Từ đó có M2d: lời giao y hệt M2b, phiên có `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` (cổng thêm từ `OPTIONAL_ENV` khi
-  cấu hình của bước M2d xin đúng tên đó; CAO hay client không đặt được biến nào). M2b, M2c, M2d đều ghi thêm CAO có báo
+  cấu hình của bước M2d xin đúng tên đó; CAO hay client không đặt được biến nào). Biến gắn với mã bước trong bảng
+  `STEP_ENV` của bản thử: sổ của cổng ở M2d không ghi biến (hay một bước khác có biến) là lỗi bản thử, không phải số
+  đo, nên M2d không thể lặng lẽ chạy như M2b. M2b, M2c, M2d đều ghi thêm CAO có báo
   xong không, `cao_lag_s`, và subagent có trả về (kết quả công cụ không phải "Async agent launched", hay lượt
   hand-back/task-notification) trước khi phiên đóng không.
 - M11 không đo được: bộ chặn của chính Claude Code từ chối lời gọi Bash có `sleep`. Lời giao M11 nay không có lệnh
   `sleep`: ba tiến trình `python3 -c "import time;time.sleep(10**3)"` với dấu `probe-m11-nen`, `probe-m11-setsid`,
-  `probe-m11-hup` ở cuối argv (bản thử nhận chúng theo `python3` + dấu), container `busybox tail -f /dev/null`. Bản thử
-  ghi `bash_blocked` (kết quả Bash có chữ `Blocked` không; bị chặn lần nữa là số đo).
+  `probe-m11-hup` ở cuối argv (bản thử nhận chúng theo `python3` + dấu), container
+  `docker run -d --rm --init … busybox timeout 1200 tail -f /dev/null`: tự hết hạn sau 20 phút dù mọi lần dọn đều
+  hỏng (`--init` cần vì PID 1 trong container bỏ qua SIGTERM mà `timeout` của busybox gửi từ bên trong; cú pháp
+  `timeout [-s SIG] [-k KILL_SECS] SECS PROG ARGS` đã thử với BusyBox 1.37.0 trên máy). Khi dọn, bản thử `docker stop`
+  thêm một lần sau khi dừng unit rồi `docker rm -f`, và kiểm sau tìm container ở mọi trạng thái cùng tiến trình có dấu
+  M11 (quét `/proc` của uid mình). Bản thử ghi `bash_blocked` (kết quả Bash có chữ `Blocked` không; bị chặn lần nữa là
+  số đo). Bản ghi phiên có cả mục `api-request-blob` (bản chép lời gửi API, không `timestamp`): bản thử chỉ đọc
+  `tool_use` từ mục `assistant` và `tool_result` từ mục `user`, nên bản chép không bị đếm hai lần.
 - `units_left` = 1 khi cgroup đã rỗng: bản thử đếm mọi unit `agent-bridge-exec-probe*`, gồm cả unit socket đang nghe (rất có thể
   đó là số 1; lần chạy thứ ba sẽ cho biết). Nay ghi danh sách (tên, `ActiveState`, `SubState`) lúc 10 giây sau `DELETE` và lần nữa sau tối đa 30 giây (dừng sớm
   khi không còn unit kết nối nào ngoài `inactive`/`failed`); phần kiểm sau khi dọn cũng ghi danh sách đó.
@@ -78,6 +86,8 @@ Lần chạy thứ hai (14/12 15:52–16:00) dẫn tới các phần thêm cho l
   Màn hình suốt bước là màn hình đầy đủ của phiên thật: có thể có tên các tệp Claude đã đọc và kết quả của công cụ.
 - Khối Markdown `--run` in ra chỉ có số đếm, có/không, số giây và mã thoát. Trước khi chép vào tệp số đo, chạy lệnh
   `grep` riêng tư ghi ở Task 1 của plan chặng 2 (tìm địa chỉ email và tên tài khoản trên máy): phải rỗng.
+- Bản ghi phiên (`<session-id>.jsonl`) chỉ được đọc các trường cần: `type`, `timestamp`, tên `tool_use`, và kết quả
+  công cụ có/không chữ `Blocked` hay `Async agent launched`. Chữ trong kết quả chỉ được tìm, không in, không lưu.
 - Kịch bản M7 chỉ in tên lệnh, mã thoát, số dòng và số ký tự của đầu ra; không in giá trị nào.
 - `~/.claude.json` chỉ được tìm hai chuỗi (đường dẫn thư mục run thử và bản clone M3) trong bộ nhớ; `MEMORY.md`
   chỉ được đếm số dòng mục; `~/.claude/settings.json` chỉ được băm; bản ghi phiên của phiên thử chỉ được đếm lời gọi

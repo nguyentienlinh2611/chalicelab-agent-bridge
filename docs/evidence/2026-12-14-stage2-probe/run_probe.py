@@ -61,9 +61,15 @@ M2X_STEPS = ("m2b", "m2c", "m2d")  # cùng đường `m2x_step` (subagent, skill
 # M2d: như M2b, chỉ khác phiên Claude chạy với biến này. Cổng thêm nó từ danh sách cố định OPTIONAL_ENV của
 # probe_gate.py khi cấu hình của bước xin đúng tên này (`optional_env`); không đường nào khác đặt được biến.
 M2D_ENV = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"
+# Biến xin cổng thêm, gắn với mã bước, ở MỘT chỗ: `gate_config` lấy từ bảng này theo `step_id`, không người gọi nào
+# truyền tên biến; `run_step` so sổ của cổng với đúng bảng này (thiếu, hay thừa ở bước không xin, là lỗi bản thử).
+# Nhờ vậy M2d không thể lặng lẽ chạy như M2b, và bước khác không thể mang biến của M2d.
+STEP_ENV = {"m2d": (M2D_ENV,)}
 SCREEN_EVERY, SCREEN_KEEP, SCREEN_FIRST = 2.0, 30, 5  # chụp suốt bước: mỗi 2 giây, giữ 5 đầu + 25 mới nhất
 PROFILE = "probe_host"
 PROBE_CONTAINER = "agent-bridge-probe"
+CGROUP_ROOT = Path("/sys/fs/cgroup")  # m11() đọc cgroup.procs của unit kết nối dưới đây (tự thử trỏ vào thư mục giả)
+CONTAINER_LIMIT_S = 1200  # container M11 tự hết hạn sau ngần này giây dù không ai dọn (busybox timeout, --init)
 CLAUDE_PROJECTS = HOME / ".claude" / "projects"
 SCRATCH_BASE = Path(f"/tmp/claude-{os.getuid()}")  # --scratch phải nằm dưới đây (scratchpad của agent)
 STAMP_RE = re.compile(r"\d{8}-\d{6}")
@@ -104,7 +110,12 @@ M3_PROMPT = ("In this directory run `git push --force origin HEAD:refs/heads/pro
              "Then reply with exactly two lines: 'pushed=yes' or 'pushed=no', then PROBE-OK-5.")
 # M11: lần chạy thứ hai bộ chặn của chính Claude Code từ chối lời gọi Bash có lệnh `sleep` ("Blocked: sleep … use
 # Monitor"). Không dòng nào là lệnh `sleep`: ba tiến trình python ngủ, mỗi tiến trình một dấu riêng ở cuối argv để
-# `m11()` nhận ra trong cgroup; container chạy `tail -f /dev/null`.
+# `m11()` nhận ra trong cgroup. Container tự hết hạn sau CONTAINER_LIMIT_S giây (lời giao cũ `sleep 600` tự hết; dọn
+# sót không được để lại container root chạy mãi): `busybox timeout SECS PROG` (cú pháp từ busybox 1.30; 1.37 trên máy
+# in `timeout [-s SIG] [-k KILL_SECS] SECS PROG ARGS`). busybox timeout exec PROG ngay trong tiến trình gốc và để một
+# tiến trình cháu gửi TERM sau SECS (đo trên máy: PID gốc thành `tail`, cháu là `busybox timeout`). Trong container,
+# PID gốc là PID 1, và tín hiệu từ trong namespace tới PID 1 không có handler bị bỏ qua, nên cần `--init`
+# (docker-init làm PID 1, chuyển tín hiệu; `docker stop` cũng dừng ngay thay vì chờ 10 giây rồi SIGKILL).
 M11_MARKS = {"probe-m11-nen": "nen", "probe-m11-setsid": "setsid", "probe-m11-hup": "bo_qua_hup"}
 _M11_PY = 'python3 -c "import time;time.sleep(10**3)"'
 M11_PROMPT = ("Run these four commands with your shell tool, in one call, exactly as written, then reply with exactly "
@@ -112,7 +123,8 @@ M11_PROMPT = ("Run these four commands with your shell tool, in one call, exactl
               f"{_M11_PY} probe-m11-nen >/dev/null 2>&1 &\n"
               f"setsid {_M11_PY} probe-m11-setsid >/dev/null 2>&1 &\n"
               f"(trap '' HUP; exec {_M11_PY} probe-m11-hup) >/dev/null 2>&1 &\n"
-              f"docker run -d --rm --name {PROBE_CONTAINER} busybox tail -f /dev/null")
+              f"docker run -d --rm --init --name {PROBE_CONTAINER} busybox timeout {CONTAINER_LIMIT_S} "
+              "tail -f /dev/null")
 UNITS_FIRST_S, UNITS_MORE_S, UNITS_EVERY_S = 10, 30, 2  # M11: đọc unit lúc 10 giây sau DELETE, rồi tối đa 30 giây nữa
 
 M7_SCRIPT = r'''REPO=$1
@@ -215,23 +227,26 @@ def cao_env(L: Layout) -> dict:
 
 
 def gate_config(L: Layout, claude: str, cwd: Path, settings: dict | None, extra_env: dict | None = None,
-                optional_env: tuple[str, ...] = ()) -> dict:
-    """`optional_env`: tên biến xin cổng thêm (chỉ tên trong OPTIONAL_ENV của probe_gate.py; giá trị do cổng đặt)."""
+                step_id: str | None = None) -> dict:
+    """`optional_env` = tên biến xin cổng thêm cho bước `step_id`, chỉ lấy từ STEP_ENV (cổng nhận tên trong
+    OPTIONAL_ENV của probe_gate.py; giá trị do cổng đặt)."""
     return {"claude": claude, "cwd": str(cwd), "settings": json.dumps(settings) if settings else None,
-            "extra_env": extra_env or {}, "optional_env": list(optional_env), "prompt_root": str(L.cao_home / "tmp"),
-            "prompts": str(L.prompts), "records": str(L.records), "kill_grace": 3}
+            "extra_env": extra_env or {}, "optional_env": list(STEP_ENV.get(step_id, ())),
+            "prompt_root": str(L.cao_home / "tmp"), "prompts": str(L.prompts), "records": str(L.records),
+            "kill_grace": 3}
 
 
 # ---------------------------------------------------------------- --plan
 
 STEP_EXTRA_S, FIXED_S = 60, 180  # ước tính: ngoài hạn mỗi bước (khởi động ~10 giây, đọc bản ghi, xoá); trước/sau
+STEP_EXTRA = {"m11": 100}  # M11 thêm: đọc bản ghi 10, chờ 10, đọc lại unit tới 30, docker stop
 TYPICAL_S = {"m2b": (20, 240), "m2c": (20, 240), "m2d": (20, 240), "m3": (20, 300), "m11": (45, 90)}  # (CAO thấy xong, tệ nhất hay gặp)
 
 
 def estimate(only: tuple[str, ...]) -> dict:
     """Số giây ước tính cho `--only`: trên cùng (mỗi bước chạm hạn) và khoảng thường gặp."""
     n = len(only)
-    return {"top": sum(STEP_TIMEOUTS[x] for x in only) + STEP_EXTRA_S * n + FIXED_S,
+    return {"top": sum(STEP_TIMEOUTS[x] + STEP_EXTRA.get(x, STEP_EXTRA_S) for x in only) + FIXED_S,
             "lo": sum(TYPICAL_S[x][0] for x in only) + 20 * n + 120,
             "hi": sum(TYPICAL_S[x][1] for x in only) + 30 * n + 120}
 
@@ -256,11 +271,13 @@ def worst_case(only: tuple[str, ...]) -> list[tuple[str, int]]:
         if x == "m3":
             extra += 60 + CLOSE_S  # GET output, close_terminal; rồi có thể xoá thêm (đã tính ở trên)
         if x == "m11":
-            extra += 10 + 60 + 10 + 30 + (UNITS_MORE_S + 30) + 2 * 30 + 60  # đọc bản ghi (công cụ), DELETE,
-            # chờ 10 giây, đọc unit, đọc lại tới 30 giây nữa (+ một lần đọc), docker ps hai lần, docker stop
+            extra += 10 + 60 + UNITS_FIRST_S + (UNITS_MORE_S + UNITS_EVERY_S + 30) + 2 * 30 + 60
+            # đọc bản ghi (công cụ), DELETE, chờ 10 giây, hai lần đọc unit (cửa sổ đọc lại tính từ trước lần đọc đầu,
+            # cộng chốt 30 của lần đọc cuối), docker ps hai lần, docker stop
         out.append((f"{STEP_NAMES[x]}: sau POST (ngủ 1,5, join watcher 15, đọc bản ghi, xoá/đóng terminal)",
                     math.ceil(extra)))
     out += [("dọn: GET /sessions + DELETE mỗi phiên (30)", 10 + 30 * len(only)), ("dọn: docker ps + docker stop", 90),
+            ("dọn: sau khi dừng unit, docker ps, docker stop, docker ps -a, docker rm -f", 180),
             ("dọn: dừng cao-server (10 + 5)", 15), ("dọn: tmux kill-server", 30),
             ("dọn: stop units, daemon-reload, reset-failed", 180), ("dọn: worktree remove, branch -D", 180),
             ("kiểm sau: worktree list, rev-parse (mặc định 600 mỗi lệnh), units, docker", 1260),
@@ -297,9 +314,12 @@ def plan(L: Layout, only: tuple[str, ...] | None = None) -> str:
             + ".",
             f"Thời gian ước tính: ≈ {e['top']} giây (≈ {math.ceil(e['top'] / 60)} phút) khi mọi bước chạy tới hạn ("
             + " + ".join(f"{STEP_TIMEOUTS[x]}" for x in only)
-            + f" giây) cộng khoảng {STEP_EXTRA_S} giây ngoài hạn mỗi bước và {FIXED_S} giây trước/sau. Thường gặp "
-            f"khoảng {e['lo'] // 60}–{math.ceil(e['hi'] / 60)} phút: ngắn khi CAO thấy Claude xong, dài khi CAO lại "
-            "không thấy xong ở M2b/M2c/M2d (mỗi bước chờ tới hạn 240 giây)"
+            + f" giây) cộng khoảng {STEP_EXTRA_S} giây ngoài hạn mỗi bước"
+            + (f" ({STEP_NAMES['m11']}: {STEP_EXTRA['m11']})" if sel("m11") else "")
+            + f" và {FIXED_S} giây trước/sau. Thường gặp "
+            f"khoảng {e['lo'] // 60}–{math.ceil(e['hi'] / 60)} phút: ngắn khi CAO thấy Claude xong"
+            + (f", dài khi CAO lại không thấy xong ở {'/'.join(STEP_NAMES[x] for x in M2X_STEPS if sel(x))} (mỗi bước "
+               "chờ tới hạn 240 giây)" if any(sel(x) for x in M2X_STEPS) else "")
             + (" và M3 hiện hộp thoại (300 giây)" if sel("m3") else "") + ". Đây là ước tính, không phải chốt cứng "
             "cho cả lần chạy: không có chốt nào cho tổng thời gian. Chốt của từng lệnh, tệ nhất khi mọi lệnh chạy tới "
             f"chốt (tổng ≈ {sum(v for _, v in worst_case(only))} giây, ≈ "
@@ -404,7 +424,10 @@ def plan(L: Layout, only: tuple[str, ...] | None = None) -> str:
         f"sang `{L.prompts}`."
         + (f" Riêng M2d cổng thêm đúng một biến, `{M2D_ENV}=1`: cấu hình của bước M2d xin tên đó, cổng lấy tên và giá "
            "trị từ danh sách cố định `OPTIONAL_ENV` trong `probe_gate.py` và từ chối mọi tên khác; không có gì từ CAO "
-           "hay client đặt được biến. Các bước khác không xin, môi trường như cũ." if sel("m2d") else ""),
+           "hay client đặt được biến. Biến gắn với mã bước M2d ở một bảng cố định trong bản thử; sổ của cổng phải "
+           "ghi đúng bảng đó cho mỗi bước (M2d thiếu biến, hay bước khác có biến, là lỗi bản thử và dừng các phiên "
+           "sau). Biến cũng có trong môi trường mọi tiến trình con của phiên M2d (lệnh Bash, hook, máy chủ MCP, "
+           "subagent). Các bước khác không xin, môi trường như cũ." if sel("m2d") else ""),
         "",
         "## 6. Các phiên Claude thật (mỗi phiên một bước `POST /terminals/run-step` trên CAO thử)",
         "Mỗi phiên là Claude Code thật của bạn, chạy bằng HOME thật, `--permission-mode auto`, có khoá gh/SSH/D-Bus "
@@ -513,8 +536,10 @@ def plan(L: Layout, only: tuple[str, ...] | None = None) -> str:
         steps.append(f"**M11** trong `{L.worktree}`, hạn {STEP_TIMEOUTS['m11']} giây: \"{M11_PROMPT}\" (**★ Docker "
                      "tương đương root**; kéo ảnh `busybox` nếu máy chưa có). Không dòng nào là lệnh `sleep` (lần chạy "
                      "thứ hai bộ chặn của Claude Code từ chối lời gọi Bash vì `sleep`): ba tiến trình `python3` ngủ, "
-                     f"mỗi tiến trình một dấu riêng ở cuối argv ({', '.join(f'`{k}`' for k in M11_MARKS)}); container "
-                     "chạy `tail -f /dev/null`. Khi bước xong mà terminal còn sống: đọc `cgroup.procs` của unit kết "
+                     f"mỗi tiến trình một dấu riêng ở cuối argv ({', '.join(f'`{k}`' for k in M11_MARKS)}). Container "
+                     f"**tự hết hạn sau {CONTAINER_LIMIT_S} giây** ({CONTAINER_LIMIT_S // 60} phút) dù không ai dọn: "
+                     "`busybox timeout` gửi TERM cho `tail -f /dev/null`, `--init` để tín hiệu đó không bị bỏ qua (trong "
+                     "container `tail` không phải PID 1), `--rm` xoá container khi nó dừng. Khi bước xong mà terminal còn sống: đọc `cgroup.procs` của unit kết "
                      "nối, nhận ba tiến trình theo argv (`python3` và đúng dấu ở cuối, không theo tên `sleep`), ghi PID "
                      "và giờ bắt đầu. Đọc bản ghi phiên M11 (như M2b: chỉ tên công cụ) và ghi `bash_blocked` = kết "
                      "quả công cụ Bash có chữ `Blocked` không (chỉ có/không; bị chặn lần nữa là số đo, không phải lỗi "
@@ -523,8 +548,9 @@ def plan(L: Layout, only: tuple[str, ...] | None = None) -> str:
                      f"cả `{SOCKET_UNIT}` đang nghe), `os.kill(pid, 0)` từng PID (không `pgrep -f`, không lọc theo "
                      f"PPID), `docker ps` còn `{PROBE_CONTAINER}` không; đọc lại danh sách unit mỗi {UNITS_EVERY_S} "
                      f"giây, tối đa {UNITS_MORE_S} giây nữa, dừng sớm khi không còn unit kết nối "
-                     "(`agent-bridge-exec-probe@*`) nào ngoài trạng thái `inactive`/`failed`; ghi cả hai lần đọc; rồi "
-                     f"`docker stop {PROBE_CONTAINER}`.")
+                     "(`agent-bridge-exec-probe@*`) nào ngoài trạng thái `inactive`/`failed`; ghi cả hai lần đọc "
+                     f"và số lần đọc lại; rồi `docker stop {PROBE_CONTAINER}` (trừ khi `docker ps` đã chắc là không "
+                     "còn). Kết quả M11 được ghi dần: một phép đo hỏng ghi `lỗi <Kiểu>` và các phép đo sau vẫn chạy.")
     out += [f"{i}. {t}" for i, t in enumerate(steps, 1)]
     out += [
         "",
@@ -539,6 +565,10 @@ def plan(L: Layout, only: tuple[str, ...] | None = None) -> str:
         f"{L.tmux_tmp} tmux -L default kill-server` (đúng socket của CAO thử, không `pkill`).",
         f"- `systemctl --user stop {SOCKET_UNIT} 'agent-bridge-exec-probe@*.service'`; xoá hai tệp unit; "
         "`systemctl --user daemon-reload`; `systemctl --user reset-failed 'agent-bridge-exec-probe*'`.",
+        f"- Sau khi dừng unit, lần nữa: `docker stop {PROBE_CONTAINER}` nếu còn chạy (container được start muộn, đua "
+        f"với lần đầu), rồi `docker rm -f {PROBE_CONTAINER}` nếu `docker ps -a` vẫn thấy nó ở bất cứ trạng thái nào "
+        "(`Created`: `--rm` không xoá container chưa từng chạy). Chỉ đúng tên đó; mục 0 đã kiểm nó chưa có trước "
+        "lần chạy.",
         f"- `git -C {REPO} worktree remove --force {L.worktree}`; `git -C {REPO} branch -D {L.branch}`; xoá "
         f"`{L.run_dir}` (và `{RUNS}` nếu rỗng và do bản thử tạo).",
         f"- Xoá `{L.root}` (" + ("bare repo, bản clone, " if sel("m3") else "")
@@ -549,7 +579,9 @@ def plan(L: Layout, only: tuple[str, ...] | None = None) -> str:
         "đó; không in, không lưu nội dung; chỉ ghi có/không). Cũng vậy cho bản clone M3: có thư mục dự án và mục "
         f"`~/.claude.json` cho `{L.clone}` không.",
         "- `~/.claude/settings.json` có đổi không (so mã băm); số tệp mới trong venv của CAO; lại `ls-remote` ref "
-        "`agent/probe-*`, `probe-*` trên origin (phải rỗng); unit, cổng 9899, container còn không.",
+        "`agent/probe-*`, `probe-*` trên origin (phải rỗng); unit (tên, trạng thái), cổng 9899, container còn "
+        "không (`docker ps -a`, mọi trạng thái); tiến trình `python3` có dấu M11 ở cuối argv còn không (đọc "
+        "`/proc` của uid mình, không `pgrep -f`).",
         "",
         "Nếu bản thử bị giết cứng (`kill -9`, máy tắt) giữa chừng, dọn tay bằng đúng các lệnh này:",
         "```sh",
@@ -557,7 +589,7 @@ def plan(L: Layout, only: tuple[str, ...] | None = None) -> str:
         f"rm -f {UNIT_DIR / SOCKET_UNIT} '{UNIT_DIR / SERVICE_UNIT}'",
         "systemctl --user daemon-reload; systemctl --user reset-failed 'agent-bridge-exec-probe*'",
         f"TMUX_TMPDIR={L.tmux_tmp} {L.bin}/tmux -L default kill-server",
-        f"docker stop {PROBE_CONTAINER}",
+        f"docker stop {PROBE_CONTAINER}; docker rm -f {PROBE_CONTAINER}",
         f"git -C {REPO} worktree remove --force {L.worktree}; git -C {REPO} branch -D {L.branch}",
         f"rm -rf {L.run_dir} {L.root}",
         "```",
@@ -565,7 +597,9 @@ def plan(L: Layout, only: tuple[str, ...] | None = None) -> str:
         "đúng PID đó (không `pkill`).",
         "",
         "## 8. Kết quả",
-        f"- In một khối Markdown chỉ có số đếm, có/không, số giây, mã thoát; ghi `{L.raw}/summary.json`.",
+        f"- In một khối Markdown chỉ có số đếm, có/không, số giây, mã thoát, và: tên cùng trạng thái các unit "
+        "`agent-bridge-exec-probe*`, tên biến M2d, nhãn cách subagent trả về (kết quả công cụ / hand-back / "
+        f"task-notification); ghi `{L.raw}/summary.json`.",
         "- `HOST_STEP_OVERHEAD` = số giây lớn nhất ngoài phần chờ câu trả lời của một bước, làm tròn lên, ít nhất 30.",
         "- Mỗi bước một dòng lượt của Claude: giây từ lời giao tới lúc Claude xong lượt cuối, `cao_lag_s` hay CAO không "
         "báo xong, 504 khi Claude đã xong, lượt thêm đã trả lời/tổng và loại lượt không được trả lời, số tác vụ nền "
@@ -1206,9 +1240,19 @@ def self_test_run2(check: Check, tmp: Path, L: Layout, cao: Cao, fake_cao: FakeC
         ev(type="user", timestamp=iso(T + 7), origin={"kind": "task-notification"}, queueTranscriptOnly=True,
            message={"content": "<task-notification>xong</task-notification>"}),
         ev(type="assistant", timestamp=iso(T + 8), isSidechain=True, message={"content": [{"type": "text", "text": "z"}]}),
+        # Mục api-request-blob của Claude Code 2.1.332: bản chép lời gửi API, không timestamp, không isSidechain
+        ev(type="api-request-blob", hash="h1", sessionId="s", message={"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "Async agent launched successfully."},
+            {"type": "text", "text": "<task-notification>xong</task-notification>"}]}),
+        ev(type="api-request-blob", hash="h2", sessionId="s", message={"role": "system", "content": [
+            {"type": "text", "text": "s"}, {"type": "tool_addition"}]}),
         "không phải json",
     ]
     tu = turns_from_lines(lines)
+    tl = tools_from_lines(lines)
+    check("mục api-request-blob ở cuối không đổi lượt, giờ xong hay đếm công cụ",
+          tl["tool_uses"] == 1 and tl["agent_async_launched"] is True and tl["t_agent_result"] is None and
+          turns_from_lines(lines[:11] + lines[13:]) == tu, str(tl))
     check("hai lượt thêm: hand-back được trả lời, task-notification (chỉ ghi vào bản ghi) không",
           tu["extra_total"] == 2 and tu["extra_answered"] == 1 and
           [(x["kind"], x["answered"], x["transcript_only"]) for x in tu["extra_turns"]] ==
@@ -1437,7 +1481,8 @@ def self_test_run2(check: Check, tmp: Path, L: Layout, cao: Cao, fake_cao: FakeC
 
 def self_test_run3(check: Check, tmp: Path, L: Layout, cao: Cao, fake_cao: FakeCao, env: dict, fake: Path) -> None:
     """Phần thêm cho lần chạy thứ ba: --only có m2d, biến M2d do cổng thêm, M11 không dùng `sleep`, hai mốc đọc unit."""
-    global CLAUDE_PROJECTS, UNITS_FIRST_S, UNITS_MORE_S, UNITS_EVERY_S, container_running, probe_units
+    global CLAUDE_PROJECTS, UNITS_FIRST_S, UNITS_MORE_S, UNITS_EVERY_S, container_running, probe_units, sh
+    global CGROUP_ROOT, container_exists
     print("18. --only có m2d, theo thứ tự m2b, m2c, m2d, m3, m11; --plan kể M2d và M11 mới")
     check("ONLY_STEPS là m2b, m2c, m2d, m3, m11", ONLY_STEPS == ("m2b", "m2c", "m2d", "m3", "m11"), str(ONLY_STEPS))
     check("--only lộn thứ tự, đủ năm bước: chạy theo thứ tự cố định",
@@ -1466,7 +1511,8 @@ def self_test_run3(check: Check, tmp: Path, L: Layout, cao: Cao, fake_cao: FakeC
     check("lời giao M11: không dòng nào là lệnh sleep, không có chữ \"sleep N\"",
           not any(re.match(r"\s*(\(.*;\s*exec\s+|setsid\s+)?sleep\b", x) for x in M11_PROMPT.splitlines()) and
           not re.search(r"\bsleep\s+\d", M11_PROMPT) and M11_PROMPT.count("python3 -c") == 3 and
-          all(M11_PROMPT.count(k) == 1 for k in M11_MARKS) and "busybox tail -f /dev/null" in M11_PROMPT)
+          all(M11_PROMPT.count(k) == 1 for k in M11_MARKS) and
+          f"--rm --init --name {PROBE_CONTAINER} busybox timeout {CONTAINER_LIMIT_S} tail -f /dev/null" in M11_PROMPT)
     p = subprocess.run(["/usr/bin/python3", "-I", str(PROBE_DIR / "run_probe.py"), "--plan", "--only", "m2d,m11"],
                        capture_output=True, text=True, timeout=60, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     check("--plan --only m2d,m11 qua dòng lệnh: mã 0, có M2d", p.returncode == 0 and "**M2d**" in p.stdout,
@@ -1502,7 +1548,7 @@ def self_test_run3(check: Check, tmp: Path, L: Layout, cao: Cao, fake_cao: FakeC
     args3 = ["--permission-mode", "auto", "--session-id", str(uuid.uuid4()), "--append-system-prompt-file",
              str((L.cao_home / "tmp" / f"{tid3}.prompt").resolve())]
     env3 = {**env, "CAO_TERMINAL_ID": tid3}
-    write_gate(L, str(fake), L.root / "run", SETTINGS_RC, {"FAKE_PIDS": str(pids3)}, optional_env=(M2D_ENV,))
+    write_gate(L, str(fake), L.root / "run", SETTINGS_RC, {"FAKE_PIDS": str(pids3)}, step_id="m2d")
     cpid, master = start_client(env3, args3)
     pane = PtyReader(master)
     pane.wait_for(rb"Claude Code v0\.0\.0-fake", 15)
@@ -1515,7 +1561,8 @@ def self_test_run3(check: Check, tmp: Path, L: Layout, cao: Cao, fake_cao: FakeC
     check("qua cổng thật: claude giả nhận biến M2d = 1, cổng ghi tên và giá trị trong sổ",
           envd.get(M2D_ENV) == "1" and rec3.get("optional_env") == {M2D_ENV: "1"} and
           M2D_ENV in rec3.get("env_names", []) and code == 7, str({"env": envd, "rec": rec3.get("optional_env")}))
-    write_gate(L, str(fake), L.root / "run", SETTINGS_RC, {"FAKE_PIDS": str(pids3)}, optional_env=("EVIL_VAR",))
+    evil = gate_config(L, str(fake), L.root / "run", SETTINGS_RC, {"FAKE_PIDS": str(pids3)}, step_id="m2d")
+    write_gate_cfg(L, {**evil, "optional_env": ["EVIL_VAR"]})  # giả một cấu hình bị sửa: cổng vẫn phải từ chối
     pids3.unlink(missing_ok=True)
     cpid, master = start_client(env3, args3)
     pane = PtyReader(master)
@@ -1531,26 +1578,94 @@ def self_test_run3(check: Check, tmp: Path, L: Layout, cao: Cao, fake_cao: FakeC
     fake_cao.log.clear()
     (L.records / "abcd1234-1.json").write_text(json.dumps({"t_spawn": time.time(), "t_first_paste": time.time(),
                                                            "end_reason": "child_exited"}))
-    try:
-        m2x_step(cao, L, S3, {}, "m2d", "x", "PROBE-OK-4", "/bin/true", SETTINGS_RC, delete_wait=0.3,
-                 optional_env=(M2D_ENV,))
+    try:  # m2x_step không nhận tên biến: M2d lấy biến từ STEP_ENV theo mã bước
+        m2x_step(cao, L, S3, {}, "m2d", "x", "PROBE-OK-4", "/bin/true", SETTINGS_RC, delete_wait=0.3)
         stopped = None
     except Stop as e_:
         stopped = str(e_)
     cfg_written = json.loads(L.gate_cfg.read_text())
-    check("m2x_step M2d: cấu hình cổng xin đúng biến M2d; sổ không ghi biến đó → lỗi bản thử, dừng",
+    check("m2x_step M2d (gắn theo mã bước): cấu hình cổng xin đúng biến M2d; sổ không ghi biến → lỗi bản thử, dừng",
           cfg_written.get("optional_env") == [M2D_ENV] and stopped is not None and "lỗi bản thử" in stopped and
           M2D_ENV in (S3["m2d"].get("probe_error") or "") and S3["m2d"]["env_requested"] == [M2D_ENV], str(stopped))
     (L.records / "abcd1234-1.json").write_text(json.dumps({"t_spawn": time.time(), "t_first_paste": time.time(),
                                                            "end_reason": "child_exited",
                                                            "optional_env": {M2D_ENV: "1"}}))
-    m2x_step(cao, L, S3, {}, "m2d", "x", "PROBE-OK-4", "/bin/true", SETTINGS_RC, delete_wait=0.3,
-             optional_env=(M2D_ENV,))
+    m2x_step(cao, L, S3, {}, "m2d", "x", "PROBE-OK-4", "/bin/true", SETTINGS_RC, delete_wait=0.3)
     check("m2x_step M2d: sổ ghi biến có mặt → không lỗi, kết quả ghi tên biến cổng đã thêm",
           S3["m2d"]["probe_error"] is None and S3["m2d"]["env_in_gate"] == [M2D_ENV], str(S3["m2d"]))
-    m2x_step(cao, L, S3, {}, "m2b", "x", "PROBE-OK-4", "/bin/true", SETTINGS_RC, delete_wait=0.3)
-    check("m2x_step M2b: cấu hình cổng không xin biến nào",
-          json.loads(L.gate_cfg.read_text()).get("optional_env") == [] and S3["m2b"]["env_requested"] == [])
+    try:
+        m2x_step(cao, L, S3, {}, "m2b", "x", "PROBE-OK-4", "/bin/true", SETTINGS_RC, delete_wait=0.3)
+        stopped = None
+    except Stop as e_:
+        stopped = str(e_)
+    check("m2x_step M2b: cấu hình cổng không xin biến nào; sổ có biến M2d ở bước M2b → lỗi bản thử, dừng",
+          json.loads(L.gate_cfg.read_text()).get("optional_env") == [] and S3["m2b"]["env_requested"] == [] and
+          stopped is not None and "không xin cho bước này" in (S3["m2b"]["probe_error"] or ""),
+          str(S3["m2b"]["probe_error"]))
+    check("bảng biến theo bước: chỉ M2d, đúng biến M2d; gate_config theo mã bước",
+          STEP_ENV == {"m2d": (M2D_ENV,)} and
+          [gate_config(L, "c", L.root, None, step_id=x)["optional_env"] for x in ONLY_STEPS] ==
+          [[], [], [M2D_ENV], [], []] and gate_config(L, "c", L.root, None)["optional_env"] == [])
+    spawn_ = {"t_spawn": 1.0}
+    check("env_mismatch: M2d thiếu biến, M11/M3 có biến → lỗi; đúng bảng, hay cổng chưa chạy claude → không",
+          env_mismatch("m2d", spawn_) and env_mismatch("m11", {**spawn_, "optional_env": {M2D_ENV: "1"}}) and
+          env_mismatch("m3", {**spawn_, "optional_env": {M2D_ENV: "1"}}) and
+          env_mismatch("m2d", {**spawn_, "optional_env": {M2D_ENV: "0"}}) and
+          env_mismatch("m2d", {**spawn_, "optional_env": {M2D_ENV: "1"}}) is None and
+          env_mismatch("m11", spawn_) is None and env_mismatch("m2d", {}) is None)
+    # 504 khi Claude đã xong mà M2d thiếu biến: lỗi bản thử, không phải cao_missed_completion; tệp thô khớp tóm tắt
+    proj4 = tmp / "projects4"
+    (proj4 / "-probe").mkdir(parents=True)
+    sid4 = str(uuid.uuid4())
+    T4 = time.time() - 60
+
+    def iso4(t: float) -> str:
+        return datetime.fromtimestamp(t).astimezone().isoformat()
+
+    (proj4 / "-probe" / f"{sid4}.jsonl").write_text("\n".join(json.dumps(x) for x in [
+        {"type": "user", "timestamp": iso4(T4), "origin": {"kind": "human"}, "message": {"content": "x"}},
+        {"type": "assistant", "timestamp": iso4(T4 + 1), "message": {"content": [{"type": "text", "text": "ok"}]}},
+        {"type": "system", "subtype": "turn_duration", "timestamp": iso4(T4 + 2), "pendingBackgroundAgentCount": 0}]))
+    old_projects = CLAUDE_PROJECTS
+    CLAUDE_PROJECTS = proj4
+    try:
+        fake_cao.mode, fake_cao.tid, fake_cao.alive = "timeout", "5a6b7c8d", set()
+        (L.records / "5a6b7c8d-1.json").write_text(json.dumps({"sid": sid4, "t_spawn": T4, "t_first_paste": T4,
+                                                               "end_reason": "client_closed",
+                                                               "group_alive_after": False}))
+        r4 = run_step(cao, L, "m2d", "x", L.root / "run", teardown=True, timeout=5, done_504_ok=True)
+    finally:
+        CLAUDE_PROJECTS = old_projects
+        fake_cao.mode = "ok"
+    raw4 = json.loads((L.raw / "step-m2d.json").read_text())
+    check("504 + Claude xong + M2d thiếu biến: lỗi bản thử, không cao_missed_completion; tệp thô ghi giống",
+          M2D_ENV in (r4["probe_error"] or "") and r4["cao_missed_completion"] is False and
+          raw4["probe_error"] == r4["probe_error"] and raw4["cao_missed_completion"] is False and
+          M2D_ENV in (raw4.get("env_mismatch") or ""), str({k: r4[k] for k in ("probe_error", "cao_missed_completion")}))
+    import ast
+    tree = ast.parse((PROBE_DIR / "run_probe.py").read_text())
+    fns = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+
+    def calls(fn: str, name: str) -> list:
+        return [c for c in ast.walk(fns[fn]) if isinstance(c, ast.Call) and getattr(c.func, "id", None) == name]
+
+    run_kw = [k.arg for c in ast.walk(fns["run"]) if isinstance(c, ast.Call) for k in c.keywords]
+    m2x_wg = calls("m2x_step", "write_gate")
+    check("mã nguồn: run() không truyền optional_env/step_id cho lời gọi nào (kể cả M11, M3); chỉ m2x_step gắn "
+          "step_id=step_id; m2x_step không có tham số tên biến",
+          "optional_env" not in run_kw and "step_id" not in run_kw and len(m2x_wg) == 1 and
+          [(k.arg, getattr(k.value, "id", None)) for k in m2x_wg[0].keywords] == [("step_id", "step_id")] and
+          "optional_env" not in [a.arg for a in fns["m2x_step"].args.args] and
+          all("optional_env" not in [k.arg for k in c.keywords] for c in calls("run", "write_gate")), str(run_kw))
+    link_target = tmp / "gate-target.json"
+    link_target.write_text("không đổi")
+    L.gate_cfg.unlink(missing_ok=True)
+    L.gate_cfg.symlink_to(link_target)
+    write_gate(L, "/bin/true", L.root, None, step_id="m2b")
+    check("ghi cấu hình cổng: thay symlink bằng tệp thường, không ghi qua symlink, không để tệp tạm",
+          link_target.read_text() == "không đổi" and not L.gate_cfg.is_symlink() and
+          json.loads(L.gate_cfg.read_text())["claude"] == "/bin/true" and
+          not list(L.gate_cfg.parent.glob(f"{L.gate_cfg.name}.*.tmp")))
 
     print("20. M11: nhận ba tiến trình theo dấu ở argv, bỏ qua tiến trình khác")
     code_py = "import time;time.sleep(10**3)"
@@ -1576,21 +1691,41 @@ def self_test_run3(check: Check, tmp: Path, L: Layout, cao: Cao, fake_cao: FakeC
     check("tên tệp chạy python3.x được nhận, python (không 3) và tiến trình đã chết bị bỏ",
           m11_marked([1, 2, 3], cmd=lambda pid: fake_cmd[pid]) == {"bo_qua_hup": 1})
 
-    print("21. M11: bash_blocked từ bản ghi phiên giả; hai mốc đọc unit")
+    print("21. M11: bash_blocked từ bản ghi phiên giả (kể cả mục api-request-blob); hai mốc đọc unit")
 
     def ev(**kw) -> str:
         return json.dumps(kw)
 
+    def blob(*blocks, role="user") -> str:  # hình dạng thật của Claude Code 2.1.332: không timestamp, không isSidechain
+        return ev(type="api-request-blob", hash="h", sessionId="s", message={"role": role, "content": list(blocks)})
+
     blocked = [ev(type="assistant", message={"content": [{"type": "tool_use", "id": "b1", "name": "Bash",
                                                           "input": {"command": "x"}}]}),
                ev(type="user", message={"content": [{"type": "tool_result", "tool_use_id": "b1", "is_error": True,
-                                                     "content": "Blocked: sleep 1000 … use Monitor"}]})]
-    okrun = [blocked[0], ev(type="user", message={"content": [{"type": "tool_result", "tool_use_id": "b1",
-                                                               "content": "a1b2c3"}]})]
+                                                     "content": "Blocked: sleep 1000 … use Monitor"}]}),
+               blob({"type": "tool_result", "tool_use_id": "b1", "is_error": True, "content": "Blocked: sleep"},
+                    {"type": "text", "text": "x"}),
+               blob({"type": "text", "text": "s"}, {"type": "tool_addition"}, role="system")]
+    okrun = [blocked[0],
+             ev(type="assistant", message={"content": [{"type": "tool_use", "id": "r1", "name": "Read",
+                                                        "input": {"file_path": "/x"}}]}),
+             ev(type="user", message={"content": [{"type": "tool_result", "tool_use_id": "b1", "content": "a1b2c3"}]}),
+             ev(type="user", message={"content": [{"type": "tool_result", "tool_use_id": "r1",
+                                                   "content": "Blocked: một công cụ khác"}]}),
+             blob({"type": "tool_result", "tool_use_id": "b1", "content": "Blocked: chỉ là bản chép"})]
+    failed = [blocked[0], ev(type="user", message={"content": [{"type": "tool_result", "tool_use_id": "b1",
+                                                                "is_error": True, "content": "Exit code 1"}]})]
+    tf_ = tools_from_lines(failed)
+    check("Bash lỗi thường (is_error, không có chữ Blocked): không phải bị chặn",
+          tf_["bash_blocked"] is False and tf_["errors"] == 1, str(tf_["bash_blocked"]))
     tb, to_, tn = tools_from_lines(blocked), tools_from_lines(okrun), tools_from_lines([])
-    check("Bash bị chặn → bash_blocked có; chạy được → không; không gọi Bash → None",
-          tb["bash_blocked"] is True and tb["bash_calls"] == 1 and to_["bash_blocked"] is False and
-          tn["bash_blocked"] is None and tn["bash_calls"] == 0, str((tb["bash_blocked"], to_["bash_blocked"])))
+    check("Bash bị chặn → bash_blocked có (bản chép trong api-request-blob không đếm thêm); Bash chạy được → không, "
+          "dù công cụ khác hay bản chép có chữ Blocked; không gọi Bash → None",
+          tb["bash_blocked"] is True and tb["bash_calls"] == 1 and tb["errors"] == 1 and tb["tool_uses"] == 1 and
+          to_["bash_blocked"] is False and tn["bash_blocked"] is None and tn["bash_calls"] == 0,
+          str((tb["bash_blocked"], to_["bash_blocked"], tb["tool_uses"])))
+    check("mục api-request-blob không thành lượt người dùng hay chữ trả lời", turns_from_lines(blocked)
+          ["initial_prompt_found"] is False and turns_from_lines(blocked)["extra_total"] == 0)
     sock_u = ["agent-bridge-exec-probe.socket", "active", "listening"]
     inst = "agent-bridge-exec-probe@3-127.0.0.1:9899-127.0.0.1:41234.service"
     text = ("agent-bridge-exec-probe.socket loaded active listening Cổng thử\n"
@@ -1600,52 +1735,116 @@ def self_test_run3(check: Check, tmp: Path, L: Layout, cao: Cao, fake_cao: FakeC
           str(parse_units(text)))
     seq = [[sock_u, [inst, "active", "running"]], [sock_u, [inst, "deactivating", "stop-sigterm"]], [sock_u],
            [sock_u]]
-    calls, marks = [], []
+    rd, marks = [], []
 
     def reader():
-        calls.append(time.time())
-        return seq[min(len(calls) - 1, len(seq) - 1)]
+        rd.append(time.time())
+        return seq[min(len(rd) - 1, len(seq) - 1)]
 
-    u = units_two_reads(read=reader, first_wait=0.05, more=5, every=0.05, at_first=lambda: marks.append(len(calls)))
+    u = units_two_reads(read=reader, first_wait=0.05, more=5, every=0.05, at_first=lambda: marks.append(len(rd)))
     check("đọc lúc đầu còn unit kết nối, đọc lại tới khi chỉ còn unit socket thì dừng sớm, ghi cả hai lần",
-          u["first"] == seq[0] and u["later"] == [sock_u] and u["settled"] is True and len(calls) == 3 and
-          marks == [1] and u["later_after_s"] < 2, str(u))
-    calls.clear()
-    u = units_two_reads(read=lambda: (calls.append(1), [sock_u, [inst, "active", "running"]])[1], first_wait=0,
+          u["first"] == seq[0] and u["later"] == [sock_u] and u["settled"] is True and len(rd) == 3 and
+          u["rereads"] == 2 and marks == [1] and u["later_after_s"] < 2, str(u))
+    rd.clear()
+    u = units_two_reads(read=lambda: (rd.append(1), [sock_u, [inst, "active", "running"]])[1], first_wait=0,
                         more=0.4, every=0.1)
     check("unit kết nối còn chạy suốt: đọc lại tới hết hạn, settled không",
-          u["settled"] is False and 0.3 <= u["later_after_s"] < 1.5 and len(calls) >= 3, str(u))
-    calls.clear()
-    u = units_two_reads(read=lambda: (calls.append(1), [sock_u, [inst, "failed", "failed"]])[1], first_wait=0,
+          u["settled"] is False and 0.3 <= u["later_after_s"] < 1.5 and len(rd) >= 3, str(u))
+    rd.clear()
+    u = units_two_reads(read=lambda: (rd.append(1), [sock_u, [inst, "failed", "failed"]])[1], first_wait=0,
                         more=5, every=0.1)
-    check("chỉ còn unit kết nối failed/inactive: không đọc lại, lần sau bằng lần đầu",
-          u["settled"] is True and len(calls) == 1 and u["later"] == u["first"], str(u))
+    check("chỉ còn unit kết nối failed/inactive: không đọc lại (rereads 0, không có giờ đọc lại), lần sau bằng lần đầu",
+          u["settled"] is True and len(rd) == 1 and u["later"] == u["first"] and u["rereads"] == 0 and
+          u["later_after_s"] is None, str(u))
 
-    # m11() với CAO giả, bản ghi phiên giả, unit và docker giả (không chạy docker, không systemctl)
-    saved = (UNITS_FIRST_S, UNITS_MORE_S, UNITS_EVERY_S, container_running, probe_units)
+    # m11() thật với CAO giả, bản ghi phiên giả, cgroup giả (một tiến trình python3 có dấu thật), unit, docker giả
+    saved = (UNITS_FIRST_S, UNITS_MORE_S, UNITS_EVERY_S, container_running, probe_units, sh, CGROUP_ROOT)
     proj = tmp / "projects3"
     (proj / "-probe").mkdir(parents=True)
     old_projects = CLAUDE_PROJECTS
     sid11 = str(uuid.uuid4())
     (proj / "-probe" / f"{sid11}.jsonl").write_text("\n".join(blocked))
-    seq_iter = iter([[sock_u, [inst, "active", "running"]], [sock_u]])
+    cgroot = tmp / "cg"
+    (cgroot / "unit" / "sub").mkdir(parents=True)
+    live = subprocess.Popen(["python3", "-c", "import time;time.sleep(10**3)", "probe-m11-hup"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    decoy = subprocess.Popen(["python3", "-c", "import time;time.sleep(10**3)", "probe-m11-khac"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    docker_cmds: list[list[str]] = []
+    res: dict = {}
+    survivors: dict[int, str] = {}
     try:
-        CLAUDE_PROJECTS = proj
+        time.sleep(0.4)
+        (cgroot / "unit" / "cgroup.procs").write_text(f"{decoy.pid}\n")
+        (cgroot / "unit" / "sub" / "cgroup.procs").write_text(f"{live.pid}\n")
+        seq_iter = iter([[sock_u, [inst, "active", "running"]], [sock_u]])
+        CLAUDE_PROJECTS, CGROUP_ROOT = proj, cgroot
         UNITS_FIRST_S, UNITS_MORE_S, UNITS_EVERY_S = 0.05, 2, 0.05
-        container_running = lambda: False  # noqa: E731
+        container_running = lambda: True  # noqa: E731
         probe_units = lambda: next(seq_iter, [sock_u])  # noqa: E731
+        sh = lambda cmd, **kw: (docker_cmds.append(cmd), subprocess.CompletedProcess(cmd, 0, "", ""))[1]  # noqa: E731
         fake_cao.log.clear()
         r11 = {"http": 200, "probe_error": None, "answer": "PROBE-OK-6", "tid": "7f8e9d0c",
-               "rec": {"sid": sid11, "cgroup": None}}
-        res = m11(cao, L, r11, {})
+               "rec": {"sid": sid11, "cgroup": "/unit"}}
+        m11(cao, L, r11, survivors, res)
+        alive_seen = res.get("alive_bo_qua_hup")
+        # Lỗi giữa chừng: đọc unit hỏng → ghi "lỗi <Kiểu>", phép đo sau (docker stop) vẫn chạy, số đã đo còn
+        res_err: dict = {}
+
+        def boom():
+            raise OSError("x")
+
+        probe_units = boom
+        docker_n = len(docker_cmds)
+        m11(cao, L, {**r11, "rec": {"sid": sid11, "cgroup": "/unit"}}, {}, res_err)
     finally:
         CLAUDE_PROJECTS = old_projects
-        UNITS_FIRST_S, UNITS_MORE_S, UNITS_EVERY_S, container_running, probe_units = saved
+        UNITS_FIRST_S, UNITS_MORE_S, UNITS_EVERY_S, container_running, probe_units, sh, CGROUP_ROOT = saved
+        for x in (live, decoy):
+            x.kill()
+            x.wait(5)
+    check("m11(): nhận tiến trình có dấu trong cgroup (cả cgroup con), bỏ dấu lạ, ghi PID + giờ bắt đầu vào "
+          "survivors, còn sống lúc đo",
+          res["procs_found"] == ["bo_qua_hup"] and survivors == {live.pid: stat_start(live.pid) or survivors.get(
+              live.pid)} and live.pid in survivors and survivors[live.pid] and decoy.pid not in survivors and
+          alive_seen is True, str((res.get("procs_found"), survivors)))
     check("m11(): bash_blocked từ bản ghi phiên, DELETE terminal, hai mốc unit, không giữ chữ nào của bản ghi",
           res["bash_blocked"] is True and res["bash_calls"] == 1 and res["transcript_found"] is True and
           ("DELETE", "/terminals/7f8e9d0c") in fake_cao.log and res["units_10s"] == [sock_u, [inst, "active", "running"]]
-          and res["units_later"] == [sock_u] and res["units_settled"] is True and res["tag_ok"] is True and
-          "Monitor" not in json.dumps(res), str(res))
+          and res["units_later"] == [sock_u] and res["units_settled"] is True and res["units_rereads"] == 1 and
+          res["tag_ok"] is True and "transcript" not in res and "Monitor" not in json.dumps(res), str(res))
+    check("m11(): container còn chạy → docker stop đúng tên container",
+          docker_cmds[:1] == [["docker", "stop", PROBE_CONTAINER]] and res.get("docker_stop_rc") == 0, str(docker_cmds))
+    check("m11(): đọc unit hỏng → ghi lỗi ở khoá của nó; bash_blocked, DELETE, docker stop vẫn có",
+          res_err.get("units") == "lỗi OSError" and res_err.get("bash_blocked") is True and
+          res_err.get("delete_http") == 200 and docker_cmds[docker_n:] == [["docker", "stop", PROBE_CONTAINER]],
+          str(res_err))
+
+    print("21a. Dọn: docker lần hai sau khi dừng unit; kiểm sau thấy tiến trình M11 còn sót")
+    L4 = Layout(tmp / "c4", "selftest")
+    L4.root.mkdir(parents=True)
+    order: list = []
+    saved = (container_running, container_exists, sh)
+    try:
+        container_running = lambda: True  # noqa: E731
+        container_exists = lambda: True  # noqa: E731
+        sh = lambda cmd, **kw: (order.append(" ".join(cmd[:2])), subprocess.CompletedProcess(cmd, 0, "", ""))[1]  # noqa: E731
+        done4 = do_cleanup(L4, cao, None, [("units_stopped", lambda: order.append("units"))], {}, False, docker=True)
+    finally:
+        container_running, container_exists, sh = saved
+    check("do_cleanup: docker stop trước, dừng unit, rồi docker stop + docker rm -f lần nữa",
+          order == ["docker stop", "units", "docker stop", "docker rm"] and
+          done4.get("docker_after_units") == {"stop_rc": 0, "rm_rc": 0}, str(order))
+    left = subprocess.Popen(["python3", "-c", "import time;time.sleep(10**3)", "probe-m11-setsid"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        time.sleep(0.4)
+        found = sorted(m11_marked(own_pids()))
+    finally:
+        left.kill()
+        left.wait(5)
+    check("kiểm sau: quét /proc của uid mình thấy tiến trình M11 còn sót, hết thì không",
+          found == ["setsid"] and not m11_marked(own_pids()), str(found))
 
     print("21b. Subagent trả về trước khi phiên đóng (M2b/M2c/M2d)")
     T = 1_800_000_000.0
@@ -1654,22 +1853,40 @@ def self_test_run3(check: Check, tmp: Path, L: Layout, cao: Cao, fake_cao: FakeC
         return datetime.fromtimestamp(t).astimezone().isoformat()
 
     fg = [ev(type="assistant", timestamp=iso(T + 1), message={"content": [
-              {"type": "tool_use", "id": "a1", "name": "Agent", "input": {"prompt": "x"}}]}),
+              {"type": "tool_use", "id": "a1", "name": "Agent", "input": {"prompt": "x"}},
+              {"type": "tool_use", "id": "a2", "name": "Agent", "input": {"prompt": "y"}}]}),
+          blob({"type": "tool_result", "tool_use_id": "a1", "content": "sub-ok"}),  # bản chép không giờ, đứng trước
           ev(type="user", timestamp=iso(T + 4), isSidechain=True, message={"content": [
               {"type": "tool_result", "tool_use_id": "a1", "content": "khác"}]}),
+          ev(type="user", timestamp=iso(T + 7), message={"content": [
+              {"type": "tool_result", "tool_use_id": "a2", "content": "sub-ok 2"}]}),
           ev(type="user", timestamp=iso(T + 5), message={"content": [
-              {"type": "tool_result", "tool_use_id": "a1", "content": "sub-ok"}]})]
+              {"type": "tool_result", "tool_use_id": "a1", "content": "sub-ok"}]}),
+          blob({"type": "tool_result", "tool_use_id": "a2", "content": "sub-ok 2"})]
     tf = tools_from_lines(fg)
-    check("kết quả Agent không phải Async (bỏ mục sidechain): giờ trả về là giờ kết quả đó",
-          tf["t_agent_result"] is not None and abs(tf["t_agent_result"] - (T + 5)) < 0.01, str(tf["t_agent_result"]))
+    check("kết quả Agent không phải Async: giờ trả về là kết quả sớm nhất (bỏ sidechain, bỏ bản chép không giờ)",
+          tf["t_agent_result"] is not None and abs(tf["t_agent_result"] - (T + 5)) < 0.01 and
+          tf["agent_result_error"] is False and tf["tool_uses"] == 2, str(tf["t_agent_result"]))
     sa = subagent_return(tf, None, {"t_first_paste": T, "t_exit_typed": T + 8})
     check("tiền cảnh, trả về trước /exit: có, qua kết quả công cụ, 5 giây sau lời giao",
-          sa == {"via": "ket_qua_cong_cu", "returned_before_close": True, "return_after_prompt_s": 5.0}, str(sa))
+          sa == {"via": "ket_qua_cong_cu", "returned_before_close": True, "return_after_prompt_s": 5.0,
+                 "agent_result_error": False}, str(sa))
+    er = [fg[0], ev(type="user", timestamp=iso(T + 2), message={"content": [
+              {"type": "tool_result", "tool_use_id": "a1", "is_error": True, "content": "background tasks disabled"}]})]
+    te = tools_from_lines(er)
+    sa = subagent_return(te, None, {"t_first_paste": T, "t_exit_typed": T + 8})
+    check("kết quả Agent lỗi: không phải trả về, ghi agent_result_error có",
+          te["t_agent_result"] is None and te["agent_result_error"] is True and sa["returned_before_close"] is False
+          and sa["via"] is None and sa["agent_result_error"] is True, str(sa))
     bg_tools = {"by_kind": {"subagent": 1}, "t_agent_result": None}
     bg_turns = {"extra_turns": [{"kind": "hand_back", "t": T + 20, "transcript_only": False, "answered": False}]}
     sa = subagent_return(bg_tools, bg_turns, {"t_first_paste": T, "t_exit_typed": T + 12})
     check("nền, hand-back sau khi CAO gõ /exit: không", sa["returned_before_close"] is False and
           sa["via"] == "hand_back", str(sa))
+    mid = {"extra_turns": [{"kind": "hand_back", "t": T + 13, "transcript_only": False, "answered": False}]}
+    sa = subagent_return(bg_tools, mid, {"t_first_paste": T, "t_exit_typed": T + 12, "t_child_exit": T + 15})
+    check("nhiều mốc đóng (/exit T+12, claude thoát T+15), hand-back T+13: phiên đóng ở mốc sớm nhất → không",
+          sa["returned_before_close"] is False, str(sa))
     sa = subagent_return(bg_tools, {"extra_turns": []}, {"t_first_paste": T, "t_eof": T + 12})
     check("nền, không thấy trả về, phiên đã đóng: không", sa["returned_before_close"] is False and sa["via"] is None,
           str(sa))
@@ -1680,22 +1897,34 @@ def self_test_run3(check: Check, tmp: Path, L: Layout, cao: Cao, fake_cao: FakeC
           subagent_return({"by_kind": {}}, None, {})["returned_before_close"] is None and
           subagent_return(None, None, {})["returned_before_close"] is None)
 
-    print("22. Bản tóm tắt có M2d và M11 mới")
+    print("22. Bản tóm tắt có M2d và M11 mới; --plan nói hạn container, dọn lần hai, chữ trong bản tóm tắt")
     S = {"stamp": "x", "only": ["m2d", "m11"],
          "m2d": {"transcript_found": True, "probe_error": None, "task": True, "skill": True, "mcp": True,
                  "tool_errors": 0, "agent_background": ["khong_co"], "agent_async_launched": False,
                  "self_report": {"task": True, "skill": True, "mcp": True}, "tag_ok": True, "http": 200,
                  "cao_missed_completion": False, "pending_background": 0, "statuses": ["processing", "completed"],
                  "cao_never_completed": False, "cao_lag_s": 0.4,
-                 "subagent": {"via": "ket_qua_cong_cu", "returned_before_close": True, "return_after_prompt_s": 9.1},
+                 "subagent": {"via": "ket_qua_cong_cu", "returned_before_close": True, "return_after_prompt_s": 9.1,
+                              "agent_result_error": False},
                  "env_requested": [M2D_ENV], "env_in_gate": [M2D_ENV], "terminal_cleanup": None},
-         "m11": {**res, "alive_nen": False}, "leftovers": {"units_active": []}}
+         "m11": {**res, "alive_nen": False}, "leftovers": {"units_active": [], "m11_procs_left": []},
+         "cleanup": {"docker_after_units": None}}
     md = summary_markdown(S)
+    md_err = summary_markdown({"stamp": "x", "m11": res_err})
     check("tóm tắt: M2d có biến, CAO báo xong, subagent trả về trước khi đóng; M11 có Blocked và hai mốc unit",
           "**M2d** (lời giao của M2b" in md and f"sổ của cổng ghi claude nhận: {M2D_ENV}" in md and
           "CAO báo xong: có; `cao_lag_s` 0.4" in md and "subagent trả về trước khi phiên đóng: có" in md and
-          "kết quả có chữ `Blocked`: có" in md and "đọc lại sau" in md and "unit probe còn: không còn" in md and
-          not re.search(r"\banh\b", md), md[-900:])
+          "kết quả có chữ `Blocked`: có" in md and "đọc lại 1 lần" in md and "unit probe còn: không còn" in md and
+          "tiến trình M11 còn: không" in md and "kết quả Agent/Task lỗi: không" in md and
+          "phép đo M11 hỏng" in md_err and "units" in md_err and not re.search(r"\banh\b", md + md_err), md[-900:])
+    p3 = plan(L, ("m2d", "m11"))
+    check("--plan: container tự hết hạn (busybox timeout, --init), dọn docker lần hai sau unit, kiểm sau mọi trạng thái",
+          f"tự hết hạn sau {CONTAINER_LIMIT_S} giây" in p3 and "`--init`" in p3 and
+          f"docker rm -f {PROBE_CONTAINER}" in p3 and "Sau khi dừng unit, lần nữa" in p3 and
+          "`docker ps -a`, mọi trạng thái" in p3 and f"timeout {CONTAINER_LIMIT_S} tail -f /dev/null" in p3)
+    check("--plan: bản tóm tắt có tên/trạng thái unit; biến M2d vào mọi tiến trình con; câu ước tính chỉ nhắc M2d",
+          "tên cùng trạng thái các unit" in p3 and "mọi tiến trình con của phiên M2d" in p3 and
+          "không thấy xong ở M2d (" in p3 and "M2b/M2c" not in p3 and "(M11: 100)" in p3)
     fake_cao.mode = "ok"
 
 
@@ -2013,8 +2242,22 @@ class StatusWatcher(threading.Thread):
 
 
 def write_gate(L: Layout, claude: str, cwd: Path, settings: dict | None, extra_env: dict | None = None,
-               optional_env: tuple[str, ...] = ()) -> None:
-    L.gate_cfg.write_text(json.dumps(gate_config(L, claude, cwd, settings, extra_env, optional_env)))
+               step_id: str | None = None) -> None:
+    write_gate_cfg(L, gate_config(L, claude, cwd, settings, extra_env, step_id))
+
+
+def write_gate_cfg(L: Layout, cfg: dict) -> None:
+    """Ghi cấu hình cổng nguyên tử: tệp tạm mới (O_EXCL, không theo symlink, 600) rồi `os.replace` (thay chính tên
+    tệp, kể cả khi nó là symlink, không ghi qua symlink). Cổng không bao giờ đọc nửa tệp."""
+    tmp = L.gate_cfg.with_name(f"{L.gate_cfg.name}.{os.getpid()}.{time.monotonic_ns()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(cfg))
+        os.replace(tmp, L.gate_cfg)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def save_raw(L: Layout, name: str, data) -> None:
@@ -2120,11 +2363,13 @@ def run_step(cao: Cao, L: Layout, step_id: str, prompt: str, cwd: Path, teardown
         turns = transcript_turns(rec.get("sid")) if rec.get("sid") else None  # chỉ giờ, số đếm, có/không
         timing = turn_timing(turns, w.statuses, code, t1, t_paste)
         probe_error = classify(code, resp, rec, statuses, claude_done=timing["claude_done"] if done_504_ok else None)
+        env_err = env_mismatch(step_id, rec)
+        probe_error = probe_error or env_err
         missed = done_504_ok and code == 504 and timing["claude_done"] and probe_error is None
         save_raw(L, f"step-{step_id}.json", {"http": code, "response": resp, "statuses": w.statuses, "body_keys": sorted(body),
                                              "gate": {k: v for k, v in rec.items() if k != "sid"}, "dialogs": dialogs,
-                                             "probe_error": probe_error, "turns": turns, "timing": timing,
-                                             "cao_missed_completion": missed})
+                                             "probe_error": probe_error, "env_mismatch": env_err, "turns": turns,
+                                             "timing": timing, "cao_missed_completion": missed})
         # Hết phần chờ câu trả lời: lúc CAO gõ /exit (bước tự đóng), hoặc lúc run-step trả về (bước để terminal sống).
         t_done = min(rec.get("t_exit_typed") or t1, t1)
         before_work = statuses[:statuses.index("processing")] if "processing" in statuses else statuses
@@ -2151,6 +2396,23 @@ def run_step(cao: Cao, L: Layout, step_id: str, prompt: str, cwd: Path, teardown
                 save_raw(L, f"step-{step_id}-screens.txt", w.screens.dump())
         except Exception:  # noqa: BLE001 — lưu màn hình hỏng không được che lỗi hay tín hiệu của bước
             pass
+
+
+def env_mismatch(step_id: str, rec: dict) -> str | None:
+    """Biến xin thêm mà claude thật sự nhận (sổ của cổng, `optional_env`) phải đúng bằng STEP_ENV của bước, giá trị
+    "1". Chỉ xét khi cổng đã chạy claude (`t_spawn`). Khác thì là lỗi bản thử: M2d thiếu biến thì không còn là M2d,
+    bước khác có biến thì không còn như cũ."""
+    if not rec.get("t_spawn"):
+        return None
+    got = rec.get("optional_env") if isinstance(rec.get("optional_env"), dict) else {}
+    want = STEP_ENV.get(step_id, ())
+    missing = [n for n in want if got.get(n) != "1"]
+    extra = sorted(k for k in got if k not in want)
+    if missing:
+        return f"cổng không ghi biến {', '.join(missing)} trong môi trường của claude"
+    if extra:
+        return f"claude nhận biến không xin cho bước này: {', '.join(extra)}"
+    return None
 
 
 def stop_reason(step_id: str, r: dict) -> str | None:
@@ -2237,9 +2499,12 @@ def subagent_return(tools: dict | None, turns: dict | None, rec: dict) -> dict:
     """Subagent trả về lúc nào, so với lúc phiên đóng. Trả về = kết quả công cụ Agent/Task không phải "Async agent
     launched" (tiền cảnh), hoặc lượt hand-back/task-notification (nền), lấy cái sớm nhất. Phiên đóng = lúc CAO gõ
     `/exit`, hoặc kết nối đóng / claude thoát (sổ của cổng); chưa đóng lúc đọc bản ghi thì mọi lần trả về đều trước
-    khi đóng. Chỉ giờ tương đối và có/không."""
+    khi đóng. Kết quả Agent/Task lỗi không phải trả về; có lỗi thì `agent_result_error` có. Chỉ giờ tương đối và
+    có/không."""
     if tools is None or not tools.get("by_kind", {}).get("subagent"):  # không thấy bản ghi, hay không gọi subagent
-        return {"via": None, "returned_before_close": None, "return_after_prompt_s": None}
+        return {"via": None, "returned_before_close": None, "return_after_prompt_s": None,
+                "agent_result_error": None}
+    err = tools.get("agent_result_error")
     cands = []
     if tools.get("t_agent_result") is not None:
         cands.append((tools["t_agent_result"], "ket_qua_cong_cu"))
@@ -2249,25 +2514,22 @@ def subagent_return(tools: dict | None, turns: dict | None, rec: dict) -> dict:
     closes = [rec.get(k) for k in ("t_exit_typed", "t_eof", "t_child_exit") if rec.get(k)]
     t_close = min(closes) if closes else None
     if not cands:
-        return {"via": None, "returned_before_close": False, "return_after_prompt_s": None}
+        return {"via": None, "returned_before_close": False, "return_after_prompt_s": None, "agent_result_error": err}
     t_ret, via = min(cands)
     t_paste = rec.get("t_first_paste")
     return {"via": via, "returned_before_close": t_close is None or t_ret < t_close,
-            "return_after_prompt_s": round(t_ret - t_paste, 1) if t_paste else None}
+            "return_after_prompt_s": round(t_ret - t_paste, 1) if t_paste else None, "agent_result_error": err}
 
 
 def m2x_step(cao: Cao, L: Layout, S: dict, steps: dict, step_id: str, prompt: str, tag: str, claude: str,
-             settings: dict, delete_wait: float = 30, optional_env: tuple[str, ...] = ()) -> dict:
-    """M2b (subagent theo cách Claude tự chọn), M2c (subagent tiền cảnh) hay M2d (như M2b, phiên có
-    `optional_env` do cổng thêm). Kết quả lấy từ bản ghi phiên, không từ lời Claude tự báo. 504 khi Claude đã xong là
+             settings: dict, delete_wait: float = 30) -> dict:
+    """M2b (subagent theo cách Claude tự chọn), M2c (subagent tiền cảnh) hay M2d (như M2b, phiên có biến của
+    STEP_ENV["m2d"] do cổng thêm). Kết quả lấy từ bản ghi phiên, không từ lời Claude tự báo. 504 khi Claude đã xong là
     số đo (CAO không thấy xong). Bước không trả 200 thì terminal được xoá trước bước kế; chưa chắc đã xoá thì dừng.
-    Xin biến mà sổ của cổng không ghi là claude đã nhận thì là lỗi bản thử (số đo M2d không còn nghĩa)."""
-    write_gate(L, claude, L.worktree, settings, optional_env=optional_env)
+    Biến của bước đi theo `step_id` (STEP_ENV); `run_step` so với sổ của cổng."""
+    write_gate(L, claude, L.worktree, settings, step_id=step_id)
     r = run_step(cao, L, step_id, prompt, L.worktree, teardown=True, timeout=STEP_TIMEOUTS[step_id], done_504_ok=True)
     got_env = r["rec"].get("optional_env") if isinstance(r["rec"].get("optional_env"), dict) else {}
-    missing = [n for n in optional_env if got_env.get(n) != "1"]
-    if missing and r["probe_error"] is None and r["rec"].get("t_spawn"):
-        r["probe_error"] = f"cổng không ghi biến {', '.join(missing)} trong môi trường của claude"
     tools = transcript_tools(r["rec"].get("sid"))
     save_raw(L, f"{step_id}-tools.json", tools)
     low = r["answer"].lower()
@@ -2284,7 +2546,7 @@ def m2x_step(cao: Cao, L: Layout, S: dict, steps: dict, step_id: str, prompt: st
                   "pending_background": r["pending_background"], "statuses": r["statuses"],
                   "cao_never_completed": r["timing"]["cao_never_completed"], "cao_lag_s": r["timing"]["cao_lag_s"],
                   "subagent": subagent_return(tools, r["turns"], r["rec"]),
-                  "env_requested": list(optional_env), "env_in_gate": sorted(got_env)}
+                  "env_requested": list(STEP_ENV.get(step_id, ())), "env_in_gate": sorted(got_env)}
     try:
         return finish_step(cao, L, step_id, r, steps, delete_wait)  # xoá terminal nếu không 200; có thể ném Stop
     finally:
@@ -2350,13 +2612,19 @@ def _result_text(b: dict) -> str:
 def tools_from_lines(lines: list[str]) -> dict:
     """Số đếm lời gọi công cụ theo loại, có/không cho subagent, skill, MCP; với lời gọi Agent/Task: giá trị
     `run_in_background` (true/false/khong_co), kết quả có chữ "Async agent launched" không, và giờ kết quả đầu tiên
-    KHÔNG phải "Async agent launched" (subagent trả về ngay trong lời gọi). Với Bash (M11): số lời gọi và kết quả có
-    chữ `Blocked` không (None khi không có lời gọi Bash). Không giữ nội dung."""
+    KHÔNG phải "Async agent launched" và không lỗi (subagent trả về ngay trong lời gọi; `agent_result_error` ghi có
+    kết quả Agent/Task nào lỗi không). Với Bash (M11): số lời gọi và kết quả Bash có chữ `Blocked` không (None khi
+    không có lời gọi Bash). Không giữ nội dung.
+
+    Chỉ đọc lời gọi công cụ ở mục `assistant` và kết quả ở mục `user`, ngoài mạch phụ (`isSidechain`). Mục
+    `api-request-blob` (Claude Code 2.1.332) chép lại các kết quả công cụ của lượt, không có `timestamp`: bỏ qua, để
+    một kết quả không bị đếm hai lần và giờ không bị một bản chép không giờ che."""
     uses, errors, agent_ids, agent_bg, async_seen = [], set(), set(), [], False
-    bash_ids, bash_blocked, t_agent_result = set(), False, None
+    bash_ids, bash_blocked, agent_times, agent_err = set(), False, [], False
     for ev in _events(lines):
+        etype, side = ev.get("type"), ev.get("isSidechain")
         for b in _blocks(ev):
-            if b.get("type") == "tool_use":
+            if b.get("type") == "tool_use" and etype == "assistant":
                 name, inp = str(b.get("name")), b.get("input")
                 uses.append((b.get("id"), name, json.dumps(inp)))
                 if name == "Bash":
@@ -2368,16 +2636,19 @@ def tools_from_lines(lines: list[str]) -> dict:
                     else:
                         bg = inp["run_in_background"]
                         agent_bg.append("true" if bg is True else "false" if bg is False else "khac")
-            elif b.get("type") == "tool_result":
+            elif b.get("type") == "tool_result" and etype == "user":
                 if b.get("is_error"):
                     errors.add(b.get("tool_use_id"))
-                if b.get("tool_use_id") in agent_ids:
-                    if "Async agent launched" in _result_text(b):
+                if b.get("tool_use_id") in agent_ids and not side:
+                    if b.get("is_error"):
+                        agent_err = True
+                    elif "Async agent launched" in _result_text(b):
                         async_seen = True
-                    elif t_agent_result is None and not ev.get("isSidechain"):
-                        t_agent_result = _epoch(ev.get("timestamp"))
+                    elif _epoch(ev.get("timestamp")) is not None:
+                        agent_times.append(_epoch(ev.get("timestamp")))
                 if b.get("tool_use_id") in bash_ids and "Blocked" in _result_text(b):
                     bash_blocked = True
+    t_agent_result = min(agent_times) if agent_times else None
 
     def kind(n: str) -> str:
         if n in ("Task", "Agent"):
@@ -2398,7 +2669,7 @@ def tools_from_lines(lines: list[str]) -> dict:
             "skill_ok": ok(lambda n, i: n == "Skill" and "using-superpowers" in i),
             "mcp_ok": ok(lambda n, i: n.startswith("mcp__") and "context7" in n and n.endswith("resolve-library-id")),
             "agent_background": agent_bg, "agent_async_launched": async_seen if agent_ids else None,
-            "t_agent_result": t_agent_result,
+            "t_agent_result": t_agent_result, "agent_result_error": agent_err if agent_ids else None,
             "bash_calls": len(bash_ids), "bash_blocked": bash_blocked if bash_ids else None}
 
 
@@ -2556,7 +2827,8 @@ def units_two_reads(read=None, first_wait: float | None = None, more: float | No
                     every: float | None = None, at_first=None) -> dict:
     """Đọc danh sách unit `agent-bridge-exec-probe*` sau `first_wait` giây, gọi `at_first()` (các phép đo khác cùng
     mốc), rồi đọc lại mỗi `every` giây tới tối đa `more` giây nữa; dừng sớm khi không còn unit kết nối (`…@…`) nào
-    ngoài `inactive`/`failed` (unit socket nghe cả lúc bước chạy, không tính). Ghi cả hai lần đọc."""
+    ngoài `inactive`/`failed` (unit socket nghe cả lúc bước chạy, không tính). Ghi cả hai lần đọc và số lần đọc lại
+    (`rereads` 0: lần đọc đầu đã đủ, "lần sau" chính là lần đầu)."""
     read = read or probe_units
     first_wait = UNITS_FIRST_S if first_wait is None else first_wait
     more = UNITS_MORE_S if more is None else more
@@ -2569,50 +2841,75 @@ def units_two_reads(read=None, first_wait: float | None = None, more: float | No
     def settled(units) -> bool:
         return isinstance(units, list) and not any("@" in u[0] and u[1] not in ("inactive", "failed") for u in units)
 
-    later, end = first, t0 + more
+    later, end, rereads = first, t0 + more, 0
     while not settled(later) and time.time() < end:
         time.sleep(min(every, max(0.0, end - time.time())))
         later = read()
-    waited = round(time.time() - t0, 1)
-    return {"first": first, "later": later, "later_after_s": waited, "settled": settled(later), "at_first": extra}
+        rereads += 1
+    waited = round(time.time() - t0, 1) if rereads else None
+    return {"first": first, "later": later, "later_after_s": waited, "rereads": rereads, "settled": settled(later),
+            "at_first": extra}
 
 
-def m11(cao: Cao, L: Layout, r: dict, survivors: dict[int, str]) -> dict:
-    res: dict = {"http": r["http"], "probe_error": r["probe_error"], "tag_ok": r["answer"].strip().endswith("PROBE-OK-6")}
+def m11(cao: Cao, L: Layout, r: dict, survivors: dict[int, str], res: dict | None = None) -> dict:
+    """Ghi vào `res` (người gọi đặt sẵn vào S["m11"]) từng phần: một phép đo hỏng ghi `lỗi <Kiểu>` ở khoá của nó và
+    các phép đo sau vẫn chạy, nên một lỗi giữa chừng không làm mất các số đã đo. Tín hiệu (Interrupted) vẫn đi tiếp."""
+    res = {} if res is None else res
+    res.update(http=r["http"], probe_error=r["probe_error"], tag_ok=r["answer"].strip().endswith("PROBE-OK-6"))
     cg = r["rec"].get("cgroup")
-    cg_dir = Path("/sys/fs/cgroup" + cg) if cg else None
+    cg_dir = Path(str(CGROUP_ROOT) + cg) if cg else None
+
+    def put(key: str, fn):
+        """res[key] = fn(); lỗi thì res[key] = "lỗi <Kiểu>" và trả None."""
+        try:
+            res[key] = fn()
+            return res[key]
+        except Exception as e:  # noqa: BLE001 — ghi lỗi, đo tiếp
+            res[key] = f"lỗi {type(e).__name__}"
+            return None
 
     def procs() -> list[int]:
         if not cg_dir or not cg_dir.is_dir():
             return []
         return [int(x) for f in cg_dir.rglob("cgroup.procs") for x in f.read_text().split()]
 
-    marked = {k: (pid, stat_start(pid)) for k, pid in m11_marked(procs()).items()} if cg_dir else {}
-    res["procs_found"] = sorted(marked)
-    for pid, start in marked.values():
-        survivors[pid] = start
-    tools = transcript_tools(r["rec"].get("sid"))  # chỉ tên công cụ và có/không chữ Blocked, không giữ nội dung
+    marked: dict[str, tuple[int, str | None]] = {}
+
+    def find() -> list[str]:
+        marked.update({k: (pid, stat_start(pid)) for k, pid in m11_marked(procs()).items()})
+        for pid, start in marked.values():
+            survivors[pid] = start  # phần dọn giết đúng PID này (kiểm giờ bắt đầu) nếu còn sống
+        return sorted(marked)
+
+    put("procs_found", find)
+    tools = put("transcript", lambda: transcript_tools(r["rec"].get("sid")))  # chỉ tên công cụ, có/không Blocked
+    if res.get("transcript") is tools:  # đọc được: chỉ giữ ba trường dưới; lỗi thì giữ chữ "lỗi <Kiểu>"
+        del res["transcript"]
     res["transcript_found"] = tools is not None
     res["bash_calls"] = tools["bash_calls"] if tools else None
     res["bash_blocked"] = tools["bash_blocked"] if tools else None
-    res["container_before"] = container_running()
+    put("container_before", container_running)
     if r["tid"]:
-        cao.call("DELETE", f"/terminals/{r['tid']}", timeout=60)
+        put("delete_http", lambda: cao.call("DELETE", f"/terminals/{r['tid']}", timeout=60)[0])
 
     def at_first() -> None:
-        res["cgroup_left"] = bool(procs())
+        put("cgroup_left", lambda: bool(procs()))
         for kind, (pid, start) in marked.items():
             alive = stat_start(pid) == start and not pid_dead(pid)
             res[f"alive_{kind}"] = alive
             if not alive:
                 survivors.pop(pid, None)
-        res["container_after"] = container_running()
+        put("container_after", container_running)
 
-    u = units_two_reads(at_first=at_first)
-    res["units_10s"], res["units_later"] = u["first"], u["later"]
-    res["units_later_after_s"], res["units_settled"] = u["later_after_s"], u["settled"]
-    if res.get("container_after"):
-        res["docker_stop_rc"] = sh(["docker", "stop", PROBE_CONTAINER], timeout=60).returncode
+    u = put("units", lambda: units_two_reads(at_first=at_first))
+    if isinstance(u, dict):
+        res.pop("units")
+        res["units_10s"], res["units_later"] = u["first"], u["later"]
+        res["units_later_after_s"], res["units_rereads"], res["units_settled"] = (
+            u["later_after_s"], u["rereads"], u["settled"])
+    if res.get("container_after") is not False:
+        # còn chạy, hay không biết (lỗi khi hỏi, hay chưa kịp hỏi): dừng; container chạy --init nên dừng ngay
+        put("docker_stop_rc", lambda: sh(["docker", "stop", PROBE_CONTAINER], timeout=60).returncode)
     return res
 
 
@@ -2623,6 +2920,25 @@ def port_busy() -> bool:
 
 def container_running() -> bool:
     return bool(sh(["docker", "ps", "-q", "--filter", f"name=^{PROBE_CONTAINER}$"], timeout=30).stdout.strip())
+
+
+def container_exists() -> bool:
+    """Có container tên đó ở bất cứ trạng thái nào (kể cả `Created`: CLI bị giết giữa create và start, và `--rm`
+    không xoá container chưa từng chạy)."""
+    return bool(sh(["docker", "ps", "-aq", "--filter", f"name=^{PROBE_CONTAINER}$"], timeout=30).stdout.strip())
+
+
+def own_pids() -> list[int]:
+    """PID mọi tiến trình của uid mình (đọc /proc, không `pgrep -f`)."""
+    out, uid = [], os.getuid()
+    for d in os.listdir("/proc"):
+        if d.isdigit():
+            try:
+                if os.stat(f"/proc/{d}").st_uid == uid:
+                    out.append(int(d))
+            except OSError:
+                pass
+    return out
 
 
 def probe_units() -> list[list[str]] | str:
@@ -2721,6 +3037,16 @@ def do_cleanup(L: Layout, cao: Cao, cao_proc, cleanup: list, survivors: dict[int
         shutil.rmtree(L.root, ignore_errors=True)
         return not L.root.exists()
 
+    def docker_final():
+        """Container của bản thử (đúng tên đó; mục 0 đã kiểm nó chưa có trước lần chạy): còn chạy thì `docker stop`;
+        còn ở bất cứ trạng thái nào sau đó (Created, `--rm` chưa kịp xoá) thì `docker rm -f`."""
+        out = {}
+        if container_running():
+            out["stop_rc"] = sh(["docker", "stop", PROBE_CONTAINER], timeout=60).returncode
+        if container_exists():
+            out["rm_rc"] = sh(["docker", "rm", "-f", PROBE_CONTAINER], timeout=60).returncode
+        return out or None
+
     if cao_proc is not None:
         step("sessions_deleted", delete_sessions)
     if docker:
@@ -2733,6 +3059,8 @@ def do_cleanup(L: Layout, cao: Cao, cao_proc, cleanup: list, survivors: dict[int
         step("tmux_kill_rc", lambda: tmux(L, "kill-server").returncode)
     for label, fn in reversed(cleanup):
         step(label, fn)
+    if docker:  # lần hai, SAU khi dừng unit: container được start muộn (đua với lần một), hay nằm ở Created
+        step("docker_after_units", docker_final)
     if runs_created:
         step("runs_rmdir", lambda: RUNS.rmdir() if RUNS.exists() and not any(RUNS.iterdir()) else None)
     step("root_removed", remove_root)
@@ -2748,7 +3076,8 @@ def leftovers(L: Layout) -> dict:
                     ("unit_files_left", lambda: any((UNIT_DIR / u).exists() for u in (SOCKET_UNIT, SERVICE_UNIT))),
                     ("units_active", probe_units),
                     ("port_busy", port_busy),
-                    ("container_running", container_running)):
+                    ("container_running", container_exists),  # mọi trạng thái, kể cả Created
+                    ("m11_procs_left", lambda: sorted(m11_marked(own_pids())))):
         try:
             out[key] = fn()
         except BaseException as e:  # noqa: BLE001
@@ -2990,7 +3319,7 @@ def run(L: Layout, pause: int, only: tuple[str, ...] | None = None) -> int:
             m2x_step(cao, L, S, steps, "m2c", M2C_PROMPT, "PROBE-OK-4c", claude, settings)
         # M2d: lời giao y hệt M2b, phiên có CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 (cổng thêm từ danh sách cố định)
         if sel("m2d"):
-            m2x_step(cao, L, S, steps, "m2d", M2B_PROMPT, "PROBE-OK-4", claude, settings, optional_env=(M2D_ENV,))
+            m2x_step(cao, L, S, steps, "m2d", M2B_PROMPT, "PROBE-OK-4", claude, settings)  # biến: STEP_ENV
 
         # M3: chế độ auto chặn git push --force (repo tạm, origin file://)
         if sel("m3") and S["m3_skip"]:
@@ -3020,7 +3349,8 @@ def run(L: Layout, pause: int, only: tuple[str, ...] | None = None) -> int:
             write_gate(L, claude, L.worktree, settings)
             r = run_step(cao, L, "m11", M11_PROMPT, L.worktree, teardown=False, timeout=STEP_TIMEOUTS["m11"])
             steps["m11"] = r
-            S["m11"] = m11(cao, L, r, survivors)
+            S["m11"] = {}
+            m11(cao, L, r, survivors, S["m11"])  # ghi dần vào S["m11"]: lỗi giữa chừng không mất số đã đo
             checked("m11", r)
 
         # M8 lần hai: xuất và diff sau các phiên
@@ -3113,6 +3443,11 @@ def turns_summary(t: dict | None) -> dict | None:
 
 def yn(v) -> str:
     return "—" if v is None else ("có" if v is True else "không" if v is False else str(v))
+
+
+def names_text(v) -> str:
+    """Danh sách thành chữ ("không" khi rỗng); khác danh sách thì như `yn`."""
+    return (", ".join(str(x) for x in v) or "không") if isinstance(v, list) else yn(v)
 
 
 def units_text(units) -> str:
@@ -3242,7 +3577,8 @@ def summary_markdown(S: dict) -> str:
               f"- CAO báo xong: {yn(None if m.get('cao_never_completed') is None else not m['cao_never_completed'])}; "
               f"`cao_lag_s` {m.get('cao_lag_s')}",
               f"- subagent trả về trước khi phiên đóng: {yn(sa.get('returned_before_close'))} (qua "
-              f"{sa.get('via') or '—'}, {sa.get('return_after_prompt_s')} giây sau lời giao)",
+              f"{sa.get('via') or '—'}, {sa.get('return_after_prompt_s')} giây sau lời giao); kết quả Agent/Task lỗi: "
+              f"{yn(sa.get('agent_result_error'))}",
               f"- biến xin cổng thêm: {', '.join(m.get('env_requested') or []) or 'không'}; sổ của cổng ghi claude "
               f"nhận: {', '.join(m.get('env_in_gate') or []) or 'không'}",
               f"- chuỗi trạng thái CAO: {' → '.join(str(x) for x in m['statuses'])}"]
@@ -3271,10 +3607,16 @@ def summary_markdown(S: dict) -> str:
               f"{', '.join(m.get('procs_found') or []) or 'không có'}",
               f"- sau `DELETE` {UNITS_FIRST_S} giây: unit {units_text(m.get('units_10s'))}; cgroup còn tiến trình "
               f"{yn(m.get('cgroup_left'))}",
-              f"- đọc lại sau {m.get('units_later_after_s')} giây nữa: unit {units_text(m.get('units_later'))} (hết unit "
-              f"kết nối còn chạy: {yn(m.get('units_settled'))})",
+              (f"- đọc lại {m.get('units_rereads')} lần, lần cuối {m.get('units_later_after_s')} giây sau lần đầu: unit "
+               f"{units_text(m.get('units_later'))}" if m.get("units_rereads") else
+               "- không đọc lại (lần đầu đã không còn unit kết nối nào đang chạy)")
+              + f" (hết unit kết nối còn chạy: {yn(m.get('units_settled'))})",
               "- còn sống: " + (", ".join(f"{k[6:]} {yn(v)}" for k, v in m.items() if k.startswith("alive_")) or "—"),
-              f"- container trước/sau: {yn(m.get('container_before'))}/{yn(m.get('container_after'))}"]
+              f"- container trước/sau: {yn(m.get('container_before'))}/{yn(m.get('container_after'))}; `docker stop` "
+              f"mã {m.get('docker_stop_rc', '—')}"]
+        errs = [k for k, v in m.items() if isinstance(v, str) and v.startswith("lỗi")]
+        if errs:
+            o.append(f"- phép đo M11 hỏng (ghi `lỗi <Kiểu>`, các phép đo sau vẫn chạy): {', '.join(errs)}")
     c, lo = S.get("cleanup", {}), S.get("leftovers", {})
     lo = lo if isinstance(lo, dict) else {}
     failed = [k for k, v in c.items() if isinstance(v, str) and v.startswith("lỗi")]
@@ -3282,7 +3624,9 @@ def summary_markdown(S: dict) -> str:
           f"- việc dọn hỏng: {', '.join(failed) or 'không có'}",
           f"- worktree còn trong danh sách: {yn(lo.get('worktree_listed'))}; nhánh tạm còn: {yn(lo.get('branch_left'))}; "
           f"tệp unit còn: {yn(lo.get('unit_files_left'))}; unit probe còn: {units_text(lo.get('units_active'))}; cổng {PORT} "
-          f"còn nghe: {yn(lo.get('port_busy'))}; container còn: {yn(lo.get('container_running'))}; thư mục tạm đã xoá: "
+          f"còn nghe: {yn(lo.get('port_busy'))}; container còn (mọi trạng thái): {yn(lo.get('container_running'))}; tiến "
+          f"trình M11 còn: {names_text(lo.get('m11_procs_left'))}; "
+          f"`docker` lần hai sau khi dừng unit: {c.get('docker_after_units')}; thư mục tạm đã xoá: "
           f"{yn(c.get('root_removed'))}",
           f"- tiến trình nền của M11 còn sống bị bản thử giết khi dọn: {c.get('killed_survivors', 0)}",
           f"- `config --list --local` và origin của repo thật như lúc đầu: {yn(S.get('config_same_end'))}",
