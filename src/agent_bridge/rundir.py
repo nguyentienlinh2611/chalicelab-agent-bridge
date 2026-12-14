@@ -1,0 +1,437 @@
+"""Lớp git của thư mục run (workspace `host`): fetch, tạo và gỡ worktree, ghim trạng thái, bảng đầu nhánh, xuất một
+commit cho người soát chỉ đọc.
+
+Thứ duy nhất module này thêm vào repo thật là nhánh `agent/<run>`, mục worktree của nó và ref `origin/main` do fetch.
+Nhánh đang mở, index và tệp chưa commit của checkout chính không bao giờ đổi:
+- mọi lệnh git chạy với `GIT_OPTIONAL_LOCKS=0` (status không ghi lại index), `core.fsmonitor=false` và
+  `core.hooksPath=/dev/null` (không hook nào của repo chạy), stdin là /dev/null, có hạn, cả nhóm tiến trình bị giết khi
+  quá hạn;
+- fetch chỉ ghi `refs/remotes/origin/main`: không FETCH_HEAD, không tag, không submodule, không gc;
+- không bao giờ `-B` hay `--force` lên một nhánh đã có; nhánh chỉ bị xoá khi tên bắt đầu bằng `agent/`;
+- xoá thư mục chỉ bằng `git worktree remove` cộng `os.rmdir`, không bao giờ `shutil.rmtree`.
+
+Chữ của `RunDirError` là câu tiếng Anh cố định: không mang đầu ra của git, đường dẫn hay URL của remote.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import signal
+import stat
+import subprocess
+import threading
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Literal
+
+GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
+GIT_FLAGS = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
+# Biến làm git đọc repo khác với `-C <đường dẫn>`: bỏ khỏi env của người gọi.
+_REPO_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+              "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE")
+GIT_TIMEOUT = 60        # giây, cho lệnh git cục bộ
+EXPORT_TIMEOUT = 300    # giây, cho cả lần xuất một commit
+LIST_MAX = 200          # dòng commit, tệp dở, tệp trong diff --stat
+_HEX40 = re.compile(r"[0-9a-f]{40}")
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")          # như gateway.NAME
+_BRANCH = re.compile(r"agent/[A-Za-z0-9][A-Za-z0-9._-]{0,79}")   # agent/<mã run>, mã run như runs._REF
+_AGENT_NAMES = {b"AGENTS.md", b"CLAUDE.md", b"CLAUDE.local.md"}
+_AGENT_DIRS = {b".claude", b".codex"}
+_CHUNK = 1 << 20
+
+
+class RunDirError(Exception):
+    pass
+
+
+def _env(env: Mapping | None) -> dict:
+    out = {k: v for k, v in (os.environ if env is None else env).items() if k not in _REPO_VARS}
+    out.update(GIT_ENV)
+    return out
+
+
+def _kill(p: subprocess.Popen) -> None:
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def _run(argv: list[str], *, timeout: float, env: Mapping | None = None) -> subprocess.CompletedProcess | None:
+    """Chạy một lệnh, stdin /dev/null, nhóm tiến trình riêng. Quá hạn thì giết cả nhóm (git fetch có ssh con) và trả
+    None; không chạy được cũng None. Mã thoát khác 0 thì người gọi tự xử lý."""
+    try:
+        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             env=env, start_new_session=True)
+    except OSError:
+        return None
+    try:
+        out, _ = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill(p)
+        p.communicate()
+        return None
+    return subprocess.CompletedProcess(argv, p.returncode, out, b"")
+
+
+def _git(path: Path | str, *args: str, timeout: float = GIT_TIMEOUT,
+         env: Mapping | None = None) -> subprocess.CompletedProcess | None:
+    return _run(["git", *GIT_FLAGS, "-C", str(path), *args], timeout=timeout, env=_env(env))
+
+
+def _ok(p: subprocess.CompletedProcess | None) -> bool:
+    return p is not None and p.returncode == 0
+
+
+def _sha(path: Path | str, rev: str) -> str | None:
+    """SHA 40 hex của một commit, None khi không có."""
+    p = _git(path, "rev-parse", "--verify", "--quiet", "--end-of-options", rev + "^{commit}")
+    sha = p.stdout.decode().strip() if _ok(p) else ""
+    return sha if _HEX40.fullmatch(sha) else None
+
+
+def _check_branch(branch: str) -> None:
+    if not isinstance(branch, str) or not _BRANCH.fullmatch(branch) or branch.endswith(".lock") or ".." in branch:
+        raise RunDirError("the branch name is not an agent branch")
+
+
+def _check_base(base: str) -> None:
+    if not isinstance(base, str) or not _HEX40.fullmatch(base):
+        raise RunDirError("the base is not a 40-hex commit")
+
+
+def fetch(source: Path, *, timeout: int = 45, env: Mapping | None = None) -> str:
+    """Đưa `refs/remotes/origin/main` về đúng `main` trên origin và trả SHA của nó. Hỏng hay quá hạn là lỗi: không bao
+    giờ trả một origin/main cũ."""
+    err = RunDirError(f"fetching {Path(source).name} failed; the run is refused")
+    p = _git(source, "fetch", "--no-write-fetch-head", "--no-auto-gc", "--no-tags", "--no-recurse-submodules",
+             "origin", "+refs/heads/main:refs/remotes/origin/main", timeout=timeout, env=env)
+    if not _ok(p):
+        raise err
+    sha = _sha(source, "refs/remotes/origin/main")
+    if sha is None:
+        raise err
+    return sha
+
+
+def _undo(made: list[tuple[Path, Path, str]], branch: str) -> None:
+    """Gỡ những gì chính lời gọi `create` này đã tạo, theo thứ tự ngược. `run_dir` vừa được tạo bằng mkdir độc quyền,
+    nên mọi worktree dưới nó là của lời gọi này. Nhánh chỉ bị xoá khi worktree đã đi và nhánh vẫn ở đúng `base`
+    (update-ref so sánh rồi xoá, một bước)."""
+    for source, wt, base in reversed(made):
+        if os.path.lexists(wt):
+            _git(source, "worktree", "remove", "--force", "--end-of-options", str(wt))
+        if not os.path.lexists(wt):
+            _git(source, "update-ref", "-d", f"refs/heads/{branch}", base)
+
+
+def create(run_dir: Path, repos: dict[str, dict], branch: str) -> None:
+    """Một worktree cho mỗi repo, `run_dir/<tên>`, trên nhánh mới `branch` từ `base`. Hỏng giữa chừng thì gỡ mọi
+    worktree và nhánh vừa tạo, xoá `run_dir`, rồi ném."""
+    _check_branch(branch)
+    run_dir = Path(run_dir)
+    if not run_dir.is_absolute():
+        raise RunDirError("the run directory is not an absolute path")
+    if not isinstance(repos, dict) or not repos:
+        raise RunDirError("no repository was given")
+    plan = []
+    for name, spec in repos.items():
+        if not isinstance(name, str) or not _NAME.fullmatch(name) or not isinstance(spec, dict):
+            raise RunDirError("a repository entry is not valid")
+        source = Path(str(spec.get("source", "")))
+        if not source.is_absolute():
+            raise RunDirError("a repository source is not an absolute path")
+        _check_base(spec.get("base"))
+        plan.append((name, source, spec["base"]))
+    try:
+        run_dir.parent.mkdir(parents=True, exist_ok=True)
+        os.mkdir(run_dir, 0o700)
+    except FileExistsError:
+        raise RunDirError("the run directory already exists") from None
+    except OSError:
+        raise RunDirError("creating the run directory failed") from None
+    made: list[tuple[Path, Path, str]] = []
+    try:
+        for name, source, base in plan:
+            wt = run_dir / name
+            exists = _git(source, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}")
+            if exists is None or exists.returncode != 1:     # 0: nhánh đã có; khác: không đọc được repo
+                raise RunDirError(f"the branch for {name} already exists or the repository cannot be read")
+            made.append((source, wt, base))                  # từ đây nhánh (nếu có) là do lời gọi này tạo
+            if not _ok(_git(source, "worktree", "add", "-b", branch, str(wt), base)):
+                raise RunDirError(f"creating the worktree for {name} failed")
+    except BaseException:
+        _undo(made, branch)
+        try:
+            os.rmdir(run_dir)
+        except OSError:
+            pass
+        raise
+
+
+def remove(source: Path, worktree: Path, branch: str) -> None:
+    """Gỡ worktree rồi xoá nhánh. Dùng khi CAO chắc chắn không nhận run: worktree còn sạch, nên không `--force`."""
+    _check_branch(branch)
+    if not _ok(_git(source, "worktree", "remove", "--end-of-options", str(worktree))):
+        raise RunDirError("removing the worktree failed")
+    if not _ok(_git(source, "branch", "-D", "--end-of-options", branch)):
+        raise RunDirError("deleting the branch failed")
+
+
+def _status(path: Path | str) -> list[bytes] | None:
+    """Đường dẫn (byte) mà `status` liệt kê: tệp đã sửa, đã xoá, mới và không bị .gitignore."""
+    p = _git(path, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
+    if not _ok(p):
+        return None
+    return [f[3:] for f in p.stdout.split(b"\0") if len(f) > 3]
+
+
+def remove_if_empty(source: Path, worktree: Path, base: str, branch: str) -> bool:
+    """Không có commit mới và không có tệp dở thì gỡ worktree và nhánh, trả True. Còn lại giữ nguyên, trả False."""
+    _check_branch(branch)
+    _check_base(base)
+    head = _git(worktree, "symbolic-ref", "--quiet", "HEAD")
+    if not _ok(head) or head.stdout.decode().strip() != f"refs/heads/{branch}":
+        return False
+    if _sha(worktree, "HEAD") != base or _sha(source, f"refs/heads/{branch}") != base:
+        return False
+    if _status(worktree) != []:
+        return False
+    if not _ok(_git(source, "worktree", "remove", "--end-of-options", str(worktree))):
+        return False        # vừa có tệp mới: git từ chối gỡ worktree không sạch, nên giữ
+    if not _ok(_git(source, "update-ref", "-d", f"refs/heads/{branch}", base)):
+        raise RunDirError("deleting the branch failed")      # chỉ xoá khi nhánh vẫn ở base
+    return True
+
+
+def _entry(root_fd: int, rel: bytes) -> bytes:
+    """Giá trị của một mục trong digest: sha256 nội dung (O_NOFOLLOW ở mọi cấp), chữ của symlink, hay `deleted`."""
+    parts = rel.split(b"/")
+    fds: list[int] = []
+    try:
+        d = root_fd
+        for comp in parts[:-1]:
+            d = os.open(comp, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=d)
+            fds.append(d)
+        name = parts[-1]
+        st = os.stat(name, dir_fd=d, follow_symlinks=False)
+        if stat.S_ISLNK(st.st_mode):
+            return b"symlink " + hashlib.sha256(os.readlink(name, dir_fd=d)).hexdigest().encode()
+        if stat.S_ISDIR(st.st_mode):
+            return b"directory"
+        if not stat.S_ISREG(st.st_mode):
+            return b"special"
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=d)
+        fds.append(fd)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return b"special"
+        h = hashlib.sha256()
+        while chunk := os.read(fd, _CHUNK):
+            h.update(chunk)
+        return b"file " + h.hexdigest().encode()
+    except FileNotFoundError:
+        return b"deleted"
+    except OSError:
+        return b"unreadable"
+    finally:
+        for fd in reversed(fds):
+            os.close(fd)
+
+
+def state(worktree: Path, base: str) -> dict:
+    """`{"head", "dirty", "digest"}` của một worktree. digest phủ base, head, và mỗi tệp đã sửa hay mới (không bị
+    .gitignore) cùng nội dung của nó. Không ghi gì vào repo."""
+    _check_base(base)
+    head = _sha(worktree, "HEAD")
+    paths = _status(worktree)
+    if head is None or paths is None:
+        raise RunDirError("reading the worktree state failed")
+    h = hashlib.sha256(b"base " + base.encode() + b"\0head " + head.encode() + b"\0")
+    try:
+        root = os.open(worktree, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        raise RunDirError("reading the worktree state failed") from None
+    try:
+        for rel in sorted(set(paths)):
+            h.update(rel + b"\0" + _entry(root, rel) + b"\0")
+    finally:
+        os.close(root)
+    return {"head": head, "dirty": len(paths), "digest": "sha256:" + h.hexdigest()}
+
+
+def source_state(source: Path) -> dict:
+    """`{"head", "branch", "status"}` của checkout chính: chỉ đọc tên và trạng thái, không đọc nội dung tệp."""
+    head = _sha(source, "HEAD") or ""
+    ref = _git(source, "symbolic-ref", "--quiet", "--short", "HEAD")
+    branch = ref.stdout.decode(errors="replace").strip() if _ok(ref) else ""
+    st = _git(source, "status", "--porcelain=v1", "-z")
+    if ref is None or not _ok(st):              # ref None: quá hạn; mã 1 của symbolic-ref là HEAD tách rời
+        raise RunDirError("reading the repository state failed")
+    return {"head": head, "branch": branch, "status": "sha256:" + hashlib.sha256(st.stdout).hexdigest()}
+
+
+def _is_agent_file(rel: bytes) -> bool:
+    parts = rel.split(b"/")
+    return parts[-1] in _AGENT_NAMES or any(p in _AGENT_DIRS for p in parts)
+
+
+def _text(raw: bytes) -> str:
+    return raw.decode("utf-8", errors="replace")
+
+
+def heads(run_dir: Path, repos: dict, branch: str) -> dict[str, dict]:
+    """Bảng đầu nhánh: cho mỗi repo base, đầu nhánh, các commit, diff --stat, tệp dở và tệp chỉ dẫn agent đã đổi."""
+    _check_branch(branch)
+    out = {}
+    for name, spec in repos.items():
+        source, base = Path(spec["source"]), spec["base"]
+        _check_base(base)
+        wt = Path(run_dir) / name
+        head = _sha(source, f"refs/heads/{branch}")
+        commits, diff_stat, changed = [], "", []
+        if head is not None:
+            p = _git(source, "log", "--no-show-signature", "--no-color", f"--max-count={LIST_MAX}",
+                     "--format=%H %s", f"{base}..{head}")
+            commits = _text(p.stdout).splitlines()[:LIST_MAX] if _ok(p) else []
+            p = _git(source, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--stat",
+                     f"--stat-count={LIST_MAX}", base, head)
+            diff_stat = _text(p.stdout) if _ok(p) else ""
+            p = _git(source, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", base, head)
+            changed = [f for f in p.stdout.split(b"\0") if f] if _ok(p) else []
+        dirty = (_status(wt) or []) if wt.is_dir() else []
+        agent = sorted({_text(f) for f in changed + dirty if _is_agent_file(f)})
+        out[name] = {"base": base, "head": head, "commits": commits, "diff_stat": diff_stat,
+                     "uncommitted": [_text(f) for f in dirty[:LIST_MAX]], "agent_files": agent}
+    return out
+
+
+def _safe_parts(rel: bytes) -> list[bytes]:
+    parts = rel.split(b"/")
+    if any(p in (b"", b".", b"..") or p.lower() == b".git" for p in parts):
+        raise RunDirError("the commit holds a path that cannot be exported")
+    return parts
+
+
+def export_tree(source: Path, head: str, dest_fd: int) -> dict:
+    """Ghi nội dung đúng commit `head` vào thư mục đã mở `dest_fd` (phải rỗng). Đọc bằng `ls-tree -r -z` và
+    `cat-file --batch`, nên `export-ignore` không có tác dụng. Mọi tệp và thư mục tạo bằng `O_EXCL`/`mkdirat` dưới
+    `dest_fd`, không đi theo symlink nào. Symlink thành tệp thường chứa `[symlink] -> <đích>`; submodule không xuất."""
+    _check_base(head)
+    try:
+        if os.listdir(dest_fd):
+            raise RunDirError("the export directory is not empty")
+    except OSError:
+        raise RunDirError("the export directory cannot be read") from None
+    p = _git(source, "ls-tree", "-r", "-z", "--full-tree", head)
+    if not _ok(p):
+        raise RunDirError("listing the commit failed")
+    blobs, symlinks, submodules = [], [], []
+    for rec in p.stdout.split(b"\0"):
+        if not rec:
+            continue
+        meta, _, rel = rec.partition(b"\t")
+        mode, kind, oid = meta.split(b" ")
+        if kind == b"commit":
+            submodules.append(_text(rel))
+            continue
+        if kind != b"blob":
+            raise RunDirError("the commit holds an entry that cannot be exported")
+        blobs.append((mode, oid, _safe_parts(rel), rel))
+    try:
+        proc = subprocess.Popen(["git", *GIT_FLAGS, "-C", str(source), "cat-file", "--batch"],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                env=_env(None), start_new_session=True)
+    except OSError:
+        raise RunDirError("reading the commit content failed") from None
+    timer = threading.Timer(EXPORT_TIMEOUT, _kill, (proc,))
+    timer.start()
+
+    def feed() -> None:
+        try:
+            for _, oid, _, _ in blobs:
+                proc.stdin.write(oid + b"\n")
+            proc.stdin.close()
+        except OSError:
+            pass
+
+    writer = threading.Thread(target=feed, daemon=True)
+    writer.start()
+    dirs: dict[tuple[bytes, ...], int] = {(): dest_fd}
+    files = 0
+    try:
+        for mode, oid, parts, rel in blobs:
+            header = proc.stdout.readline().split(b" ")
+            if len(header) != 3 or header[0] != oid or header[1] != b"blob":
+                raise RunDirError("reading the commit content failed")
+            size = int(header[2])
+            d = dest_fd
+            for i in range(1, len(parts)):
+                key = tuple(parts[:i])
+                if key not in dirs:
+                    os.mkdir(parts[i - 1], 0o755, dir_fd=d)
+                    dirs[key] = os.open(parts[i - 1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                                        dir_fd=d)
+                d = dirs[key]
+            perm = 0o755 if mode == b"100755" else 0o644
+            fd = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, perm,
+                         dir_fd=d)
+            try:
+                if mode == b"120000":
+                    os.write(fd, b"[symlink] -> ")
+                    symlinks.append(_text(rel))
+                left = size
+                while left:
+                    chunk = proc.stdout.read(min(left, _CHUNK))
+                    if not chunk:
+                        raise RunDirError("reading the commit content failed")
+                    view = memoryview(chunk)
+                    while view:
+                        view = view[os.write(fd, view):]
+                    left -= len(chunk)
+            finally:
+                os.close(fd)
+            if proc.stdout.read(1) != b"\n":
+                raise RunDirError("reading the commit content failed")
+            files += 1
+        if proc.wait(timeout=EXPORT_TIMEOUT) != 0:
+            raise RunDirError("reading the commit content failed")
+    except (OSError, ValueError):
+        raise RunDirError("writing the export failed") from None
+    finally:
+        timer.cancel()
+        if proc.poll() is None:
+            _kill(proc)
+            proc.wait()
+        proc.stdout.close()
+        writer.join(timeout=5)
+        for key, fd in dirs.items():
+            if key:
+                os.close(fd)
+    return {"files": files, "symlinks": symlinks, "submodules": submodules}
+
+
+def containers() -> list[str] | None:
+    """Mã các container đang chạy (`docker ps -q --no-trunc`, hạn 10 giây). Hỏng thì None."""
+    p = _run(["docker", "ps", "-q", "--no-trunc"], timeout=10)
+    return p.stdout.decode(errors="replace").split() if _ok(p) else None
+
+
+def remote_branch(source: Path, branch: str, env: Mapping | None = None) -> Literal["absent", "present", "unknown"]:
+    """Nhánh `branch` có trên origin không (`ls-remote --heads`, hạn 20 giây). Không hỏi được thì `unknown`."""
+    if not isinstance(branch, str) or not branch or branch.startswith("-"):
+        return "unknown"
+    ref = f"refs/heads/{branch}".encode()
+    p = _git(source, "ls-remote", "--heads", "origin", ref.decode(), timeout=20, env=env)
+    if not _ok(p):
+        return "unknown"
+    return "present" if any(line.split(b"\t")[-1] == ref for line in p.stdout.splitlines()) else "absent"
+
+
+def remote_refs(source: Path, *, timeout: int = 20, env: Mapping | None = None) -> str | None:
+    """sha256 (64 hex, chữ thường) của mọi dòng `git ls-remote origin`, đã sắp xếp. Đổi khi bất kỳ ref nào trên origin
+    đổi; không phụ thuộc thứ tự git in. Hỏng hay quá hạn thì None."""
+    p = _git(source, "ls-remote", "origin", timeout=timeout, env=env)
+    if not _ok(p):
+        return None
+    return hashlib.sha256(b"\n".join(sorted(p.stdout.splitlines()))).hexdigest()
