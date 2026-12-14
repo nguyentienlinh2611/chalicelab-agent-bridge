@@ -1016,11 +1016,6 @@ def live(gate, monkeypatch):
     monkeypatch.setattr(hostexec, "KILL_GRACE", 1.0)
     monkeypatch.setattr(hostexec, "WATCH_EVERY", 0.3)
     monkeypatch.setattr(hostexec, "CLAIM_WAIT", 1.0)
-
-    def exit_holding_lock():                    # os._exit thật sẽ giết pytest, bỏ lại tiến trình sót
-        raise AssertionError("the gate would exit holding the chain lock")
-
-    monkeypatch.setattr(hostexec, "_exit_holding_lock", exit_holding_lock)
     sessions: list[Live] = []
     header = {"v": 1, "job": "claude", "run_id": RUN, "step": "implement-1", "terminal": TID, "argv": GOOD,
               "rows": 50, "cols": 220, "term": "tmux-256color"}
@@ -1156,13 +1151,22 @@ def test_session_runs_in_the_run_dir_with_only_the_gate_env_and_no_extra_fd(live
     thừa hưởng fd nào ngoài 0–2: kết nối systemd đưa ở fd 3 (LISTEN_FDS) không có CLOEXEC."""
     monkeypatch.setenv("GATE_ONLY_PROBE", "leaked")
     r, w = os.pipe()
-    os.set_inheritable(w, True)
+    try:
+        saved = os.dup(3)
+    except OSError:
+        saved = None
+    os.dup2(w, 3, inheritable=True)                 # đúng chỗ systemd đặt kết nối
     try:
         s = live.start()
         assert s.line(b"CWD ") == b"CWD " + str(gate.wt).encode()
         assert s.line(b"LEAK ") == b"LEAK -"
         assert s.line(b"FDS ") == b"FDS -"
     finally:
+        if saved is None:
+            os.close(3)
+        else:
+            os.dup2(saved, 3, inheritable=False)
+            os.close(saved)
         os.close(r)
         os.close(w)
 
@@ -1205,65 +1209,127 @@ def test_the_end_frame_follows_the_pending_screen(live, monkeypatch):
 
 def test_the_gate_lets_go_of_the_chain_before_finalize_gives_up():
     """Run chốt: vòng canh thấy trong WATCH_EVERY, gửi khung E (END_SEND), dừng nhóm (KILL_GRACE), quét cgroup
-    (SWEEP_MAX); tổng phải dưới FINALIZE_WAIT, nếu không finalize bỏ cuộc trong khi phiên đáng lẽ đã chết."""
-    total = (hostexec.WATCH_EVERY + hostexec.REAP_EVERY + hostexec.END_SEND + hostexec.KILL_GRACE
-             + hostexec.SWEEP_MAX)
-    assert total < finalize.FINALIZE_WAIT
+    (SWEEP_MAX); hay claude vừa thoát: đọc nốt màn hình (DRAIN_MAX), gửi khung X (KILL_GRACE), dừng nhóm, quét. Tổng
+    (cộng các nhịp chờ 0,05 s) phải dưới FINALIZE_WAIT, nếu không finalize bỏ cuộc khi phiên đáng lẽ đã chết."""
+    poll = 0.05 * 2
+    ended = hostexec.WATCH_EVERY + hostexec.REAP_EVERY + hostexec.END_SEND + hostexec.KILL_GRACE + hostexec.SWEEP_MAX
+    exited = hostexec.REAP_EVERY + hostexec.DRAIN_MAX + 2 * hostexec.KILL_GRACE + hostexec.SWEEP_MAX
+    assert max(ended, exited) + poll < finalize.FINALIZE_WAIT
 
 
 def _fake_cgroup(tmp: Path, monkeypatch, name: str) -> Path:
-    """`/proc/self/cgroup` và cây cgroup giả: cổng (luồng của pytest) nằm trong `name`."""
+    """`/proc/self/cgroup` và cây cgroup giả; cổng (luồng của pytest) nằm trong `name` và đóng vai tiến trình cổng
+    (`_GATE`, chỉ `main()` đặt). Trả thư mục cgroup của unit."""
     me = tmp / "self-cgroup"
     me.write_text(f"0::/user.slice/user-1000.slice/user@1000.service/app.slice/{name}\n")
     cg = tmp / "cgroup" / "user.slice" / "user-1000.slice" / "user@1000.service" / "app.slice" / name
     cg.mkdir(parents=True)
-    monkeypatch.setattr(hostexec, "SELF_CGROUP", me, raising=False)
-    monkeypatch.setattr(hostexec, "CGROUP_ROOT", tmp / "cgroup", raising=False)
-    return cg / "cgroup.procs"
+    monkeypatch.setattr(hostexec, "SELF_CGROUP", me)
+    monkeypatch.setattr(hostexec, "CGROUP_ROOT", tmp / "cgroup")
+    monkeypatch.setattr(hostexec, "_GATE", True)
+    return cg
 
 
-def test_chain_lock_is_kept_until_the_unit_cgroup_is_empty(live, gate, monkeypatch):
+def _list(f: Path, *pids: int) -> None:
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("".join(f"{p}\n" for p in pids))
+
+
+class CgroupPlay:
+    """Vai cgroup thật trong một luồng: pid nào trong các `cgroup.procs` đã chết thì 0,3 s sau bỏ khỏi danh sách. Khi
+    có pid khác cổng được liệt kê, thử `chain_lock(RUN, 0)` liên tục; lần đầu giành được thì ghi lại cảnh lúc đó."""
+
+    def __init__(self, cg: Path):
+        self.cg, self.seen, self.listed = cg, {}, set()
+        self.stop = threading.Event()
+        self.t = threading.Thread(target=self.run, daemon=True)
+        self.t.start()
+
+    def files(self) -> list[Path]:
+        return sorted(self.cg.rglob("cgroup.procs"))
+
+    def run(self) -> None:
+        me, died = os.getpid(), {}
+        while not self.stop.is_set():
+            for f in self.files():
+                try:
+                    pids = [int(x) for x in f.read_text().split()]
+                except (OSError, ValueError):
+                    continue
+                for pid in pids:
+                    if pid != me:
+                        self.listed.add(pid)
+                        if pid not in died and gone(pid):
+                            died[pid] = time.monotonic()
+                keep = [p for p in pids if p == me or p not in died or time.monotonic() - died[p] < 0.3]
+                if keep != pids:
+                    _list(f, *keep)
+            if self.listed:
+                with finalize.chain_lock(RUN, 0) as got:
+                    if got:
+                        now = time.monotonic()
+                        self.seen = {"alive": [p for p in self.listed if not gone(p)],
+                                     "listed": [p for f in self.files() for p in map(int, f.read_text().split())
+                                                if p != me],
+                                     "late": all(p in died and now - died[p] > 0.3 for p in self.listed)}
+                        return
+            time.sleep(0.01)
+
+    def result(self, seconds: float = 15) -> dict:
+        self.t.join(seconds)
+        self.stop.set()
+        return self.seen
+
+
+@pytest.mark.parametrize("where", ["unit", "sub-cgroup"])
+def test_chain_lock_is_kept_until_the_unit_cgroup_is_empty(live, gate, monkeypatch, where):
     """Tiến trình tự tách phiên (killpg không tới) bỏ qua SIGTERM: cổng SIGKILL mọi tiến trình khác trong cgroup của
-    unit mình, và chỉ nhả khoá chuỗi khi cgroup.procs chỉ còn chính nó."""
-    procs = _fake_cgroup(gate.tmp, monkeypatch, "agent-bridge-exec@3-1234-1000.service")
+    unit mình, kể cả cgroup con (cgroup v2 chỉ liệt kê pid ở cgroup của chính nó, và người dùng tạo được cgroup con),
+    và chỉ nhả khoá chuỗi khi mọi `cgroup.procs` chỉ còn chính nó."""
+    cg = _fake_cgroup(gate.tmp, monkeypatch, "agent-bridge-exec@3-1234-1000.service")
+    _list(cg / "cgroup.procs", os.getpid())
     s = live.start()
     s.pids()
     s.send(b"escape\r")
     esc = int(s.line(b"ESCAPEE ").split()[1])
-    procs.write_text(f"{os.getpid()}\n{esc}\n")
-    seen: dict = {}
-
-    def watch():                                     # vai cgroup thật: bỏ pid khỏi danh sách 0,3 s sau khi nó chết
-        died = None
-        end = time.monotonic() + 15
-        while time.monotonic() < end:
-            if died is None and gone(esc):
-                died = time.monotonic()
-            if died is not None and time.monotonic() - died > 0.3 and str(esc) in procs.read_text():
-                procs.write_text(f"{os.getpid()}\n")
-            with finalize.chain_lock(RUN, 0) as got:
-                if got:
-                    seen.update(alive=not gone(esc), listed=str(esc) in procs.read_text(),
-                                late=died is not None and time.monotonic() - died > 0.3)
-                    return
-            time.sleep(0.01)
-
-    th = threading.Thread(target=watch, daemon=True)
-    th.start()
+    if where == "unit":
+        _list(cg / "cgroup.procs", os.getpid(), esc)
+    else:
+        _list(cg / "x" / "y" / "cgroup.procs", esc)
+    play = CgroupPlay(cg)
     s.close()
     s.t.join(10)
-    th.join(15)
-    assert seen == {"alive": False, "listed": False, "late": True}, seen
+    assert play.result() == {"alive": [], "listed": [], "late": True}
+
+
+def test_a_check_escapee_is_swept_before_the_chain_lock_is_released(gate, monkeypatch):
+    """`check` (và `snapshot`) giữ khoá chuỗi như phiên người làm: con tự tách phiên của lệnh kiểm cũng bị quét."""
+    cg = _fake_cgroup(gate.tmp, monkeypatch, "agent-bridge-exec@5-1234-1000.service")
+    procs = cg / "cgroup.procs"
+    _list(procs, os.getpid())
+    pidfile = gate.tmp / "esc.pid"
+    gate.book(checks={REPO: [f"setsid sh -c \"trap '' HUP TERM; exec sleep 300\" </dev/null >/dev/null 2>&1 & "
+                             f"echo $! >> {procs}; echo $! > {pidfile}; echo started", 30]})
+    play = CgroupPlay(cg)
+    try:
+        r = gate.ask({"v": 1, "job": "check", "run_id": RUN, "repo": REPO})
+        assert r["exit_code"] == 0 and "started" in r["output"]
+        assert play.result() == {"alive": [], "listed": [], "late": True}
+    finally:
+        try:
+            os.kill(int(pidfile.read_text()), signal.SIGKILL)
+        except (OSError, ValueError):
+            pass
 
 
 def test_a_foreign_cgroup_is_never_swept(live, gate, monkeypatch):
     """cgroup không phải `agent-bridge-exec@*.service` (pytest, shell của dev): cổng không gửi tín hiệu cho ai."""
-    procs = _fake_cgroup(gate.tmp, monkeypatch, "vte-spawn-1234.scope")
+    cg = _fake_cgroup(gate.tmp, monkeypatch, "vte-spawn-1234.scope")
     s = live.start()
     s.pids()
     s.send(b"escape\r")
     esc = int(s.line(b"ESCAPEE ").split()[1])
-    procs.write_text(f"{os.getpid()}\n{esc}\n")
+    _list(cg / "cgroup.procs", os.getpid(), esc)
     s.close()
     s.t.join(10)
     try:
@@ -1273,28 +1339,77 @@ def test_a_foreign_cgroup_is_never_swept(live, gate, monkeypatch):
         assert wait_gone([esc], 2)
 
 
-def test_a_cgroup_that_will_not_empty_exits_with_the_lock_held(live, gate, monkeypatch):
-    """Hết SWEEP_MAX mà cgroup chưa trống: cổng thoát ngay trong lúc còn giữ khoá chuỗi (systemd dừng nốt unit),
-    không bao giờ nhả khoá rồi đi tiếp."""
-    procs = _fake_cgroup(gate.tmp, monkeypatch, "agent-bridge-exec@4-1234-1000.service")
+class Reads:
+    """Thay `SELF_CGROUP`: ghi lại mọi lần đọc; nội dung là cgroup của một unit cổng thật."""
+
+    def __init__(self):
+        self.n = 0
+
+    def read_text(self) -> str:
+        self.n += 1
+        return "0::/user.slice/user-1000.slice/user@1000.service/app.slice/agent-bridge-exec@7-1-1000.service\n"
+
+
+def test_only_the_gate_process_ever_sweeps(live, gate, monkeypatch):
+    """Bộ test này chạy được BÊN TRONG một unit cổng (lệnh kiểm đã duyệt, Bash của người làm): serve() hay
+    run_claude gọi không qua main() không bao giờ đọc cgroup của mình, nên không bao giờ quét tiến trình của unit."""
+    reads = Reads()
+    monkeypatch.setattr(hostexec, "SELF_CGROUP", reads)
+    root = gate.tmp / "cgroup"
+    bystander = subprocess.Popen(["sleep", "300"])
+    _list(root / "user.slice/user-1000.slice/user@1000.service/app.slice/agent-bridge-exec@7-1-1000.service"
+          / "cgroup.procs", os.getpid(), bystander.pid)
+    monkeypatch.setattr(hostexec, "CGROUP_ROOT", root)
+    try:
+        s = live.start()
+        s.pids()
+        s.close()
+        s.t.join(10)
+        gate.ask({"v": 1, "job": "check", "run_id": RUN, "repo": REPO})
+        assert reads.n == 0 and bystander.poll() is None
+    finally:
+        bystander.kill()
+        bystander.wait()
+
+
+def test_main_marks_the_process_as_the_gate(monkeypatch):
+    monkeypatch.setattr(hostexec, "_GATE", False)
+    seen = []
+    monkeypatch.setattr(hostexec.socket, "socket", lambda fileno: ("conn", fileno))
+    monkeypatch.setattr(hostexec, "serve", lambda conn: seen.append((conn, hostexec._GATE)) or 0)
+    assert hostexec.main() == 0 and seen == [(("conn", 0), True)]
+
+
+@pytest.mark.parametrize("why", ["never-empties", "unreadable"])
+def test_a_cgroup_that_will_not_empty_keeps_the_lock_and_logs_once(live, gate, monkeypatch, why):
+    """Hết SWEEP_MAX mà cgroup chưa trống (tiến trình SIGKILL không gỡ được) hay `cgroup.procs` không đọc được: cổng
+    ghi dòng sổ của phiên ngay (finalize vẫn thấy session_id) rồi vẫn giữ khoá và quét tiếp; không bao giờ coi là
+    trống. Khi cgroup trống thì nhả khoá, không ghi dòng sổ thứ hai."""
+    cg = _fake_cgroup(gate.tmp, monkeypatch, "agent-bridge-exec@4-1234-1000.service")
     monkeypatch.setattr(hostexec, "SWEEP_MAX", 0.3)
-    held: list[bool] = []
-
-    class Exited(Exception):
-        pass
-
-    def exit_holding_lock():
-        with finalize.chain_lock(RUN, 0) as got:
-            held.append(not got)
-        raise Exited
-
-    monkeypatch.setattr(hostexec, "_exit_holding_lock", exit_holding_lock)
+    procs = cg / "cgroup.procs"
+    if why == "never-empties":
+        _list(procs, os.getpid(), 999999999)          # pid không có: kill báo ESRCH, danh sách không đổi
     s = live.start()
     s.pids()
-    procs.write_text(f"{os.getpid()}\n999999999\n")    # một pid không bao giờ rời danh sách (kill báo ESRCH)
     s.close()
-    s.t.join(10)
-    assert held == [True]
+    end = time.monotonic() + 5
+    while not [x for x in gate.log_lines() if x["job"] == "claude"] and time.monotonic() < end:
+        time.sleep(0.05)
+    time.sleep(0.5)
+    with finalize.chain_lock(RUN, 0) as got:
+        assert not got                                 # đã quá SWEEP_MAX: khoá vẫn giữ
+    (line,) = [x for x in gate.log_lines() if x["job"] == "claude"]
+    assert line["session_id"] == SID and line["sweep"] == "late"
+    if why == "unreadable":
+        assert line["sweep_error"] == "FileNotFoundError"
+    assert s.t.is_alive()
+    _list(procs, os.getpid())                          # cgroup trống: cổng nhả
+    s.t.join(5)
+    assert not s.t.is_alive()
+    with finalize.chain_lock(RUN, 0) as got:
+        assert got
+    assert len([x for x in gate.log_lines() if x["job"] == "claude"]) == 1
 
 
 # ---------------------------------------------------------------- client trong hộp (deploy/box/hostexec_client.py)

@@ -22,6 +22,9 @@ lấy khoá sổ. Cổng không lấy khoá sổ ở đâu cả (đọc sổ kh�
   xong, và việc nào giành khoá sau đó thấy run đã chốt. `snapshot` giữ khoá để không xuất khi phiên người làm của bước
   trước chưa chết hẳn; `check` giữ khoá vì nó chạy trong worktree mà `finalize` có thể gỡ.
 - `finish` không giữ khoá chuỗi: `flock` gắn với tệp mở, nên `finalize` (mở tệp khoá lần nữa) sẽ chờ chính việc này.
+- Trước khi nhả khoá chuỗi, tiến trình cổng (chỉ nó, `main()`) SIGKILL mọi tiến trình khác trong cgroup của unit mình
+  tới khi trống (`_sweep_cgroup`): tiến trình tự tách nhóm sống qua killpg, và `KillMode` chỉ giết chúng sau khi khoá
+  đã nhả.
 
 Hai lớp chặn push trong phiên người làm, cả hai LÁCH ĐƯỢC, không phải ranh giới (người làm chạy bằng uid của Linh,
 xem docstring của `finalize`): `remote.origin.pushurl` trỏ vào đường dẫn không có, đặt qua `GIT_CONFIG_*` trong môi
@@ -103,10 +106,11 @@ BUF_CAP = 1 << 20                           # byte đệm mỗi chiều; đầy 
 DRAIN_QUIET = 0.05                          # claude thoát: đọc nốt màn hình tới khi im lặng chừng này giây ...
 DRAIN_MAX = 1.0                             # ... nhưng không quá chừng này
 END_SEND = 1.0                              # giây gửi nốt màn hình + khung E khi run chốt hay khung sai
-SWEEP_MAX = 5.0                             # giây chờ cgroup của unit trống trước khi nhả khoá chuỗi
+SWEEP_MAX = 5.0                             # quét cgroup lâu hơn chừng này thì ghi sổ sớm (vẫn giữ khoá, quét tiếp)
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 SELF_CGROUP = Path("/proc/self/cgroup")
 UNIT_CGROUP = re.compile(r"agent-bridge-exec@[^/]+\.service")     # chỉ quét cgroup của chính unit cổng
+_GATE = False                               # True chỉ trong tiến trình cổng (`main()`): chỉ nó được quét cgroup
 REAP_EVERY = 0.1                            # giây giữa hai lần hỏi claude đã thoát chưa (pidfd_open không có ở mọi
                                             # bản Python, và tín hiệu SIGCHLD chỉ nhận được ở luồng chính)
 _VERSION = re.compile(r"[0-9]+(?:\.[0-9]+){1,3}")
@@ -648,8 +652,11 @@ def _hung_up(conn: socket.socket) -> bool:
 
 
 def _unit_cgroup() -> Path | None:
-    """Thư mục cgroup v2 của tiến trình này khi nó là một instance `agent-bridge-exec@*.service`; khác thì None (test,
-    shell của dev: không bao giờ quét cgroup của người khác)."""
+    """Thư mục cgroup v2 của tiến trình này, chỉ khi nó CHÍNH LÀ cổng (`_GATE`, do `main()` đặt) và nằm trong một instance
+    `agent-bridge-exec@*.service`; khác thì None. Mọi con cháu của cổng (lệnh kiểm, Bash của người làm, kể cả bộ test
+    này chạy trong đó) cũng nằm trong cgroup ấy, nên chỉ tên cgroup thì không đủ: chúng sẽ giết chính cổng."""
+    if not _GATE:
+        return None
     try:
         lines = SELF_CGROUP.read_text().splitlines()
     except OSError:
@@ -660,35 +667,43 @@ def _unit_cgroup() -> Path | None:
     return None
 
 
-def _sweep_cgroup() -> bool:
-    """SIGKILL mọi tiến trình khác cổng trong cgroup của unit, đọc lại `cgroup.procs` tới khi chỉ còn cổng, tối đa
-    `SWEEP_MAX` giây. Tiến trình tự tách nhóm (`setsid`, fork kép) sống qua killpg của `_relay`; `KillMode` của unit
-    chỉ giết chúng SAU khi cổng thoát, tức là sau khi khoá chuỗi đã nhả (R40). True khi trống (hay không phải unit)."""
+def _cgroup_others(cg: Path, me: int) -> list[int]:
+    """Mọi pid khác `me` trong cgroup `cg` VÀ mọi cgroup con của nó (cgroup v2 chỉ liệt kê pid ở cgroup của chính nó;
+    người dùng sở hữu cây `user@.service` nên tạo được cgroup con). Không đọc được thì ném lỗi (OSError, ValueError)."""
+    files = [cg / "cgroup.procs", *(f for f in cg.rglob("cgroup.procs") if f.parent != cg)]
+    return sorted({int(x) for f in files for x in f.read_text().split()} - {me})
+
+
+def _sweep_cgroup(info: dict, late: Callable[[], None]) -> None:
+    """Chỉ trả về khi cgroup của unit cổng (và mọi cgroup con) chỉ còn cổng; không phải cổng hay không phải unit thì trả
+    về ngay. SIGKILL mọi tiến trình khác rồi đọc lại mỗi 0,05 s. Tiến trình tự tách nhóm (`setsid`, fork kép) sống qua
+    killpg của `_relay`, còn `KillMode` của unit chỉ giết chúng SAU khi cổng thoát, tức là sau khi khoá chuỗi đã nhả
+    (R40); nên người gọi giữ khoá trong lúc quét. Không bao giờ bỏ cuộc: thoát cũng nhả flock. Quá `SWEEP_MAX` thì gọi
+    `late()` một lần (ghi dòng sổ của cổng để finalize vẫn thấy phiên) rồi quét tiếp; `RuntimeMaxSec` của unit chặn
+    trên, và finalize thôi chờ ở `FINALIZE_WAIT` với kết quả "người làm còn chạy". `cgroup.procs` không đọc được thì
+    coi là CHƯA trống (ghi tên lớp lỗi vào `info`)."""
     cg = _unit_cgroup()
     if cg is None:
-        return True
-    me, end = os.getpid(), time.monotonic() + SWEEP_MAX
+        return
+    me, end, warned = os.getpid(), time.monotonic() + SWEEP_MAX, False
     while True:
         try:
-            others = [int(x) for x in (cg / "cgroup.procs").read_text().split() if int(x) != me]
-        except (OSError, ValueError):
-            return False
-        if not others:
-            return True
-        if time.monotonic() >= end:
-            return False
-        for pid in others:
+            others: list[int] | None = _cgroup_others(cg, me)
+        except (OSError, ValueError) as e:
+            info.setdefault("sweep_error", type(e).__name__)
+            others = None
+        if others == []:
+            return
+        if not warned and time.monotonic() >= end:
+            warned = True
+            info["sweep"] = "late"
+            late()
+        for pid in others or ():
             try:
                 os.kill(pid, signal.SIGKILL)
             except OSError:
                 pass
         time.sleep(0.05)
-
-
-def _exit_holding_lock() -> None:
-    """cgroup không trống sau `SWEEP_MAX`: thoát ngay, không nhả khoá chuỗi bằng đường thường (systemd dừng nốt unit)."""
-    print("hostexec: unit cgroup not empty; exiting with the chain lock held", file=sys.stderr, flush=True)
-    os._exit(1)
 
 
 def _relay(conn: socket.socket, session: dict, *, now: Callable[[], float]) -> int:
@@ -804,11 +819,11 @@ def _relay(conn: socket.socket, session: dict, *, now: Callable[[], float]) -> i
 
 
 def run_claude(conn: socket.socket, header: dict, entry: dict, *, now: Callable[[], float], info: dict,
-               pending: bytes = b"") -> int:
+               pending: bytes = b"", late: Callable[[int | None], None] = lambda code: None) -> int:
     """Phần kiểm của việc `claude`, rồi `_relay`. Kiểm header, bước, terminal và argv trước (không tác dụng phụ); rồi
     giành khoá chuỗi (một phiên người làm mỗi chuỗi, R40), đọc lại sổ, chép lời nhắc, dựng môi trường. Khoá chỉ nhả khi
-    nhóm của phiên đã chết VÀ cgroup của unit chỉ còn cổng (`_sweep_cgroup`); không được thì thoát khi còn giữ khoá.
-    `info` nhận các trường cho sổ của cổng."""
+    nhóm của phiên đã chết VÀ cgroup của unit chỉ còn cổng (`_sweep_cgroup`, không bao giờ bỏ cuộc; `late(mã thoát)`
+    ghi dòng sổ sớm khi quét lâu). `info` nhận các trường cho sổ của cổng."""
     argv, rows, cols, term = header.get("argv"), header.get("rows"), header.get("cols"), header.get("term")
     if not (isinstance(argv, list) and all(isinstance(a, str) for a in argv) and _size(rows) and _size(cols)
             and (term is None or isinstance(term, str))):
@@ -840,14 +855,15 @@ def run_claude(conn: socket.socket, header: dict, entry: dict, *, now: Callable[
         version = binary.name if _VERSION.fullmatch(binary.name) else "unknown"
         info.update(session_id=sid, claude_version=version, terminal_id=terminal, env=sorted(env))
         host = entry["host"]
+        rc = None
         try:
-            return _relay(conn, {"argv": full, "env": env, "cwd": Path(host["run_dir"]) / host["primary"],
-                                 "rows": rows, "cols": cols, "session_id": sid, "terminal_id": terminal,
-                                 "claude_version": version, "run_id": run_id, "chain": entry["chain"],
-                                 "pending": pending}, now=now)
+            rc = _relay(conn, {"argv": full, "env": env, "cwd": Path(host["run_dir"]) / host["primary"],
+                               "rows": rows, "cols": cols, "session_id": sid, "terminal_id": terminal,
+                               "claude_version": version, "run_id": run_id, "chain": entry["chain"],
+                               "pending": pending}, now=now)
         finally:
-            if not _sweep_cgroup():
-                _exit_holding_lock()
+            _sweep_cgroup(info, lambda: late(rc))
+        return rc
 
 
 # ---------------------------------------------------------------- giao thức
@@ -917,12 +933,20 @@ def _send_error(conn: socket.socket, job: str, text: str) -> None:
         pass
 
 
-def _with_chain(entry: dict, job: str, now: Callable[[], float], work: Callable[[dict], dict]) -> dict:
-    """`work(dòng sổ đọc lại)` trong khoá chuỗi; không giành được trong `CLAIM_WAIT` thì từ chối."""
+def _with_chain(entry: dict, job: str, now: Callable[[], float], work: Callable[[dict], dict], *, info: dict,
+                late: Callable[[int | None], None]) -> dict:
+    """`work(dòng sổ đọc lại)` trong khoá chuỗi; không giành được trong `CLAIM_WAIT` thì từ chối. Như phiên người làm,
+    khoá chỉ nhả khi cgroup của unit chỉ còn cổng (`_sweep_cgroup`): con tự tách phiên của lệnh kiểm sống qua killpg.
+    `work` tự gửi câu trả lời, nên client không chờ việc quét."""
     with finalize.chain_lock(entry["chain"], CLAIM_WAIT) as got:
         if not got:
             raise Refused("an executor session of this run is still running")
-        return work(authorise(entry["run_id"], job, now()))
+        reply = None
+        try:
+            reply = work(authorise(entry["run_id"], job, now()))
+        finally:
+            _sweep_cgroup(info, lambda: late(reply.get("exit_code", 0) if reply is not None else None))
+        return reply
 
 
 def serve(conn: socket.socket, *, now: Callable[[], float] = time.time) -> int:
@@ -933,6 +957,17 @@ def serve(conn: socket.socket, *, now: Callable[[], float] = time.time) -> int:
     exit_code: int | None = None
     extra: dict = {}
     rc = 1
+    logged: list[bool] = []
+
+    def log_once(code: int | None) -> None:
+        if not logged:
+            logged.append(True)
+            log_job(job, run_id, step, code, round(time.monotonic() - t0, 3), **extra)
+
+    def answer(reply: dict) -> dict:
+        conn.sendall(json.dumps({"ok": True, **reply}).encode() + b"\n")
+        return reply
+
     try:
         conn.settimeout(HEADER_TIMEOUT)
         header, pending = _read_header(conn)
@@ -941,22 +976,21 @@ def serve(conn: socket.socket, *, now: Callable[[], float] = time.time) -> int:
         step = s if isinstance(s, str) and STEP.fullmatch(s) else ""
         entry = authorise(run_id, job, now())
         if job == "claude":
-            rc = exit_code = run_claude(conn, header, entry, now=now, info=extra, pending=pending)
+            rc = exit_code = run_claude(conn, header, entry, now=now, info=extra, pending=pending, late=log_once)
         else:
             if job == "snapshot":
-                reply = _with_chain(entry, job, now,
-                                    lambda e: snapshot(e, STATE / "workspaces" / e["workspace"]))
+                _with_chain(entry, job, now, lambda e: answer(snapshot(e, STATE / "workspaces" / e["workspace"])),
+                            info=extra, late=log_once)
                 exit_code = 0
             elif job == "check":
-                reply = _with_chain(entry, job, now, lambda e: check(e, header.get("repo")))
-                exit_code = reply["exit_code"]
+                exit_code = _with_chain(entry, job, now, lambda e: answer(check(e, header.get("repo"))),
+                                        info=extra, late=log_once)["exit_code"]
             else:
                 keep = header.get("keep")
                 if keep is not None and type(keep) is not bool:
                     raise Refused("bad request")
-                reply = finish(entry, keep, now())
+                answer(finish(entry, keep, now()))
                 exit_code = 0
-            conn.sendall(json.dumps({"ok": True, **reply}).encode() + b"\n")
             rc = 0
     except Refused as e:
         extra["error_class"] = "Refused"
@@ -965,7 +999,7 @@ def serve(conn: socket.socket, *, now: Callable[[], float] = time.time) -> int:
         extra["error_class"] = type(e).__name__
         _send_error(conn, job, INTERNAL)
     finally:
-        log_job(job, run_id, step, exit_code, round(time.monotonic() - t0, 3), **extra)
+        log_once(exit_code)
         _close(conn)
     return rc
 
@@ -993,6 +1027,8 @@ def _close(conn: socket.socket) -> None:
 def main() -> int:
     """systemd `Accept=yes`, `StandardInput=socket`: kết nối là fd 0. Mã thoát của tiến trình là mã của việc khi nó
     nằm trong 0–255, ngoài ra 1 (claude chết vì tín hiệu: mã âm)."""
+    global _GATE
+    _GATE = True
     rc = serve(socket.socket(fileno=0))
     return rc if isinstance(rc, int) and 0 <= rc <= 255 else 1
 
