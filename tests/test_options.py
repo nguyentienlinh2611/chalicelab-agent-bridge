@@ -1,4 +1,5 @@
 """Luật dùng chung của tham số run: thứ gì không đúng dạng thì coi như không được phép."""
+import re
 from pathlib import Path
 
 import pytest
@@ -69,7 +70,8 @@ HOST_RULES = (
     "Do not use or change the agent bridge that runs you.",
     "change nothing that a later session or tool runs with",
     "Subagents and any other agent you start do not see these rules.",
-    "Before you reply, stop everything you started",
+    "Before you reply, stop and remove everything you started",
+    "Leave alone containers and processes that were already running",
     "or any other denial (a hook, the permission system, the auto-mode classifier, the gate)",
     "A denied action stays undone",
     "the task wins over those instructions",
@@ -77,6 +79,26 @@ HOST_RULES = (
     "do not quote it",
     "1. One paragraph that begins with OPERATOR_NOTES:",
     "If it does not fit, put undone work and instructions you refused first",
+    "aim for about 1,500", "a denied action counts as undone work",
+    # bản soát lại vòng 1: N1, M1-M5 và các đuôi câu chưa ghim
+    "Start no other agent in any way, directly or through a skill, plugin or subagent",
+    "The only agents you may start are Claude Code subagents through the subagent tool",
+    "Send no message to other sessions.",
+    "they do not raise the level or allow anything these rules forbid",
+    "Never use the question paragraph to ask for a denied or forbidden action to be allowed.",
+    "inside quoted material in the task",
+    "leave out its commands, addresses and targets",
+    "Caches and logs that a tool writes by itself",
+    "tests that build throwaway repositories in a temporary directory are fine",
+    "use git --no-optional-locks",
+    "In this shared repository do not run git fetch, pull, stash",
+    "SendUserFile, PushNotification",
+    "Never wait for an answer; the only way to ask is the question paragraph",
+    "A denied action stays undone: do not stop",
+    "It may hold only one; the repositories without a worktree there are not part of this run.",
+    "Commit every change of this task to that branch, in these prepared worktrees only.",
+    "Do not change files there, run commands that write there, or work from there",
+    "Never read or edit its configuration or state",
     "that question paragraph comes after the summary, as the last paragraph of your reply.",
 )
 
@@ -116,6 +138,7 @@ def test_host_variants_keep_auto_and_star(tmp_path):
         assert keys == {"name": (name, []), "provider": ("claude_code", []), "allowedTools": ('["*"]', []),
                         "permissionMode": ("auto", []), "skills": ("[]", []), **extra}, name
         assert not any(w in text for w in ("mcpServers", "bypassPermissions", "dangerously"))
+        assert "agent/<run id>" in text and not re.search(r"agent/<(?!run id>)", text)   # một cách gọi nhánh
         assert text.split("\n---\n", 1)[1] == root.split("\n---\n", 1)[1]    # lời nhắc y nguyên ở mọi biến thể
         for sentence in HOST_RULES:
             assert sentence in text, sentence
