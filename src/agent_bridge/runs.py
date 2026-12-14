@@ -175,7 +175,8 @@ def _host_ok(h: object, chain: str) -> bool:
             and isinstance(h.get("source_before"), dict)
             and (h.get("final") is None or isinstance(h["final"], dict))
             and (h.get("remote_refs_before") is None or isinstance(h["remote_refs_before"], str))
-            and (h.get("git_global_before") is None or isinstance(h["git_global_before"], str)))
+            and (h.get("git_global_before") is None or isinstance(h["git_global_before"], str))
+            and (h.get("acknowledged_at") is None or _time(h["acknowledged_at"])))
 
 
 def _book_ok(d: object, stem: str) -> bool:

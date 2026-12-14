@@ -784,17 +784,26 @@ def test_finish_prints_source_change_kept_reason_and_unknown_push(gw, capsys):  
     assert "Không so được ref trên origin" in out
 
 
-def test_clean_does_not_contact_origin_after_a_config_change(env, monkeypatch):
+@pytest.mark.parametrize("why", ["config", "unreachable"])
+def test_clean_asks_when_origin_cannot_be_checked(env, monkeypatch, why):      # N3
     r = env.start("wf-1")
-    commit(r.wt, {"w.txt": "w\n"}, "work")
+    commit(r.wt, {"w.txt": "w\n"}, "agent work subject")
     fin(env, "wf-1", {"wf-1": {"status": "approved"}})
-    git(env.source, "config", "remote.origin.uploadpack", "something-else")    # .git chung đổi sau lúc tạo run
     called = []
-    monkeypatch.setattr(rundir, "remote_heads", lambda *a, **k: called.append(a) or {})
+    if why == "config":
+        git(env.source, "config", "remote.origin.uploadpack", "something-else")  # .git chung đổi sau lúc tạo run
+        monkeypatch.setattr(rundir, "remote_heads", lambda *a, **k: called.append(a) or {})
+    else:
+        monkeypatch.setattr(rundir, "remote_heads", lambda *a, **k: None)      # ls-remote hỏng
     asked = []
-    lines = finalize.clean(env.book, "wf-1", ask=lambda q: asked.append(q) or True, now=T + 1e5)
-    assert not called and not asked and has_branch(env, r.branch)
-    assert any("không kiểm được origin" in x for x in lines)
+    finalize.clean(env.book, "wf-1", ask=lambda q: asked.append(q) or False, now=T + 1e5)
+    assert not called and has_branch(env, r.branch)
+    assert len(asked) == 1 and r.branch in asked[0] and "không kiểm được origin" in asked[0]
+    assert "agent work subject" in asked[0] and "1 commit" in asked[0]
+    assert ("cấu hình git của repo hay cấu hình git chung đã đổi" if why == "config"
+            else "ls-remote tới origin hỏng") in asked[0]
+    finalize.clean(env.book, "wf-1", ask=lambda q: True, now=T + 1e5)
+    assert not called and not has_branch(env, r.branch)
 
 
 def test_clean_leaves_a_symlinked_worktree_path_alone(env):
@@ -807,3 +816,104 @@ def test_clean_leaves_a_symlinked_worktree_path_alone(env):
     lines = finalize.clean(env.book, "wf-1", ask=lambda q: True, now=T + 1e5)
     assert moved.is_dir() and has_branch(env, r.branch)
     assert any("không phải thư mục thật" in x for x in lines)
+
+
+# ---------------------------------------------------------------- vòng sửa 2
+
+@pytest.mark.parametrize("merged", [True, False])
+def test_clean_keeps_a_branch_that_another_ref_points_to(env, merged):          # e2, a1
+    r = env.start("wf-1")
+    commit(r.wt, {"w.txt": "w\n"}, "work")
+    if merged:                                                                 # nhánh đã vào main trên origin
+        git(r.wt, "push", "-q", "origin", f"{r.branch}:main")
+        git(env.source, "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
+    git(r.wt, "symbolic-ref", "refs/heads/main", f"refs/heads/{r.branch}")
+    fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    asked = []
+    lines = finalize.clean(env.book, "wf-1", ask=lambda q: asked.append(q) or True, now=T + 1e5)
+    assert has_branch(env, r.branch) and not any(r.branch in q for q in asked)
+    assert git(env.source, "rev-parse", "--verify", "-q", "refs/heads/main")
+    assert any("refs/heads/main" in x and "giữ" in x for x in lines)
+
+
+def test_clean_keeps_the_branch_when_the_ref_list_cannot_be_read(env, monkeypatch):
+    r = env.start("wf-1")
+    commit(r.wt, {"w.txt": "w\n"}, "work")
+    fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    real = rundir._git
+    monkeypatch.setattr(rundir, "_git", lambda path, *a, **k: None if a[:1] == ("for-each-ref",) else real(path, *a, **k))
+    asked = []
+    lines = finalize.clean(env.book, "wf-1", ask=lambda q: asked.append(q) or True, now=T + 1e5)
+    assert has_branch(env, r.branch) and not any(r.branch in q for q in asked)
+    assert any("không đọc được danh sách ref" in x for x in lines)
+
+
+def test_no_git_from_path_is_ever_run(env, monkeypatch):                       # a13
+    r = env.start("wf-1")
+    commit(r.wt, {"w.txt": "w\n"}, "work")
+    host = runs.book_read(env.book, "wf-1")["host"]
+    bindir = env.tmp / "bin"
+    bindir.mkdir()
+    marker = env.tmp / "PATH-GIT-RAN"
+    fake = bindir / "git"
+    fake.write_text(f"#!/bin/sh\necho \"$@\" >> {marker}\nexec /usr/bin/git \"$@\"\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
+    rundir.heads(r.run_dir, host["repos"], r.branch)
+    rundir.remote_refs(env.source)
+    out = env.tmp / "export"
+    out.mkdir()
+    fd = os.open(out, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        rundir.export_tree(env.source, env.base, fd)                           # Popen cat-file --batch
+    finally:
+        os.close(fd)
+    fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    finalize.clean(env.book, "wf-1", ask=lambda q: True, now=T + 1e5)
+    assert not marker.exists()
+    monkeypatch.undo()
+
+
+def test_git_is_a_fixed_binary_the_user_cannot_write(tmp_path, monkeypatch):
+    assert rundir.GIT in ("/usr/bin/git", "/bin/git")
+    mine = tmp_path / "git"
+    mine.write_text("#!/bin/sh\n")
+    mine.chmod(0o755)
+    folder = tmp_path / "dir"
+    folder.mkdir()
+    assert rundir._trusted_git((str(mine), str(folder), str(tmp_path / "none"), "/usr")) is None
+    assert rundir._trusted_git((str(mine), rundir.GIT)) == rundir.GIT
+    monkeypatch.setattr(rundir, "GIT", None)
+    with pytest.raises(rundir.RunDirError, match="git"):
+        rundir._git(tmp_path, "status")
+
+
+def _final(**kw):
+    return {"repos": {"source": {}}, "source_changed": [], "remote_refs_changed": False, "warnings": [], **kw}
+
+
+def test_needs_ack_only_for_a_finalized_unacknowledged_run_with_something_to_see():
+    def row(final, ack=None, at=T):
+        return {"mode": "host", "host": {"finalized_at": at, "acknowledged_at": ack, "final": final}}
+    assert not finalize.needs_ack(row(_final()))
+    assert finalize.needs_ack(row(None))                                       # chốt dở: không biết gì, phải xem
+    for patch in ({"source_changed": ["source"]}, {"remote_refs_changed": None}, {"remote_refs_changed": True},
+                  {"warnings": ["w"]}, {"repos": None}):
+        assert finalize.needs_ack(row(_final(**patch))), patch
+        assert not finalize.needs_ack(row(_final(**patch), ack=T + 1)), patch
+        assert not finalize.needs_ack(row(_final(**patch), at=None)), patch
+    no_key = _final()
+    del no_key["remote_refs_changed"]
+    assert finalize.needs_ack(row(no_key))
+
+
+def test_finish_records_the_acknowledgement(gw, capsys):
+    gw.start("wf-1")
+    git(gw.source, "checkout", "-q", "-b", "feat/z")                            # Linh đổi nhánh trong lúc run
+    fin(gw, "wf-1", {"wf-1": {"status": "approved"}})
+    e = runs.book_read(gw.book, "wf-1")
+    assert e["host"].get("acknowledged_at") is None and finalize.needs_ack(e)
+    assert gateway._human(["finish", "wf-1"]) == 0
+    assert "Repo thật source đã đổi" in capsys.readouterr().out
+    e = runs.book_read(gw.book, "wf-1")
+    assert e["host"]["acknowledged_at"] == T + 10_000 and not finalize.needs_ack(e)

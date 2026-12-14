@@ -59,6 +59,29 @@ class RunDirError(Exception):
     pass
 
 
+def _trusted_git(candidates: tuple[str, ...] = ("/usr/bin/git", "/bin/git")) -> str | None:
+    """Tệp git đầu tiên là tệp thường và người dùng này không ghi được. Không bao giờ tìm theo PATH: PATH của Linh
+    mở đầu bằng ~/.local/bin, nơi người làm ghi được (a13)."""
+    for path in candidates:
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode) and not os.access(path, os.W_OK):
+            return path
+    return None
+
+
+GIT = _trusted_git()    # mọi argv của module, và của finalize, dùng đúng tệp này
+
+
+def _git_bin() -> str:
+    if GIT is None:
+        raise RunDirError("no trusted git binary: neither /usr/bin/git nor /bin/git is a regular file that this "
+                          "user cannot write")
+    return GIT
+
+
 def _env(env: Mapping | None) -> dict:
     out = {k: v for k, v in (os.environ if env is None else env).items() if k not in _REPO_VARS}
     out.update(GIT_ENV)
@@ -91,14 +114,14 @@ def _run(argv: list[str], *, timeout: float, env: Mapping | None = None) -> subp
 
 def _git(path: Path | str, *args: str, timeout: float = GIT_TIMEOUT,
          env: Mapping | None = None) -> subprocess.CompletedProcess | None:
-    return _run(["git", *GIT_FLAGS, "-C", str(path), *args], timeout=timeout, env=_env(env))
+    return _run([_git_bin(), *GIT_FLAGS, "-C", str(path), *args], timeout=timeout, env=_env(env))
 
 
 def _remote_git(path: Path | str, *args: str, timeout: float = GIT_TIMEOUT,
                 env: Mapping | None = None) -> subprocess.CompletedProcess | None:
     """Một lệnh tới origin (`fetch` hay `ls-remote`, args[0]) với chương trình nói với remote đã ghim."""
     cmd, *rest = args
-    return _run(["git", *GIT_FLAGS, *REMOTE_FLAGS, "-C", str(path), cmd, UPLOAD_PACK, *rest], timeout=timeout,
+    return _run([_git_bin(), *GIT_FLAGS, *REMOTE_FLAGS, "-C", str(path), cmd, UPLOAD_PACK, *rest], timeout=timeout,
                 env=_env(env))
 
 
@@ -453,7 +476,7 @@ def export_tree(source: Path, head: str, dest_fd: int) -> dict:
             raise RunDirError("the commit holds an entry that cannot be exported")
         blobs.append((mode, oid, _safe_parts(rel), rel))
     try:
-        proc = subprocess.Popen(["git", *GIT_FLAGS, "-C", str(source), "cat-file", "--batch"],
+        proc = subprocess.Popen([_git_bin(), *GIT_FLAGS, "-C", str(source), "cat-file", "--batch"],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 env=_env(None), start_new_session=True)
     except OSError:

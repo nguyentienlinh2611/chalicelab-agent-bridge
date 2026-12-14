@@ -5,7 +5,7 @@
     python -m agent_bridge.gateway pending     (người, trên máy) liệt kê kế hoạch đang chờ duyệt
     python -m agent_bridge.gateway approve ID  (người, trên máy) xem rồi duyệt một kế hoạch
     python -m agent_bridge.gateway telegram-enroll  (người, trên máy, một lần) ghi danh bot Telegram để duyệt bằng nút
-    python -m agent_bridge.gateway finish RUN  (người, trên máy) chốt một run `host` nếu chưa chốt, in bảng đã chốt
+    python -m agent_bridge.gateway finish RUN  (người, trên máy) chốt một run `host` nếu chưa chốt, in bảng đã chốt, ghi đã xem
     python -m agent_bridge.gateway clean RUN|--all  (người, trên máy) dọn worktree và nhánh; hỏi 'xoa' trước khi xoá
 
 Luật của lớp này (đầu vào từ ChatGPT là dữ liệu lạ; nội dung repo và lời agent cũng vậy):
@@ -1117,6 +1117,8 @@ def _human(argv: list[str]) -> int:
             finalize.finalize(BOOK, run_id, now=_now(), result_of=_result_file)
             e = runs.book_read(BOOK, run_id)
         print(_plain("\n".join(_final_lines(e))))
+        with runs.lock(BOOK):               # Linh đã xem bảng: Task 10 cho run host kế tiếp (finalize.needs_ack)
+            runs.book_update(BOOK, run_id, acknowledged_at=_now())
         return 0
     if argv[0] == "clean":
         target = argv[1] if argv[1] == "--all" else _name(argv[1], "run id")

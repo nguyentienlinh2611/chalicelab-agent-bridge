@@ -277,8 +277,9 @@ def test_host_row_names_and_branch_must_be_the_runs(tmp_path):
     for bad in ({"repos": {"/home/u/linh-wt": repo}, "primary": "/home/u/linh-wt",
                  "checks": {}}, {"repos": {"../x": repo}, "primary": "../x", "checks": {}},
                 {"repos": {".hidden": repo}, "primary": ".hidden", "checks": {}},
-                {"branch": "agent/other"}, {"git_global_before": 3}):
+                {"branch": "agent/other"}, {"git_global_before": 3}, {"acknowledged_at": "yes"},
+                {"acknowledged_at": True}):
         write_raw(tmp_path, "wf-2", {**e, "host": {**h, **bad}})
         assert runs.book_read(tmp_path, "wf-2") is None, bad
-    write_raw(tmp_path, "wf-2", {**e, "host": {**h, "git_global_before": "sha256:ab"}})
+    write_raw(tmp_path, "wf-2", {**e, "host": {**h, "git_global_before": "sha256:ab", "acknowledged_at": 1e6}})
     assert runs.book_read(tmp_path, "wf-2") is not None
