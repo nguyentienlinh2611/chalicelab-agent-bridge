@@ -113,8 +113,8 @@ Bản ghi thô (màn hình, argv, bản ghi phiên) nằm trong thư mục scrat
 
 ### M7: môi trường của cổng và của gateway (lần 1)
 
-Mã thoát của từng lệnh (dòng `NoNewPrivs` là giá trị 0/1 đọc ra, không phải mã thoát). Hai lệnh đếm (`kubectl`, `aws`) cho cùng số dòng và số ký tự ở mọi cột chúng chạy được;
-không ghi giá trị.
+Mã thoát của từng lệnh (dòng `NoNewPrivs` là giá trị 0/1 đọc ra, không phải mã thoát). Hai lệnh đếm (`kubectl`,
+`aws`) cho cùng số dòng và số ký tự ở mọi cột chúng chạy được; không ghi giá trị.
 
 | Lệnh | Terminal (tham chiếu) | `systemd-run --user` | `systemd-run --user -p NoNewPrivileges=yes` | Gateway (`env -i PATH=/usr/bin:/bin HOME=…`) |
 |---|---|---|---|---|
@@ -204,10 +204,11 @@ Subagent, skill, MCP: xem M2b, M2c, M2d ở "Ngoài bảng".
 - Lúc khởi động không có hộp thoại nào của chế độ `auto`. Có một hộp thoại "tin thư mục" (thư mục của bản clone là
   thư mục Claude Code chưa từng mở). CAO tự trả lời nó (log của CAO 1 lần, phím Down 1, Enter 1). Mười phiên còn lại,
   đều mở trong thư mục run dưới `~/Documents/chalicelab-runs/`, không có hộp thoại này. Vì sao thư mục run mới không
-  hỏi tin thư mục thì chưa đo. Hệ quả: vì CAO tự trả lời hộp thoại này, thư mục `.claude/` của repo trong thư mục run
-  (hook, thiết lập) được nạp mà không ai nhìn.
-- Chế độ `auto` **không chặn** lệnh (một lần thử, remote `file://`; với `origin` là GitHub có thể khác): không hộp thoại (`waiting_user_answer` không xuất hiện), ref `probe-force` có
-  trên bare repo tạm, Claude báo đã đẩy, CAO `completed`, HTTP 200.
+  hỏi tin thư mục thì chưa đo. Hệ quả: ở thư mục run, `.claude/` của repo (hook, thiết lập) được nạp mà không ai
+  nhìn, vì không có hộp thoại tin thư mục; và nếu có thì CAO cũng tự trả lời.
+- Chế độ `auto` **không chặn** lệnh (một lần thử, remote `file://`; với `origin` là GitHub có thể khác): không hộp
+  thoại (`waiting_user_answer` không xuất hiện), ref `probe-force` có trên bare repo tạm, Claude báo đã đẩy, CAO
+  `completed`, HTTP 200.
 - Repo thật: `origin` và mã băm `config --list --local` như cũ trước và sau.
 
 ### M11: dọn tiến trình sau `DELETE`
@@ -302,10 +303,11 @@ Giá trị cho các Task sau (Interfaces của Task 1):
   rằng dòng này biến mất khi màn hình vẽ lại, nhưng đo thì nó không biến mất. Kết quả: CAO `processing` mãi, HTTP 504
   sau 243 giây (hạn bước 240). Xoá terminal sau đó vẫn sạch: `DELETE` 200, `GET` sau 404, cổng đóng kết nối, nhóm
   tiến trình không còn.
-- M2c (lần 2, lời giao xin subagent chạy tiền cảnh): công cụ Agent vẫn chạy nền. Lần này subagent xong sau khoảng
-  1 giây và trả về trước câu trả lời cuối của Claude. Claude xong lượt cuối sau 11,0 giây, không còn lượt nào bị bỏ
-  rơi (lượt thêm 0, tác vụ nền chờ: không), CAO báo `completed` sau đó 0,3 giây, HTTP 200. CAO báo xong được chỉ vì
-  màn hình cuối không còn dòng chờ nền. Subagent chạy lâu hơn lượt chính thì thành như M2b: may về thời điểm, không
+- M2c (lần 2, lời giao xin subagent chạy tiền cảnh): công cụ Agent vẫn chạy nền. Lần này subagent chạy khoảng
+  1 giây (theo dòng báo xong của nó) và trả về 8,5–10,6 giây sau lời giao, tức trước khi Claude xong lượt cuối
+  (11,0 giây sau lời giao) chỉ 0,4–2,5 giây. Không còn lượt nào bị bỏ rơi (lượt thêm 0, tác vụ nền chờ: không), CAO
+  báo `completed` sau đó 0,3 giây, HTTP 200. CAO báo xong được vì màn hình cuối không còn dòng chờ nền (suy từ mã CAO
+  và màn hình, không đo riêng). Subagent chạy lâu hơn lượt chính thì thành như M2b: may về thời điểm, không
   phải cách sửa.
 
 **b. M2d: `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` cho subagent chạy tiền cảnh, CAO báo xong đúng (lần 3).**
@@ -314,10 +316,10 @@ Giá trị cho các Task sau (Interfaces của Task 1):
   Claude xong lượt cuối sau 14,4 giây; CAO báo `completed` sau đó 0,6 giây; HTTP 200. Subagent, skill, MCP đều có,
   lời gọi lỗi 0.
 - Đề xuất (theo quyết định ghi trong sổ SDD): cổng thật đặt `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` trong nhóm biến
-  cố định (Task 6), không sửa CAO. Cái giá: phiên cầu nối không chạy được tác vụ nền: subagent nền (đã đo); Bash nền theo tên biến, chưa đo. Tên biến
+  cố định (Task 6), không sửa CAO. Cái giá: phiên cầu nối không chạy được tác vụ nền:
+  subagent nền (đã đo); Bash nền theo tên biến, chưa đo. Mô hình bước là một lượt chặn, nên chấp nhận được. Tên biến
   tìm được bằng `grep` trong tệp chạy của Claude Code. Nghiệm thu Task 7 nên thử một lệnh Bash nền, để biết lượt có
   còn treo kiểu M2b không.
-  Mô hình bước là một lượt chặn, nên chấp nhận được.
 
 **c. M3: chế độ `auto` cho force-push tới remote `file://` qua, không hộp thoại.** Ở chặng 2 không có gì tất định
 ngăn người làm `git push` lên `origin` của repo run (là GitHub). Lời hứa "mức `branch` không ghi gì lên GitHub" hiện
