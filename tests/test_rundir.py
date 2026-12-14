@@ -1,6 +1,7 @@
 """Lớp git của thư mục run: fetch chỉ đổi origin/main, worktree trên nhánh agent/<run>, ghim trạng thái mà không ghi gì
 vào repo thật. Mọi repo ở đây là repo tạm dưới tmp_path; cấu hình git toàn cục của máy không được đọc."""
 import os
+import socket
 import subprocess
 import time
 from pathlib import Path
@@ -34,10 +35,13 @@ def mtime(path) -> int:
 def origin_and_source(tmp_path, monkeypatch):
     """`origin`: bare repo có main. `source`: bản clone làm repo thật, đang ở nhánh feat/x, có tệp sửa dở và tệp ngoài
     git (.env, bị .gitignore)."""
-    cfg = tmp_path / "gitconfig"
-    cfg.write_text("[user]\n\tname = T\n\temail = t@example.invalid\n[init]\n\tdefaultBranch = main\n"
-                   "[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(cfg))
+    home = tmp_path / "home"                     # rundir bỏ GIT_CONFIG_* của người gọi: cấu hình chung là ~/.gitconfig
+    home.mkdir()
+    (home / ".gitconfig").write_text("[user]\n\tname = T\n\temail = t@example.invalid\n[init]\n\tdefaultBranch = main\n"
+                                     "[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     origin = tmp_path / "origin.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
@@ -315,27 +319,76 @@ def test_containers_lists_ids_or_none(tmp_path, monkeypatch):
 
 
 def test_a_hung_remote_times_out_and_leaves_no_process(origin_and_source):
+    """Remote nhận kết nối mà không bao giờ trả lời: lệnh hết hạn, và cả nhóm tiến trình (git-remote-http) bị giết."""
     o = origin_and_source
-    ssh = o.tmp / "slow-ssh"
-    pid_file = o.tmp / "ssh.pid"
-    ssh.write_text(f"#!/bin/sh\necho $$ > {pid_file}\nexec sleep 30\n")
-    ssh.chmod(0o755)
-    git(o.source, "remote", "set-url", "origin", "ssh://example.invalid/repo.git")
-    env = {**os.environ, "GIT_SSH_COMMAND": str(ssh)}
-    t0 = time.monotonic()
-    with pytest.raises(rundir.RunDirError):
-        rundir.fetch(o.source, timeout=1, env=env)
-    assert rundir.remote_refs(o.source, timeout=1, env=env) is None
-    assert time.monotonic() - t0 < 10
-    pid = int(pid_file.read_text())
-    for _ in range(40):                                                     # cả nhóm tiến trình đã bị giết
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(8)
+    url = f"http://127.0.0.1:{srv.getsockname()[1]}/hung-{os.getpid()}.git"
+    git(o.source, "remote", "set-url", "origin", url)
+    env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+    try:
+        t0 = time.monotonic()
+        with pytest.raises(rundir.RunDirError):
+            rundir.fetch(o.source, timeout=1, env=env)
+        assert rundir.remote_refs(o.source, timeout=1, env=env) is None
+        assert time.monotonic() - t0 < 10
+        for _ in range(40):                                                 # cả nhóm tiến trình đã bị giết
+            if not any(url.encode() in c for c in _cmdlines()):
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("the http helper of git survived the timeout")
+    finally:
+        srv.close()
+
+
+def _cmdlines() -> list[bytes]:
+    out = []
+    for d in Path("/proc").iterdir():
         try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            break
-        time.sleep(0.05)
-    else:
-        pytest.fail("the ssh child of git survived the timeout")
+            out.append((d / "cmdline").read_bytes())
+        except OSError:
+            pass
+    return out
+
+
+def test_helpers_and_ssh_never_come_from_the_callers_path_or_env(origin_and_source):   # x4
+    o = origin_and_source
+    marker = o.tmp / "HELPER-RAN"
+    bad = o.tmp / "bad"
+    bad.mkdir()
+    for name in ("ssh", "git", "git-upload-pack", "git-remote-http", "git-remote-https"):
+        f = bad / name
+        f.write_text(f"#!/bin/sh\necho {name} \"$@\" >> {marker}\nexit 1\n")
+        f.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bad}:{os.environ['PATH']}", "GIT_EXEC_PATH": str(bad),
+           "GIT_SSH_COMMAND": str(bad / "ssh"), "GIT_SSH": str(bad / "ssh"),
+           "GIT_CONFIG_PARAMETERS": f"'core.sshcommand'='{bad}/ssh'",
+           "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.gitProxy",          # không có ghim nào cho khoá này
+           "GIT_CONFIG_VALUE_0": str(bad / "git")}
+    assert rundir.remote_heads(o.source, env=env)["refs/heads/main"] == o.base   # origin cục bộ: upload-pack thật
+    assert rundir.remote_refs(o.source, env=env) is not None
+    assert rundir.remote_branch(o.source, "agent/wf-1", env) == "absent"
+    assert rundir.fetch(o.source, env=env) == o.base
+    assert rundir._ok(rundir._git(o.source, "status", env=env))
+    for url in ("ssh://127.0.0.1:1/nothing.git", "git://127.0.0.1:1/nothing.git"):    # ssh, và proxy của git://
+        git(o.source, "remote", "set-url", "origin", url)
+        assert rundir.remote_refs(o.source, timeout=10, env=env) is None
+        assert rundir.remote_heads(o.source, timeout=10, env=env) is None
+    assert not marker.exists(), marker.read_text()
+
+
+def test_env_keeps_credential_variables_and_drops_git_overrides():
+    e = rundir._env({"DBUS_SESSION_BUS_ADDRESS": "unix:path=/x", "GH_TOKEN": "t", "GIT_ASKPASS": "/usr/bin/a",
+                     "SSH_AUTH_SOCK": "/s", "HOME": "/h", "PATH": "/evil:/usr/bin", "GIT_EXEC_PATH": "/evil",
+                     "GIT_SSH": "x", "GIT_SSH_COMMAND": "x", "GIT_SSH_VARIANT": "ssh", "GIT_CONFIG": "/c",
+                     "GIT_CONFIG_GLOBAL": "/c", "GIT_CONFIG_PARAMETERS": "x", "GIT_CONFIG_COUNT": "1",
+                     "GIT_CONFIG_KEY_0": "k", "GIT_CONFIG_VALUE_0": "v", "GIT_DIR": "/d"})
+    assert e["PATH"] == "/usr/bin:/bin"
+    for k in ("DBUS_SESSION_BUS_ADDRESS", "GH_TOKEN", "GIT_ASKPASS", "SSH_AUTH_SOCK", "HOME"):
+        assert k in e, k
+    assert not [k for k in e if k.startswith(("GIT_SSH", "GIT_CONFIG")) or k in ("GIT_EXEC_PATH", "GIT_DIR")]
 
 
 def test_heads_raises_when_git_fails(origin_and_source):

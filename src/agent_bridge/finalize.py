@@ -21,14 +21,15 @@ Chỉ đo repo `primary` (gateway lưu một `remote_refs_before`).
 
 Lệnh tới origin chạy chương trình do cấu hình git chọn, mà người làm ghi được cả cấu hình của repo (thư mục .git chung
 với worktree) lẫn cấu hình git chung của Linh. Nên:
-- mọi lệnh tới origin ghim `--upload-pack=git-upload-pack`, `core.sshCommand=ssh`, `protocol.ext.allow=never`
-  (`rundir.REMOTE_FLAGS`);
+- mọi lệnh tới origin ghim `--upload-pack=git-upload-pack`, `core.sshCommand=/usr/bin/ssh`,
+  `protocol.ext.allow=never` (`rundir.REMOTE_FLAGS`); mọi lệnh git chạy với PATH=/usr/bin:/bin và không mang
+  GIT_EXEC_PATH, GIT_SSH* hay GIT_CONFIG* của người gọi (`rundir._env`);
 - `finalize` không gọi origin, và báo `remote_refs_changed: None`, `remote_branch: unknown` cùng `REMOTE_SKIPPED`, khi:
   thư mục .git chung của một repo đã đổi (`gitdir`), không đọc được hay không có bản trước run; cấu hình git chung
   (`rundir.git_global_state`) khác lúc tạo run hay không có bản ghi lúc đó (`git_global_before`); hoặc phiên người làm
   có thể còn sống (không giành được khoá chuỗi). `clean` làm như vậy so với lúc run cuối của chuỗi bắt đầu.
 Giới hạn còn lại: không thấy cấu hình người làm sửa rồi trả lại y như cũ trước lúc chốt; không che `~/.ssh/config`
-(ProxyCommand chỉ chạy với remote ssh), cấu hình hệ thống, hay biến GIT_SSH* có sẵn trong môi trường của gateway.
+(ProxyCommand chỉ chạy với remote ssh), hay cấu hình hệ thống.
 
 `clean` không chạy `git worktree prune` (lệch brief, có chủ ý): prune xoá mục quản trị của mọi worktree mà thư mục
 không có mặt lúc đó, kể cả worktree của Linh nằm trên ổ chưa gắn hay đã dời, và mất HEAD với index của nó. Thay vào
@@ -40,8 +41,9 @@ tham khảo: bắt được nhầm lẫn, không bắt được người làm c�
 `remote_refs_before`, `git_global_before`, `containers_before`) nằm trong sổ run, mà người làm ghi được; nó cũng ghi
 được cấu hình git của Linh và đọc được môi trường của mọi tiến trình cùng uid (kể cả gateway). Đổi cấu hình git chỉ
 được báo một lần, trong bảng đã chốt; Task 10 bắt Linh xem bảng bằng `finish` (`needs_ack`, `acknowledged_at`) trước
-khi cho run host kế tiếp. git luôn chạy từ `rundir.GIT` (/usr/bin/git hay /bin/git), không theo PATH. `clean` giữ
-nhánh có ref khác là symref tới nó, và hỏi (không giữ im) khi không kiểm được origin.
+khi cho run host kế tiếp. git luôn chạy từ `rundir.GIT` (/usr/bin/git hay /bin/git), và các chương trình con của nó
+cũng không theo PATH của người gọi. `clean` giữ nhánh có ref khác là symref tới nó (đọc lại ngay trước khi xoá), không
+bao giờ hỏi xoá nhánh đã push (theo lần chốt hay ref origin/<nhánh>), và hỏi (không giữ im) khi không kiểm được origin.
 
 Chữ do người làm điều khiển (tiêu đề commit, tên tệp, bảng diff) được lưu sau khi ký tự điều khiển và ký tự định dạng
 hiện thành \\uXXXX (`runs.plain`); tên (tệp, container, ghi nhớ) dùng `runs.plain_line`, nên một xuống dòng trong
@@ -407,9 +409,24 @@ def _symrefs_to(src: Path, branch: str) -> list[str] | None:
             if to == target]
 
 
+def _delete_branch(name: str, src: Path, branch: str, done: str) -> list[str]:
+    """`branch -D`, nhưng đọc lại symref ngay trước đó: một symref tạo trong lúc câu hỏi 'xoa' còn mở (x2) cũng làm
+    main hỏng nếu xoá."""
+    pointing = _symrefs_to(src, branch)
+    if pointing is None:
+        return [f"Nhánh {branch} của {name}: không đọc được danh sách ref; giữ."]
+    if pointing:
+        return [_plain_line(f"Nhánh {branch} của {name}: giữ, vì {', '.join(pointing[:5])} trỏ tới nó (symref); "
+                            f"xoá nhánh thì các ref đó hỏng. Sửa các ref đó trước, rồi dọn lại.")]
+    ok = rundir._ok(rundir._git(src, "branch", "-D", "--end-of-options", branch))
+    return [f"Nhánh {branch} của {name}: " + (done if ok else "xoá không được.")]
+
+
 def _clean_branch(name: str, src: Path, wt: Path, branch: str, ask: Callable[[str], bool],
-                  heads: dict[str, str] | None, why: str) -> list[str]:
-    """`heads`: nhánh trên origin (ls-remote) hoặc None khi không hỏi được / không được hỏi (`why` nói vì sao)."""
+                  heads: dict[str, str] | None, why: str, pushed: bool, tracking_moved: bool) -> list[str]:
+    """`heads`: nhánh trên origin (ls-remote) hoặc None khi không hỏi được / không được hỏi (`why` nói vì sao).
+    `pushed`: lần chốt cuối thấy nhánh trên origin, hay còn ref origin/<nhánh> trên máy. `tracking_moved`: origin/main
+    trên máy đổi trong run cuối, nên số commit đếm theo nó có thể sai."""
     sha = rundir._sha(src, f"refs/heads/{branch}")
     if sha is None:
         return [f"Nhánh {branch} của {name}: không còn (hoặc không đọc được)."]
@@ -421,6 +438,18 @@ def _clean_branch(name: str, src: Path, wt: Path, branch: str, ask: Callable[[st
     if pointing:
         return [_plain_line(f"Nhánh {branch} của {name}: giữ, vì {', '.join(pointing[:5])} trỏ tới nó (symref); "
                             f"xoá nhánh thì các ref đó hỏng. Sửa các ref đó trước, rồi dọn lại.")]
+    if heads is not None:
+        # "Đã merge" chỉ khi origin/main cục bộ đúng bằng main trên origin: người làm dời được refs/remotes/origin/main
+        # từ worktree của nó. `branch -d` so với HEAD của Linh, nên không dùng.
+        tracked = rundir._sha(src, "refs/remotes/origin/main")
+        if tracked is not None and heads.get("refs/heads/main") == tracked and rundir._ok(
+                rundir._git(src, "merge-base", "--is-ancestor", sha, tracked)):
+            return _delete_branch(name, src, branch, "đã xoá (đã nằm trong origin/main).")
+        if f"refs/heads/{branch}" in heads:
+            return [f"Nhánh {branch} của {name}: đã có trên origin; không xoá, chỉ liệt kê."]
+    if pushed:                              # đã push: không bao giờ hỏi xoá, kể cả khi origin không với tới (H20)
+        return [f"Nhánh {branch} của {name}: đã push lên origin (theo lần chốt hay ref origin/{branch} trên máy); "
+                f"không xoá, chỉ liệt kê."]
     if heads is None:                       # không biết nhánh có trên origin không: hỏi, không giữ im mãi (N3)
         tracked = rundir._sha(src, "refs/remotes/origin/main")
         if tracked is None:
@@ -432,22 +461,13 @@ def _clean_branch(name: str, src: Path, wt: Path, branch: str, ask: Callable[[st
                 if rundir._ok(log) else "?"
             listed = (f"{n.stdout.decode().strip() if rundir._ok(n) else '?'} commit chưa vào origin/main trên máy"
                       + (f": {shown}" if shown else ""))
+        moved = (" Lưu ý: refs/remotes/origin/main đã đổi trong lúc run (có thể do người làm), nên số commit này có "
+                 "thể sai." if tracking_moved else "")
         q = (f"Nhánh {branch} của {name}: không kiểm được origin ({why}), nên không biết nhánh đã vào main hay đã có "
-             f"trên origin chưa. Nhánh có {listed}. Xoá nhánh trên máy? Gõ 'xoa' để đồng ý: ")
+             f"trên origin chưa. Nhánh có {listed}.{moved} Xoá nhánh trên máy? Gõ 'xoa' để đồng ý: ")
         if not ask(_plain_line(q)):
             return [f"Nhánh {branch} của {name}: không kiểm được origin; giữ."]
-        ok = rundir._ok(rundir._git(src, "branch", "-D", "--end-of-options", branch))
-        return [f"Nhánh {branch} của {name}: " + ("đã xoá." if ok else "xoá không được.")]
-    # "Đã merge" chỉ khi origin/main cục bộ đúng bằng main trên origin: người làm dời được refs/remotes/origin/main
-    # từ worktree của nó. `branch -d` so với HEAD của Linh, nên không dùng.
-    tracked = rundir._sha(src, "refs/remotes/origin/main")
-    merged = tracked is not None and heads.get("refs/heads/main") == tracked and rundir._ok(
-        rundir._git(src, "merge-base", "--is-ancestor", sha, tracked))
-    if merged:
-        ok = rundir._ok(rundir._git(src, "branch", "-D", "--end-of-options", branch))
-        return [f"Nhánh {branch} của {name}: " + ("đã xoá (đã nằm trong origin/main)." if ok else "xoá không được.")]
-    if f"refs/heads/{branch}" in heads:
-        return [f"Nhánh {branch} của {name}: đã có trên origin; không xoá, chỉ liệt kê."]
+        return _delete_branch(name, src, branch, "đã xoá.")
     main = heads.get("refs/heads/main")
     n = rundir._git(src, "rev-list", "--count", sha, *([f"^{main}"] if main and rundir._sha(src, main) else []))
     count = n.stdout.decode().strip() if rundir._ok(n) else "?"
@@ -455,8 +475,7 @@ def _clean_branch(name: str, src: Path, wt: Path, branch: str, ask: Callable[[st
          f"Xoá nhánh? Gõ 'xoa' để đồng ý: ")
     if not ask(_plain_line(q)):
         return [f"Nhánh {branch} của {name}: giữ."]
-    ok = rundir._ok(rundir._git(src, "branch", "-D", "--end-of-options", branch))
-    return [f"Nhánh {branch} của {name}: " + ("đã xoá." if ok else "xoá không được.")]
+    return _delete_branch(name, src, branch, "đã xoá.")
 
 
 def _clean_chain(last: dict, repos: dict[str, str], ask: Callable[[str], bool], env: Mapping | None) -> list[str]:
@@ -484,7 +503,11 @@ def _clean_chain(last: dict, repos: dict[str, str], ask: Callable[[str], bool], 
         why = ("ls-remote tới origin hỏng" if safe else
                "cấu hình git của repo hay cấu hình git chung đã đổi từ lúc run bắt đầu, hoặc không so được; "
                "khi đó không gọi origin")
-        out += _clean_branch(name, src, wt, branch, ask, heads, why)
+        final = last.get("final") if isinstance(last.get("final"), dict) else {}
+        pushed = ((final.get("remote_branch") or {}).get(name) == "present"
+                  or rundir._sha(src, f"refs/remotes/origin/{branch}") is not None)
+        moved = "tracking" in ((final.get("source_changed_parts") or {}).get(name) or [])
+        out += _clean_branch(name, src, wt, branch, ask, heads, why, pushed, moved)
     left: list[str] = []
     try:
         os.rmdir(run_dir)

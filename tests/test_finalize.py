@@ -39,14 +39,14 @@ def slug(path) -> str:
 def env(tmp_path, monkeypatch):
     """`origin` (bare) có main; `source` là repo thật, đang ở feat/x với tệp sửa dở. `start` ghi một dòng sổ `host`
     như gateway sẽ ghi (worktree tạo cho run đầu chuỗi, lượt nối tiếp dùng lại)."""
-    cfg = tmp_path / "gitconfig"
-    cfg.write_text("[user]\n\tname = T\n\temail = t@example.invalid\n[init]\n\tdefaultBranch = main\n"
-                   "[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(cfg))
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    home = tmp_path / "home"
+    home = tmp_path / "home"                     # rundir bỏ GIT_CONFIG_* của người gọi: cấu hình chung là ~/.gitconfig
     home.mkdir()
+    (home / ".gitconfig").write_text("[user]\n\tname = T\n\temail = t@example.invalid\n[init]\n\tdefaultBranch = main\n"
+                                     "[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n")
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setattr(runs, "RUNS_ROOT", tmp_path / "runs")
     st = tmp_path / "state"
     monkeypatch.setattr(finalize, "CHAIN_LOCKS", st / "run" / "hostexec")
@@ -917,3 +917,58 @@ def test_finish_records_the_acknowledgement(gw, capsys):
     assert "Repo thật source đã đổi" in capsys.readouterr().out
     e = runs.book_read(gw.book, "wf-1")
     assert e["host"]["acknowledged_at"] == T + 10_000 and not finalize.needs_ack(e)
+
+
+# ---------------------------------------------------------------- vòng sửa 3
+
+@pytest.mark.parametrize("known_by", ["final", "tracking"])
+def test_a_pushed_branch_is_never_deleted_when_origin_is_unreachable(env, monkeypatch, known_by):   # H20
+    r = env.start("wf-1")
+    commit(r.wt, {"w.txt": "w\n"}, "work")
+    git(r.wt, "push", "-q", "origin", f"{r.branch}:{r.branch}")
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert f["remote_branch"] == {"source": "present"}
+    if known_by == "final":                                                    # chỉ lần chốt biết đã push
+        git(env.source, "update-ref", "-d", f"refs/remotes/origin/{r.branch}")
+    else:                                                                      # chỉ ref origin/<nhánh> trên máy biết
+        assert git(env.source, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{r.branch}")
+        with runs.lock(env.book):
+            runs.book_update(env.book, "wf-1", final={**f, "remote_branch": {"source": "unknown"}})
+    monkeypatch.setattr(rundir, "remote_heads", lambda *a, **k: None)          # origin không với tới lúc dọn
+    asked = []
+    lines = finalize.clean(env.book, "wf-1", ask=lambda q: asked.append(q) or True, now=T + 1e5)
+    assert not asked and has_branch(env, r.branch)
+    assert any(r.branch in x and "đã push" in x for x in lines)
+
+
+@pytest.mark.parametrize("origin_known", [True, False])
+def test_a_symref_made_while_the_question_is_open_keeps_the_branch(env, monkeypatch, origin_known):   # x2
+    r = env.start("wf-1")
+    commit(r.wt, {"w.txt": "w\n"}, "work")
+    fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    if not origin_known:
+        monkeypatch.setattr(rundir, "remote_heads", lambda *a, **k: None)
+    asked = []
+
+    def ask(q):
+        asked.append(q)
+        git(env.source, "symbolic-ref", "refs/heads/main", f"refs/heads/{r.branch}")   # trong lúc câu hỏi mở
+        return True
+    lines = finalize.clean(env.book, "wf-1", ask=ask, now=T + 1e5)
+    assert len(asked) == 1 and has_branch(env, r.branch)
+    assert git(env.source, "rev-parse", "--verify", "-q", "refs/heads/main")
+    assert any("refs/heads/main" in x and "giữ" in x for x in lines)
+
+
+def test_the_question_warns_when_origin_main_moved_during_the_run(env, monkeypatch):   # x8
+    r = env.start("wf-1")
+    w = commit(r.wt, {"w.txt": "w\n"}, "unpushed agent work")
+    git(r.wt, "update-ref", "refs/remotes/origin/main", w)                       # người làm dời origin/main của Linh
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert "tracking" in f["source_changed_parts"]["source"]
+    monkeypatch.setattr(rundir, "remote_heads", lambda *a, **k: None)
+    asked = []
+    finalize.clean(env.book, "wf-1", ask=lambda q: asked.append(q) or False, now=T + 1e5)
+    assert len(asked) == 1 and "refs/remotes/origin/main đã đổi trong lúc run" in asked[0]
+    assert asked[0].index("refs/remotes/origin/main đã đổi") < asked[0].index("Gõ 'xoa'")
+    assert has_branch(env, r.branch)

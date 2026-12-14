@@ -28,8 +28,9 @@ from typing import Literal
 # GIT_NO_REPLACE_OBJECTS, GIT_GRAFT_FILE: worktree dùng chung ref với repo thật, nên người làm chạy được `git replace`
 # (hay ghi info/grafts) từ worktree của mình; không có hai biến này thì log, diff, ls-tree, cat-file cho thấy nội dung
 # khác với commit thật mà rev-parse vẫn trả (R38).
+# PATH cố định: PATH của Linh mở đầu bằng ~/.local/bin, nơi người làm ghi được; git tìm ssh và lệnh con theo PATH (x4).
 GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_REPLACE_OBJECTS": "1",
-           "GIT_GRAFT_FILE": "/dev/null"}
+           "GIT_GRAFT_FILE": "/dev/null", "PATH": "/usr/bin:/bin"}
 # core.commitGraph=false: objects/info/commit-graph giữ cây gốc và cha của mỗi commit, git đọc mà không kiểm, và người
 # làm ghi được nó từ worktree (thư mục chung); một graph giả làm log/diff/status cho thấy cây khác commit thật.
 GIT_FLAGS = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.commitGraph=false")
@@ -39,11 +40,15 @@ GIT_FLAGS = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c
 # upload-pack ghim bằng `--upload-pack` sau lệnh con, không bằng `-c remote.origin.uploadpack=`: khoá đó git lấy giá
 # trị ĐẦU TIÊN đọc được (cấu hình repo thắng dòng lệnh, đo 15/12/2026 với git 2.53). core.sshCommand và
 # protocol.ext.allow lấy giá trị cuối, nên `-c` thắng.
-REMOTE_FLAGS = ("-c", "core.sshCommand=ssh", "-c", "protocol.ext.allow=never")
+REMOTE_FLAGS = ("-c", "core.sshCommand=/usr/bin/ssh", "-c", "protocol.ext.allow=never")
 UPLOAD_PACK = "--upload-pack=git-upload-pack"
-# Biến làm git đọc repo khác với `-C <đường dẫn>`: bỏ khỏi env của người gọi.
+# Biến làm git đọc repo khác với `-C <đường dẫn>`, hay chạy chương trình khác (GIT_EXEC_PATH đổi nơi git tìm lệnh con
+# như git-upload-pack): bỏ khỏi env của người gọi. Cùng lý do, bỏ mọi GIT_SSH* (thắng core.sshCommand) và GIT_CONFIG*
+# (chèn cấu hình, đổi tệp cấu hình). Biến cho thông tin đăng nhập (DBUS_SESSION_BUS_ADDRESS cho `gh`, GIT_ASKPASS,
+# SSH_AUTH_SOCK, GH_TOKEN) giữ nguyên.
 _REPO_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
-              "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE")
+              "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_EXEC_PATH")
+_DROP_PREFIXES = ("GIT_SSH", "GIT_CONFIG")
 GIT_TIMEOUT = 60        # giây, cho lệnh git cục bộ
 EXPORT_TIMEOUT = 300    # giây, cho cả lần xuất một commit
 LIST_MAX = 200          # dòng commit, tệp dở, tệp trong diff --stat
@@ -83,7 +88,8 @@ def _git_bin() -> str:
 
 
 def _env(env: Mapping | None) -> dict:
-    out = {k: v for k, v in (os.environ if env is None else env).items() if k not in _REPO_VARS}
+    out = {k: v for k, v in (os.environ if env is None else env).items()
+           if k not in _REPO_VARS and not k.startswith(_DROP_PREFIXES)}
     out.update(GIT_ENV)
     return out
 
@@ -589,15 +595,14 @@ def remote_heads(source: Path, *, timeout: int = 20, env: Mapping | None = None)
 
 def git_global_state(source: Path | str | None = None, env: Mapping | None = None) -> str:
     """sha256 của cấu hình git chung của người dùng, phần git đọc thêm vào cấu hình của repo: các tệp
-    (`$GIT_CONFIG_GLOBAL`, `~/.gitconfig`, `$XDG_CONFIG_HOME/git/config`; tệp cuối không đi theo symlink, không có thì
+    (`~/.gitconfig`, `$XDG_CONFIG_HOME/git/config`; `_env` bỏ GIT_CONFIG_GLOBAL nên git không đọc tệp đó; tệp cuối không đi theo symlink, không có thì
     ghi `absent`) cộng đầu ra của `git config --global --includes --list --show-origin` (nên tệp được include, kể cả
     includeIf theo repo `source`, cũng tính). Người làm ghi được các tệp đó; `finalize` không gọi origin khi số này đổi.
     Không đọc cấu hình hệ thống (/etc/gitconfig cần quyền root)."""
     e = os.environ if env is None else env
     home = Path(e.get("HOME") or Path.home())
     xdg = Path(e.get("XDG_CONFIG_HOME") or home / ".config")
-    files = [Path(e["GIT_CONFIG_GLOBAL"])] if e.get("GIT_CONFIG_GLOBAL") else []
-    files += [home / ".gitconfig", xdg / "git" / "config"]
+    files = [home / ".gitconfig", xdg / "git" / "config"]
     h = hashlib.sha256()
     for f in files:
         try:
