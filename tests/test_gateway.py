@@ -1918,7 +1918,7 @@ def host_state(state, clock, tmp_path, monkeypatch):
     c = plans(state)
     hs = types.SimpleNamespace(c=c, root=state.root, origin=origin, seed=seed, source=source, first_base=first,
                                origin_main=first, feat=feat, fetches=0, delay=0.0, telegram=[], attempts=[],
-                               paths=[], steps={}, fail=None, clock=clock)
+                               paths=[], steps={}, fail=None, clock=clock, unlisted=set())
     inner = state.fake.reply
 
     def reply(method, path, kw):
@@ -1932,6 +1932,8 @@ def host_state(state, clock, tmp_path, monkeypatch):
             out = inner(method, path, kw)
             c.runs.append({"run_id": kw["body"]["run_id"], "state": "running"})
             return out
+        if path == "/workflows/runs":   # `unlisted`: CAO biết run (GET theo mã trả nó) mà danh sách không có
+            return [r for r in c.runs if r["run_id"] not in hs.unlisted]
         m = re.fullmatch(r"/workflows/runs/([^/]+)", path)
         if m:
             got = next((r for r in c.runs if r["run_id"] == m.group(1)), None)
@@ -2680,45 +2682,113 @@ def test_a_corrupt_book_row_blocks_host_starts_and_hides_executor_screens(host_s
     assert not any(p.endswith(("/transcript", "/screen")) for p in hs.paths)
 
 
+def _race(calls: dict) -> tuple[dict, dict]:
+    """Chạy các lời gọi start_workflow cùng lúc; mỗi luồng chờ nhau ở lần đọc danh sách CAO ĐẦU TIÊN của nó (ngoài
+    khoá), nên mọi luồng cùng qua kiểm tra ngoài khoá trước khi một luồng nào giành khoá."""
+    bar, first = threading.Barrier(len(calls)), threading.local()
+    prev = gateway.cao.call
+
+    def call(method, path, **kw):
+        out = prev(method, path, **kw)
+        if path == "/workflows/runs" and method == "GET" and not getattr(first, "done", False):
+            first.done = True
+            bar.wait(timeout=10)
+        return out
+    gateway.cao.call = call
+    res, errs = {}, {}
+
+    def go(name, fn):
+        try:
+            res[name] = fn()
+        except gateway.Refused as e:
+            errs[name] = str(e)
+    try:
+        ts = [threading.Thread(target=go, args=(n, f)) for n, f in calls.items()]
+        [t.start() for t in ts]; [t.join() for t in ts]
+    finally:
+        gateway.cao.call = prev
+    return res, errs
+
+
 def test_two_concurrent_host_starts_never_open_two_runs(host_state):
     """I1 (đảo test_v2): hai lời gọi qua cùng lúc bước đọc danh sách CAO; lời gọi thứ hai bị từ chối trong khoá."""
     hs = host_state
     hstart(objective="a"); hstart(objective="b")
     approve_all()
     hs.clock.now += 1
-    bar = threading.Barrier(2)
-    prev = gateway.cao.call
-
-    def call(method, path, **kw):
-        out = prev(method, path, **kw)
-        if path == "/workflows/runs" and method == "GET":
-            bar.wait(timeout=10)
-        return out
-    gateway.cao.call = call
-    res, errs = {}, {}
-
-    def go(o):
-        try:
-            res[o] = hstart(objective=o)
-        except gateway.Refused as e:
-            errs[o] = str(e)
-    try:
-        ts = [threading.Thread(target=go, args=(o,)) for o in ("a", "b")]
-        [t.start() for t in ts]; [t.join() for t in ts]
-    finally:
-        gateway.cao.call = prev
+    res, errs = _race({o: (lambda o=o: hstart(objective=o)) for o in ("a", "b")})
     assert [v["status"] for v in res.values()] == ["started"] and len(errs) == 1
     rid = next(iter(res.values()))["run_id"]
-    assert next(iter(errs.values())) == f"a host run is still open: {rid}"
+    assert next(iter(errs.values())) in (f"a host run is still open: {rid}", f"a workflow is already running: {rid}")
     assert [e["run_id"] for e in runs.book_of(gateway.BOOK, "cl")] == [rid]
     assert sorted(p.name for p in runs.RUNS_ROOT.iterdir()) == [rid]
+
+
+def _box(o):
+    return lambda: gateway.start_workflow(workspace="demo", objective=o, criteria="y")
+
+
+def _running(hs):
+    return [r["run_id"] for r in hs.c.runs if r["state"] == "running"]
+
+
+def _still_approved(objective, workspace="demo"):
+    """Tệp chờ của kế hoạch có mục tiêu này còn, và vẫn mang dấu đã duyệt (lượt duyệt chưa bị tiêu)."""
+    found = [d for f in sorted(gateway.PENDING.glob("*.json"))
+             if (d := runs.pending_load(gateway.PENDING, f.stem, gateway._now())) is not None
+             and d["request"]["workspace"] == workspace and d["request"]["objective"] == objective]
+    return len(found) == 1 and found[0]["approved_at"] is not None
+
+
+def test_two_approved_box_runs_recalled_at_once_start_one_cao_run(host_state):
+    """I1 box+box (đảo repro): kiểm bận lặp lại trong khoá; lời gọi thua bị từ chối TRƯỚC khi tiêu lượt duyệt."""
+    hs = host_state
+    _box("a")(); _box("b")()
+    approve_all()
+    hs.clock.now += 1
+    res, errs = _race({"a": _box("a"), "b": _box("b")})
+    assert [v["status"] for v in res.values()] == ["started"] and len(errs) == 1 and len(_running(hs)) == 1
+    won, lost = next(iter(res)), next(iter(errs))
+    assert errs[lost] == f"a workflow is already running: {res[won]['run_id']}"
+    assert _still_approved(lost)
+    cao_state(hs, res[won]["run_id"], "completed")      # run kia xong: kế hoạch đã duyệt chạy được, không duyệt lại
+    again = _box(lost)()
+    assert again["status"] == "started" and len(hs.c.submitted) == 2
+
+
+def test_an_approved_box_run_and_host_run_recalled_at_once_start_one_cao_run(host_state):
+    """I1 box+host (đảo repro): dù bên nào giành khoá trước, chỉ một run CAO; lượt duyệt của bên thua còn nguyên."""
+    hs = host_state
+    _box("a")(); hstart(objective="h")
+    approve_all()
+    hs.clock.now += 1
+    res, errs = _race({"box": _box("a"), "host": lambda: hstart(objective="h")})
+    assert [v["status"] for v in res.values()] == ["started"] and len(errs) == 1 and len(_running(hs)) == 1
+    lost = next(iter(errs))
+    assert _still_approved("a" if lost == "box" else "h", "demo" if lost == "box" else "cl")
+    if lost == "host":       # bên host thua: chưa tạo worktree hay dòng sổ nào
+        assert [e["workspace"] for e in runs.book_of(gateway.BOOK, "cl")] == []
+
+
+def test_an_approved_box_run_waits_for_an_open_host_row_cao_does_not_list(host_state):
+    """I1: hộp cũng từ chối khi còn dòng sổ host đang mở (CAO không liệt kê nó), như run host kế tiếp."""
+    hs = host_state
+    a = started_host_run(hs)
+    hs.unlisted.add(a.id)
+    hs.clock.now += 300
+    _box("a")()
+    approve_all()
+    hs.clock.now += 1
+    with pytest.raises(gateway.Refused, match=f"a host run is still open: {a.id}"):
+        _box("a")()
+    assert _still_approved("a") and len(hs.c.submitted) == 1
 
 
 def test_an_open_row_cao_does_not_list_blocks_a_second_host_run(host_state):
     """I1 (đảo test_v2b): run CAO không liệt kê mà chưa quá hạn vẫn là run đang mở (D1 giữ: không chốt nó)."""
     hs = host_state
     a = started_host_run(hs)
-    hs.c.runs[:] = [r for r in hs.c.runs if r["run_id"] != a.id]
+    hs.unlisted.add(a.id)
     hs.clock.now += 300
     hstart(objective="other")
     approve_all()
@@ -3123,7 +3193,7 @@ def test_a_run_closed_between_the_ack_gate_and_the_lock_still_needs_its_ack(host
     xem) trước khi B vào khoá. Trong khoá cổng xác nhận chạy lại: B bị từ chối."""
     hs = host_state
     a = started_host_run(hs)
-    hs.c.runs[:] = [r for r in hs.c.runs if r["run_id"] != a.id]
+    hs.unlisted.add(a.id)
     hs.clock.now += 300
     hstart(objective="other")
     approve_all()

@@ -661,6 +661,21 @@ def list_workspaces() -> dict:
 
 
 _START = threading.Lock()  # ponytail: gateway là một tiến trình; nhiều tiến trình thì khoá tệp
+BUSY_RECHECK_SECONDS = 5
+
+
+def _busy_in_lock() -> None:
+    """I1: một run CAO một lúc trên mọi workspace. Gọi TRONG `_START` và `runs.lock(PENDING)`, khi kế hoạch đã duyệt,
+    trước khi tiêu lượt duyệt: mọi lần đọc ngoài khoá có thể đã cũ, mà nộp cũng nằm trong khoá này, nên hai lời gọi
+    không bao giờ cùng nộp. Run host còn mở mà CAO không liệt kê (dòng sổ chưa chốt, chưa quá hạn) cũng tính là bận,
+    với cả hai chế độ."""
+    listed = cao.call("GET", "/workflows/runs", timeout=BUSY_RECHECK_SECONDS)
+    busy = [r["run_id"] for r in listed if isinstance(r, dict) and r.get("state") == "running"]
+    if busy:
+        raise Refused(f"a workflow is already running: {busy[0]}")
+    still = next((e["run_id"] for e in finalize._host_rows(BOOK) if runs.book_running(e, _now())), None)
+    if still:
+        raise Refused(f"a host run is still open: {still}")
 _PICKS = ("executor_model", "executor_effort", "reviewer_model", "reviewer_effort")
 
 
@@ -813,6 +828,8 @@ def start_workflow(*, workspace: str, objective: str = "", criteria: str = "", m
         request = {"workspace": workspace, **fixed}
         pend, note = runs.pending_find(PENDING, request, _now()), {}
         while True:
+            if pend and pend["approved_at"] is not None:
+                _busy_in_lock()
             if pend:  # tiêu lượt duyệt TRƯỚC khi nộp: nộp không rõ kết quả (hết giờ, 5xx) không bao giờ mua run thứ hai
                 try:
                     runs.pending_drop(PENDING, pend["plan_ref"])
@@ -1125,9 +1142,7 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
                                   "to get a new plan to approve")
             if ready:   # I1, N6: trong khoá, trước khi giành lượt duyệt; mọi thứ đọc ngoài khoá có thể đã cũ
                 _ack_gate(workspace)
-                still = next((e["run_id"] for e in finalize._host_rows(BOOK) if runs.book_running(e, _now())), None)
-                if still:
-                    raise Refused(f"a host run is still open: {still}")
+                _busy_in_lock()
             if pend:  # tiêu lượt duyệt TRƯỚC khi tạo hay nộp, như chặng 1
                 try:
                     runs.pending_drop(PENDING, pend["plan_ref"])
