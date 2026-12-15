@@ -3403,3 +3403,8 @@ def test_a_global_config_key_subsection_never_reaches_a_tool_result(host_state):
     assert f["global_config_changed"] == ["url.https://h.example/tok3n-in-path/.insteadof"]
     shown = json.dumps(gateway.get_workflow_result(run_id=run.id))
     assert "tok3n" not in shown and "url.*.insteadof" in shown
+
+
+def test_start_workflow_says_where_the_default_rounds_come_from():          # mục 26
+    doc = " ".join(gateway.start_workflow.__doc__.split())
+    assert "0 = the workspace's default: 3 in box mode, the configured value in host mode" in doc and "0 = 3" not in doc

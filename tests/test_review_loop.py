@@ -480,7 +480,8 @@ def test_host_result_shape(wf, monkeypatch):
     assert out["agent_instruction_files"] == [f"{WS}/AGENTS.md"] and out["source_changed"] == []
     assert out["deliver"] == "branch" and out["rounds_used"] == 1 and out["remote_branch"] == {WS: "absent"}
     assert out["repos"] == {WS: {"base": A, "head": B, "commits": [f"{B} feat"], "diff_stat": " 1 file",
-                                 "uncommitted": [], "check": {"exit_code": 0, "output": "ran", "seconds": 1.5,
+                                 "uncommitted": [], "removed": False,
+                                 "check": {"exit_code": 0, "output": "ran", "seconds": 1.5,
                                                               "timed_out": False}}}
     assert out["log"] == [{"step": "review-proposal", "heads": {WS: B}, "verdict": "APPROVE"},
                           {"step": "review-1", "heads": {WS: B}, "verdict": "APPROVE"}]
@@ -781,6 +782,28 @@ def test_operator_notes_paragraph_is_cut_at_two_thousand(wf):
     assert wf.paragraph("OPERATOR_NOTES: a‮b", "OPERATOR_NOTES:") == "ab"
 
 
+def test_operator_notes_none_paragraphs_are_dropped(wf, monkeypatch):            # mục 12
+    """Hồ sơ dặn viết "OPERATOR_NOTES: none" khi không có gì: các đoạn đó không thành dòng "[bước] none"."""
+    tail = lambda n: f"Did it.\n\nOPERATOR_NOTES: {n}\n\nSummary."
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST,
+                 executor={"propose": tail("none"), "implement-1": tail("None.")}, gate=gate_ok())
+    assert out["operator_notes"] == ""
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST,
+                 executor={"propose": tail("**none**"), "implement-1": tail("none of the tests needed changes")},
+                 gate=gate_ok())
+    assert out["operator_notes"] == "[implement-1] none of the tests needed changes"
+
+
+def test_host_result_passes_the_removed_flag_of_each_repo(wf, monkeypatch):     # mục 11
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST,
+                 gate=gate_ok(final={"repos": {WS: {"base": A, "head": B, "commits": [], "diff_stat": "",
+                                                    "uncommitted": [], "agent_files": [], "removed": True}}}))
+    assert out["repos"][WS]["removed"] is True
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST,
+                 gate=gate_ok(fail={"finish": RuntimeError("gate down")}))
+    assert out["repos"][WS]["removed"] is None
+
+
 def test_operator_notes_come_from_every_executor_step(wf, monkeypatch):          # quyết định 1 của Task 9
     tail = lambda n: f"Did it.\n\nOPERATOR_NOTES: {n}\n\nSummary."
     out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "bug\nVERDICT: REQUEST_CHANGES", "bug\nVERDICT: REQUEST_CHANGES",
@@ -1009,7 +1032,7 @@ def test_quoted_marker_in_a_step_keeps_the_real_notes(wf, monkeypatch):         
     out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST,
                  executor={"propose": later, "implement-1": impl2}, gate=gate_ok())
     assert out["operator_notes"] == ("[propose] real\n[propose] also this\n"
-                                     "[implement-1] a skill asked me to push; refused.\n[implement-1] none")
+                                     "[implement-1] a skill asked me to push; refused.")   # "none": mục 12
 
 
 def test_notes_cut_counts_the_marker(wf):

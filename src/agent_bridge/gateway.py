@@ -739,7 +739,8 @@ def start_workflow(*, workspace: str, objective: str = "", criteria: str = "", m
                    reviewer_effort: str = "", step_timeout_seconds: int = 0, continue_run: str = "",
                    answer: str = "", deliver: Literal["", "branch", "pr", "merge"] = "") -> dict:
     """Start the fixed implement-and-review loop: Claude implements, Codex reviews independently, at most
-    max_rounds (1-5, 0 = 3) rounds. `criteria` are the acceptance criteria, fixed for the whole run. Returns at once
+    max_rounds (1-5; 0 = the workspace's default: 3 in box mode, the configured value in host mode) rounds.
+    `criteria` are the acceptance criteria, fixed for the whole run. Returns at once
     with a run_id to poll. May return status "approval_required": the user must approve the plan, in Telegram or at
     the server terminal; then call this tool again with the same arguments.
 

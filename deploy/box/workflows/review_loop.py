@@ -220,6 +220,8 @@ def collect_notes(notes: list[tuple[str, str]]) -> str:
     seen: set[str] = set()
     parts: list[tuple[str, str]] = []
     for at, text in notes:
+        if text.strip(" .`*_").lower() == "none":      # "OPERATOR_NOTES: none" của hồ sơ: không có gì để báo
+            continue
         if text not in seen:
             seen.add(text)
             parts.append((at, f"[{at}] {text}"))
@@ -741,6 +743,7 @@ def host_main(i: dict) -> None:
         "max_rounds": rounds,
         "repos": {n: {"base": b, "head": rows[n].get("head"), "commits": rows[n].get("commits"),
                       "diff_stat": rows[n].get("diff_stat"), "uncommitted": rows[n].get("uncommitted"),
+                      "removed": rows[n].get("removed"),     # worktree rỗng đã gỡ (kept_worktrees là cả run)
                       "check": checked[n]} for n, b in repos.items()},
         "operator_notes": collect_notes(notes),
         "containers_new": final.get("containers_new"),
