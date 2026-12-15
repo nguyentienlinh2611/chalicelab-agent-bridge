@@ -249,26 +249,30 @@ python3 deploy/box.py run -- sh -c 'for f in ~/.aws/cli-agent-orchestrator/agent
 Workspace `"mode": "host"` chạy người làm (Claude Code) **ngoài hộp**, trên máy, bằng tài khoản, thư mục nhà và đăng
 nhập Claude của Linh, trong worktree của một repo thật ở nhánh `agent/<mã run>`. Lớp bọc `claude` trong hộp chuyển
 bước của người làm sang cổng chạy lệnh (`src/agent_bridge/hostexec.py`, socket của `systemd --user`). CAO, tmux, kịch
-bản và người soát vẫn trong hộp. Chặng 2: một repo mỗi workspace, mức giao `branch` (không push, không PR, không
-merge). Đọc `docs/threat-model.md`, mục "Chế độ `host`: KHÔNG cách ly", trước khi bật. Tóm tắt:
+bản và người soát vẫn trong hộp. Chặng 2: một repo mỗi workspace, mức giao `branch` (cầu nối không push, không mở PR,
+không merge). Đọc `docs/threat-model.md`, mục "Chế độ `host`: KHÔNG cách ly", trước khi bật. Tóm tắt:
 
 - Người làm có mọi quyền của tài khoản Linh: quản trị cụm prod, đọc Secret, push và merge trên GitHub, `.env`, khoá
-  SSH và AWS, **root trên máy qua nhóm `docker` và `lxd`**. Hộp không còn là ranh giới cho nó, chỉ cho người soát và
-  workspace `box`.
-- Chế độ `auto` của Claude Code là lớp chặn tự động duy nhất. Mọi giới hạn khác (không `sudo`, không đặt lệnh thật,
-  không phá prod, không push hay ghi lên GitHub ở mức `branch`, không đụng checkout chính, không ghi vào ghi nhớ) là lời
-  dặn trong profile `claude_host_executor`. `NoNewPrivileges=yes` của unit cổng chỉ chặn `sudo`, không chặn `docker`.
+  SSH và AWS, **root trên máy qua nhóm `docker` và `lxd`**. Run được khởi động từ xa và không ai nhìn từng bước. Hộp không
+  còn là ranh giới cho nó, chỉ cho người soát và workspace `box`: không dòng nào trong T1–T25 của mô hình đe doạ áp
+  cho nó.
+- Chế độ `auto` của Claude Code là lớp chặn tự động duy nhất, và không chắc: lúc đo (M3) nó không chặn một lệnh
+  `git push --force` gõ thẳng. Mọi giới hạn khác (trừ `sudo`) là lời dặn: không đặt lệnh thật, không phá prod, không push hay ghi lên GitHub ở mức `branch`, không đụng checkout chính, không ghi vào ghi nhớ, trong profile
+  `claude_host_executor`. Thư mục run không hiện hộp hỏi tin thư mục, nên hook và cài đặt `.claude/` đã commit trong
+  repo được nạp mà không ai thấy. `NoNewPrivileges=yes` của unit cổng chỉ chặn `sudo`, không chặn `docker`.
 - Người làm với tới chính cầu nối và tự nới được nó: tự duyệt bằng lệnh `approve` hay token bot, sửa `gateway.json`,
-  tệp chờ duyệt, sổ run, sổ kiểm toán, thay `~/.local/bin/claude`, thêm hook, gọi thẳng socket của gateway.
+  tệp chờ duyệt, sổ run, sổ kiểm toán, thay `~/.local/bin/claude`, thêm hook, gọi thẳng socket của gateway; gọi API không xác thực của CAO qua
+  `STATE/run/cao.sock` (duyệt một `plan_id`, nộp hay huỷ run, ghi đè kết quả bước), qua mặt Telegram và gateway; ghi
+  `STATE/home/results`, nơi kịch bản để kết quả bước.
 - Thứ người làm in ra tới được OpenAI: màn hình của nó nằm trong log của CAO trong hộp, người soát đọc được và có thể
   chép vào câu trả lời, mà `get_agent_conversation` trả cho ChatGPT sau `redact` (chỉ che chuỗi có dạng token). M13:
-  không che được log đó mà vẫn giữ sandbox của Codex chạy.
-- Màn hình của người làm không bao giờ ra ChatGPT (R7): bước người làm hết hạn ở `host` chỉ có `screen_note`; đọc màn
+  không cách nào đã đo vừa che được log đó vừa giữ sandbox của Codex chạy.
+- Không công cụ nào của gateway trả màn hình của người làm (R7); nó vẫn có thể tới OpenAI theo đường ở dòng trên. Bước người làm hết hạn ở `host` chỉ có `screen_note`; đọc màn
   hình ở máy bằng `python -m agent_bridge.gateway screen <mã run> <bước>`.
 - Người làm gộp được `refs/stash` hay commit chưa push của Linh vào nhánh `agent/` (worktree dùng chung kho với repo
   thật); khi đó chúng ra bản để soát và `get_git_diff`. Tự các công cụ đọc chỉ nhận `origin/main`, nhánh `agent/` của
   workspace, gốc trong sổ và SHA đầy đủ là tổ tiên của chúng.
-- Phát hiện lúc chốt run (`finish`, `clean`: push, `source_changed`, `memory_changed`, khoá cấu hình git đổi, container
+- Phát hiện lúc chốt run (`finish`: push, `source_changed`, `memory_changed`, khoá cấu hình git đổi, container
   mới) **chỉ để tham khảo, bắt nhầm lẫn của người làm, không bắt được người làm cố ý giấu**: nó chạy bằng uid của
   Linh, viết lại được sổ run, cấu hình git của Linh (của repo và chung), các tệp trong `~/.claude`, và đọc được môi
   trường của mọi tiến trình cùng uid. Ghi qua `gh` hay API của GitHub không thấy. Hook chặn push (chỉ công cụ `Bash`,
@@ -278,7 +282,8 @@ merge). Đọc `docs/threat-model.md`, mục "Chế độ `host`: KHÔNG cách l
 Những điều cần biết khi vận hành:
 
 - **Một dòng sổ run không đọc được hay quá lớn chặn mọi run `host`**, và mọi tệp `*.json` lạ trong `gateway/runs/` cũng
-  vậy. `finish <mã run>` nói vậy; chuyển tệp đó ra khỏi thư mục sổ để mở lại. Trước khi bật `host` lần đầu, liệt kê
+  vậy. `finish <mã run>` nói vậy; chuyển tệp đó ra khỏi thư mục sổ để mở lại. Cái giá: gateway quên run đó (không bao giờ
+  chốt, worktree và nhánh `agent/` của nó không còn ai theo dõi), nên xem tay worktree và nhánh trước. Trước khi bật `host` lần đầu, liệt kê
   tên các tệp trong `gateway/runs/` (chỉ tên, không đọc nội dung).
 - **Run đã chốt có điều phải xem** (repo thật đổi, ref trên origin đổi hay không so được, cảnh báo, khoá cấu hình git
   chung đổi, bảng đầu nhánh không đọc được) chặn run `host` kế tiếp của workspace tới khi Linh chạy `finish <mã run>`.
@@ -293,8 +298,11 @@ Những điều cần biết khi vận hành:
   tên trần nằm ngoài `/usr/bin:/bin` làm mọi kiểm remote thành "không rõ" (git chạy với `PATH` cố định).
 - **Tiến trình rời unit của cổng bằng `systemd-run --user`** (hay container Docker) nằm ngoài tầm của cổng.
 - **Cổng chỉ chạy khi Linh đăng nhập** (`Linger=no`, không `loginctl enable-linger`): đăng xuất thì run `host` hỏng.
-- **Sau mỗi lần Claude Code trên máy tự cập nhật**, chạy lại bản thử chặng 1 (`docs/evidence/2026-12-10-stage1-probe.py`)
-  trước run `host` kế tiếp (rủi ro 9): bộ nhận câu hỏi `NEEDS_INPUT:` phụ thuộc khung màn hình của Claude Code.
+- **Sau mỗi lần Claude Code trên máy tự cập nhật**, trước run `host` kế tiếp (rủi ro 9): chạy tay một run `host` có
+  việc buộc người làm hỏi lại (một đoạn `NEEDS_INPUT:`), và thấy run dừng với `escalated:needs_input`. Bộ nhận câu
+  hỏi phụ thuộc khung màn hình của Claude Code. Bản thử chặng 1 (`docs/evidence/2026-12-10-stage1-probe.py`) chưa
+  dùng được cho việc này: nó ghi tệp chờ duyệt khuôn cũ, đầu vào thiếu `mode`/`deliver`/`nonce`, và thử Claude ghim
+  trong hộp, không phải Claude trên máy.
 - **CAO chạy lại (resume) một run đã chốt** thì mọi việc gọi cổng bị từ chối "run is not running": đó là đúng, không
   phải lỗi cần sửa.
 - Ở workspace `box`, `get_git_diff` không kèm `base`/`head` lại đọc `HEAD~1..HEAD` (mặc định trước chặng 2).
@@ -302,8 +310,10 @@ Những điều cần biết khi vận hành:
 ### Cài cổng và workspace `host`
 
 ```bash
+uv sync                                    # cần .venv: unit chạy .venv/bin/python
 python3 deploy/hostexec_units.py install   # chép hook chặn push vào STATE/run/hooks/, ghi hai unit, bật socket
-python3 deploy/hostexec_units.py status    # socket "active (listening)" ở STATE/exec/exec.sock, quyền srw-------
+python3 deploy/hostexec_units.py status    # socket "active (listening)", các phiên còn chạy, hook có hay thiếu
+ls -l STATE/exec/exec.sock                 # quyền srw-------
 ```
 
 Thêm workspace vào `gateway.json` (đúng một repo; `source` là checkout chính dưới `~/Documents`, không phải worktree;
@@ -335,19 +345,33 @@ tiếp trên cùng worktree và nhánh. Lúc chốt, worktree không có commit 
 
 | Lệnh | Làm gì |
 |---|---|
-| `python -m agent_bridge.gateway finish <mã run>` | In bảng đã chốt của run (chốt trước nếu run đã chết mà chưa ai chốt), rồi ghi rằng Linh đã xem: mở lại run `host` kế tiếp. Dòng sổ không đọc được thì nói phải chuyển tệp ra |
+| `python -m agent_bridge.gateway finish <mã run>` | In bảng đã chốt của run (chưa ai chốt thì chốt trước), rồi ghi rằng Linh đã xem: mở lại run `host` kế tiếp. Từ chối khi run còn trong hạn "đang chạy" (giờ nộp + 8.700 giây) mà chưa chốt: huỷ từ ChatGPT hoặc chờ. Dòng sổ không đọc được thì nói phải chuyển tệp ra |
 | `python -m agent_bridge.gateway clean <mã run>`, `clean --all` | Gỡ worktree và nhánh `agent/` của run; nhánh chưa merge thì hỏi từng cái (gõ `xoa`); không bao giờ hỏi xoá nhánh đã push; liệt kê, không sửa, mục dự án trong `~/.claude.json` và `~/.claude/projects/<thư mục run>` |
-| `python -m agent_bridge.gateway screen <mã run> <bước>` | Đọc màn hình (hay bản ghi) của một bước người làm, chỉ ở máy, không bao giờ qua ChatGPT |
+| `python -m agent_bridge.gateway screen <mã run> <bước>` | Đọc màn hình (hay bản ghi) của một bước người làm, chỉ ở máy; không công cụ nào của gateway trả nó |
 | `python3 deploy/hostexec_units.py status` | Socket và các phiên `agent-bridge-exec@*` còn chạy |
 
 ### Quay lui chặng 2
 
-1. Bỏ workspace `host` khỏi `gateway.json`, khởi động lại tunnel.
-2. `python -m agent_bridge.gateway clean --all` khi mã mới còn đó (xoá nhánh trong repo thật: hỏi từng nhánh chưa merge).
+1. Không để run `host` nào đang chạy (huỷ từ ChatGPT hoặc chờ nó kết thúc). Bỏ workspace `host` khỏi `gateway.json`,
+   khởi động lại tunnel.
+2. Khi mã mới còn đó, chốt mọi run `host`: run chết mà chưa chốt chỉ được chốt ở `start_workflow` kế tiếp (sẽ không
+   có nữa) hay bằng `finish`, và `clean --all` bỏ qua run chưa chốt. `finish` một run `box` chỉ báo "không có run host":
+
+   ```bash
+   for f in ~/.local/share/chalicelab-agent-bridge/gateway/runs/*.json; do
+     python -m agent_bridge.gateway finish "$(basename "$f" .json)"; done
+   ```
+
+   Rồi `python -m agent_bridge.gateway clean --all` (xoá nhánh trong repo thật: hỏi từng nhánh chưa merge).
 3. `python3 deploy/hostexec_units.py uninstall`: tắt socket, dừng mọi `agent-bridge-exec@*.service` còn chạy, kiểm danh
    sách rỗng, xoá tệp unit (để lại hook).
-4. Gỡ profile `host` trong hộp: `cao profile remove claude_host_executor` và năm biến thể `claude_host_executor_<mức>`,
-   qua `python3 deploy/box.py run` (`setup.sh` của bản cũ không biết các tên này).
+4. Gỡ profile `host` trong hộp, `claude_host_executor` và năm biến thể `claude_host_executor_<mức>` (`setup.sh` của
+   bản cũ không biết các tên này):
+
+   ```bash
+   python3 deploy/box.py run -- sh -c 'for f in "$HOME"/.aws/cli-agent-orchestrator/agent-store/claude_host_executor*.md; do
+     [ -e "$f" ] && cao profile remove "$(basename "$f" .md)" --yes; done'
+   ```
 5. Mã: `git checkout --detach <commit trước chặng 2>` ở checkout chạy hộp (không `git checkout main -- deploy src`: cách
    đó để lại tệp mới như `hostexec.py` và unit mẫu). Khởi động lại hộp (nó không gắn `/run/bridge/exec` nữa), chạy lại
    `setup.sh`, cài kịch bản của bản cũ.
@@ -384,9 +408,9 @@ tệp ghi nhớ người làm đã đổi (`memory_changed`), và thứ người
 | `start_workflow` trả `… is not enabled on this server` | `gateway.json` chưa có `run_options` cho vai đó |
 | `the previous run ended as …; wait Ns` | Run trước không trọn vẹn: chờ 120 giây (dự phòng khi việc đóng terminal của bước quá hạn hỏng) |
 | Bản ghi bước không thấy banner, `transcript_truncated: true` | CAO đã cắt đầu bản ghi dài; banner nằm ở phần bị cắt, không phải dấu hiệu sai model |
-| `start_workflow` trả "the run book on the server has an entry that cannot be read" | Một dòng sổ run hỏng hay quá lớn, hoặc một tệp `*.json` lạ trong `gateway/runs/`: chạy `finish <mã run>` ở máy, rồi chuyển tệp đó ra khỏi thư mục sổ |
+| `start_workflow` trả "the run book on the server has an entry that cannot be read" | Một dòng sổ run hỏng hay quá lớn, hoặc một tệp `*.json` lạ trong `gateway/runs/`: chạy `finish <mã run>` ở máy, rồi chuyển tệp đó ra khỏi thư mục sổ (sau khi xem tay worktree và nhánh của run đó: gateway sẽ quên nó) |
 | `start_workflow` trả "run … of this workspace ended with something the user must look at" | Run `host` trước có điều phải xem: chạy `finish <mã run>` ở máy, đọc bảng, rồi bảo ChatGPT gọi lại |
-| Fetch bị từ chối vì khoá cấu hình git của repo | Repo thật có khoá chạy được chương trình hay đổi hướng remote (`url.*`, `credential.*`, `core.gitProxy`, …): gỡ khoá đó (`git config --unset`) rồi gọi lại |
+| Fetch bị từ chối vì khoá cấu hình git của repo | Repo thật có khoá chạy được chương trình hay đổi hướng remote (`url.*`, `credential.*`, `core.gitProxy`, …). Xem khoá nằm ở đâu (`git config --show-origin --get-regexp '<khoá>'`). Khoá mới xuất hiện mà Linh không đặt là dấu hiệu người làm đã sửa cấu hình: coi như sự cố, xem run trước đó, rồi mới gỡ (`git config --unset`) và gọi lại |
 | Bước người làm `host` hỏng với "run is not running" | Run đã chốt hay quá hạn (CAO chạy lại một run đã chốt cũng vậy): đúng, không phải lỗi |
 | `box.py up` dừng, đòi `hostexec_units.py install` | `gateway.json` có workspace `host` mà cổng chưa cài |
 | `403 approval_required` sau khi đã duyệt | Input, repo, **mã kịch bản** hoặc **bất kỳ profile nào** đã đổi: `plan_id` mới, duyệt lại |

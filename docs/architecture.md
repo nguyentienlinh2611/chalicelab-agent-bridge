@@ -40,7 +40,7 @@ Bốn điều sơ đồ không vẽ được (từ 09/12/2026; lý do và số �
 
 Workspace `"mode": "host"` đặt người làm ra ngoài hộp, trên repo thật, bằng tài khoản của Linh. **Không cách ly**:
 `docs/threat-model.md`, mục "Chế độ `host`: KHÔNG cách ly". CAO, tmux, kịch bản và người soát vẫn trong hộp. Chặng 2:
-một repo mỗi workspace, mức giao `branch` (không push, không PR, không merge).
+một repo mỗi workspace, mức giao `branch` (cầu nối không push, không mở PR, không merge).
 
 ```
 ChatGPT ── tunnel ── Gateway (ngoài hộp, uid của Linh)
@@ -50,9 +50,9 @@ ChatGPT ── tunnel ── Gateway (ngoài hộp, uid của Linh)
 ╔═ HỘP ═══════════════════════════════════════════════════════════════════════════════╗
 ║  cao-server ── tmux ──┬─ pane: claude (lớp bọc: workspace có tên trong host-workspaces ║
 ║     │                 │          → hostexec_client.py, không chạy Claude trong hộp)    ║
-║     │                 └─ pane: codex  (Landlock --no-unix, chỉ đọc /workspace/<ws>)     ║
+║     │                 └─ pane: codex  (Landlock --no-unix, chỉ đọc cả hộp, không ghi)  ║
 ║     └─ review_loop.py ── snapshot / check / finish ──┐                                 ║
-║  /workspace/<ws>/review/<repo>/, <repo>.diff  ← bản để soát (chỉ thứ đã commit)       ║
+║  /workspace/<ws>/review/<repo>/, <repo>.diff  ← bản để soát (chỉ thứ đã commit)        ║
 ║  /run/bridge/exec/ (chỉ đọc) ── exec.sock, host-workspaces                             ║
 ╚════════════════════════│═════════════════════════════│══════════════════════════════════╝
                          ▼ unix socket, quyền 600       ▼
@@ -67,9 +67,10 @@ ChatGPT ── tunnel ── Gateway (ngoài hộp, uid của Linh)
 
 - **Thư mục run** `~/Documents/chalicelab-runs/<chuỗi>/`: mỗi repo một worktree, tên như repo thật, ở nhánh
   `agent/<chuỗi>` cắt từ `origin/main` vừa fetch (fetch hỏng thì từ chối run). Chuỗi là run đầu cùng các lượt nối
-  tiếp của nó: lượt nối tiếp làm tiếp trên cùng worktree và nhánh. Nhánh đang mở, index và tệp chưa commit của
-  checkout chính không bao giờ đổi; thứ duy nhất thêm vào repo thật là nhánh `agent/<chuỗi>`, mục worktree của nó và
-  ref `origin/main`. Lúc chốt, worktree không có commit mới và không có tệp dở thì được gỡ cùng nhánh rỗng; còn lại
+  tiếp của nó: lượt nối tiếp làm tiếp trên cùng worktree và nhánh. Cầu nối không bao giờ đổi nhánh đang mở, index
+  hay tệp chưa commit của checkout chính; thứ duy nhất nó thêm vào repo thật là nhánh `agent/<chuỗi>`, mục worktree
+  của nó và ref `origin/main`. Người làm thì đổi được (chỉ có lời dặn chặn nó; `source_changed` báo sau lúc chốt, để
+  tham khảo). Lúc chốt, worktree không có commit mới và không có tệp dở thì được gỡ cùng nhánh rỗng; còn lại
   thì giữ cho Linh xem (`clean` gỡ sau).
 - **Bản để soát** ở `STATE/workspaces/<ws>/review/` (trong hộp: `/workspace/<ws>/review/`): nội dung đã commit ở đầu
   nhánh, cạnh đó `<repo>.diff` từ gốc. Dựng trong thư mục riêng của cổng (`STATE/run/hostexec`, hộp không thấy) rồi
@@ -93,8 +94,9 @@ kiểm, không bao giờ thành cờ, đường dẫn hay lệnh. Chữ trả v�
 | `finish` | kịch bản, việc cuối trước khi viết tệp kết quả | Gọi `finalize.finalize`: bảng đầu nhánh, gỡ worktree rỗng, báo những gì run đổi ngoài nhánh (repo thật, ref trên origin, cấu hình git, ghi nhớ, container). Vẫn phục vụ sau khi dấu "đang chạy" quá hạn |
 
 Ai gọi được cổng: CAO, kịch bản và lớp bọc `claude` trong hộp. Người soát và người làm của `poc1` chạy dưới Landlock
-`--no-unix` nên không tạo được socket unix. Cổng chỉ chạy khi Linh đăng nhập (`Linger=no`). Run chết (CAO giết, kịch
-bản hỏng, bị huỷ) được gateway chốt ở lời gọi `start_workflow`/`cancel_workflow` kế tiếp, hay bằng `finish` ở máy.
+`--no-unix` nên không tạo được socket unix. Cổng chỉ chạy khi Linh đăng nhập (`Linger=no`). `cancel_workflow` chốt run nó
+huỷ. Run chết khác (CAO giết, kịch bản hỏng) được chốt ở lời gọi `start_workflow` kế tiếp, hay bằng `finish <mã run>`
+ở máy; `finish` từ chối khi run còn trong hạn "đang chạy" (giờ nộp + 8.700 giây) mà chưa chốt.
 
 Kịch bản ở `host` giống `box` (đề xuất, soát đề xuất, vòng làm–soát, lệnh kiểm sau vòng, so đầu nhánh với commit đã
 soát), cộng: `snapshot` trước mỗi lượt soát, `check` qua cổng, `finish` cuối run; đầu nhánh nhích sau lượt soát cuối,
@@ -176,7 +178,7 @@ công cụ đó bị bỏ và Linh duyệt bằng nút Telegram hoặc ở termi
 |---|---|
 | `list_workspaces` | danh sách cho phép của gateway (không phải của CAO) |
 | `start_workflow` | `POST /workflows/runs:submit` với kịch bản **cố định** `review_loop`; `check_cmd` và hạn mỗi bước lấy từ cấu hình workspace, không nhận từ ChatGPT; một run một lúc |
-| `get_workflow_status`, `get_workflow_result` | `GET /workflows/runs/{id}`, cộng `~/results/<id>.json` do kịch bản ghi; run bị huỷ không có tệp kết quả. Ở `host`, bước người làm hết hạn không có `screen_tail` (chỉ `screen_note`): màn hình người làm không bao giờ ra ChatGPT; đọc ở máy bằng `gateway screen` |
+| `get_workflow_status`, `get_workflow_result` | `GET /workflows/runs/{id}`, cộng `~/results/<id>.json` do kịch bản ghi; run bị huỷ không có tệp kết quả. Ở `host`, bước người làm hết hạn không có `screen_tail` (chỉ `screen_note`): không công cụ nào của gateway trả màn hình người làm (nó vẫn có thể tới OpenAI qua người soát, xem mô hình đe doạ); đọc ở máy bằng `gateway screen` |
 | `get_agent_conversation` | `…/steps/{step}/transcript` (chưa có thì `…/screen` của terminal còn mở), hoặc câu trả lời mới nhất của một cuộc hỏi-đáp; gateway tự cắt trang 12.000 ký tự |
 | `cancel_workflow` | `POST …/cancel`, chỉ khi run đang chạy |
 | `get_git_diff`, `read_workspace_file` | gateway đọc repo **trong một sandbox** chỉ thấy đúng workspace đó (chỉ đọc), không mạng. Ở `box`, `get_git_diff` không kèm `base`/`head` đọc `HEAD~1..HEAD` (mặc định cũ, khôi phục ở chặng 2). Ở `host` phải kèm `repo`; sandbox chỉ thấy thư mục `.git` của repo thật (chỉ đọc, không cây làm việc), nên chỉ thứ đã commit đọc được; ref chỉ nhận `origin/main`, `agent/<mã run>` của workspace, commit gốc trong sổ, và SHA đầy đủ là tổ tiên của chúng (không `~`, `^`, `@{}`, không `refs/stash` hay nhánh khác của Linh) |

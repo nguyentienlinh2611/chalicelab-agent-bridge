@@ -18,19 +18,20 @@ Từ chặng 2 có workspace `"mode": "host"`. Ở đó **người làm (Claude 
 trong hộp chuyển bước của người làm sang cổng chạy lệnh (`src/agent_bridge/hostexec.py`, một socket của
 `systemd --user`), và cổng chạy Claude Code trên máy, bằng tài khoản, thư mục nhà và đăng nhập Claude của Linh, trong
 một worktree của repo thật ở nhánh `agent/<mã run>`. CAO, tmux, kịch bản và người soát (Codex) vẫn ở trong hộp.
-Chặng 2 chỉ có mức giao `branch` và một repo mỗi workspace: không push, không PR, không merge.
+Chặng 2 chỉ có mức giao `branch` và một repo mỗi workspace: cầu nối không push, không mở PR, không merge.
 
 Các dòng T1–T25 ở bảng dưới nói về hộp. Với người làm của `host`, phần lớn chúng không còn đúng. Nói thẳng (rủi ro 18
-của spec `2026-12-10-agent-bridge-host-executor-design.md`, mục 7):
+của spec 10/12, mục 7):
 
 - **Người làm chạy bằng tài khoản của Linh, với mọi quyền ở rủi ro 1:** quản trị cụm prod, đọc mọi Secret trên cụm,
   push và merge trên GitHub, đọc `.env` có token, khoá SSH, khoá AWS, và **root trên máy qua nhóm `docker` và `lxd`**.
   Một trang web, một issue, một dòng log lái được nó (hay nó tự hiểu sai) thì hậu quả mang đúng tầm quyền đó. Khác
   với một phiên Claude Code Linh tự mở: run được khởi động từ xa và không ai nhìn từng bước.
-- **Hộp không còn là ranh giới cho người làm**, chỉ cho người soát và cho các workspace `box` (như `poc1`). T1–T8 và
-  T21 không áp cho người làm `host`.
-- **Chế độ `auto` của Claude Code là lớp chặn tự động duy nhất.** Mọi giới hạn khác là lời dặn trong lời nhắc của
-  profile `claude_host_executor` (rủi ro 2): không `sudo`, không đặt lệnh thật, không phá prod, ở mức `branch` không
+- **Hộp không còn là ranh giới cho người làm**, chỉ cho người soát và cho các workspace `box` (như `poc1`). Không dòng
+  nào trong T1–T25 áp cho người làm `host`: các dòng đó dựa vào việc người làm ở trong hộp.
+- **Chế độ `auto` của Claude Code là lớp chặn tự động duy nhất**, và nó không chắc: lúc đo (M3, 14/12/2026) nó không
+  chặn một lệnh `git push --force` gõ thẳng. Mọi giới hạn khác (trừ `sudo`, xem dòng dưới) là lời dặn trong lời nhắc
+  của profile `claude_host_executor` (rủi ro 2): không đặt lệnh thật, không phá prod, ở mức `branch` không
   push và không ghi gì lên GitHub, không đụng checkout chính của repo thật, không ghi vào ghi nhớ của Claude. Không
   gì ép chúng ở tầng hệ điều hành.
 - **`NoNewPrivileges=yes`** (unit của cổng, Quyết định R25) chỉ chặn `sudo` và chương trình setuid; nó không chặn
@@ -39,14 +40,17 @@ của spec `2026-12-10-agent-bridge-host-executor-design.md`, mục 7):
   tự duyệt được kế hoạch bằng lệnh `approve` ở máy, hay bằng token bot trong `gateway/telegram.json`; sửa được
   `gateway.json` (kể cả đặt `write`), tệp chờ duyệt, sổ run (`gateway/runs/`) và sổ kiểm toán; thay được
   `~/.local/bin/claude`, tệp cổng chạy cho mọi bước sau; thêm hook hay đổi cài đặt trong `~/.claude`; gọi thẳng
-  socket của gateway như ChatGPT. Người soát độc lập vì thế chỉ chắc trước một người làm thật thà nhưng sai, không
+  socket của gateway như ChatGPT; gọi API không xác thực của CAO qua `STATE/run/cao.sock` (duyệt một `plan_id`, nộp
+  hay huỷ run, ghi đè kết quả bước), qua mặt cả Telegram lẫn gateway; và ghi `STATE/home/results`, nơi kịch bản để
+  kết quả từng bước. Người soát độc lập vì thế chỉ chắc trước một người làm thật thà nhưng sai, không
   chắc trước một người làm bị chiếm.
 - **Thứ người làm in ra tới được OpenAI (rủi ro 4).** Màn hình của người làm đi qua tmux trong hộp nên nằm trong log
   màn hình của CAO. Người soát đọc được log đó và có thể chép vào câu trả lời của nó, mà `get_agent_conversation` trả
   cho ChatGPT sau `redact`; `redact` chỉ che chuỗi có dạng token quen thuộc. Câu trả lời cuối bước của người làm cũng
   tới người soát và ChatGPT sau `redact`. Kết quả M13 (đo trong hộp ngày 14/12/2026): không cách nào vừa che thư mục
   log của CAO khỏi người soát vừa giữ sandbox của Codex chạy được, nên rủi ro này giữ nguyên.
-- **Màn hình của người làm không bao giờ ra ChatGPT (Quyết định R7).** Bước người làm hết hạn ở `host` không có
+- **Không công cụ nào của gateway trả màn hình của người làm (Quyết định R7)**; nó vẫn có thể tới OpenAI theo đường ở
+  dòng trên. Bước người làm hết hạn ở `host` không có
   `screen_tail`, chỉ có `screen_note`; Linh đọc màn hình đó ở máy bằng `python -m agent_bridge.gateway screen <mã run>
   <bước>`.
 - **Người làm gộp được thứ chưa push của Linh vào nhánh `agent/`.** Worktree dùng chung kho đối tượng và ref với repo
@@ -57,7 +61,7 @@ của spec `2026-12-10-agent-bridge-host-executor-design.md`, mục 7):
 
 ### Phát hiện lúc chốt run: để tham khảo, không phải bằng chứng
 
-`finish` (việc cuối của kịch bản, và lệnh `finish` ở máy) và `clean` báo những gì run đã đổi ngoài nhánh của nó: ref
+`finish` (việc cuối của kịch bản, và lệnh `finish` ở máy) báo những gì run đã đổi ngoài nhánh của nó: ref
 trên origin đổi (`remote_refs_changed`, tức có thứ đã được push), repo thật đổi (`source_changed`), tệp ghi nhớ đổi
 (`memory_changed`), khoá cấu hình git đổi (`config_changed`, `global_config_changed`), container mới. Chúng chỉ báo,
 không sửa gì, và **chỉ bắt được nhầm lẫn của người làm, không bắt được người làm cố ý giấu**: người làm chạy bằng uid
@@ -77,12 +81,12 @@ với công cụ `Bash` (matcher trong `hostexec.SETTINGS_JSON`) và chỉ khớ
 | Lớp | Làm gì | Giới hạn |
 |---|---|---|
 | Cổng chạy lệnh | Chỉ phục vụ run `host` đã duyệt còn đang chạy (dòng sổ run, dấu có hạn: giờ nộp + 8.700 giây), bốn việc cố định (`claude`, `snapshot`, `check`, `finish`); tự dựng argv và môi trường, không lấy biến nào của hộp; từ chối `--dangerously-skip-permissions`, `bypassPermissions` và `--disallowedTools`. Đóng kết nối là giết cả nhóm tiến trình của phiên; unit đặt `KillMode=control-group`, và cổng quét cgroup của nó tới trống trước khi nhả khoá chuỗi | Một tiến trình rời unit bằng `systemd-run --user` (hay một dịch vụ người dùng khác, hay một container Docker) nằm ngoài tầm của cổng. Cổng chỉ chạy khi Linh đăng nhập (`Linger=no`, Quyết định R29) |
-| Ai gọi được cổng | Hộp gắn thư mục `STATE/exec` chỉ đọc ở `/run/bridge/exec`. Người soát và người làm của `poc1` chạy dưới Landlock `--no-unix`, không tạo được socket unix (H6) | Người làm `host` gọi được cổng của chính nó, như mọi tiến trình cùng uid trên máy |
-| Sổ run hỏng chặn mọi run `host` | Một dòng sổ không đọc được (hỏng, sai khuôn, quá 1 MB), hay **bất kỳ tệp `*.json` lạ nào** trong `gateway/runs/`, làm gateway từ chối mọi run `host` mới: không biết run đó đã đổi gì. `finish <mã run>` ở máy nói vậy; Linh chuyển tệp đó ra khỏi thư mục sổ để mở lại | Người làm ghi được sổ, nên nó cũng tự gỡ được chặn này |
+| Ai gọi được cổng | Hộp gắn thư mục `STATE/exec` chỉ đọc ở `/run/bridge/exec`. Người soát và người làm của `poc1` chạy dưới Landlock `--no-unix`, không tạo được socket unix (đã đo cho hộp ở T19; kiểm thử hộp H6 cho cổng chạy lúc nghiệm thu, chưa chạy) | Người làm `host` gọi được cổng của chính nó, như mọi tiến trình cùng uid trên máy |
+| Sổ run hỏng chặn mọi run `host` | Một dòng sổ không đọc được (hỏng, sai khuôn, quá 1 MB), hay **bất kỳ tệp `*.json` lạ nào** trong `gateway/runs/`, làm gateway từ chối mọi run `host` mới: không biết run đó đã đổi gì. `finish <mã run>` ở máy nói vậy; Linh chuyển tệp đó ra khỏi thư mục sổ để mở lại. Cái giá: gateway quên run đó (không bao giờ chốt, worktree và nhánh `agent/` của nó không còn ai theo dõi), nên xem tay tệp, worktree và nhánh trước khi chuyển | Người làm ghi được sổ, nên nó cũng tự gỡ được chặn này |
 | Run cần xem chặn run kế tiếp | Run đã chốt có repo thật đổi, ref trên origin đổi hay không so được, cảnh báo, khoá cấu hình git chung đổi, hay bảng đầu nhánh không đọc được: run `host` kế tiếp của workspace bị từ chối tới khi Linh chạy `finish <mã run>` ở máy | Khoá gắn với workspace, chưa với repo nguồn |
 | Cấu hình git của repo thật | Gateway fetch `origin/main` trước mỗi run mới, bằng quyền của Linh. Khoá cấu hình git của repo có thể chạy chương trình hay đổi hướng remote (`core.gitProxy`, `core.askPass`, `core.alternateRefsCommand`, `url.*` kể cả `url.*.insteadOf`, `credential.*`, `http.*`, `protocol.*`, `remote.origin.{vcs,proxy,proxyAuthMethod,receivepack}`) làm fetch từ chối tới khi Linh gỡ khoá đó. Mọi lệnh tới origin ghim upload-pack, `core.sshCommand=/usr/bin/ssh` và tắt `ext::`; git chạy từ `/usr/bin` với `PATH=/usr/bin:/bin` | Khoá cấu hình git **chung** (`~/.gitconfig` và tệp include) đổi trong lúc run chỉ được nêu tên ở `finish`, không bị từ chối, và cần Linh xác nhận (`finish`) trước run kế tiếp. `remote.origin.url` bị đổi hướng chỉ được báo. Không che `~/.ssh/config` hay cấu hình hệ thống |
-| Tệp chỉ dẫn agent | Tệp agent bị `.gitignore` (`.claude/settings.local.json`, …) trong worktree được liệt kê trên kế hoạch và ghim cho lượt nối tiếp: đổi sau khi duyệt thì phải duyệt lại | Không ghim (khe đã biết): tệp chỉ dẫn agent đã commit nhưng bị đặt `skip-worktree` hay `assume-unchanged`, và `CLAUDE*.md` nằm trong thư mục run (ngoài worktree). Đổi `~/.claude/CLAUDE.md` hay `~/.claude/settings.json` không được báo |
-| Bản để soát | Chỉ nội dung đã commit ở đầu nhánh, dựng từ `git ls-tree` + `cat-file` trong thư mục riêng của cổng rồi đổi tên vào `review/`; symlink thành tệp chữ; tệp ngoài git chỉ có tên. `safe.bareRepository=explicit` trong `~/.gitconfig` của hộp và trong `confined/git`, nên một cây có dạng repo trần trong bản để soát không làm `git` của hộp chạy `core.fsmonitor` của nó | Xem dòng "gộp thứ chưa push" ở trên |
+| Tệp chỉ dẫn agent | Tệp agent bị `.gitignore` (`.claude/settings.local.json`, …) trong worktree được liệt kê trên kế hoạch và ghim cho lượt nối tiếp: đổi sau khi duyệt thì phải duyệt lại | Không ghim (khe đã biết): tệp chỉ dẫn agent đã commit nhưng bị đặt `skip-worktree` hay `assume-unchanged`, và `CLAUDE*.md` nằm trong thư mục run (ngoài worktree). Đổi `~/.claude/CLAUDE.md` hay `~/.claude/settings.json` không được báo. Thư mục run không hiện hộp hỏi tin thư mục (đo M3), nên hook và cài đặt `.claude/` **đã commit** trong repo được nạp mà không ai thấy, chạy bằng quyền của Linh |
+| Bản để soát | Chỉ nội dung đã commit ở đầu nhánh, dựng từ `git ls-tree` + `cat-file` trong thư mục riêng của cổng rồi đổi tên vào `review/`; symlink thành tệp chữ; tệp ngoài git chỉ có tên. `safe.bareRepository=explicit` trong `~/.gitconfig` của hộp và trong `confined/git`, nên một cây có dạng repo trần trong bản để soát không làm `git` của hộp chạy `core.fsmonitor` của nó. Khoá này chỉ chặn git tự nhận repo trần; `GIT_DIR`, `--git-dir` hay một `-c safe.bareRepository=all` đặt sau vẫn mở được | Xem dòng "gộp thứ chưa push" ở trên |
 | Dọn nhánh | `clean` gỡ worktree và nhánh `agent/` của run, hỏi trước khi xoá nhánh chưa merge (gõ `xoa`), không bao giờ hỏi xoá nhánh đã push | Nhánh đã squash-merge rồi bị xoá trên origin vẫn được coi là "đã push": xoá tay. Một `credential.helper` là tên trần nằm ngoài `/usr/bin:/bin` làm mọi kiểm remote thành "không rõ" (git chạy với `PATH` cố định) |
 
 CAO chạy lại (resume) một run đã chốt thì mọi việc gọi cổng bị từ chối "run is not running": đó là đúng, không phải
@@ -233,16 +237,19 @@ Linh, với remote và thông tin đăng nhập của Linh.
 Không có điều kiện nào làm `host` thành cách ly. Các điều kiện dưới đây chỉ là: Linh biết mình chấp nhận gì, và các
 lớp có thật đã được thử trên máy thật.
 
-- [ ] Linh đã đọc mục "Chế độ `host`: KHÔNG cách ly" ở đầu tệp này và chấp nhận phạm vi quyền đó ở mức `branch`
-      Linh đã đồng ý phạm vi đó ngày 14/12/2026, trước khi mục này được viết
-      (`docs/evidence/2026-12-14-stage2-measurements.md`, Bước 5).
+- [x] Linh chấp nhận phạm vi quyền ở mục "Chế độ `host`: KHÔNG cách ly" đầu tệp này, ở mức `branch` (14/12/2026,
+      `docs/evidence/2026-12-14-stage2-measurements.md`, Bước 5). Linh đồng ý trước khi mục này được viết, nên đọc lại
+      mục này một lần.
 - [ ] Cổng đã cài (`python3 deploy/hostexec_units.py install`) và các dòng H của chặng 2 trong
       `docs/acceptance-criteria.md` đạt trên máy thật, kể cả H6 (người soát không nối được cổng).
 - [ ] Workspace `host` có đúng một repo, `max_deliver: "branch"`, và `write: false` cho tới khi Linh tự bật; agent
       không bao giờ đặt `write: true`.
 - [ ] Thư mục `gateway/runs/` không có tệp `*.json` nào ngoài dòng sổ hợp lệ, và cấu hình git của repo không có khoá
       bị từ chối (mục "Những gì có thật"), nếu không mọi run `host` bị từ chối.
-- [ ] Sau mỗi lần Claude Code trên máy tự cập nhật: chạy lại bản thử của chặng 1 (`docs/evidence/2026-12-10-stage1-probe.py`)
-      trước run `host` kế tiếp (rủi ro 9 của spec).
-- [ ] Kết quả của người làm được người xem trước khi đẩy: ở chặng 2 không có gì tự push; Linh đọc diff trên nhánh
+- [ ] Sau mỗi lần Claude Code trên máy tự cập nhật, trước run `host` kế tiếp (rủi ro 9 của spec): chạy tay một run
+      `host` có việc buộc người làm hỏi lại (một đoạn `NEEDS_INPUT:`), và thấy run dừng với `escalated:needs_input`.
+      Bản thử của chặng 1 (`docs/evidence/2026-12-10-stage1-probe.py`) chưa dùng được cho việc này: nó ghi tệp chờ
+      duyệt theo khuôn cũ, đầu vào thiếu `mode`/`deliver`/`nonce`, và nó thử Claude ghim trong hộp, không phải Claude
+      trên máy; phải sửa nó cho `host` trước.
+- [ ] Kết quả của người làm được người xem trước khi đẩy: ở chặng 2 cầu nối không tự push; Linh đọc diff trên nhánh
       `agent/<mã run>` của repo thật rồi mới tự đẩy hay gộp.
