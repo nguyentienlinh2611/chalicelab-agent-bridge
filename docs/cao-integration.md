@@ -115,6 +115,11 @@ Hai điều cần biết:
 
 ## 4. Ranh giới (CAO không cung cấp, ta tự dựng)
 
+Ở workspace `host` (chặng 2) người làm **không** chạy trong hộp: lớp bọc `claude` chuyển bước của nó sang cổng chạy
+lệnh ngoài hộp, và Claude Code chạy trên máy bằng tài khoản của Linh, nên ba lớp dưới đây không áp cho người làm đó.
+CAO, tmux, kịch bản và người soát vẫn ở trong hộp, dưới đúng ba lớp này. Xem `docs/architecture.md` (mục "Chế độ
+`host`") và `docs/threat-model.md` (mục "Chế độ `host`: KHÔNG cách ly").
+
 tmux và git worktree không phải ranh giới. Ba lớp, đều đã đo (lớp 3 được vá thêm ngày 09/12, xem cuối mục):
 
 1. **Hộp bubblewrap** (`deploy/box.py`): toàn bộ `cao-server`, tmux, agent chạy trong một sandbox. HOME
@@ -144,7 +149,8 @@ Năm điều về CAO và hai CLI đo được ngày 09/12, đều đã có lớ
 - **API của CAO không xác thực** và agent gọi được qua loopback. Lớp bọc chỉ cho nối TCP tới cổng proxy.
 - **CAO tự gọi `git`** trên thư mục làm việc (để tính `plan_id`), thừa hưởng `PATH` của nó. Repo do agent viết
   có thể khiến `git` chạy chương trình (`core.fsmonitor`, `filter.*`), nên `git` đứng đầu `PATH` trong hộp là bản
-  chạy dưới Landlock.
+  chạy dưới Landlock. Bản đó (và `~/.gitconfig` của hộp) đặt `safe.bareRepository=explicit`, nên một cây có
+  dạng repo trần trong repo hay trong bản để soát của `host` không được `git` tự nhận làm repo.
 - **CAO tự trả lời hộp thoại "tin thư mục này" của Codex**, và Codex khi đã tin thì nạp `.codex/config.toml`
   và `AGENTS.md` của repo. Máy chủ MCP khai trong tệp đó chạy ngoài sandbox lệnh của Codex. `box.py` ghim
   `.codex` và `.agents` của mỗi workspace thành thư mục rỗng chỉ đọc; cấu hình reviewer đặt

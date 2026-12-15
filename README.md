@@ -1,7 +1,8 @@
 # chalicelab-agent-bridge
 
 Give a coding task to ChatGPT.com and have it carried out on your own machine: **Claude Code implements,
-Codex reviews independently**, inside a sandbox, with a human approving every run. The orchestration is
+Codex reviews independently**, inside a sandbox, with a human approving every run. (A `host` workspace runs
+the executor outside the sandbox, with your own account: it is **not isolated**, see [Host mode](#host-mode-stage-2-the-executor-is-not-isolated).) The orchestration is
 [AWS CLI Agent Orchestrator](https://github.com/awslabs/cli-agent-orchestrator) (CAO). This repository is the
 thin layer around it: the sandbox, a small MCP gateway with a fixed set of tools, the review workflow, and
 the approval gate.
@@ -189,7 +190,8 @@ and CAO's own operations MCP server.
 The agents read untrusted text all day (source code, READMEs, issues, test logs), so the design assumes an
 agent can be steered by what it reads. What stands between that agent and the rest of the machine:
 
-- **A real sandbox, not a worktree.** bubblewrap gives CAO and both agents their own HOME, PID namespace
+- **A real sandbox, not a worktree** (for `box` workspaces and for the reviewer; a `host` executor runs outside it,
+  see [Host mode](#host-mode-stage-2-the-executor-is-not-isolated)). bubblewrap gives CAO and both agents their own HOME, PID namespace
   and a network namespace with loopback only. No sudo, no SSH agent, no Docker socket, no cloud credentials.
 - **Landlock and seccomp per agent.** The executor may write one workspace, its own state and `/tmp`. The
   reviewer is read-only. Neither can open a unix socket (so neither can drive tmux) or reach CAO's API.
@@ -220,14 +222,131 @@ ways around the first version. The history of what was found and fixed is in `do
 What this does **not** give you: two agents agreeing is not proof of correctness. One measured run was
 approved with four `.pyc` files in the commit. A human still reads the diff before anything is pushed.
 
+## Host mode (stage 2): the executor is NOT isolated
+
+Since stage 2 (December 2026) a workspace can have `"mode": "host"`. There **Claude Code does not run in the
+sandbox.** The `claude` wrapper in the sandbox hands each executor step to an exec gate outside it
+(`src/agent_bridge/hostexec.py`, a `systemd --user` socket), and the gate runs Claude Code on the machine, with the
+owner's own account, home directory and Claude sign-in, in a git worktree of a real repository on a branch
+`agent/<run id>`. CAO, tmux, the workflow script and the reviewer (Codex) stay in the sandbox. Stage 2 has one
+repository per host workspace and one delivery level, `branch`: nothing is pushed, no pull request, no merge.
+
+Read this before you enable it. Everything in [Security model](#security-model) is about the sandbox; for a host
+executor most of it does not hold:
+
+- **The executor has every right of the owner's account:** cluster admin, every secret it can read, push and merge on
+  GitHub, `.env` files, SSH and cloud keys, and **root on the machine through the `docker` and `lxd` groups**. A web
+  page, issue or log line that steers it acts with exactly those rights. Unlike a session you open yourself, the run
+  is started remotely and nobody watches each step.
+- **The sandbox is no longer a boundary for the executor**, only for the reviewer and for `box` workspaces.
+- **Claude Code's `auto` permission mode is the only automatic check.** Every other limit (no `sudo`, no live orders,
+  nothing destructive on production, no push or GitHub write at level `branch`, do not touch the main checkout, do
+  not write Claude's memory) is an instruction in the `claude_host_executor` profile, not enforced by the OS.
+  `NoNewPrivileges=yes` on the gate's unit stops `sudo` and setuid programs; it does not stop `docker` or `lxd`.
+- **The executor can reach and loosen the bridge itself.** It runs as the same user as the gateway, the approver and
+  the gate, so it can approve its own next plan with the `approve` command or the bot token, edit `gateway.json`, the
+  pending plans, the run book (`gateway/runs/`) and the audit log, replace `~/.local/bin/claude` (what the gate runs
+  for every later step), add hooks, and call the gateway's socket the way ChatGPT does.
+- **What the executor prints can reach OpenAI.** Its screen passes through tmux in the sandbox, so it lands in CAO's
+  screen logs; the reviewer can read those logs and quote them in its answer, which `get_agent_conversation` returns
+  to ChatGPT after `redact` (which only masks strings shaped like known tokens). Hiding CAO's logs from the reviewer
+  while keeping Codex's own sandbox working was measured to be impossible (M13, 14 December 2026).
+- **The executor's screen never goes to ChatGPT.** A timed-out executor step on a host workspace has no `screen_tail`,
+  only a `screen_note`; read that screen at the machine with `python -m agent_bridge.gateway screen <run id> <step>`.
+- **The executor can merge your unpushed work into its branch.** The worktree shares objects and refs with your
+  repository, so it can read `refs/stash` or unpushed commits on your other branches and merge them into
+  `agent/<run>`; they then appear in the review copy and in `get_git_diff`. The read tools themselves only accept
+  `origin/main`, the workspace's `agent/<run>` branches, recorded base commits and full SHAs that are ancestors of
+  those.
+
+What finalizing a run reports (`finish` at the end of the run, and `clean`): a push (refs on origin changed), changes
+to the real checkout (`source_changed`), changed memory files (`memory_changed`), changed git config keys, new
+containers. **These checks catch executor mistakes; they are not proof against an executor that deliberately hides
+what it did.** It runs as the owner, so it can rewrite the run book (where every "before" value is kept), the owner's
+git config (repository and global) and the files under `~/.claude`, and read the environment of every process of the
+same user. Writes through `gh` or the GitHub API (PRs, issues, comments) are not seen at all. The two push blockers in
+the executor's session (a `PreToolUse` hook on the Bash tool that matches typed `git push`, `gh pr`, `gh issue`,
+`gh api`, `gh release` and `gh repo`, and a dead `pushurl`) are easy to get around: `gh project`, `gh workflow`, `gh secret`, a script, an
+alias or a nested `claude -p` pass them.
+
+Other behaviour to know:
+
+- **An unreadable or oversized run-book entry blocks every host start**, and so does any stray `*.json` file in
+  `gateway/runs/`: the gateway cannot tell what that run changed. `finish <run id>` says so; move the file out of the
+  book directory to reopen.
+- **A finished run that changed something you must look at** (the real checkout, refs on origin, a warning, a changed
+  global git config key, an unreadable branch table) blocks the next host run of the workspace until you run
+  `finish <run id>` at the machine.
+- **Repository-local git config keys that name programs or redirect the remote** (`core.gitProxy`, `core.askPass`,
+  `core.alternateRefsCommand`, any `url.*` including `url.*.insteadOf`, `credential.*`, `http.*`, `protocol.*`,
+  `remote.origin.{vcs,proxy,proxyAuthMethod,receivepack}`) make the gateway's fetch refuse until you remove them.
+  Changed **global** git config keys are only named at `finish` (no refusal) and need your acknowledgement there.
+- **Agent files ignored by git** (`.claude/settings.local.json` and the like) are listed in the plan and pinned for a
+  continuation. Not pinned (known gap): tracked agent files marked `skip-worktree` or `assume-unchanged`, and
+  `CLAUDE*.md` files in the run directory outside the worktree. Changes to the global `~/.claude/CLAUDE.md` or
+  `~/.claude/settings.json` are not reported.
+- **A branch that was squash-merged and then deleted on origin still counts as pushed** for `clean`: delete it by
+  hand. A `credential.helper` given as a bare name that lives outside `/usr/bin:/bin` makes every remote check
+  "unknown" (git runs with a fixed `PATH`).
+- **A process that leaves the gate's unit through `systemd-run --user`** (or a Docker container) is out of the gate's
+  reach; the gate kills its own process group and cgroup only.
+- **The gate only runs while you are logged in** (no `loginctl enable-linger`).
+- **After every Claude Code self-update**, re-run the stage-1 probe (`docs/evidence/2026-12-10-stage1-probe.py`)
+  before the next host run: the question detector depends on Claude Code's screen layout.
+- **If CAO resumes a run that was already finalized**, every gate call is refused with "run is not running". That is
+  correct, not a bug to fix.
+- On a `box` workspace, `get_git_diff` with empty `base` and `head` reads `HEAD~1..HEAD` again (the pre-stage-2
+  default).
+
+### Setting up a host workspace
+
+```bash
+python3 deploy/hostexec_units.py install   # copy the push-blocking hook, write two systemd --user units, enable the socket
+python3 deploy/hostexec_units.py status    # socket "active (listening)" at STATE/exec/exec.sock, mode srw-------
+```
+
+Add the workspace to `gateway.json` (one repository; `source` is the main checkout under `~/Documents`, the
+repository's folder name is its key) and create `STATE/workspaces/<name>/` as an empty directory (not a repository):
+
+```json
+{"workspaces": {"<name>": {"mode": "host", "write": false, "max_deliver": "branch", "max_rounds": 2,
+                          "step_timeout": 900, "primary": "<repo>",
+                          "repos": {"<repo>": {"source": "/home/<you>/Documents/<repo>", "check_cmd": "",
+                                               "check_timeout": 300}}}}}
+```
+
+Then restart the sandbox (it pins the new workspace's `.codex`/`.agents` and mounts the gate's directory), run
+`sh deploy/setup.sh` (installs `claude_host_executor` and its five effort variants), install the workflow script again
+(`PUT /workflows/review_loop`, see `README.vi.md`), and restart the tunnel; refresh the ChatGPT connection because the
+tool schema changed (`deliver`, `repo`, `ref`). Keep `"write": false` until you have read this section; turning it on
+is your decision. Each run creates `~/Documents/chalicelab-runs/<chain>/<repo>/`, a worktree on `agent/<run id>`.
+
+Commands at the machine:
+
+| Command | What it does |
+|---|---|
+| `python -m agent_bridge.gateway finish <run id>` | Shows the closing table of a host run (finalizes a dead one first) and records that you have seen it, which unblocks the next host run |
+| `python -m agent_bridge.gateway clean <run id>` / `clean --all` | Removes the run's worktrees and `agent/` branches; asks before deleting an unmerged branch (type `xoa`), never offers to delete a pushed one; lists, but does not touch, the run's entry in `~/.claude.json` and `~/.claude/projects/` |
+| `python -m agent_bridge.gateway screen <run id> <step>` | Reads an executor step's screen at the machine (it never goes to ChatGPT) |
+
+**Rolling back:** remove the host workspace from `gateway.json` and restart the tunnel; `python -m
+agent_bridge.gateway clean --all` while the new code is still there; `python3 deploy/hostexec_units.py uninstall`
+(disables the socket, stops every `agent-bridge-exec@*.service` still running, checks the list is empty, removes the
+unit files); remove `claude_host_executor` and its five `claude_host_executor_<effort>` variants inside the sandbox
+(`cao profile remove`); check out the previous commit (not `git checkout main -- deploy src`, which leaves new files
+such as `hostexec.py` behind), restart the sandbox, run `setup.sh` and install the old workflow script. Not undone by
+these steps: the run directory's project entry in `~/.claude.json`, `~/.claude/projects/<run dir>`, memory files the
+executor changed, and anything it did on the cluster or on GitHub.
+
 ## Status
 
 Measured on the author's machine, 8–9 December 2026 (Claude Code 2.1.332, CAO 2.6.0, ChatGPT Business).
 Approval through Telegram buttons, one approval per run, the longest-run ceiling and the stop-and-ask
 continuation (stage 1, December 2026) are covered by tests, with a fake Telegram; nothing has called the real
 Telegram yet. What was seen on ChatGPT, including the refusal to pass on a code on 11 December 2026, is recorded
-in `docs/evidence/2026-12-10-stage1-acceptance.md`. Stage 1 covers the sandboxed `box` workspaces only. What
-follows was measured before it:
+in `docs/evidence/2026-12-10-stage1-acceptance.md`. Stage 1 covers the sandboxed `box` workspaces only. Stage 2 (host mode, level `branch`, one repository) is covered by
+tests and by measurements taken before the code was written (`docs/evidence/2026-12-14-stage2-measurements.md`); it
+has not yet been installed or accepted on the real machine. What follows was measured before stage 1:
 
 - ChatGPT.com reached the gateway through the tunnel, asked the reviewer a question, and started three
   workflow runs on a throwaway repository. Each run needed the human approval, finished as `approved`, and
@@ -331,9 +450,12 @@ Installing the workflow script, running a workflow without ChatGPT, keeping the 
 
 | Path | What it is |
 |---|---|
-| `src/agent_bridge/gateway.py` | The MCP gateway: 11 tools, audit log, the human commands (`pending`, `approve`, `telegram-enroll`) |
+| `src/agent_bridge/gateway.py` | The MCP gateway: 11 tools, audit log, the human commands (`pending`, `approve`, `telegram-enroll`, and for host runs `finish`, `clean`, `screen`) |
 | `src/agent_bridge/telegram.py` | Sends a waiting plan to your Telegram bot with the Approve and Deny buttons; the one-time `telegram-enroll` |
 | `src/agent_bridge/approver.py` | Receives the button presses (long polling, enrolled account only) and approves or denies through the same function as the terminal command |
+| `src/agent_bridge/hostexec.py` | The exec gate for host workspaces: four fixed jobs (`claude`, `snapshot`, `check`, `finish`) behind a `systemd --user` socket |
+| `src/agent_bridge/rundir.py`, `src/agent_bridge/finalize.py` | Run directories and worktrees in the real repository, the review copy, and finalizing and cleaning a host run |
+| `deploy/hostexec_units.py`, `deploy/systemd/`, `deploy/hooks/` | Install, remove and inspect the gate's units; the push-blocking hook of the executor's session |
 | `src/agent_bridge/runs.py` | The plan files waiting for approval and the run book, both under the gateway's state directory |
 | `src/agent_bridge/cao.py` | HTTP client for CAO over a unix socket |
 | `src/agent_bridge/redact.py` | Secret redaction for everything returned to the caller |
