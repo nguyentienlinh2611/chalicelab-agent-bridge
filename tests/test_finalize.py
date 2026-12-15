@@ -3,6 +3,7 @@ HOME là thư mục tạm, STATE là thư mục tạm; không test nào đụng 
 import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -133,6 +134,30 @@ def test_a_question_is_the_keep_reason_even_with_an_explicit_keep(env, keep):
     env.start("wf-2", now=T + 30)
     f = fin(env, "wf-2", {"wf-2": {"status": "escalated:needs_input"}}, keep_worktrees=keep, now=T + 40)
     assert f["kept_reason"] == finalize.KEPT_QUESTION
+
+
+def test_the_closing_table_leaves_room_for_the_acknowledgement(env, monkeypatch):
+    """Mục 4: bảng chốt được ghi với trần BOOK_MAX - 1024, nên `acknowledged_at` (finish ở máy) và mọi dấu sau đó luôn
+    vừa dòng sổ. Bảng làm dòng sổ vượt trần đó thì lưu bảng tối thiểu."""
+    monkeypatch.setattr(runs, "BOOK_MAX", 40_000)
+    monkeypatch.setattr(runs, "BOOK_RESERVE", 4_096)
+    env.start("wf-1")
+    fin(env, "wf-1", keep_worktrees=True)
+    row = runs.book_read(env.book, "wf-1")
+    names = []
+    while True:                                 # đủ tên để dòng sổ của wf-1 chừng BOOK_MAX - 500 byte
+        names.append(f"{len(names):04d}-" + "n" * 90)
+        trial = {**row, "host": {**row["host"], "final": {**row["host"]["final"], "memory_changed": names}}}
+        if len(json.dumps(trial, indent=1)) >= runs.BOOK_MAX - 500:
+            break
+    monkeypatch.setattr(finalize, "_memory_changed", lambda host: list(names))
+    env.start("wf-2", now=T + 1)
+    fin(env, "wf-2", keep_worktrees=True, now=T + 11)
+    size = len((env.book / "wf-2.json").read_text())
+    assert size <= runs.BOOK_MAX - 1024
+    assert runs.book_read(env.book, "wf-2")["host"]["final"]["error"] == "final_too_large"
+    with runs.lock(env.book):
+        runs.book_update(env.book, "wf-2", acknowledged_at=T + 12, push_warned_at=T + 12)
 
 
 def test_keep_requested_by_the_caller(env):
@@ -530,6 +555,64 @@ def test_clean_refuses_while_the_chain_lock_is_held(env, monkeypatch):
     assert r.wt.is_dir() and has_branch(env, r.branch) and "còn sống" in "\n".join(lines)
 
 
+def test_clean_rereads_the_chain_inside_the_chain_lock(env, monkeypatch):
+    """Mục 13: một lượt nối tiếp ghi sổ giữa lúc clean kiểm "còn run đang chạy" và lúc clean giành khoá chuỗi: clean
+    đọc lại chuỗi trong khoá và không dọn thư mục run mà lượt đó sắp dùng."""
+    r = env.start("wf-1")
+    fin(env, "wf-1", {"wf-1": {"status": "escalated:needs_input", "question": "?"}})
+    real = finalize.chain_lock
+
+    def continuation_meanwhile(chain, wait):
+        env.start("wf-2", chain="wf-1", now=T + 10_000 - 5)
+        return real(chain, wait)
+
+    monkeypatch.setattr(finalize, "chain_lock", continuation_meanwhile)
+    asked = []
+    lines = finalize.clean(env.book, "wf-1", ask=lambda q: asked.append(q) or True, now=T + 10_000)
+    assert r.wt.is_dir() and has_branch(env, r.branch) and not asked and "đang chạy" in "\n".join(lines)
+
+
+def test_clean_removes_the_gates_private_folder_of_each_run(env):
+    """Mục 15: `CHAIN_LOCKS/<run>.d` (bản chép lời nhắc, dấu bước của cổng) của mọi run trong chuỗi được xoá khi dọn;
+    symlink trong đó không bị đi theo."""
+    r = env.start("wf-1")
+    fin(env, "wf-1", {"wf-1": {"status": "escalated:needs_input", "question": "?"}})
+    env.start("wf-2", chain="wf-1", now=T + 20)
+    fin(env, "wf-2", {"wf-2": {"status": "approved"}}, now=T + 30)
+    victim = env.tmp / "victim"
+    victim.mkdir()
+    (victim / "keep.txt").write_text("keep\n")
+    for rid in ("wf-1", "wf-2"):
+        d = env.state / "run" / "hostexec" / f"{rid}.d"
+        d.mkdir(parents=True)
+        (d / "ab12cd34.prompt").write_text("p\n")
+        (d / "link").symlink_to(victim, target_is_directory=True)
+    other = env.state / "run" / "hostexec" / "wf-9.d"
+    other.mkdir()
+    lines = "\n".join(finalize.clean(env.book, "wf-1", ask=lambda q: True, now=T + 10_000))
+    assert not (env.state / "run" / "hostexec" / "wf-1.d").exists()
+    assert not (env.state / "run" / "hostexec" / "wf-2.d").exists()
+    assert other.is_dir() and (victim / "keep.txt").read_text() == "keep\n" and "wf-2.d" in lines
+    assert not r.wt.exists()
+
+
+def test_clean_all_lists_run_folders_without_a_book_row(env):
+    """Mục 23: gateway chết giữa rundir.create và book_write để lại worktree không có dòng sổ. clean --all không gỡ gì
+    tự động, chỉ liệt kê và in hai lệnh git để Linh tự chạy."""
+    orphan = runs.RUNS_ROOT / "wf-orphan"
+    rundir.create(orphan, {"source": {"source": str(env.source), "base": env.base}}, "agent/wf-orphan")
+    r = env.start("wf-1")
+    fin(env, "wf-1", {"wf-1": {"status": "escalated:needs_input", "question": "?"}})
+    (runs.RUNS_ROOT / "notes.txt").write_text("x\n")
+    asked = []
+    lines = "\n".join(finalize.clean(env.book, "--all", ask=lambda q: asked.append(q) or True, now=T + 10_000))
+    assert (orphan / "source").is_dir() and has_branch(env, "agent/wf-orphan")
+    assert f"git -C <thư mục repo thật> worktree remove {orphan / 'source'}" in lines
+    assert "git -C <thư mục repo thật> branch -D agent/wf-orphan" in lines
+    assert "notes.txt" not in lines and not r.wt.exists()
+    assert all("wf-orphan" not in q for q in asked)
+
+
 def test_clean_lists_claude_traces_and_leftovers_without_deleting(env):
     r = env.start("wf-1")
     fin(env, "wf-1", {"wf-1": {"status": "escalated:needs_input", "question": "?"}})
@@ -560,6 +643,18 @@ def gw(env, monkeypatch):
     monkeypatch.setattr(gateway, "AUDIT", env.state / "gateway" / "audit.log")
     monkeypatch.setattr(gateway, "RESULTS", env.state / "home" / "results")
     monkeypatch.setattr(gateway, "_now", lambda: T + 10_000)
+    monkeypatch.setattr(gateway, "PENDING", env.state / "gateway" / "pending")
+    env.cao_runs = {}                       # CAO giả: run_id → state; không có thì 404. Không bao giờ chạm CAO thật.
+
+    def cao_call(method, path, **kw):
+        m = re.fullmatch(r"/workflows/runs/([^/]+)", path)
+        if method != "GET" or not m:
+            raise AssertionError(f"unexpected CAO call {method} {path}")
+        if m.group(1) not in env.cao_runs:
+            raise gateway.cao.CaoError(404, {})
+        return {"run_id": m.group(1), "state": env.cao_runs[m.group(1)]}
+
+    monkeypatch.setattr(gateway.cao, "call", cao_call)
     return env
 
 
@@ -578,6 +673,7 @@ def test_finish_prints_the_final_table_in_vietnamese(gw, capsys):
 
 def test_finish_refuses_a_running_run(gw, monkeypatch, capsys):
     gw.start("wf-1")
+    gw.cao_runs["wf-1"] = "running"
     monkeypatch.setattr(gateway, "_now", lambda: T + 10)
     assert gateway._human(["finish", "wf-1"]) == 1
     assert "đang chạy" in capsys.readouterr().err

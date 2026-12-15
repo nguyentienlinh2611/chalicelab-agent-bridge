@@ -2,7 +2,7 @@
 máy đã ghi danh sẽ gửi tin thật mỗi lần test lập kế hoạch. Test cần ghi danh tự đặt CONF của mình."""
 import pytest
 
-from agent_bridge import hostexec, telegram
+from agent_bridge import cao, gateway, hostexec, telegram
 
 
 @pytest.fixture(autouse=True)
@@ -16,3 +16,12 @@ def _never_sweep_a_real_cgroup(tmp_path, monkeypatch):
     được đọc cgroup thật của mình hay coi mình là cổng. Test cgroup tự đặt cây giả của nó."""
     monkeypatch.setattr(hostexec, "SELF_CGROUP", tmp_path / "no-self-cgroup", raising=False)
     monkeypatch.setattr(hostexec, "_GATE", False, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _never_reach_the_real_bridge(tmp_path, monkeypatch):
+    """Không test nào nói với CAO thật hay chạm sổ, tệp chờ duyệt, kết quả của máy (mặc định nằm dưới STATE thật):
+    một lời gọi CAO chưa được giả thì gặp socket không có. Test tự đặt các đường dẫn của nó sau fixture này."""
+    monkeypatch.setattr(cao, "SOCK", tmp_path / "no-cao" / "cao.sock")
+    for name in ("BOOK", "PENDING", "RESULTS", "AUDIT"):
+        monkeypatch.setattr(gateway, name, tmp_path / "no-real-state" / name.lower())

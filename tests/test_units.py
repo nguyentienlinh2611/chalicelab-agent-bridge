@@ -115,6 +115,7 @@ def test_uninstall_stops_sessions_before_deleting_the_files(host):
     assert all(c.endswith("units=1|hook=1") for c in calls[:3])     # tệp còn nguyên tới sau khi đã dừng và kiểm
     assert calls[3].split("|")[1] == "units=0"
     assert not (host.units / SOCKET).exists() and not (host.units / SERVICE).exists()
+    assert str(host.state / "run" / "hostexec") in r.stdout          # mục 15: thư mục riêng của cổng được nêu tên
 
 
 def test_uninstall_keeps_the_files_while_a_session_is_still_listed(host):

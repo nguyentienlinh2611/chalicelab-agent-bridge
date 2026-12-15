@@ -217,16 +217,17 @@ def book_write(root: Path, run_id: str, *, workspace: str, inputs: dict, chain: 
     _write(path, d, BOOK_MAX - BOOK_RESERVE)
 
 
-def book_update(root: Path, run_id: str, **fields) -> dict | None:
+def book_update(root: Path, run_id: str, *, limit: int | None = None, **fields) -> dict | None:
     """Gộp `fields` vào `host` của dòng sổ rồi ghi lại. Không có dòng (hay không phải `host`) thì None.
-    Người gọi giữ lock(root). Dòng sau khi gộp mà sai khuôn hay quá BOOK_MAX byte thì ValueError, không ghi."""
+    Người gọi giữ lock(root). Dòng sau khi gộp mà sai khuôn hay quá `limit` (mặc định BOOK_MAX) byte thì ValueError,
+    không ghi."""
     d = book_read(root, run_id)
     if d is None or d.get("mode") != "host":
         return None
     d = {**d, "host": {**d["host"], **fields}}
     if not _book_ok(d, run_id):
         raise ValueError("run book row would not read back")
-    _write(_file(root, run_id), d, BOOK_MAX)
+    _write(_file(root, run_id), d, BOOK_MAX if limit is None else limit)
     return d
 
 

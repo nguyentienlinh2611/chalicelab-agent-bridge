@@ -57,6 +57,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import stat
 import time
 from collections.abc import Callable, Mapping
@@ -84,6 +85,7 @@ KEPT_CONTINUATION = "a continuation of the chain ended without approval"
 # quá 1 MB, book_read bỏ dòng đó, và mọi lớp bảo vệ `host` dựa vào dòng sổ thành mở. Trần tính theo byte mà sổ ghi
 # (JSON ensure_ascii: một emoji là 12 byte), không theo ký tự. Mỗi danh sách tối đa _LIST_MAX phần tử; bảng vẫn quá
 # runs.BOOK_MAX thì lưu bảng tối thiểu (FINAL_TOO_LARGE).
+FINAL_HEADROOM = 1024   # byte dòng sổ để trống sau bảng chốt (acknowledged_at, push_warned_at)
 TEXT_MAX = 500          # byte JSON mỗi dòng commit, mỗi tên (tệp, container, ghi nhớ, khoá cấu hình)
 STAT_MAX = 20_000       # byte JSON của diff --stat
 CUT = " [cut]"
@@ -353,8 +355,8 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
             again = runs.book_read(book, run_id)
             if again is not None and again["host"].get("final") is not None:
                 return again["host"]["final"]
-            try:
-                runs.book_update(book, run_id, final=final)
+            try:        # mục 4: chừa 1024 byte cho acknowledged_at và các dấu ghi sau bảng chốt
+                runs.book_update(book, run_id, final=final, limit=runs.BOOK_MAX - FINAL_HEADROOM)
             except ValueError:      # không vừa sổ (C1): bảng tối thiểu, repos None nên needs_ack đòi Linh xem
                 final = {**{k: final[k] for k in _SMALL}, "repos": None, "error": "final_too_large",
                          "warnings": final["warnings"] + [FINAL_TOO_LARGE]}
@@ -625,13 +627,19 @@ def clean(book: Path, target: str, *, ask: Callable[[str], bool], now: float,
             return [_plain(f"Không có run host tên {target} trong sổ.")]
         chains = [e["chain"]]
     for chain in chains:
-        members = [r for r in rows if r["chain"] == chain]
-        if any(runs.book_running(r, now) for r in members):
+        if any(runs.book_running(r, now) for r in rows if r["chain"] == chain):
             out.append(f"Chuỗi {chain}: còn run đang chạy; không dọn.")
             continue
         with chain_lock(chain, 0) as got:
             if not got:
-                out.append(f"Chuỗi {chain}: phiên người làm còn sống (giữ khoá chuỗi); không dọn.")
+                out.append(f"Chuỗi {chain}: phiên người làm còn sống, hay một lượt nối tiếp đang được tạo (giữ khoá "
+                           "chuỗi); không dọn.")
+                continue
+            # Mục 13: đọc lại trong khoá. Lượt nối tiếp ghi sổ trong khoá này (gateway._start_host), nên dòng nào
+            # chen vào giữa lần kiểm ở trên và lúc giành khoá đều thấy ở đây.
+            members = [r for r in _host_rows(book) if r["chain"] == chain]
+            if not members or any(runs.book_running(r, now) for r in members):
+                out.append(f"Chuỗi {chain}: còn run đang chạy; không dọn.")
                 continue
             repos: dict[str, str] = {}
             for r in members:
@@ -639,6 +647,50 @@ def clean(book: Path, target: str, *, ask: Callable[[str], bool], now: float,
                     repos.setdefault(name, spec["source"])
             out.append(f"Chuỗi {chain}:")
             out += _clean_chain(members[-1]["host"], repos, ask, env)
+            out += _remove_private(members)
+    if target == "--all":
+        out += _orphan_dirs(book)
     if not chains:
         out.append("Không có run nào để dọn.")
+    return out
+
+
+def _remove_private(members: list[dict]) -> list[str]:
+    """Mục 15: xoá `CHAIN_LOCKS/<run>.d` (bản chép lời nhắc, dấu bước của cổng) của mọi run trong chuỗi đã dọn.
+    `shutil.rmtree` không đi theo symlink (bản dùng fd trên Linux); thư mục gốc là symlink thì nó từ chối."""
+    out = []
+    for r in members:
+        d = CHAIN_LOCKS / f"{r['run_id']}.d"
+        if not os.path.lexists(d):
+            continue
+        try:
+            shutil.rmtree(d)
+            out.append(f"Thư mục riêng của cổng {d}: đã xoá.")
+        except OSError:
+            out.append(f"Thư mục riêng của cổng {d}: không xoá được; tự xoá nếu muốn.")
+    return out
+
+
+def _orphan_dirs(book: Path) -> list[str]:
+    """Mục 23: thư mục run dưới `RUNS_ROOT` không có dòng sổ (gateway dừng giữa `rundir.create` và `book_write`).
+    Không gỡ gì tự động: chỉ in hai lệnh git cho Linh tự chạy ở repo thật."""
+    try:
+        dirs = sorted(e.name for e in os.scandir(runs.RUNS_ROOT)
+                      if e.is_dir(follow_symlinks=False) and runs._REF.fullmatch(e.name))
+    except OSError:
+        return []
+    out = []
+    for name in dirs:
+        if os.path.lexists(book / f"{name}.json"):
+            continue
+        run_dir = runs.RUNS_ROOT / name
+        try:
+            repos = sorted(e.name for e in os.scandir(run_dir)
+                           if e.is_dir(follow_symlinks=False) and rundir._NAME.fullmatch(e.name))
+        except OSError:
+            repos = []
+        out.append(_plain_line(f"Thư mục run {run_dir} không có dòng sổ (gateway dừng giữa lúc tạo worktree và ghi "
+                               "sổ). Không dọn tự động; xem rồi chạy ở repo thật của từng repo:"))
+        out += [_plain_line(f"  git -C <thư mục repo thật> worktree remove {run_dir / n}") for n in repos]
+        out.append(_plain_line(f"  git -C <thư mục repo thật> branch -D agent/{name}"))
     return out

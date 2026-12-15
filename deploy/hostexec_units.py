@@ -115,7 +115,8 @@ def uninstall() -> int:
     for name in (SOCKET, SERVICE):
         (UNIT_DIR / name).unlink(missing_ok=True)
     systemctl("daemon-reload")
-    print("Đã gỡ unit. Hook để lại ở " + str(HOOK_DST))
+    print("Đã gỡ unit. Hook để lại ở " + str(HOOK_DST) + ". Thư mục riêng của cổng (khoá chuỗi, bản chép lời nhắc "
+          "của từng run) để lại ở " + str(STATE / "run" / "hostexec") + "; xoá tay nếu muốn, sau khi đã dọn các run.")
     return 0
 
 
