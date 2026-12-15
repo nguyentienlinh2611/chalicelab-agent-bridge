@@ -104,7 +104,7 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 NOTES_MARKER = "OPERATOR_NOTES:"
 NOTES_MAX = 2000
 CUT = " [cut]"
-NOTES_LINES = 20                                 # quá số dòng này: giữ các dòng đầu, dòng cuối báo số bỏ
+NOTES_LINES = 20                                 # quá số dòng này: xem `keep_notes`
 
 ASK_RULE = (
     "\n\nIf you cannot continue correctly without a decision that only the operator can make, do not guess. First "
@@ -164,7 +164,7 @@ def paragraphs(text: str | None, marker: str) -> list[str]:
     khối mở/đóng trên màn hình đã render thì sai được (một ``` lẻ từng giấu ghi chú thật). Mỗi đoạn đã lọc như
     `normalise`, tối đa `NOTES_MAX` ký tự kể cả dấu cắt."""
     rows = [ANSI.sub("", r).replace("│", " ").strip() for r in (text or "").split("\n")]
-    start = re.compile(r"^\W*" + re.escape(marker) + r"[`*_]*\s*(.*)$")
+    start = re.compile(r"^[\W_]*" + re.escape(marker) + r"[`*_]*\s*(.*)$")
     out: list[str] = []
     k = 0
     while k < len(rows):
@@ -185,9 +185,7 @@ def paragraphs(text: str | None, marker: str) -> list[str]:
 def fit(lines: list[str]) -> str:
     """Ghép các dòng, tổng tối đa `NOTES_MAX` ký tự kể cả xuống dòng và dấu cắt. Mỗi dòng một phần bằng nhau của chỗ
     còn lại, dòng ngắn nhường phần thừa cho dòng dài, nên một dòng dài không cắt mất dòng sau; dòng bị cắt mang
-    dấu cắt. Quá `NOTES_LINES` dòng: giữ các dòng đầu, dòng cuối báo số dòng bỏ (mỗi dòng còn ít nhất ~100 ký tự)."""
-    if len(lines) > NOTES_LINES:
-        lines = lines[:NOTES_LINES - 1] + [f"[cut] {len(lines) - NOTES_LINES + 1} more notes"]
+    dấu cắt. Người gọi đưa qua `keep_notes` trước, nên tối đa `NOTES_LINES` dòng và mỗi dòng còn ít nhất ~100 ký tự."""
     room, share = NOTES_MAX - max(len(lines) - 1, 0), {}
     for k, i in enumerate(sorted(range(len(lines)), key=lambda i: len(lines[i]))):
         share[i] = min(len(lines[i]), room // (len(lines) - k))
@@ -195,9 +193,24 @@ def fit(lines: list[str]) -> str:
     return "\n".join(s if len(s) <= share[i] else s[:share[i] - len(CUT)].rstrip() + CUT for i, s in enumerate(lines))
 
 
+def keep_notes(parts: list[tuple[str, str]]) -> list[str]:
+    """Các dòng (bước, chữ) giữ lại, theo thứ tự. Quá `NOTES_LINES` dòng: giữ đoạn cuối rồi đoạn đầu của mỗi bước,
+    rồi các đoạn khác theo thứ tự, tối đa `NOTES_LINES` - 1; dòng cuối báo số đoạn bỏ. Đoạn trích hay rác trước
+    hoặc sau ghi chú thật trong một bước, hay cả một bước rác trước đó, không đẩy được ghi chú thật ra ngoài."""
+    if len(parts) <= NOTES_LINES:
+        return [s for _, s in parts]
+    first: dict[str, int] = {}
+    last: dict[str, int] = {}
+    for i, (at, _) in enumerate(parts):
+        first.setdefault(at, i)
+        last[at] = i
+    keep = set(list(dict.fromkeys([*last.values(), *first.values(), *range(len(parts))]))[:NOTES_LINES - 1])
+    return [s for i, (_, s) in enumerate(parts) if i in keep] + [f"[cut] {len(parts) - len(keep)} more notes"]
+
+
 def paragraph(text: str | None, marker: str) -> str | None:
-    """Các đoạn của `paragraphs`, mỗi đoạn một dòng, ghép bằng `fit`; không có thì None."""
-    return fit(paragraphs(text, marker)) or None
+    """Các đoạn của `paragraphs` (một bước), mỗi đoạn một dòng, qua `keep_notes` và `fit`; không có thì None."""
+    return fit(keep_notes([("", p) for p in paragraphs(text, marker)])) or None
 
 
 def collect_notes(notes: list[tuple[str, str]]) -> str:
@@ -205,12 +218,12 @@ def collect_notes(notes: list[tuple[str, str]]) -> str:
     Mỗi bước là một phiên mới, nên đoạn của bước cuối không có ghi chú của các bước trước. Ghép bằng `fit`: tổng
     tối đa `NOTES_MAX` ký tự, mỗi đoạn một phần công bằng."""
     seen: set[str] = set()
-    parts = []
+    parts: list[tuple[str, str]] = []
     for at, text in notes:
         if text not in seen:
             seen.add(text)
-            parts.append(f"[{at}] {text}")
-    return fit(parts)
+            parts.append((at, f"[{at}] {text}"))
+    return fit(keep_notes(parts))
 
 
 def close_terminal(tid: str) -> str:

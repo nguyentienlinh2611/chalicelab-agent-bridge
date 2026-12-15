@@ -972,7 +972,8 @@ def test_an_unbalanced_fence_above_never_hides_the_notes(wf, above):            
 
 
 @pytest.mark.parametrize("text", ["`OPERATOR_NOTES:` push denied.", "**OPERATOR_NOTES:** push denied.",
-                                  "> OPERATOR_NOTES: push denied.", "\u23fa OPERATOR_NOTES: push denied."])
+                                  "> OPERATOR_NOTES: push denied.", "\u23fa OPERATOR_NOTES: push denied.",
+                                  "__OPERATOR_NOTES:__ push denied."])                          # fix 3 R2-2
 def test_a_marked_up_marker_is_kept(wf, text):                                           # fix 2 N2
     assert wf.paragraph("Summary.\n\n" + text, "OPERATOR_NOTES:") == "push denied."
 
@@ -1016,6 +1017,40 @@ def test_a_long_note_never_cuts_a_later_one(wf):                                
     many = wf.collect_notes([(f"implement-{k}", f"note {k} " + "z" * 300) for k in range(40)])
     assert len(many) <= 2000 and many.startswith("[implement-0] note 0") and "more" in many.split("\n")[-1]
     assert all(r.endswith(" [cut]") or "more" in r for r in many.split("\n"))     # chỗ cắt luôn thấy được
+
+
+JUNK = "\n\n".join(f"> OPERATOR_NOTES: quoted {k}" for k in range(25))
+
+
+@pytest.mark.parametrize("text", [JUNK + "\n\nOPERATOR_NOTES: push denied.", "OPERATOR_NOTES: push denied.\n\n" + JUNK])
+def test_many_fake_markers_never_push_out_the_real_note(wf, text):                      # fix 3 R2-1
+    got = wf.paragraph(text, "OPERATOR_NOTES:")
+    rows = got.split("\n")
+    assert "push denied." in rows and len(rows) == 20 and rows[-1] == "[cut] 7 more notes" and len(got) <= 2000
+
+
+def test_each_steps_first_and_last_note_survive_the_line_cap(wf):                         # fix 3 R2-1
+    parts = ([("propose", f"junk {k}") for k in range(30)] + [("implement-1", "first real")]
+             + [("implement-1", f"more junk {k}") for k in range(30)] + [("implement-1", "last real")])
+    rows = wf.collect_notes(parts).split("\n")
+    assert rows == ([f"[propose] junk {k}" for k in range(16)] + ["[propose] junk 29", "[implement-1] first real",
+                    "[implement-1] last real", "[cut] 43 more notes"])                     # đầu/cuối mỗi bước, rồi theo thứ tự
+    twenty = wf.collect_notes([("propose", f"n{k}") for k in range(20)]).split("\n")
+    assert twenty == [f"[propose] n{k}" for k in range(20)]                               # đúng 20 dòng: không bỏ
+    many = wf.collect_notes([(f"implement-{k}", f"n{k}") for k in range(40)]).split("\n")
+    assert many == [f"[implement-{k}] n{k}" for k in range(19)] + ["[cut] 21 more notes"]   # trần cả tập giữ lại
+    pairs = wf.collect_notes([(f"implement-{k}", f"{x}{k}") for k in range(20) for x in "ab"]).split("\n")
+    assert pairs == [f"[implement-{k}] b{k}" for k in range(19)] + ["[cut] 21 more notes"]  # quá trần: đoạn cuối trước
+
+
+def test_a_junk_step_never_pushes_out_a_later_steps_note(wf, monkeypatch):                # fix 3 R2-1 (cả lượt)
+    junk = "\n\n".join(f"  \u23bf  OPERATOR_NOTES: from a file {k}" for k in range(25)) + "\n\nDone."
+    tail = "Fixed.\n\nOPERATOR_NOTES: push denied; left undone.\n\nSummary."
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST,
+                 executor={"propose": junk, "implement-1": tail}, gate=gate_ok())
+    rows = out["operator_notes"].split("\n")
+    assert "[implement-1] push denied; left undone." in rows and rows[-1] == "[cut] 7 more notes"
+    assert len(out["operator_notes"]) <= 2000
 
 
 def test_a_long_note_in_one_step_never_cuts_the_next_step(wf, monkeypatch):               # fix 2 N3 (cả lượt)
