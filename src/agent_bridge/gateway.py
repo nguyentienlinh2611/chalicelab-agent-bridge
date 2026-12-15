@@ -1106,10 +1106,8 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
                             _audit("start_workflow:run_book", {"run_id": run_id}, time.time(),
                                    f"{type(ex).__name__}: {ex}"[:300])
                     _undo_host(made, sure=sure)
-                    if not sure:
-                        raise
                 plan = PLAN.search(json.dumps(e.body)) if status == 403 else None
-                if not plan:
+                if not plan:   # kể cả nộp không rõ kết quả: ném như chặng 1, lượt duyệt đã tiêu
                     raise
                 if pend and plan.group() == pend["plan_id"]:
                     ref = runs.pending_write(PENDING, pend["plan_id"], request=pend["request"], inputs=pend["inputs"],
