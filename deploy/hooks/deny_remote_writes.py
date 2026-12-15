@@ -1,6 +1,10 @@
 #!/usr/bin/python3 -I
-"""Hook PreToolUse (matcher `Bash`) của phiên người làm `host`: từ chối lệnh Bash có `git push`, `gh pr`, `gh issue`,
-`gh api`, `gh release` hay `gh repo`. Chỉ thư viện chuẩn. Cổng chạy lệnh đặt hook này trong `--settings` của phiên
+"""Hook PreToolUse (matcher `Bash`) của phiên người làm `host`: từ chối lệnh Bash có `git push`, mọi `gh api`, và mọi
+`gh pr|issue|release|repo` trừ các động từ chỉ đọc `gh issue view|list|status`, `gh pr view|list|diff|checks|status`,
+`gh repo view`, `gh release view|list` (Linh quyết 15/12/2026, dòng H9: người làm cần đọc issue/PR). Xét MỌI lần
+`gh` trong lệnh, không chỉ lần đầu (`gh pr list; gh pr merge 2` bị chặn). Từ ngay sau lệnh con phải đúng một động từ
+đọc; thiếu, bắt đầu bằng `-` (`gh issue --repo x view`), có ngoặc hay dính dấu (`view;…`) đều bị chặn. Chỉ thư viện
+chuẩn. Cổng chạy lệnh đặt hook này trong `--settings` của phiên
 (`hostexec.SETTINGS_JSON`); Task 7 cài tệp vào `STATE/run/hooks/`, nơi hộp không thấy.
 
 LỚP NÀY LÁCH ĐƯỢC, KHÔNG PHẢI RANH GIỚI. Người làm chạy bằng uid của Linh: nó viết được một script gọi `git push`,
@@ -25,19 +29,31 @@ _VALUE = r"\s+[^\s-]\S*"
 GIT_PUSH = re.compile(r"(?<![\w-])git(?:\s+-[Cc]" + _VALUE
                       + r"|\s+--(?:git-dir|work-tree|namespace|config-env|exec-path)" + _VALUE
                       + r"|\s+-\S+)*\s+(push)(?![\w-])")
-GH_WRITE = re.compile(r"(?<![\w-])gh(?:\s+(?:-R|--repo|--hostname)" + _VALUE + r"|\s+-\S+)*"
-                      r"\s+(pr|issue|api|release|repo)(?![\w-])")
+# Nhóm 2 là từ ngay sau lệnh con, dừng ở khoảng trắng hay dấu điều khiển của shell (`;&|()<>` và dấu huyền), None
+# khi không có. Ngoặc kép/đơn, `\\`, `$` nằm trong từ nên `'view'`, `vi\\ew`, `view$(…)` không phải `view` và bị chặn.
+# `finditer` tìm tiếp từ cuối lần khớp: `gh pr list; gh pr merge 2` cho `list` rồi `gh pr merge`. Một `gh` khác chỉ
+# lọt vào phần đã khớp khi dính liền không trắng trong một từ tuỳ chọn; khi đó lệnh con và động từ của nó chính là
+# lệnh con và động từ của lần khớp ngoài (tuỳ chọn không nuốt được từ không bắt đầu bằng `-`), nên vẫn bị xét.
+GH = re.compile(r"(?<![\w-])gh(?:\s+(?:-R|--repo|--hostname)" + _VALUE + r"|\s+-\S+)*"
+                r"\s+(pr|issue|api|release|repo)(?![\w-])(?:\s+([^\s;&|()<>`]+))?")
+GH_READS = {"issue": {"view", "list", "status"}, "pr": {"view", "list", "diff", "checks", "status"},
+            "repo": {"view"}, "release": {"view", "list"}}           # `api` không có: nó ghi được bằng -X/-f
 REASON = ("Blocked by the agent bridge: `{what}` is not allowed in this session. This run must not push or write to "
-          "GitHub; leave the work as local commits on the run branch.")
+          "GitHub; leave the work as local commits on the run branch. Only these read-only gh commands are allowed: "
+          "gh issue view|list|status, gh pr view|list|diff|checks|status, gh repo view, gh release view|list "
+          "(with the verb right after the subcommand; `gh api` is never allowed).")
 
 
 def denied(command: str) -> str:
-    """Lệnh con bị cấm đầu tiên tìm thấy (`git push`, `gh pr`, …), hoặc "" khi không có."""
-    m = GIT_PUSH.search(command)
-    if m:
+    """Lệnh bị cấm đầu tiên tìm thấy (`git push`, `gh api`, `gh issue comment`, `gh issue` khi thiếu động từ, …),
+    hoặc "" khi không có."""
+    if GIT_PUSH.search(command):
         return "git push"
-    m = GH_WRITE.search(command)
-    return f"gh {m.group(1)}" if m else ""
+    for m in GH.finditer(command):
+        sub, verb = m.group(1), m.group(2)
+        if verb not in GH_READS.get(sub, ()):
+            return f"gh {sub} {verb}" if sub != "api" and verb and not verb.startswith("-") else f"gh {sub}"
+    return ""
 
 
 def main() -> int:

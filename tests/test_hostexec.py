@@ -431,11 +431,60 @@ def hook(command, tool="Bash") -> subprocess.CompletedProcess:
     "git -C /x -c a=b push origin", "FOO=1 BAR=2 git push", "cd /x && git push -u origin agent/x",
     "/usr/bin/git push", "true; git\tpush", "env GIT_X=1 git --no-pager push", "gh pr create --fill",
     "gh  pr merge 3", "gh issue comment 1 -b x", "gh api repos/x/y", "gh release create v1", "gh repo delete x",
-    "GH_TOKEN=x gh pr list", "gh -R a/b pr list", "echo x | gh api -X POST /x --input -",
+    "GH_TOKEN=x gh pr merge 1", "gh -R a/b pr create --fill", "echo x | gh api -X POST /x --input -",
 ])
 def test_hook_denies_remote_writes(cmd):
     p = hook(cmd)
     assert p.returncode == 2 and p.stderr.strip()
+
+
+# Linh 15/12/2026 (dòng H9): người làm được đọc issue/PR bằng `gh`; chỉ những động từ đọc này qua, `gh api` chặn hết.
+READS = ["gh issue view 543", "gh issue list", "gh issue status", "gh pr view 3", "gh pr list", "gh pr diff 3",
+         "gh pr checks 3", "gh pr status", "gh repo view", "gh release view v1", "gh release list"]
+
+
+@pytest.mark.parametrize("cmd", READS + [
+    "gh -R owner/repo issue view 543", "gh --repo owner/repo pr list", "GH_TOKEN=x gh pr list",
+    "gh issue view 543 --json number,title,body", "gh pr list -R owner/repo --state open --json number,title",
+    "gh issue view 1 | cat", "gh pr view 3 && gh pr diff 3", "cd /x && gh issue list; gh release list",
+    "echo $(gh issue view 1)", "gh  issue  view\t1",
+])
+def test_hook_allows_read_only_gh(cmd):
+    p = hook(cmd)
+    assert p.returncode == 0 and p.stdout == "" and p.stderr == "", (cmd, p.stderr)
+
+
+@pytest.mark.parametrize("sub, verb", [
+    ("issue", v) for v in ("create", "comment", "close", "edit", "reopen", "delete", "develop", "lock", "pin",
+                           "transfer", "unpin", "unlock")] + [
+    ("pr", v) for v in ("create", "comment", "close", "edit", "merge", "checkout", "review", "ready", "reopen",
+                        "lock", "unlock", "update-branch", "revert")] + [
+    ("release", v) for v in ("create", "delete", "edit", "upload", "download", "delete-asset")] + [
+    ("repo", v) for v in ("create", "clone", "fork", "sync", "set-default", "archive", "rename", "delete", "edit",
+                          "unarchive", "deploy-key")])
+def test_hook_denies_gh_write_verbs_and_names_them(sub, verb):
+    for cmd in (f"gh {sub} {verb} 1", f"gh -R o/r {sub} {verb} 1", f"GH_TOKEN=x gh {sub} {verb}"):
+        p = hook(cmd)
+        assert p.returncode == 2 and f"`gh {sub} {verb}`" in p.stderr, (cmd, p.stderr)
+
+
+@pytest.mark.parametrize("cmd, what", [
+    ("gh api repos/x/y", "gh api"), ("gh api -X GET repos/x/y/issues/1", "gh api"), ("gh -R o/r api user", "gh api"),
+    ("gh issue --repo o/r view 1", "gh issue"), ("gh pr -R o/r list", "gh pr"), ("gh issue", "gh issue"),
+    ("gh repo", "gh repo"), ("gh pr --help", "gh pr"),
+    ("gh issue view 1 && gh issue comment 1 -b x", "gh issue comment"),
+    ("gh pr list; gh pr merge 2", "gh pr merge"),
+    ("echo $(gh issue view 1) | gh issue close 1", "gh issue close"),
+    ("gh issue view 1\ngh issue close 1", "gh issue close"), ("gh pr view 1|gh pr merge 1", "gh pr merge"),
+    ("gh pr view 1;gh pr merge 1", "gh pr merge"), ("gh issue view;gh issue close 1", "gh issue"),
+    ("gh issue 'view' 1", "gh issue"), ('gh pr "list"', "gh pr"), ("gh issue view1", "gh issue"),
+    ("gh issue view 1 & gh issue close 1", "gh issue close"), ("x=$(gh pr list)`gh pr merge 1`", "gh pr merge"),
+    ("gh -R x$(gh issue view 1;gh pr merge 1) issue view", "gh pr merge"),
+    ("gh pr list && git push", "git push"),
+])
+def test_hook_checks_every_gh_and_blocks_unclear_forms(cmd, what):
+    p = hook(cmd)
+    assert p.returncode == 2 and f"`{what}" in p.stderr, (cmd, p.stderr)
 
 
 @pytest.mark.parametrize("cmd", ["git status", "gh auth status", "git stash push -m x", "git log --grep push",
@@ -449,6 +498,9 @@ def test_hook_patterns_do_not_backtrack_exponentially():
     t = time.monotonic()
     assert hook("git " + "-C " * 200 + "x").returncode == 0 and hook("gh " + "-R " * 200 + "x").returncode == 0
     assert hook("git " + "-C x " * 200 + "push").returncode == 2
+    assert hook("gh " + "-R x " * 200 + "issue view 1").returncode == 0
+    assert hook("gh " + "-R x " * 200 + "issue comment 1").returncode == 2
+    assert hook("gh issue view 1; " * 300 + "gh pr merge 1").returncode == 2
     assert time.monotonic() - t < 5
 
 

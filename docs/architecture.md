@@ -134,7 +134,7 @@ hay `finish` hỏng trên một run được duyệt, thì kết quả không ph
 | `src/agent_bridge/rundir.py` | Lớp git của thư mục run: fetch `origin/main`, tạo và gỡ worktree, ghim trạng thái cho lượt nối tiếp, bảng đầu nhánh, xuất một commit cho người soát | có kiểm thử |
 | `src/agent_bridge/finalize.py` | Chốt một run `host` đúng một lần (`host.final` trong sổ run), và lệnh `clean` ở máy | có kiểm thử |
 | `deploy/hostexec_units.py`, `deploy/systemd/` | Cài, gỡ, xem cổng dưới `systemd --user` (`install`, `uninstall`, `status`) | có kiểm thử; chưa cài trên máy thật |
-| `deploy/hooks/deny_remote_writes.py` | Hook PreToolUse của phiên người làm `host`: chặn `git push`, `gh pr`, `gh issue`, `gh api`, `gh release`, `gh repo` gõ thẳng. Lách được, không phải ranh giới | có kiểm thử |
+| `deploy/hooks/deny_remote_writes.py` | Hook PreToolUse của phiên người làm `host`: chặn `git push`, mọi `gh api`, và `gh pr`, `gh issue`, `gh release`, `gh repo` gõ thẳng trừ các động từ chỉ đọc (`gh issue view\|list\|status`, `gh pr view\|list\|diff\|checks\|status`, `gh repo view`, `gh release view\|list`). Lách được, không phải ranh giới | có kiểm thử |
 | `deploy/box/hostexec_client.py` | Trong hộp: lớp bọc `claude` của workspace `host` gọi nó thay cho Claude; nó nối tới cổng và chuyển pty | có kiểm thử |
 | `deploy/box/profiles/claude_host_executor.md` | Profile người làm `host` (`permissionMode: auto`, mọi công cụ), lời nhắc của run không người trực | `setup.sh` cài gốc và năm biến thể theo mức suy luận |
 

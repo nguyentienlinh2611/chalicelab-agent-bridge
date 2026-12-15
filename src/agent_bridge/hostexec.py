@@ -34,7 +34,8 @@ lấy khoá sổ. Cổng không lấy khoá sổ ở đâu cả (đọc sổ kh�
 Hai lớp chặn push trong phiên người làm, cả hai LÁCH ĐƯỢC, không phải ranh giới (người làm chạy bằng uid của Linh,
 xem docstring của `finalize`): `remote.origin.pushurl` trỏ vào đường dẫn không có, đặt qua `GIT_CONFIG_*` trong môi
 trường (`.git/config` không bị sửa; người làm thêm một pushurl khác hay đổi remote là lách), và hook PreToolUse
-`deploy/hooks/deny_remote_writes.py` trong `SETTINGS_JSON`. Phát hiện chắc chắn, sau khi đã xảy ra, ở `finalize`.
+`deploy/hooks/deny_remote_writes.py` trong `SETTINGS_JSON` (chặn `git push`, mọi `gh api`, và `gh pr|issue|release|repo`
+gõ thẳng trừ vài động từ chỉ đọc như `gh issue view`, `gh pr diff`). Phát hiện chắc chắn, sau khi đã xảy ra, ở `finalize`.
 """
 from __future__ import annotations
 

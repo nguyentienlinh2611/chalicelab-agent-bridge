@@ -80,8 +80,11 @@ lúc chốt không thấy được; ref do người khác đẩy lên origin tro
 
 Hai lớp chặn push trong phiên người làm **lách được**: hook PreToolUse `deploy/hooks/deny_remote_writes.py` và
 `remote.origin.pushurl` trỏ vào đường dẫn không có (đặt qua `GIT_CONFIG_*` trong môi trường của phiên). Hook chỉ gắn
-với công cụ `Bash` (matcher trong `hostexec.SETTINGS_JSON`) và chỉ khớp lệnh gõ thẳng `git push`, `gh pr`, `gh issue`,
-`gh api`, `gh release`, `gh repo`. Nó không chặn `gh project`, `gh workflow`, `gh gist`, `gh label`, `gh secret`,
+với công cụ `Bash` (matcher trong `hostexec.SETTINGS_JSON`) và chỉ khớp lệnh gõ thẳng: `git push`, mọi `gh api` (ghi
+được bằng `-X`/`-f`), và mọi `gh pr`, `gh issue`, `gh release`, `gh repo` trừ các động từ chỉ đọc `gh issue
+view|list|status`, `gh pr view|list|diff|checks|status`, `gh repo view`, `gh release view|list` (Linh quyết 15/12/2026,
+dòng H9: người làm cần đọc issue). Nó xét mọi lần `gh` trong lệnh, và chặn khi động từ thiếu, bắt đầu bằng `-` hay có
+ngoặc. Nó không chặn `gh project`, `gh workflow`, `gh gist`, `gh label`, `gh secret`,
 `gh run`, một script hay alias gọi push, một `claude -p` lồng, Python hay `curl` tới API của GitHub.
 
 ### Những gì có thật, và giới hạn của chúng
