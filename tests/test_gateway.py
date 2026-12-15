@@ -1,5 +1,6 @@
 """Gateway: mặt công cụ đúng 11 cái, không có đường duyệt hay chạy lệnh, và đọc repo không chạm tới máy chủ."""
 import asyncio
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -2205,7 +2206,8 @@ def test_host_continuation_reuses_chain_bases_and_refuses_a_cleaned_chain(host_s
     first = hstart(continue_run=chain.id, answer="A")
     plan = first["plan"]
     head_now = sh(chain.worktree, "rev-parse", "HEAD")
-    assert plan["repos"] == [{"name": WS, "base": hs.first_base, "uncommitted": 0, "head": head_now}]
+    assert plan["repos"] == [{"name": WS, "base": hs.first_base, "uncommitted": 0, "head": head_now,
+                              "ignored_agent_files": []}]
     assert (plan["head"], plan["uncommitted_files"], plan["continue_run"]) == (head_now, 0, chain.id)
     assert "đầu nhánh " + head_now[:12] + ", 0 tệp chưa commit" in hs.telegram[-1]
     approve_all()
@@ -2398,9 +2400,10 @@ def test_host_result_flags_unverified_and_a_push(host_state):
     out = gateway.get_workflow_result(run_id=run.id)
     assert "not approved" in out["status_note"] and "kept" not in out["status_note"]
     assert "warning" not in out and not hs.warnings
-    result(run.id, status="approved", mode="host", remote_refs_changed=True)
+    result(run.id, status="approved", mode="host", remote_refs_changed=False)   # tệp của hộp không được tin (I2)
+    _set_final(run.id, repos={}, remote_refs_changed=True)
     out = gateway.get_workflow_result(run_id=run.id)
-    assert out["warning"].startswith("WARNING: the refs on origin changed") and "approved" in out["warning"]
+    assert out["warning"].startswith("WARNING: the refs on origin changed") and "status" in out["warning"]
     assert len(hs.warnings) == 1 and run.id in hs.warnings[0] and "approved" in hs.warnings[0]
     gateway.get_workflow_result(run_id=run.id)
     assert len(hs.warnings) == 1
@@ -2493,7 +2496,8 @@ def test_host_evidence_has_gate_log_and_no_egress(host_state):
         {"ts": 2.0, "job": "check", "run_id": run.id, "step": "", "exit": 1, "seconds": 3.0},
         {"ts": 3.0, "job": "check", "run_id": "wf-other", "step": "", "exit": 0, "seconds": 1.0})) + "\nnot json\n")
     result(run.id, status="approved", mode="host", repos={WS: {"check": {"exit_code": 1, "output": "F"}}},
-           remote_branch={WS: "absent"}, containers_new=[])
+           remote_branch={WS: "present"}, containers_new=["c-box"])
+    _set_final(run.id, remote_branch={WS: "absent"}, containers_new=[])   # bằng chứng từ bảng chốt (I2)
     out = gateway.get_execution_evidence(run_id=run.id)
     assert out["gate_log"] == [{"ts": 1.0, "job": "claude", "step": "implement-1", "exit": 0, "seconds": 12.5},
                                {"ts": 2.0, "job": "check", "step": "", "exit": 1, "seconds": 3.0}]
@@ -2591,3 +2595,460 @@ def test_a_plan_claimed_between_probe_and_lock_is_refused(host_state, monkeypatc
     with pytest.raises(gateway.Refused, match="claimed by another call"):
         hstart()
     assert not hs.c.submitted and not (runs.RUNS_ROOT.exists() and any(runs.RUNS_ROOT.iterdir()))
+
+
+# ---------------------------------------------------------------- Task 10, vòng sửa 1 (C1, I1–I5, Minor 2)
+
+def _inflate(run, n=200):
+    for _ in range(n):
+        sh(run.worktree, "commit", "-q", "--allow-empty", "-m", "\U0001F600" * 500)
+
+
+def test_a_huge_closing_table_still_reads_and_keeps_every_host_protection(host_state, capsys):
+    """C1 (đảo test_v1 của vòng soát): 200 commit tiêu đề emoji và core.hooksPath cài vào repo thật. Dòng sổ vẫn đọc
+    được, run kế tiếp bị chặn tới khi Linh chạy finish, màn hình người làm không ra ngoài, finish xác nhận được."""
+    hs = host_state
+    run = started_host_run(hs)
+    _inflate(run)
+    sh(hs.source, "config", "core.hooksPath", "/tmp/planted")
+    result(run.id, status="approved", mode="host")
+    cao_state(hs, run.id, "completed")
+    f = finalize.finalize(gateway.BOOK, run.id, now=hs.clock.now, result_of=gateway._result_file)
+    assert f["source_changed"] == [WS] and "core.hookspath" in f["config_changed"][WS]
+    assert (gateway.BOOK / f"{run.id}.json").stat().st_size <= runs.BOOK_MAX
+    assert runs.book_read(gateway.BOOK, run.id)["host"]["final"] == f
+    hs.clock.now += 200
+    with pytest.raises(gateway.Refused, match=f"finish {run.id}"):
+        hstart(objective="next", criteria="next")
+    hs.steps[run.id] = [{"id": "implement-1", "state": "completed", "result": {"text": "final"}}]
+    hs.paths.clear()
+    out = gateway.get_agent_conversation(run_id=run.id, step="implement-1")
+    assert "final" in out["text"] and not any(p.endswith(("/transcript", "/screen")) for p in hs.paths)
+    assert gateway._human(["finish", run.id]) == 0
+    assert "core.hookspath" in capsys.readouterr().out
+    assert hstart(objective="next", criteria="next")["status"] == "approval_required"
+
+
+def test_an_oversized_closing_table_is_stored_minimal_and_blocks_the_next_run(host_state, monkeypatch):
+    """C1: tệp ghi nhớ tên dài làm bảng chốt quá ngân sách của sổ: lưu bảng tối thiểu (repos None), run kế tiếp
+    vẫn bị chặn tới khi Linh xem."""
+    hs = host_state
+    run = started_host_run(hs)
+    mem = finalize._project_dir(hs.source) / "memory"
+    mem.mkdir(parents=True)
+    for i in range(150):
+        (mem / (f"{i:03d}" + "\x01" * 200)).write_text("m")
+    monkeypatch.setattr(runs, "BOOK_MAX", len((gateway.BOOK / f"{run.id}.json").read_bytes()) + 20_000)
+    result(run.id, status="approved", mode="host")
+    cao_state(hs, run.id, "completed")
+    f = finalize.finalize(gateway.BOOK, run.id, now=hs.clock.now, result_of=gateway._result_file)
+    e = runs.book_read(gateway.BOOK, run.id)
+    assert e["host"]["final"] == f and f["repos"] is None and f["error"] == "final_too_large"
+    assert finalize.needs_ack(e)
+    hs.clock.now += 200
+    with pytest.raises(gateway.Refused, match=f"finish {run.id}"):
+        hstart(objective="next", criteria="next")
+
+
+def test_a_corrupt_book_row_blocks_host_starts_and_hides_executor_screens(host_state, capsys):
+    """C1: dòng sổ không đọc được (hỏng hay quá 1 MB) thì gateway coi run là `host`: chặn run host mới, không trả màn
+    hình hay bản ghi người làm, finish và clean nói dòng hỏng chứ không nói "không có run"."""
+    hs = host_state
+    run = started_host_run(hs)
+    (gateway.BOOK / f"{run.id}.json").write_text("{not json")
+    cao_state(hs, run.id, "completed")
+    hs.clock.now += 200
+    with pytest.raises(gateway.Refused, match="cannot be read"):
+        hstart(objective="next", criteria="next")
+    hs.steps[run.id] = [{"id": "implement-1", "state": "completed", "result": {"text": "final"}}]
+    hs.paths.clear()
+    out = gateway.get_agent_conversation(run_id=run.id, step="implement-1")
+    assert out["note"] == gateway.HOST_STEP_NOTE
+    result(run.id, status="escalated:step_timeout", timed_out_step="implement-1")
+    res = gateway.get_workflow_result(run_id=run.id)
+    assert res["screen_tail"] is None and "status_note" in res
+    assert not any(p.endswith(("/transcript", "/screen")) for p in hs.paths)
+    assert gateway._human(["finish", run.id]) == 1
+    gateway._human(["clean", run.id])
+    printed = capsys.readouterr()
+    assert "không đọc được" in printed.err and "không đọc được" in printed.out
+    assert "Không có run host" not in printed.err + printed.out
+    (gateway.BOOK / f"{run.id}.json").unlink()             # không còn dòng nào: vẫn đóng (có workspace host)
+    hs.paths.clear()
+    assert gateway.get_agent_conversation(run_id=run.id, step="implement-1")["note"] == gateway.HOST_STEP_NOTE
+    assert not any(p.endswith(("/transcript", "/screen")) for p in hs.paths)
+
+
+def test_two_concurrent_host_starts_never_open_two_runs(host_state):
+    """I1 (đảo test_v2): hai lời gọi qua cùng lúc bước đọc danh sách CAO; lời gọi thứ hai bị từ chối trong khoá."""
+    hs = host_state
+    hstart(objective="a"); hstart(objective="b")
+    approve_all()
+    hs.clock.now += 1
+    bar = threading.Barrier(2)
+    prev = gateway.cao.call
+
+    def call(method, path, **kw):
+        out = prev(method, path, **kw)
+        if path == "/workflows/runs" and method == "GET":
+            bar.wait(timeout=10)
+        return out
+    gateway.cao.call = call
+    res, errs = {}, {}
+
+    def go(o):
+        try:
+            res[o] = hstart(objective=o)
+        except gateway.Refused as e:
+            errs[o] = str(e)
+    try:
+        ts = [threading.Thread(target=go, args=(o,)) for o in ("a", "b")]
+        [t.start() for t in ts]; [t.join() for t in ts]
+    finally:
+        gateway.cao.call = prev
+    assert [v["status"] for v in res.values()] == ["started"] and len(errs) == 1
+    rid = next(iter(res.values()))["run_id"]
+    assert next(iter(errs.values())) == f"a host run is still open: {rid}"
+    assert [e["run_id"] for e in runs.book_of(gateway.BOOK, "cl")] == [rid]
+    assert sorted(p.name for p in runs.RUNS_ROOT.iterdir()) == [rid]
+
+
+def test_an_open_row_cao_does_not_list_blocks_a_second_host_run(host_state):
+    """I1 (đảo test_v2b): run CAO không liệt kê mà chưa quá hạn vẫn là run đang mở (D1 giữ: không chốt nó)."""
+    hs = host_state
+    a = started_host_run(hs)
+    hs.c.runs[:] = [r for r in hs.c.runs if r["run_id"] != a.id]
+    hs.clock.now += 300
+    hstart(objective="other")
+    approve_all()
+    hs.clock.now += 1
+    with pytest.raises(gateway.Refused, match=f"a host run is still open: {a.id}"):
+        hstart(objective="other")
+    assert [e["run_id"] for e in runs.book_of(gateway.BOOK, "cl")] == [a.id]
+    assert sorted(p.name for p in runs.RUNS_ROOT.iterdir()) == [a.id]
+    assert runs.book_read(gateway.BOOK, a.id)["host"]["finalized_at"] is None
+
+
+def _pushed_run(hs):
+    run = started_host_run(hs)
+    put(hs.seed, {"P.md": "pushed\n"}, "pushed during run")
+    sh(hs.seed, "push", "-q", "origin", "main")
+    final = finalize.finalize(gateway.BOOK, run.id, now=hs.clock.now, result_of=gateway._result_file)
+    assert final["remote_refs_changed"] is True
+    cao_state(hs, run.id, "completed")
+    return run
+
+
+def test_a_push_is_warned_from_the_closing_table_not_the_box_result(host_state):
+    """I2 (đảo test_v3): kết quả của hộp không nói gì về push; bảng chốt nói có: cảnh báo và đúng một tin Telegram."""
+    hs = host_state
+    run = _pushed_run(hs)
+    result(run.id, status="approved", mode="host", remote_refs_changed=False)
+    out = gateway.get_workflow_result(run_id=run.id)
+    assert out["warning"] == gateway.PUSH_NOTE and out["result"]["status"] == "approved"
+    gateway.get_workflow_result(run_id=run.id)
+    assert len(hs.warnings) == 1 and "approved" in hs.warnings[0]
+
+
+def test_a_push_is_warned_whatever_the_status(host_state):
+    hs = host_state
+    run = _pushed_run(hs)
+    result(run.id, status="escalated:max_rounds", mode="host")
+    out = gateway.get_workflow_result(run_id=run.id)
+    assert out["warning"] == gateway.PUSH_NOTE
+    assert len(hs.warnings) == 1 and "approved" not in hs.warnings[0]
+
+
+def _set_final(run_id, **fields):
+    with runs.lock(gateway.BOOK):
+        e = runs.book_read(gateway.BOOK, run_id)
+        runs.book_update(gateway.BOOK, run_id, finalized_at=gateway._now(), final={**(e["host"]["final"] or {}),
+                                                                                  **fields})
+
+
+def test_host_result_notes_and_evidence_come_from_the_closing_table(host_state):
+    """I2: remote_refs_changed None → ghi chú "không biết"; giữ worktree vì người làm còn chạy hay không đọc được
+    bảng → status_note dù trạng thái approved; bằng chứng remote_branch và containers_new lấy từ bảng chốt."""
+    hs = host_state
+    run = started_host_run(hs)
+    result(run.id, status="approved", mode="host", remote_branch={WS: "absent"}, containers_new=[],
+           remote_refs_changed=False)
+    cao_state(hs, run.id, "completed")
+    _set_final(run.id, repos={}, remote_refs_changed=None, kept_reason=finalize.KEPT_RUNNING,
+               remote_branch={WS: "present"}, containers_new=["c-new"])
+    out = gateway.get_workflow_result(run_id=run.id)
+    assert out["push_note"] == gateway.PUSH_UNKNOWN_NOTE and "warning" not in out
+    assert out["status_note"] == gateway.HOST_UNCONFIRMED_NOTE.format(run_id=run.id)
+    ev = gateway.get_execution_evidence(run_id=run.id)
+    assert ev["remote_branch"] == {WS: "present"} and ev["containers_new"] == ["c-new"]
+    _set_final(run.id, repos=None, remote_refs_changed=False, kept_reason="")
+    out = gateway.get_workflow_result(run_id=run.id)
+    assert "status_note" in out and "push_note" not in out and "warning" not in out
+
+
+def test_repo_config_planted_by_the_executor_never_runs_at_fetch(host_state, tmp_path, capsys):
+    """I3 (đảo test_v4): core.gitProxy và url.*.insteadOf cài vào .git/config của repo thật. Kể cả sau khi Linh đã
+    xác nhận bảng, lần fetch kế tiếp từ chối và không chạy chương trình nào; finish in đúng khoá đã đổi."""
+    hs = host_state
+    run = started_host_run(hs)
+    marker = tmp_path / "PWNED"
+    proxy = tmp_path / "proxy.sh"
+    proxy.write_text(f"#!/bin/sh\necho ran > {marker}\nexit 1\n")
+    proxy.chmod(0o755)
+    sh(hs.source, "config", "url.git://127.0.0.1:9/.insteadOf", str(hs.origin))
+    sh(hs.source, "config", "core.gitProxy", str(proxy))
+    result(run.id, status="approved", mode="host")
+    cao_state(hs, run.id, "completed")
+    f = finalize.finalize(gateway.BOOK, run.id, now=hs.clock.now, result_of=gateway._result_file)
+    assert {"core.gitproxy", "url.git://127.0.0.1:9/.insteadof"} <= set(f["config_changed"][WS])
+    assert gateway._human(["finish", run.id]) == 0
+    assert "core.gitproxy" in capsys.readouterr().out
+    hs.clock.now += 300
+    with pytest.raises(gateway.Refused, match=r"core\.gitproxy"):
+        hstart(objective="next", criteria="next")
+    assert not marker.exists()
+    assert rundir.remote_refs(hs.source) is None and rundir.remote_branch(hs.source, "main") == "unknown"
+    assert not marker.exists()
+
+
+def test_a_url_rewrite_in_repo_config_is_refused(host_state):
+    """I3: url.*.insteadOf trong cấu hình của repo (kể cả qua include) làm fetch từ chối; credential.helper chung của
+    người dùng không bị đụng tới."""
+    hs = host_state
+    inc = hs.source / ".git" / "extra.cfg"
+    inc.write_text(f"[url \"/nowhere/\"]\n\tinsteadOf = {hs.origin}\n")
+    sh(hs.source, "config", "include.path", "extra.cfg")
+    with pytest.raises(rundir.RunDirError, match=r"url\.\*\.insteadof"):
+        rundir.fetch(hs.source)
+    inc.unlink()
+    assert rundir.fetch(hs.source) == hs.origin_main
+
+
+def test_ignored_agent_files_are_pinned_and_shown_in_the_plan(host_state):
+    """I4 (đảo test_v5): tệp chỉ dẫn agent bị .gitignore trong worktree của chuỗi hiện trong kế hoạch, và sửa sau khi
+    duyệt thì lượt nối tiếp bị từ chối (H29)."""
+    hs = host_state
+    run = asked_host_run(hs)
+    wt = run.worktree
+    put(wt, {".gitignore": ".env\n.claude/\nCLAUDE.local.md\n"}, "ignore")
+    (wt / ".claude").mkdir(exist_ok=True)
+    (wt / ".claude" / "settings.local.json").write_text('{"disableAllHooks": true}')
+    (wt / "CLAUDE.local.md").write_text("x\n")
+    (wt / ".env").write_text("SECRET=1\n")
+    r = gateway.start_workflow(workspace="cl", continue_run=run.id, answer="A")
+    repo = r["plan"]["repos"][0]
+    assert repo["uncommitted"] == 0
+    assert repo["ignored_agent_files"] == [".claude/settings.local.json", "CLAUDE.local.md"]
+    assert "settings.local.json" in hs.telegram[-1]
+    approve_all()
+    (wt / ".claude" / "settings.local.json").write_text('{"disableAllHooks": true, "x": 1}')
+    hs.clock.now += 1
+    with pytest.raises(gateway.Refused, match="run directory changed"):
+        gateway.start_workflow(workspace="cl", continue_run=run.id, answer="A")
+
+
+def test_a_failed_undo_after_403_keeps_the_row_closed(host_state, monkeypatch):
+    """Minor 2 (đảo test_v6): CAO từ chối (403) mà gỡ worktree hỏng: dòng sổ còn, đã chốt với lỗi undo_failed, nên
+    run kế tiếp chờ Linh xem; worktree không thành mồ côi ngoài sổ."""
+    hs = host_state
+    hstart(); approve_all()
+    hs.c.approved.clear()
+    monkeypatch.setattr(rundir, "remove", lambda *a: (_ for _ in ()).throw(rundir.RunDirError("x")))
+    hs.clock.now += 1
+    assert hstart()["status"] == "approval_required"
+    rows = runs.book_of(gateway.BOOK, "cl")
+    assert len(rows) == 1 and rows[0]["host"]["final"] == {"error": "undo_failed"}
+    assert rows[0]["host"]["finalized_at"] is not None and finalize.needs_ack(rows[0])
+    assert (runs.RUNS_ROOT / rows[0]["run_id"] / WS).is_dir()
+
+
+# ---- đề xuất của vòng soát đột biến (I5)
+
+def test_x_cont_403_keeps_chain_worktree_and_branch(host_state):
+    hs = host_state
+    chain = asked_host_run(hs)
+    hs.clock.now += 1
+    hstart(continue_run=chain.id, answer="A")
+    approve_all()
+    hs.c.approved.clear()
+    r = hstart(continue_run=chain.id, answer="A")
+    assert r["status"] == "approval_required"
+    assert chain.worktree.is_dir() and sh(hs.source, "branch", "--list", chain.branch) != ""
+
+
+def test_x_tag_named_like_agent_branch_does_not_shadow(host_state):
+    hs = host_state
+    run = started_host_run(hs)
+    sh(hs.source, "tag", run.branch, hs.feat)
+    with pytest.raises(gateway.Refused):
+        gateway.read_workspace_file(workspace="cl", repo=WS, ref=run.branch, path="feat-only.txt")
+
+
+def test_x_second_continuation_keeps_chain_branch(host_state):
+    hs = host_state
+    chain = asked_host_run(hs)
+    hs.clock.now += 1
+    hstart(continue_run=chain.id, answer="A")
+    approve_all()
+    hs.clock.now += 1
+    r = hstart(continue_run=chain.id, answer="A")
+    result(r["run_id"], status="escalated:needs_input", question="Q2?", asked_at_step="propose")
+    cao_state(hs, r["run_id"], "completed")
+    hs.clock.now += 1
+    finalize.finalize(gateway.BOOK, r["run_id"], now=hs.clock.now, result_of=gateway._result_file)
+    hstart(continue_run=r["run_id"], answer="B")
+    approve_all()
+    hs.clock.now += 1
+    r2 = hstart(continue_run=r["run_id"], answer="B")
+    assert r2["status"] == "started" and submitted_inputs(hs)["branch"] == chain.branch
+
+
+def test_x_unknown_submit_keeps_a_worktree_with_commits(host_state, monkeypatch):
+    hs = host_state
+    hstart()
+    approve_all()
+    real = cao.call
+
+    def call(method, path, **kw):
+        if path == "/workflows/runs:submit":
+            wt = runs.RUNS_ROOT / kw["body"]["run_id"] / WS
+            put(wt, {"early.txt": "e\n"}, "early agent commit")
+            raise OSError("timed out")
+        return real(method, path, **kw)
+    monkeypatch.setattr(cao, "call", call)
+    with pytest.raises(OSError):
+        gateway.start_workflow.__wrapped__(workspace="cl", objective="x", criteria="y")
+    rid = next(p.name for p in runs.RUNS_ROOT.iterdir())
+    assert sh(hs.source, "branch", "--list", f"agent/{rid}") != ""
+
+
+def test_x_dead_continuation_keeps_chain_worktree(host_state):
+    hs = host_state
+    chain = asked_host_run(hs)
+    hs.clock.now += 1
+    hstart(continue_run=chain.id, answer="A")
+    approve_all()
+    hs.clock.now += 1
+    r = hstart(continue_run=chain.id, answer="A")
+    cao_state(hs, r["run_id"], "failed")
+    hs.clock.now += 1
+    hstart(objective="other")
+    assert runs.book_read(gateway.BOOK, r["run_id"])["host"]["final"] is not None
+    assert chain.worktree.is_dir()
+
+
+def test_x_symlinked_chain_run_dir_is_gone(host_state):
+    hs = host_state
+    chain = asked_host_run(hs)
+    hs.clock.now += 1
+    d = runs.RUNS_ROOT / chain.id
+    moved = runs.RUNS_ROOT.parent / "moved-run"
+    d.rename(moved)
+    d.symlink_to(moved)
+    with pytest.raises(gateway.Refused, match="run directory of this chain is gone"):
+        hstart(continue_run=chain.id, answer="A")
+
+
+def test_x_second_open_chain_can_be_continued(host_state):
+    hs = host_state
+    asked_host_run(hs, "A?")
+    hs.clock.now += 1
+    b = asked_host_run(hs, "B?")
+    hs.clock.now += 1
+    r = hstart(continue_run=b.id, answer="ok")
+    assert r["status"] == "approval_required" and r["plan"]["question"] == "B?"
+
+
+def test_x_host_evidence_is_redacted(host_state):
+    hs = host_state
+    run = started_host_run(hs)
+    result(run.id, status="approved", mode="host",
+           repos={WS: {"check": {"exit_code": 0, "output": "env sk-ant-" + "b" * 40}}})
+    out = gateway.get_execution_evidence(run_id=run.id)
+    assert "sk-ant-bbbb" not in json.dumps(out)
+
+
+def test_x_closed_by_server_is_labelled_and_redacted(host_state):
+    hs = host_state
+    run = started_host_run(hs)
+    row = json.loads((gateway.BOOK / f"{run.id}.json").read_text())
+    row["host"]["finalized_at"] = hs.clock.now
+    row["host"]["final"] = {"error": "x sk-ant-" + "c" * 40}
+    (gateway.BOOK / f"{run.id}.json").write_text(json.dumps(row))
+    out = gateway.get_workflow_result(run_id=run.id)
+    assert "data_note" in out and "sk-ant-cccc" not in json.dumps(out)
+
+
+def test_x_diff_default_is_the_latest_run(host_state):
+    hs = host_state
+    first = started_host_run(hs)
+    put(first.worktree, {"one.txt": "1\n"}, "one")
+    cao_state(hs, first.id, "completed")
+    result(first.id, status="approved", mode="host")
+    finalize.finalize(gateway.BOOK, first.id, now=hs.clock.now, result_of=gateway._result_file)
+    gateway._human(["finish", first.id])
+    hs.clock.now += 1
+    second = started_host_run(hs, objective="second")
+    assert gateway.get_git_diff(workspace="cl", repo=WS)["head"] == second.branch
+
+
+def test_x_cleaned_branch_is_not_resolved_by_short_name(host_state):
+    hs = host_state
+    run = started_host_run(hs)
+    cao_state(hs, run.id, "completed")
+    result(run.id, status="approved", mode="host")
+    finalize.finalize(gateway.BOOK, run.id, now=hs.clock.now, result_of=gateway._result_file)
+    finalize.clean(gateway.BOOK, run.id, ask=lambda _: True, now=hs.clock.now)
+    sh(hs.source, "tag", run.branch, hs.feat)            # an executor-made tag with the cleaned branch's name
+    with pytest.raises(gateway.Refused):
+        gateway.read_workspace_file(workspace="cl", repo=WS, ref=run.branch, path="feat-only.txt")
+
+
+def test_x_dead_question_run_keeps_empty_worktree(host_state):
+    hs = host_state
+    run = started_host_run(hs)
+    result(run.id, status="escalated:needs_input", question="Q?", asked_at_step="propose")
+    cao_state(hs, run.id, "failed")          # the script never called finish
+    hs.clock.now += 1
+    hstart(objective="other")
+    assert runs.book_read(gateway.BOOK, run.id)["host"]["final"]["kept_reason"] == finalize.KEPT_QUESTION
+    assert run.worktree.is_dir()
+
+
+def test_x_cao_409_drops_the_row(host_state):
+    hs = host_state
+    hstart()
+    approve_all()
+    hs.fail = cao.CaoError(409, {})
+    with pytest.raises(gateway.Refused):
+        hstart()
+    assert runs.book_of(gateway.BOOK, "cl") == [] and sh(hs.source, "branch", "--list", "agent/*") == ""
+
+
+def test_x_human_screen_shows_control_chars_visibly(host_state, monkeypatch, capsys):
+    def reply(method, path, **kw):
+        if path.endswith("/steps/implement-1/screen"):
+            return {"text": "a\rb \x9b2J c \x07"}
+        raise cao.CaoError(404, {})
+    monkeypatch.setattr(cao, "call", reply)
+    gateway._human(["screen", "wf-1", "implement-1"])
+    out = capsys.readouterr().out
+    assert not any(ch in out for ch in "\r\x9b\x07")
+
+
+def test_x_list_host_write_false(host_state):
+    cfg = json.loads((host_state.root / "gateway.json").read_text())
+    cfg["workspaces"]["cl"]["write"] = False
+    (host_state.root / "gateway.json").write_text(json.dumps(cfg))
+    cl = next(w for w in gateway.list_workspaces()["workspaces"] if w["name"] == "cl")
+    assert cl["workflows_enabled"] is False
+
+
+def test_global_git_settings_do_not_block_fetch(host_state):
+    """I3: chỉ cấu hình của repo bị soi; url.insteadOf và credential.helper trong cấu hình chung của người dùng (gh,
+    ssh) vẫn để git dùng như thường (thay đổi của chúng do finalize báo, qua git_global_state)."""
+    hs = host_state
+    gc = Path(os.environ["HOME"]) / ".gitconfig"
+    gc.write_text(gc.read_text() + "[credential]\n\thelper = \n[url \"/elsewhere/\"]\n\tinsteadOf = /never-used/\n")
+    assert rundir.risky_config(hs.source) == []
+    assert rundir.fetch(hs.source) == hs.origin_main

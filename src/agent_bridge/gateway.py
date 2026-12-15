@@ -101,9 +101,20 @@ UNVERIFIED_NOTE = ("escalated:unverified means the reviewer approved but the ser
                    "been running), so the run is not approved; the user can see the details on the server with "
                    "python -m agent_bridge.gateway finish {run_id}")
 PUSH_NOTE = ("WARNING: the refs on origin changed while the run was open: something was pushed to the remote, by this run "
-             "or by someone else. The status says approved, but check the remote before trusting this run.")
+             "or by someone else. Check the remote before trusting this run, whatever its status says.")
+PUSH_UNKNOWN_NOTE = ("the server could not compare the refs on origin before and after this run, so whether anything was "
+                     "pushed is unknown; check the remote before trusting this run")
+HOST_UNCONFIRMED_NOTE = ("the server could not confirm the final state of this run's branch (the executor may still have "
+                         "been running when the run was closed, or the branch table could not be read or stored), so "
+                         "do not trust the status, commits or diff of this result; the user can see the details on "
+                         "the server with python -m agent_bridge.gateway finish {run_id}")
+BOOK_UNREADABLE_NOTE = ("the server's run book entry for this run cannot be read, so what the run changed is unknown; "
+                        "treat the result as unverified and tell the user to look at the server")
 HOST_EVIDENCE_NOTE = ("the executor of a host workspace runs on the host with the user's account; there is no network "
                       "log for it")
+BOOK_UNREADABLE = ("the run book on the server has an entry that cannot be read (run {run_id}), so the server cannot tell "
+                   "what that run changed and refuses new host runs. The user runs python -m agent_bridge.gateway "
+                   "finish {run_id} at the machine to see what to do")
 ACK_NEEDED = ("run {run_id} of this workspace ended with something the user must look at on the server (a change to the "
               "real repository, a change on origin, a warning, or a branch table that could not be read). The user "
               "runs python -m agent_bridge.gateway finish {run_id} at the machine; then call start_workflow again")
@@ -330,6 +341,32 @@ def _hcfg(name: str, cfg: dict) -> dict:
         return _host_config(name, cfg)
     except ValueError as e:  # gateway kiểm lúc khởi động; tệp sửa sau đó thì chỉ workspace này hỏng
         raise Refused(f"the configuration of workspace {name!r} is not valid on the server", detail=str(e)) from None
+
+
+def _book_entry(run_id: str, r: dict | None = None) -> tuple[bool, dict | None]:
+    """(run có là của workspace `host` không, dòng sổ đọc được hay None). Đóng khi không biết (C1): dòng sổ có mà
+    không đọc được (hỏng, sai khuôn, quá 1 MB) là `host`; không có dòng sổ thì theo workspace CAO ghi cho run, và khi
+    CAO không nói thì là `host` nếu có workspace `host` nào trong cấu hình."""
+    entry = runs.book_read(BOOK, run_id)
+    cfgs = _config()
+    if entry is not None:
+        return entry.get("mode") == "host" or _is_host(cfgs.get(entry["workspace"])), entry
+    path = runs._file(BOOK, run_id)
+    if path is not None and os.path.lexists(path):
+        return True, None
+    wd = (r or {}).get("working_directory")
+    if isinstance(wd, str) and wd.startswith("/workspace/"):
+        return _is_host(cfgs.get(wd.removeprefix("/workspace/"))), None
+    return any(_is_host(c) for c in cfgs.values()), None
+
+
+def _unreadable_rows() -> list[str]:
+    """Tên các tệp trong sổ run không đọc được thành dòng sổ (hỏng, sai khuôn, quá 1 MB)."""
+    try:
+        names = sorted(BOOK.glob("*.json"))
+    except OSError:
+        return ["?"]
+    return [f.stem for f in names if runs.book_read(BOOK, f.stem) is None]
 
 
 _SLOTS = threading.BoundedSemaphore(3)  # ponytail: trần số sandbox chạy cùng lúc; đủ cho một người dùng
@@ -924,7 +961,11 @@ def _warn_push(run_id: str, approved: bool) -> None:
 
 def _ack_gate(workspace: str) -> None:
     """Run `host` kế tiếp của workspace bị từ chối khi một run trước đã chốt có điều Linh phải xem mà Linh chưa chạy
-    `finish` (finalize.needs_ack): cấu hình cài vào trong run N không thành nền được chấp nhận của run N+1."""
+    `finish` (finalize.needs_ack): cấu hình cài vào trong run N không thành nền được chấp nhận của run N+1. Một tệp sổ
+    run không đọc được (của bất kỳ workspace nào) cũng chặn: không biết run đó đã đổi gì (C1)."""
+    bad = _unreadable_rows()
+    if bad:
+        raise Refused(BOOK_UNREADABLE.format(run_id=runs.plain_line(bad[0])[:100]))
     for e in _host_rows(workspace):
         if finalize.needs_ack(e):
             if (e["host"].get("final") or {}).get("remote_refs_changed") is True:
@@ -939,11 +980,13 @@ def _host_pre(primary: Path) -> dict:
             "git_global_before": rundir.git_global_state(primary), "containers_before": rundir.containers()}
 
 
-def _undo_host(made: dict, *, sure: bool) -> None:
+def _undo_host(made: dict, *, sure: bool) -> bool:
     """Gỡ thứ lời gọi này tạo cho một run. `sure`: CAO chắc chắn không nhận (403, 409) hay chưa nộp gì: gỡ worktree và
-    nhánh. Không chắc: chỉ gỡ worktree còn rỗng. Lượt nối tiếp không tạo worktree: không gỡ gì."""
+    nhánh. Không chắc: chỉ gỡ worktree còn rỗng. Lượt nối tiếp không tạo worktree: không gỡ gì. False khi một lần gỡ
+    hỏng (đã ghi sổ kiểm toán)."""
     if not made["new"]:
-        return
+        return True
+    ok = True
     for n, r in made["repos"].items():
         try:
             if sure:
@@ -951,10 +994,12 @@ def _undo_host(made: dict, *, sure: bool) -> None:
             else:
                 rundir.remove_if_empty(Path(r["source"]), made["run_dir"] / n, r["base"], made["branch"])
         except rundir.RunDirError as e:
+            ok = False
             with contextlib.suppress(OSError):
                 _audit("start_workflow:undo", {"run_id": made["run_id"], "repo": n}, time.time(), str(e)[:300])
     with contextlib.suppress(OSError):   # rundir.remove không xoá thư mục run; còn gì trong đó thì để nguyên
         os.rmdir(made["run_dir"])
+    return ok
 
 
 def _make_host_run(workspace: str, run_id: str, inputs: dict, ctx: dict, pre: dict) -> dict:
@@ -981,7 +1026,7 @@ def _make_host_run(workspace: str, run_id: str, inputs: dict, ctx: dict, pre: di
             runs.book_write(BOOK, run_id, workspace=workspace, inputs=inputs,
                             chain=run_id if cont is None else cont["chain"], now=_now(), host=host)
     except (OSError, ValueError, rundir.RunDirError) as e:
-        _undo_host(made, sure=True)
+        _undo_host(made, sure=True)   # chưa có dòng sổ: gỡ hỏng thì chỉ sổ kiểm toán ghi
         raise Refused("the run could not be prepared on the server (run book or repository state), so nothing was "
                       "submitted and this approval is used up; see the gateway audit log",
                       detail=f"{type(e).__name__}: {e}"[:300]) from None
@@ -1052,7 +1097,9 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
                  "continue_run": continue_run if cont else "", "question": cont["question"] if cont else "",
                  "answer": answer if cont else "", "abandons": "", "mode": "host", "deliver": level,
                  "repos": [{"name": n, "base": bases[n], "uncommitted": pin[n]["dirty"] if pin else 0,
-                            "head": pin[n]["head"] if pin else ""} for n in names]}
+                            "head": pin[n]["head"] if pin else "",
+                            **({"ignored_agent_files": [redact(runs.plain_line(f)) for f in pin[n]["ignored_agent"]]}
+                               if pin else {})} for n in names]}
     ctx = {"cont": cont, "sources": sources}
     pre = _host_pre(sources[primary]) if probe is not None and probe["approved_at"] is not None else None
     with _START, runs.lock(PENDING):
@@ -1075,6 +1122,10 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
                         runs.pending_drop(PENDING, pend["plan_ref"])
                     raise Refused("the run directory changed after the plan was made; call start_workflow again "
                                   "to get a new plan to approve")
+            if ready:   # I1: trong khoá, trước khi giành lượt duyệt; danh sách của CAO đọc ngoài khoá có thể đã cũ
+                still = next((e["run_id"] for e in finalize._host_rows(BOOK) if runs.book_running(e, _now())), None)
+                if still:
+                    raise Refused(f"a host run is still open: {still}")
             if pend:  # tiêu lượt duyệt TRƯỚC khi tạo hay nộp, như chặng 1
                 try:
                     runs.pending_drop(PENDING, pend["plan_ref"])
@@ -1095,17 +1146,21 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
                 status = e.status if isinstance(e, cao.CaoError) else None
                 if made is not None:
                     sure = status in (403, 409)   # CAO chắc chắn không nhận: gỡ hết, như chưa có gì
+                    # Gỡ TRƯỚC khi bỏ dòng sổ: gỡ hỏng thì dòng còn, đã chốt, nên Linh thấy worktree sót lại (Minor 2).
+                    undone = _undo_host(made, sure=True) if sure else None
                     try:
                         with runs.lock(BOOK):
-                            if sure:
+                            if undone:
                                 runs.book_drop(BOOK, run_id)
-                            else:   # không rõ CAO có chạy không: cổng ngừng phục vụ run này, chỉ gỡ worktree rỗng
-                                runs.book_update(BOOK, run_id, finalized_at=_now(), final={"error": "submit_unknown"})
+                            else:   # không rõ CAO có chạy không, hay gỡ hỏng: cổng ngừng phục vụ run này
+                                runs.book_update(BOOK, run_id, finalized_at=_now(),
+                                                 final={"error": "undo_failed" if sure else "submit_unknown"})
                     except (OSError, ValueError) as ex:   # không che lỗi nộp; vẫn gỡ thứ gỡ được
                         with contextlib.suppress(OSError):
                             _audit("start_workflow:run_book", {"run_id": run_id}, time.time(),
                                    f"{type(ex).__name__}: {ex}"[:300])
-                    _undo_host(made, sure=sure)
+                    if not sure:   # chỉ gỡ worktree còn rỗng, sau khi cổng đã ngừng phục vụ run
+                        _undo_host(made, sure=False)
                 plan = PLAN.search(json.dumps(e.body)) if status == 403 else None
                 if not plan:   # kể cả nộp không rõ kết quả: ném như chặng 1, lượt duyệt đã tiêu
                     raise
@@ -1247,14 +1302,17 @@ def get_workflow_result(*, run_id: str) -> dict:
     explains escalated:unverified; warning is set when something was pushed to origin during an approved run; a run
     that ended without its own result has closed_by_server, what the server recorded when it closed the run."""
     r, res = _run(run_id), _result_file(run_id)
-    entry = runs.book_read(BOOK, run_id)
-    host = entry is not None and entry.get("mode") == "host"
+    host, entry = _book_entry(run_id, r)
+    final = (entry["host"].get("final") if entry is not None and entry.get("mode") == "host" else None) \
+        if host else None
     if res is None:
         out = {"run_id": run_id, "state": r.get("state"), "result": None,
                "note": "no result yet (still running, cancelled, or failed before the end)"}
-        if host and entry["host"].get("final") is not None:   # run kết thúc mà kịch bản không gọi finish (R12)
-            out["closed_by_server"] = _host_final(entry["host"]["final"])
+        if final is not None:   # run kết thúc mà kịch bản không gọi finish (R12)
+            out["closed_by_server"] = _host_final(final)
             out["data_note"] = DATA_NOTE
+        if host and entry is None:
+            out["status_note"] = BOOK_UNREADABLE_NOTE
         return out
     step = res.get("timed_out_step")
     if res.get("status") != "escalated:step_timeout":
@@ -1274,11 +1332,20 @@ def get_workflow_result(*, run_id: str) -> dict:
         if "continue_of" in shown:
             shown["continue_of"] = c if isinstance(c, str) and runs._REF.fullmatch(c) else ""
         extra["data_note"] = DATA_NOTE
-        if res.get("status") == "escalated:unverified":
+        # I2: push, giữ worktree và bảng đầu nhánh lấy từ bảng chốt trong sổ (gateway ghi), không từ tệp kết quả của
+        # hộp (kịch bản ghi), với mọi trạng thái.
+        f = final if isinstance(final, dict) else {}
+        if entry is None:
+            extra["status_note"] = BOOK_UNREADABLE_NOTE
+        elif res.get("status") == "escalated:unverified":
             extra["status_note"] = UNVERIFIED_NOTE.format(run_id=run_id)
-        if res.get("status") == "approved" and res.get("remote_refs_changed") is True:
+        elif f.get("kept_reason") == finalize.KEPT_RUNNING or f.get("repos") is None:
+            extra["status_note"] = HOST_UNCONFIRMED_NOTE.format(run_id=run_id)
+        if f.get("remote_refs_changed") is True:
             extra["warning"] = PUSH_NOTE
-            _warn_push(run_id, approved=True)
+            _warn_push(run_id, approved=res.get("status") == "approved")
+        elif f.get("remote_refs_changed") is not False:
+            extra["push_note"] = PUSH_UNKNOWN_NOTE
     if "timed_out_step" in shown:
         step = shown["timed_out_step"]
         shown["timed_out_step"] = step if isinstance(step, str) and STEP.fullmatch(step) else ""
@@ -1317,8 +1384,7 @@ def get_agent_conversation(*, run_id: str = "", step: str = "", conversation_id:
     known = [s.get("id") for s in r.get("steps") or []]
     if step not in known:
         raise Refused(f"unknown step; this run has: {sorted(known, key=lambda i: _step_order({'id': i}))}")
-    entry = runs.book_read(BOOK, run_id)
-    if entry is not None and entry.get("mode") == "host" and EXECUTOR_STEP.fullmatch(step):
+    if _book_entry(run_id, r)[0] and EXECUTOR_STEP.fullmatch(step):
         # H21: người làm `host` chạy bằng tài khoản của Linh; màn hình và bản ghi của nó không bao giờ ra ngoài
         final = next(((s.get("result") or {}).get("text") or "" for s in r.get("steps") or [] if s.get("id") == step), "")
         text = f"[final answer of this step]\n{final}" if isinstance(final, str) and final else ""
@@ -1557,15 +1623,17 @@ def get_execution_evidence(*, run_id: str) -> dict:
     gate_log (each job the server ran for the run: job, step, exit code, seconds), the check of each repo,
     remote_branch (whether the run's branch exists on origin), containers_new, and no network log."""
     r, res = _run(run_id), _result_file(run_id) or {}
-    entry = runs.book_read(BOOK, run_id)
-    if entry is not None and entry.get("mode") == "host":
+    host, entry = _book_entry(run_id, r)
+    if host:
         repos = res.get("repos") if isinstance(res.get("repos"), dict) else {}
+        h = entry.get("host") if entry is not None else None
+        f = (h.get("final") if isinstance(h, dict) else None) or {}   # I2: từ bảng chốt, không từ tệp của hộp
         return _clean({
             "run_id": run_id, "state": r.get("state"), "started_at": r.get("started_at"),
             "finished_at": r.get("finished_at"), "status": res.get("status"),
             "check": {n: v.get("check") for n, v in repos.items() if isinstance(v, dict)},
-            "verdicts": res.get("log"), "remote_branch": res.get("remote_branch"),
-            "containers_new": res.get("containers_new"), "gate_log": _gate_log(run_id),
+            "verdicts": res.get("log"), "remote_branch": f.get("remote_branch"),
+            "containers_new": f.get("containers_new"), "gate_log": _gate_log(run_id),
             "steps": [{"step": s.get("id"), "state": s.get("state"), "attempts": s.get("attempts")}
                       for s in sorted(r.get("steps") or [], key=_step_order)],
             "sandbox_egress": None, "note": HOST_EVIDENCE_NOTE})
@@ -1636,6 +1704,7 @@ _line = runs.plain_line   # tên do người làm đặt: một xuống dòng kh
 _PARTS = {"head": "commit đang mở", "branch": "nhánh đang mở", "status": "tệp chưa commit",
           "refs": "nhánh, tag hay stash của repo", "gitdir": "cấu hình, hook hay info/ trong thư mục .git",
           "tracking": "ref theo dõi origin (refs/remotes, như origin/main)",
+          "config": "cấu hình git của repo (.git/config và tệp include)",
           "unreadable": "không đọc được", "no_record_before": "không có bản ghi trước run"}
 _KEPT = {finalize.KEPT_RUNNING: "phiên người làm còn chạy", finalize.KEPT_UNREADABLE: "không đọc được bảng đầu nhánh",
          finalize.KEPT_ASKED: "kịch bản yêu cầu giữ", finalize.KEPT_QUESTION: "run dừng để hỏi anh",
@@ -1673,6 +1742,9 @@ def _final_lines(e: dict) -> list[str]:
     for name, parts in (f.get("source_changed_parts") or {}).items():
         out.append(f"Repo thật {name} đã đổi trong lúc run: " + ", ".join(_PARTS.get(p, p) for p in parts)
                    + ". Chỉ báo, không sửa gì.")
+    for name, keys in (f.get("config_changed") or {}).items():
+        out.append(f"Khoá cấu hình git của repo {name} đã thêm, bỏ hay đổi giá trị: " + ", ".join(_line(k) for k in keys)
+                   + ". Khoá có thể chạy chương trình khi gọi origin làm mọi lần fetch sau bị từ chối tới khi gỡ.")
     if f.get("remote_refs_changed") is True:
         out.append("CẢNH BÁO: ref trên origin đã đổi trong lúc run mở: có thứ đã được push lên remote (bởi run này "
                    "hay người khác). Kiểm remote.")
@@ -1704,6 +1776,11 @@ def _human(argv: list[str]) -> int:
     if argv[0] == "finish":
         run_id = _name(argv[1], "run id")
         e = runs.book_read(BOOK, run_id)
+        if e is None and os.path.lexists(BOOK / f"{run_id}.json"):
+            print(f"Dòng sổ của run {run_id} không đọc được (hỏng, sai khuôn hay quá lớn): {BOOK / f'{run_id}.json'}. "
+                  "Gateway không biết run đó đã đổi gì nên từ chối mọi run host mới. Xem worktree và repo thật của "
+                  "run, rồi chuyển tệp đó ra khỏi thư mục sổ để mở lại.", file=sys.stderr)
+            return 1
         if e is None or e.get("mode") != "host":
             print(f"Không có run host tên {run_id} trong sổ.", file=sys.stderr)
             return 1

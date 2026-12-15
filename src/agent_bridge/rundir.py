@@ -55,8 +55,11 @@ LIST_MAX = 200          # dòng commit, tệp dở, tệp trong diff --stat
 _HEX40 = re.compile(r"[0-9a-f]{40}")
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")          # như gateway.NAME
 _BRANCH = re.compile(r"agent/[A-Za-z0-9][A-Za-z0-9._-]{0,79}")   # agent/<mã run>, mã run như runs._REF
-_AGENT_NAMES = {b"AGENTS.md", b"CLAUDE.md", b"CLAUDE.local.md"}
+_AGENT_NAMES = {b"AGENTS.md", b".mcp.json"}     # cùng mọi CLAUDE*.md (_is_agent_file)
 _AGENT_DIRS = {b".claude", b".codex"}
+_AGENT_SPECS = (":(glob)**/.claude/**", ":(glob)**/.codex/**", ":(glob)**/CLAUDE*.md", ":(glob)**/AGENTS.md",
+                ":(glob)**/.mcp.json")
+IGNORED_SHOWN = 20      # tên tệp chỉ dẫn agent bị .gitignore hiện trong kế hoạch
 _CHUNK = 1 << 20
 
 
@@ -123,9 +126,47 @@ def _git(path: Path | str, *args: str, timeout: float = GIT_TIMEOUT,
     return _run([_git_bin(), *GIT_FLAGS, "-C", str(path), *args], timeout=timeout, env=_env(env))
 
 
+# Khoá cấu hình của repo (phạm vi local và worktree, kể cả tệp include) làm lệnh tới origin chạy một chương trình hay
+# nói với chỗ khác (I3): người làm ghi được .git/config chung từ worktree của nó. Không ghim được hết ở dòng lệnh:
+# `-c credential.helper=` xoá luôn helper chung của Linh (gh), url.*.insteadOf không có giá trị "tắt". Nên tìm và từ
+# chối. core.sshCommand và remote.origin.uploadpack đã ghim ở dòng lệnh (REMOTE_FLAGS, UPLOAD_PACK).
+_RISKY = re.compile(rb"(url|credential|http|protocol)\..*|core\.(gitproxy|askpass|alternaterefscommand)"
+                    rb"|remote\.origin\.(vcs|proxy|proxyauthmethod|receivepack)", re.S)
+CONFIG_KEYS_MAX = 1000
+
+
+def _local_config(path: Path | str) -> dict[bytes, list[bytes]] | None:
+    """{khoá: [giá trị]} của cấu hình repo phạm vi local và worktree, kể cả tệp include. Hỏng thì None."""
+    p = _git(path, "config", "--list", "--show-scope", "--includes", "-z")
+    if not _ok(p):
+        return None
+    out: dict[bytes, list[bytes]] = {}
+    items = p.stdout.split(b"\0")
+    for scope, kv in zip(items[::2], items[1::2]):
+        if scope in (b"local", b"worktree"):
+            key, _, value = kv.partition(b"\n")
+            out.setdefault(key, []).append(scope + b"\0" + value)
+    return out
+
+
+def _shown_key(key: bytes) -> str:
+    """Tên khoá để báo, không có tiểu mục (url.<địa chỉ có thể mang token>.insteadof thành url.*.insteadof)."""
+    parts = _text(key).split(".")
+    return f"{parts[0]}.*.{parts[-1]}" if len(parts) > 2 else ".".join(parts)
+
+
+def risky_config(path: Path | str) -> list[str] | None:
+    """Khoá `_RISKY` có trong cấu hình của repo (tên đã bỏ tiểu mục), [] khi không có, None khi không đọc được."""
+    cfg = _local_config(path)
+    return None if cfg is None else sorted({_shown_key(k) for k in cfg if _RISKY.fullmatch(k.lower())})
+
+
 def _remote_git(path: Path | str, *args: str, timeout: float = GIT_TIMEOUT,
                 env: Mapping | None = None) -> subprocess.CompletedProcess | None:
-    """Một lệnh tới origin (`fetch` hay `ls-remote`, args[0]) với chương trình nói với remote đã ghim."""
+    """Một lệnh tới origin (`fetch` hay `ls-remote`, args[0]) với chương trình nói với remote đã ghim. Cấu hình repo
+    có khoá `_RISKY` (hay không đọc được) thì không chạy, trả None."""
+    if risky_config(path) != []:
+        return None
     cmd, *rest = args
     return _run([_git_bin(), *GIT_FLAGS, *REMOTE_FLAGS, "-C", str(path), cmd, UPLOAD_PACK, *rest], timeout=timeout,
                 env=_env(env))
@@ -156,6 +197,14 @@ def fetch(source: Path, *, timeout: int = 45, env: Mapping | None = None) -> str
     """Đưa `refs/remotes/origin/main` về đúng `main` trên origin và trả SHA của nó. Hỏng hay quá hạn là lỗi: không bao
     giờ trả một origin/main cũ."""
     err = RunDirError(f"fetching {Path(source).name} failed; the run is refused")
+    risky = risky_config(source)
+    if risky is None:
+        raise err
+    if risky:
+        raise RunDirError(f"the git settings of repository {Path(source).name} (.git/config or a file it includes) "
+                          f"have keys that could run a program or redirect origin when fetching: {', '.join(risky)}. "
+                          "The run is refused; the user removes them on the server (git config --unset) and tries "
+                          "again")
     p = _remote_git(source, "fetch", "--no-write-fetch-head", "--no-auto-gc", "--no-tags", "--no-recurse-submodules",
              "origin", "+refs/heads/main:refs/remotes/origin/main", timeout=timeout, env=env)
     if not _ok(p):
@@ -290,13 +339,24 @@ def _entry(root_fd: int, rel: bytes) -> bytes:
             os.close(fd)
 
 
+def _ignored_agent(path: Path | str) -> list[bytes] | None:
+    """Tệp chỉ dẫn agent (.claude/, .codex/, CLAUDE*.md, AGENTS.md, .mcp.json) mà .gitignore che: Claude Code vẫn đọc
+    chúng (I4). Hỏng thì None."""
+    p = _git(path, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", *_AGENT_SPECS)
+    if not _ok(p):
+        return None
+    return sorted(f for f in p.stdout.split(b"\0") if f and _is_agent_file(f))
+
+
 def state(worktree: Path, base: str) -> dict:
-    """`{"head", "dirty", "digest"}` của một worktree. digest phủ base, head, và mỗi tệp đã sửa hay mới (không bị
-    .gitignore) cùng nội dung của nó. Không ghi gì vào repo."""
+    """`{"head", "dirty", "digest", "ignored_agent"}` của một worktree. digest phủ base, head, mỗi tệp đã sửa hay mới
+    (không bị .gitignore) và mỗi tệp chỉ dẫn agent bị .gitignore, cùng nội dung của nó. ignored_agent: tên các tệp chỉ
+    dẫn agent bị .gitignore (tối đa IGNORED_SHOWN, thêm một dòng đếm phần còn lại). Không ghi gì vào repo."""
     _check_base(base)
     head = _sha(worktree, "HEAD")
     paths = _status(worktree)
-    if head is None or paths is None:
+    ignored = _ignored_agent(worktree)
+    if head is None or paths is None or ignored is None:
         raise RunDirError("reading the worktree state failed")
     h = hashlib.sha256(b"base " + base.encode() + b"\0head " + head.encode() + b"\0")
     try:
@@ -304,11 +364,14 @@ def state(worktree: Path, base: str) -> dict:
     except OSError:
         raise RunDirError("reading the worktree state failed") from None
     try:
-        for rel in sorted(set(paths)):
+        for rel in sorted(set(paths) | set(ignored)):
             h.update(rel + b"\0" + _entry(root, rel) + b"\0")
     finally:
         os.close(root)
-    return {"head": head, "dirty": len(paths), "digest": "sha256:" + h.hexdigest()}
+    shown = [_text(f)[:200] for f in ignored[:IGNORED_SHOWN]]
+    if len(ignored) > IGNORED_SHOWN:
+        shown.append(f"(+{len(ignored) - IGNORED_SHOWN} more)")
+    return {"head": head, "dirty": len(paths), "digest": "sha256:" + h.hexdigest(), "ignored_agent": shown}
 
 
 # %(symref): một ref biến thành symref (main -> agent/<run>) giữ nguyên objectname, nên phải băm cả đích của nó.
@@ -387,7 +450,8 @@ def _gitdir_digest(source: Path | str) -> str:
 
 
 def source_state(source: Path) -> dict:
-    """`{"head", "branch", "status", "refs", "tracking", "gitdir"}` của checkout chính. Chỉ đọc, không ghi gì.
+    """`{"head", "branch", "status", "refs", "tracking", "gitdir", "config"}` của checkout chính. Chỉ đọc, không ghi
+    gì. config: {khoá cấu hình của repo: băm giá trị}, để `finish` nói khoá nào đổi (I3).
     head, branch, status: nhánh đang mở và tệp chưa commit (tên và trạng thái, không đọc nội dung tệp).
     refs, gitdir: phần dùng chung với mọi worktree, người làm ghi được từ worktree của nó (R41): ref của Linh (commit
     lên main, stash) và tệp trong thư mục .git chung (cấu hình, hook, info/exclude)."""
@@ -401,15 +465,38 @@ def source_state(source: Path) -> dict:
     # refs: nhánh, tag, stash, notes, replace dùng chung mà git của Linh đọc; trừ refs/heads/agent/* (nhánh các run).
     # tracking: refs/remotes/*, riêng ra vì fetch được phép ghi; người làm dời được origin/main của Linh, và `clean`
     # dựa vào nó để biết "đã merge". Chỉ báo: một lần fetch của Linh trong lúc run cũng hiện ra (R41 chấp nhận).
+    cfg = _local_config(source)
+    if cfg is None:
+        raise RunDirError("reading the repository state failed")
     return {"head": head, "branch": branch, "status": "sha256:" + hashlib.sha256(st.stdout).hexdigest(),
             "refs": _refs_digest(source, "refs/heads", "refs/tags", "refs/stash", "refs/notes", "refs/replace",
                                  skip=b"refs/heads/agent/"),
-            "tracking": _refs_digest(source, "refs/remotes"), "gitdir": _gitdir_digest(source)}
+            "tracking": _refs_digest(source, "refs/remotes"), "gitdir": _gitdir_digest(source),
+            "config": _config_digest(cfg)}
+
+
+def _config_digest(cfg: dict[bytes, list[bytes]]) -> dict[str, str]:
+    """{tên khoá (tối đa 200 ký tự): 16 hex sha256 các giá trị}. Không lưu giá trị (có thể là token). Quá
+    CONFIG_KEYS_MAX khoá thì phần còn lại gộp vào khoá `…`: vẫn thấy đổi, không biết khoá nào."""
+    out: dict[str, str] = {}
+    rest = hashlib.sha256()
+    for i, key in enumerate(sorted(cfg)):
+        digest = hashlib.sha256(key + b"\0" + b"\0".join(cfg[key])).hexdigest()
+        if i < CONFIG_KEYS_MAX:
+            name = _text(key)[:200]
+            out[name] = hashlib.sha256((out.get(name, "") + digest).encode()).hexdigest()[:16]
+        else:
+            rest.update(digest.encode())
+    if len(cfg) > CONFIG_KEYS_MAX:
+        out["…"] = rest.hexdigest()[:16]
+    return out
 
 
 def _is_agent_file(rel: bytes) -> bool:
     parts = rel.split(b"/")
-    return parts[-1] in _AGENT_NAMES or any(p in _AGENT_DIRS for p in parts)
+    name = parts[-1]
+    return (name in _AGENT_NAMES or (name.startswith(b"CLAUDE") and name.endswith(b".md"))
+            or any(p in _AGENT_DIRS for p in parts))
 
 
 def _text(raw: bytes) -> str:

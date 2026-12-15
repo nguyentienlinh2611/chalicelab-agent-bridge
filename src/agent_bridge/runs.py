@@ -30,6 +30,9 @@ QUESTION_MAX = 1000             # như deploy/box/workflows/review_loop.py
 _REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")   # như gateway.NAME: không "/", không bắt đầu bằng "."
 _PLAN = re.compile(r"plan-v2:[0-9a-f]{64}")
 _MAX_FILE = 1_000_000
+# Ngân sách một dòng sổ run, dưới trần đọc: dòng quá _MAX_FILE thì book_read bỏ nó, và mọi lớp bảo vệ `host` dựa vào
+# dòng sổ (cổng xác nhận, ẩn màn hình người làm, `finish`) thành mở (C1). Nên ghi thì từ chối trước.
+BOOK_MAX = 800_000
 _HEX40 = re.compile(r"[0-9a-f]{40}")
 # Thư mục run của workspace `host`; `clean` xoá theo nó nên `_book_ok` đòi đúng RUNS_ROOT/<chuỗi>.
 RUNS_ROOT = Path.home() / "Documents" / "chalicelab-runs"
@@ -82,14 +85,18 @@ def _read(path: Path) -> dict | None:
     return d if ok else None
 
 
-def _write(path: Path, d: dict) -> None:
-    """Quyền 600, ghi qua tệp tạm rồi os.replace: người đọc không bao giờ thấy tệp ghi dở."""
+def _write(path: Path, d: dict, limit: int | None = None) -> None:
+    """Quyền 600, ghi qua tệp tạm rồi os.replace: người đọc không bao giờ thấy tệp ghi dở. `limit`: quá số byte này
+    thì ValueError, không ghi gì."""
+    text = json.dumps(d, indent=1)  # ensure_ascii: chữ lạ của ChatGPT (nửa cặp surrogate) vẫn ghi được
+    if limit is not None and len(text) > limit:
+        raise ValueError("run book row is too large")
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.stem}.{secrets.token_hex(4)}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         with os.fdopen(fd, "w") as f:
-            f.write(json.dumps(d, indent=1))  # ensure_ascii: chữ lạ của ChatGPT (nửa cặp surrogate) vẫn ghi được
+            f.write(text)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
@@ -204,19 +211,19 @@ def book_write(root: Path, run_id: str, *, workspace: str, inputs: dict, chain: 
                      "running_until": now + options.CAO_KILL_SECONDS, "finalized_at": None, "final": None}
     if not _book_ok(d, run_id):  # dòng không đọc lại được làm run vô hình: không ghi gì, dòng cũ giữ nguyên
         raise ValueError("run book row would not read back")
-    _write(path, d)
+    _write(path, d, BOOK_MAX)
 
 
 def book_update(root: Path, run_id: str, **fields) -> dict | None:
     """Gộp `fields` vào `host` của dòng sổ rồi ghi lại. Không có dòng (hay không phải `host`) thì None.
-    Người gọi giữ lock(root). Dòng sau khi gộp mà sai khuôn thì ValueError, không ghi."""
+    Người gọi giữ lock(root). Dòng sau khi gộp mà sai khuôn hay quá BOOK_MAX byte thì ValueError, không ghi."""
     d = book_read(root, run_id)
     if d is None or d.get("mode") != "host":
         return None
     d = {**d, "host": {**d["host"], **fields}}
     if not _book_ok(d, run_id):
         raise ValueError("run book row would not read back")
-    _write(_file(root, run_id), d)
+    _write(_file(root, run_id), d, BOOK_MAX)
     return d
 
 

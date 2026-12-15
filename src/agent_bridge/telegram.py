@@ -80,6 +80,8 @@ def host_lines(show: dict) -> list[str]:
     return [f"Mức giao: {show['deliver']} (không push)"] + [
         f"Repo {r['name']}: gốc {str(r['base'])[:12]}"
         + (f", đầu nhánh {str(r['head'])[:12]}, {r['uncommitted']} tệp chưa commit" if r["head"] else "")
+        + (f"; tệp chỉ dẫn agent bị .gitignore: {', '.join(r['ignored_agent_files'])}"
+           if r.get("ignored_agent_files") else "")
         for r in show["repos"]]
 
 

@@ -995,3 +995,63 @@ def test_the_question_warns_when_origin_main_moved_during_the_run(env, monkeypat
     assert len(asked) == 1 and "refs/remotes/origin/main đã đổi trong lúc run" in asked[0]
     assert asked[0].index("refs/remotes/origin/main đã đổi") < asked[0].index("Gõ 'xoa'")
     assert has_branch(env, r.branch)
+
+
+def test_clean_row_caps_every_worker_string():
+    """Fix round 1 (đề xuất của vòng đột biến, chỉnh theo trần byte của C1)."""
+    row = finalize._clean_row({"diff_stat": "s" * 30000, "commits": ["c"], "uncommitted": ["u" * 1000],
+                               "agent_files": ["a" * 1000]})
+    assert finalize.CUT == " [cut]"
+    assert len(row["diff_stat"]) == finalize.STAT_MAX + len(finalize.CUT)
+    assert row["uncommitted"][0] == "u" * finalize.TEXT_MAX + " [cut]"
+    assert row["agent_files"][0] == "a" * finalize.TEXT_MAX + " [cut]"
+    assert row["commits"] == ["c"]
+
+
+def test_caps_count_the_bytes_the_run_book_writes():
+    """C1: trần tính theo byte JSON (ensure_ascii) mà sổ ghi, không theo ký tự: 500 emoji là 6.000 byte."""
+    for text in ("\U0001F600" * 500, "\x01" * 600, "ệ" * 900, 'a"\\' * 300):
+        out = finalize._cap(runs.plain_line(text))
+        assert out.endswith(finalize.CUT)
+        assert len(json.dumps(out[:-len(finalize.CUT)])) - 2 <= finalize.TEXT_MAX
+        assert len(json.dumps(out[:-len(finalize.CUT)])) - 2 > finalize.TEXT_MAX - 12   # cắt sát trần, không mất hết
+    assert finalize._cap("ok") == "ok"
+    row = finalize._clean_row({"commits": ["\U0001F600" * 500] * 300, "uncommitted": ["\x01" * 300] * 300,
+                               "agent_files": ["ệ" * 300] * 300, "diff_stat": "\U0001F600" * 20000})
+    assert len(json.dumps(row)) < 4 * rundir.LIST_MAX * (finalize.TEXT_MAX + 20) + finalize.STAT_MAX + 100
+
+
+def test_run_book_refuses_a_row_over_its_budget(env):
+    """C1: book_write và book_update từ chối dòng quá BOOK_MAX (dưới trần đọc 1 MB), không ghi gì."""
+    env.start("wf-1")
+    path = env.book / "wf-1.json"
+    before = path.read_bytes()
+    assert runs.BOOK_MAX < runs._MAX_FILE
+    with runs.lock(env.book), pytest.raises(ValueError):
+        runs.book_update(env.book, "wf-1", final={"memory_changed": ["x" * 1000] * 1000})
+    assert path.read_bytes() == before and runs.book_read(env.book, "wf-1") is not None
+
+
+def test_a_final_too_large_for_the_book_is_stored_minimal(env, monkeypatch):
+    """C1: bảng chốt không vừa sổ thì lưu bảng tối thiểu (repos None, nên needs_ack), không để dòng mất final."""
+    env.start("wf-1")
+    monkeypatch.setattr(runs, "BOOK_MAX", len((env.book / "wf-1.json").read_bytes()) + 1500)
+    monkeypatch.setattr(finalize, "_memory_changed", lambda host: [f"{i:03d}" + "m" * 400 for i in range(100)])
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    e = runs.book_read(env.book, "wf-1")
+    assert e["host"]["final"] == f and f["repos"] is None and f["error"] == "final_too_large"
+    assert finalize.FINAL_TOO_LARGE in f["warnings"] and finalize.needs_ack(e)
+
+
+def test_container_and_memory_names_are_capped(env, monkeypatch):
+    """C1: tên container và tên tệp ghi nhớ do người làm đặt cũng có trần byte và trần số phần tử."""
+    env.start("wf-1")
+    monkeypatch.setattr(rundir, "containers", lambda: ["c-a"] + [f"{i:03d}" + "\U0001F600" * 300 for i in range(300)])
+    mem = finalize._project_dir(env.source) / "memory"
+    mem.mkdir(parents=True)
+    for i in range(5):
+        (mem / (f"{i}" + "\x01" * 200)).write_text("m")
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert len(f["containers_new"]) == rundir.LIST_MAX
+    for x in f["containers_new"] + f["memory_changed"]:
+        assert x.endswith(finalize.CUT) and len(json.dumps(x)) - 2 <= finalize.TEXT_MAX + len(finalize.CUT)

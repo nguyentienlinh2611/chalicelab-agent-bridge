@@ -80,11 +80,15 @@ KEPT_UNREADABLE = "the branch table could not be read"
 KEPT_ASKED = "the caller asked to keep the worktrees"
 KEPT_QUESTION = "the run stopped with a question for the user"
 KEPT_CONTINUATION = "a continuation of the chain ended without approval"
-# Trần chữ do người làm điều khiển trong `final` (Task 10, mang từ Task 5): một tiêu đề commit hay tên tệp khổng lồ làm
-# dòng sổ quá 1 MB, book_read bỏ dòng đó, `finish` không xác nhận được và run host kế tiếp bị chặn mãi.
-TEXT_MAX = 500          # ký tự mỗi dòng commit, mỗi tên tệp (sau khi hiện ký tự lạ)
-STAT_MAX = 20_000       # ký tự của diff --stat
+# Trần chữ do người làm điều khiển trong `final` (Task 10, C1): một tiêu đề commit hay tên tệp khổng lồ làm dòng sổ
+# quá 1 MB, book_read bỏ dòng đó, và mọi lớp bảo vệ `host` dựa vào dòng sổ thành mở. Trần tính theo byte mà sổ ghi
+# (JSON ensure_ascii: một emoji là 12 byte), không theo ký tự. Mỗi danh sách tối đa _LIST_MAX phần tử; bảng vẫn quá
+# runs.BOOK_MAX thì lưu bảng tối thiểu (FINAL_TOO_LARGE).
+TEXT_MAX = 500          # byte JSON mỗi dòng commit, mỗi tên (tệp, container, ghi nhớ, khoá cấu hình)
+STAT_MAX = 20_000       # byte JSON của diff --stat
 CUT = " [cut]"
+FINAL_TOO_LARGE = ("The closing table was too large for the run book, so only this summary was kept (no branch table, "
+                   "file or memory lists). Look at the run directory and the repository on the server.")
 _SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,127}")
 _LIST_MAX = rundir.LIST_MAX
 _plain = runs.plain
@@ -134,22 +138,41 @@ def _keep(entry: dict, keep_worktrees: bool | None, result_of: Callable[[str], d
     return ""
 
 
+def _size(text: str) -> int:
+    return len(json.dumps(text)) - 2
+
+
 def _cap(text: str, limit: int = TEXT_MAX) -> str:
-    return text if len(text) <= limit else text[:limit] + CUT
+    """`text` cắt sao cho phần giữ lại tốn tối đa `limit` byte trong sổ, kèm CUT khi bị cắt."""
+    if _size(text) <= limit:
+        return text
+    out, n = [], 0
+    for c in text[:limit]:
+        k = _size(c)
+        if n + k > limit:
+            break
+        out.append(c)
+        n += k
+    return "".join(out) + CUT
+
+
+def _names(items, plain=_plain_line) -> list[str]:
+    return [_cap(plain(x)) for x in list(items)[:_LIST_MAX]]
 
 
 def _clean_row(row: dict) -> dict:
     """Một dòng bảng đầu nhánh, chữ do người làm điều khiển đã hiện ký tự lạ và có trần; chỉ dict, list, str, None."""
     return {"base": row.get("base"), "head": row.get("head"),
-            "commits": [_cap(_plain(c)) for c in (row.get("commits") or [])[:_LIST_MAX]],
+            "commits": _names(row.get("commits") or [], _plain),
             "diff_stat": _cap(_plain(row.get("diff_stat") or ""), STAT_MAX),
-            "uncommitted": [_cap(_plain_line(f)) for f in (row.get("uncommitted") or [])[:_LIST_MAX]],
-            "agent_files": [_cap(_plain_line(f)) for f in (row.get("agent_files") or [])[:_LIST_MAX]]}
+            "uncommitted": _names(row.get("uncommitted") or []),
+            "agent_files": _names(row.get("agent_files") or [])}
 
 
-def _source_changes(host: dict) -> dict[str, list[str]]:
+def _source_changes(host: dict, config: dict[str, list[str]]) -> dict[str, list[str]]:
     """{tên repo: [khoá khác so với lúc tạo run]}; không đọc được thì ["unreadable"], thiếu bản trước thì
-    ["no_record_before"]. Chỉ báo, không sửa gì (R41)."""
+    ["no_record_before"]. Chỉ báo, không sửa gì (R41). `config` nhận {repo: [khoá cấu hình git của repo đã thêm, bỏ
+    hay đổi giá trị]} (I3): chỉ tên khoá, không giá trị."""
     out = {}
     before_all = host.get("source_before") or {}
     for name, spec in host["repos"].items():
@@ -165,10 +188,15 @@ def _source_changes(host: dict) -> dict[str, list[str]]:
         diff = sorted(k for k in set(before) | set(now) if before.get(k) != now.get(k))
         if diff:
             out[name] = diff
+        b, a = before.get("config"), now.get("config")
+        keys = sorted(k for k in set(b) | set(a) if b.get(k) != a.get(k)) \
+            if isinstance(b, dict) and isinstance(a, dict) else []
+        if keys:
+            config[name] = _names(keys)
     return out
 
 
-_UNSAFE_PARTS = {"gitdir", "unreadable", "no_record_before"}
+_UNSAFE_PARTS = {"gitdir", "config", "unreadable", "no_record_before"}
 
 
 def _remote_safe(changes: dict[str, list[str]], global_before: str | None, primary: Path,
@@ -200,7 +228,7 @@ def _memory_changed(host: dict) -> list[str]:
                 except OSError:
                     continue
             subdirs.sort()
-    return sorted(set(found))[:_LIST_MAX]
+    return _names(sorted(set(found)))
 
 
 def _sessions(run_id: str) -> list[str]:
@@ -284,7 +312,8 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
         removed = _remove_empty(host, table) if table is not None and not reason else {}
         repos = None if table is None else {n: {**_clean_row(r), "removed": removed.get(n, False)}
                                             for n, r in table.items()}
-        changes = _source_changes(host)        # trước mọi lệnh tới origin: quyết định có được gọi origin không
+        config: dict[str, list[str]] = {}
+        changes = _source_changes(host, config)  # trước mọi lệnh tới origin: quyết định có được gọi origin không
         primary = Path(host["repos"][host["primary"]]["source"])
         remote_ok = got and _remote_safe(changes, host.get("git_global_before"), primary, env)
         before_refs = host.get("remote_refs_before")
@@ -298,9 +327,10 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
                               else "unknown" for n, s in host["repos"].items()},
             "remote_refs_changed": pushed,
             "containers_new": None if before_c is None or after_c is None
-            else [_plain_line(c) for c in after_c if c not in before_c],
+            else _names(c for c in after_c if c not in before_c),
             "source_changed": sorted(changes),
             "source_changed_parts": changes,
+            "config_changed": config,
             "memory_changed": _memory_changed(host),
             "memory_note": MEMORY_NOTE,
             "sessions": _sessions(run_id),
@@ -312,8 +342,19 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
             again = runs.book_read(book, run_id)
             if again is not None and again["host"].get("final") is not None:
                 return again["host"]["final"]
-            runs.book_update(book, run_id, final=final)
+            try:
+                runs.book_update(book, run_id, final=final)
+            except ValueError:      # không vừa sổ (C1): bảng tối thiểu, repos None nên needs_ack đòi Linh xem
+                final = {**{k: final[k] for k in _SMALL}, "repos": None, "error": "final_too_large",
+                         "warnings": final["warnings"] + [FINAL_TOO_LARGE]}
+                runs.book_update(book, run_id, final=final)
     return final
+
+
+# Trường của bảng tối thiểu: mỗi cái có cỡ chặn bởi cấu hình hay hằng (tên repo, tên phần, lý do giữ), không bởi người
+# làm.
+_SMALL = ("remote_branch", "remote_refs_changed", "source_changed", "source_changed_parts", "memory_note",
+          "kept_worktrees", "kept_reason")
 
 
 def needs_ack(entry: dict) -> bool:
@@ -553,14 +594,25 @@ def clean(book: Path, target: str, *, ask: Callable[[str], bool], now: float,
     Trả các dòng in cho Linh, tiếng Việt. `ask(câu hỏi)` True nghĩa là Linh đồng ý. Từ chối khi chuỗi còn run đang
     chạy hay còn phiên người làm giữ khoá chuỗi."""
     rows = _host_rows(book)
+    out: list[str] = []
     if target == "--all":
         chains = list(dict.fromkeys(r["chain"] for r in rows if r["host"].get("finalized_at") is not None))
+        try:
+            bad = [f.name for f in sorted(book.glob("*.json")) if runs.book_read(book, f.stem) is None]
+        except OSError:
+            bad = []
+        if bad:
+            out.append(_plain_line(f"Bỏ qua {len(bad)} dòng sổ không đọc được (hỏng, sai khuôn hay quá lớn): "
+                                   f"{', '.join(bad[:10])}" + (", …" if len(bad) > 10 else "") + "."))
     else:
         e = runs.book_read(book, target) if isinstance(target, str) else None
+        path = runs._file(book, target) if isinstance(target, str) else None
+        if e is None and path is not None and os.path.lexists(path):
+            return [_plain_line(f"Dòng sổ của run {target} không đọc được (hỏng, sai khuôn hay quá lớn): {path}. "
+                                "Không dọn gì.")]
         if e is None or e.get("mode") != "host":
             return [_plain(f"Không có run host tên {target} trong sổ.")]
         chains = [e["chain"]]
-    out: list[str] = []
     for chain in chains:
         members = [r for r in rows if r["chain"] == chain]
         if any(runs.book_running(r, now) for r in members):
