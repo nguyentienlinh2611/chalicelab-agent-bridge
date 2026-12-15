@@ -2882,14 +2882,16 @@ def test_a_row_being_submitted_is_not_closed(host_state):
     assert out["closed"] is False and runs.book_read(gateway.BOOK, run.id)["host"]["finalized_at"] is None
 
 
-def test_a_row_is_not_closed_when_cao_cannot_say(host_state, monkeypatch):
+@pytest.mark.parametrize("error", [OSError("connection refused"), gateway.cao.CaoError(500, "boom")])
+def test_a_row_is_not_closed_when_cao_cannot_say(host_state, monkeypatch, error):
+    """Chỉ 404 là "CAO không có run": lỗi khác (kể cả HTTP 500) là không biết, không chốt."""
     hs = host_state
     run = _lost_run(hs)
     inner = gateway.cao.call
 
     def call(method, path, **kw):
         if path == f"/workflows/runs/{run.id}":
-            raise OSError("connection refused")
+            raise error
         return inner(method, path, **kw)
 
     monkeypatch.setattr(gateway.cao, "call", call)

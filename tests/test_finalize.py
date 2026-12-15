@@ -603,6 +603,7 @@ def test_clean_all_lists_run_folders_without_a_book_row(env):
     rundir.create(orphan, {"source": {"source": str(env.source), "base": env.base}}, "agent/wf-orphan")
     r = env.start("wf-1")
     fin(env, "wf-1", {"wf-1": {"status": "escalated:needs_input", "question": "?"}})
+    live = env.start("wf-2", now=T + 9_000)        # có dòng sổ, còn chạy: clean bỏ qua, không phải mồ côi
     (runs.RUNS_ROOT / "notes.txt").write_text("x\n")
     asked = []
     lines = "\n".join(finalize.clean(env.book, "--all", ask=lambda q: asked.append(q) or True, now=T + 10_000))
@@ -610,6 +611,7 @@ def test_clean_all_lists_run_folders_without_a_book_row(env):
     assert f"git -C <thư mục repo thật> worktree remove {orphan / 'source'}" in lines
     assert "git -C <thư mục repo thật> branch -D agent/wf-orphan" in lines
     assert "notes.txt" not in lines and not r.wt.exists()
+    assert live.wt.is_dir() and "agent/wf-2" not in lines and str(live.wt) not in lines
     assert all("wf-orphan" not in q for q in asked)
 
 
