@@ -2857,6 +2857,51 @@ def test_host_result_notes_and_evidence_come_from_the_closing_table(host_state):
     assert "status_note" in out and "push_note" not in out and "warning" not in out
 
 
+def test_host_result_fields_come_from_the_closing_table(host_state):
+    """Mục 9: bảng đầu nhánh, push, repo thật đổi và giữ worktree trong kết quả là của bảng chốt trong sổ, đè lên các
+    trường cùng tên mà kịch bản hộp ghi; bảng chốt không đọc được bảng đầu nhánh thì các ô đó là None, không phải chữ
+    của hộp."""
+    hs = host_state
+    run = started_host_run(hs)
+    box_row = {"base": "f" * 40, "head": "e" * 40, "commits": ["eeee fake"], "diff_stat": "fake", "uncommitted": [],
+               "check": {"exit_code": 0}}
+    result(run.id, status="approved", mode="host", repos={WS: box_row}, remote_refs_changed=False,
+           source_changed=[], kept_worktrees=False, kept_reason="", agent_instruction_files=[])
+    cao_state(hs, run.id, "completed")
+    base = runs.book_read(gateway.BOOK, run.id)["host"]["repos"][WS]["base"]
+    row = {"base": base, "head": "d" * 40, "commits": ["dddd real"], "diff_stat": " 1 file", "uncommitted": ["x"],
+           "agent_files": ["CLAUDE.md"], "removed": False}
+    _set_final(run.id, repos={WS: row}, remote_refs_changed=False, source_changed=[WS], kept_worktrees=True,
+               kept_reason=finalize.KEPT_QUESTION)
+    res = gateway.get_workflow_result(run_id=run.id)["result"]
+    got = res["repos"][WS]
+    assert (got["base"], got["head"], got["commits"], got["diff_stat"], got["uncommitted"], got["removed"]) == \
+        (base, "d" * 40, ["dddd real"], " 1 file", ["x"], False)
+    assert got["check"] == {"exit_code": 0}                                     # lệnh kiểm: chỉ hộp biết
+    assert res["source_changed"] == [WS] and res["kept_worktrees"] is True
+    assert res["kept_reason"] == finalize.KEPT_QUESTION and res["agent_instruction_files"] == [f"{WS}/CLAUDE.md"]
+    _set_final(run.id, repos=None)
+    res = gateway.get_workflow_result(run_id=run.id)["result"]
+    assert res["repos"][WS]["head"] is None and res["repos"][WS]["commits"] is None
+    assert res["agent_instruction_files"] is None
+
+
+@pytest.mark.parametrize("tool", ["status", "result"])
+def test_a_stopped_host_run_not_yet_closed_says_so(host_state, tool):
+    """Mục 8: CAO báo run đã dừng nhưng gateway chưa chốt (chưa có bảng chốt): đầu nhánh, worktree và kiểm push chưa
+    cuối cùng. Một câu cố định nói vậy, và cách chốt."""
+    hs = host_state
+    run = started_host_run(hs)
+    call = gateway.get_workflow_status if tool == "status" else gateway.get_workflow_result
+    assert "host_note" not in call(run_id=run.id)                              # còn chạy
+    cao_state(hs, run.id, "failed")
+    assert call(run_id=run.id)["host_note"] == gateway.HOST_NOT_CLOSED_NOTE.format(run_id=run.id)
+    result(run.id, status="escalated:max_rounds", mode="host")
+    assert call(run_id=run.id)["host_note"] == gateway.HOST_NOT_CLOSED_NOTE.format(run_id=run.id)
+    finalize.finalize(gateway.BOOK, run.id, now=hs.clock.now, result_of=gateway._result_file)
+    assert "host_note" not in call(run_id=run.id)
+
+
 def test_repo_config_planted_by_the_executor_never_runs_at_fetch(host_state, tmp_path, capsys):
     """I3 (đảo test_v4): core.gitProxy và url.*.insteadOf cài vào .git/config của repo thật. Kể cả sau khi Linh đã
     xác nhận bảng, lần fetch kế tiếp từ chối và không chạy chương trình nào; finish in đúng khoá đã đổi."""
