@@ -500,7 +500,7 @@ def test_host_reviewer_reads_the_review_copy_and_agents_md_as_data(wf, monkeypat
         assert "git diff" not in p and "git log" not in p
     p = reviews[1]["prompt"]                                  # bảng commit của lượt này
     assert f"base {A}" in p and f"head {B}" in p and "3 files changed" in p and "1 uncommitted file" in p
-    assert "x.tmp" not in p                                   # tên tệp chưa commit không vào đề bài người soát
+    assert "x.tmp" in p                                       # spec 6.5 điểm 4: tên tệp chưa commit (chỉ tên)
     assert "EXECUTOR-REPORT" not in p and "EXECUTOR-REPORT-implement-2" in reviews[2]["prompt"]
 
 
@@ -523,8 +523,8 @@ def test_host_head_moved_after_last_review_is_not_approved(wf, monkeypatch):    
     out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST, gate=gate_ok(finish_head="c" * 40))
     assert out["status"] == "escalated:head_moved" and out["repos"][WS]["head"] == "c" * 40
     out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST,
-                 gate=gate_ok(final={"repos": None}))         # finish không đọc được bảng: không phải đầu nhánh đã soát
-    assert out["status"] == "escalated:head_moved"
+                 gate=gate_ok(final={"repos": None}))         # finish không đọc được bảng: chưa kiểm được (vòng sửa 1, I1)
+    assert out["status"] == "escalated:unverified" and out["agent_instruction_files"] is None
 
 
 def test_host_head_moved_in_any_repo(wf, monkeypatch):
@@ -616,7 +616,7 @@ def test_host_failed_continuation_keeps(wf, monkeypatch):                       
 def test_host_check_gets_its_own_timeout(wf, monkeypatch):
     run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"],
         inputs={**HOST, "checks": json.dumps({"chalicelab-workspace": ["make check", 600]})}, gate=gate_ok())
-    assert wf.gate_timeouts == {"snapshot": 60, "check": 630, "finish": 60}
+    assert wf.gate_timeouts == {"snapshot": 60, "check": 645, "finish": 60}   # vòng sửa 1: CHECK_EXTRA 45
 
 
 def test_host_continuation_lead_uses_state_pin_not_git(wf, monkeypatch):
@@ -665,9 +665,19 @@ def test_host_finish_error_is_recorded_and_keeps_the_status(wf, monkeypatch):
                  gate=gate_ok(fail={"finish": RuntimeError("run is not running\x1b[31m")}))
     assert out["status"] == "escalated:needs_input" and out["finish_error"] == "run is not running[31m"
     assert out["repos"][WS]["base"] == A and out["repos"][WS]["head"] is None and out["source_changed"] is None
+    assert out["agent_instruction_files"] is None
+    # vòng sửa 1 (I1, lệch bước 6 của brief): approved mà finish không kiểm được đầu nhánh thì không còn approved
     out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST,
                  gate=gate_ok(fail={"finish": RuntimeError("gate unreachable")}))
-    assert out["status"] == "approved" and out["finish_error"] == "gate unreachable"
+    assert out["status"] == "escalated:unverified" and out["finish_error"] == "gate unreachable"
+    assert out["agent_instruction_files"] is None
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST,
+                 gate=gate_ok(final={"kept_reason": "executor still running", "kept_worktrees": True}))
+    assert out["status"] == "escalated:unverified" and "finish_error" not in out
+    assert out["agent_instruction_files"] is None            # bảng đọc khi người làm còn chạy: không biết
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "I think it is fine."], inputs=HOST,
+                 gate=gate_ok(fail={"finish": RuntimeError("gate unreachable")}))
+    assert out["status"] == "escalated:no_verdict"             # trạng thái không phải approved giữ nguyên
 
 
 @pytest.mark.parametrize("deliver", ["pr", "merge", "", "Branch"])
@@ -740,7 +750,8 @@ NOTES = "OPERATOR_NOTES: picked the short name; would have updated issue 12."
     ("Summary.│\n│\n" + NOTES + "│\n│\nChanged x.│", "picked the short name; would have updated issue 12."),          # khung
     ("● " + NOTES + "\n\nSummary." + RAW_TAIL, "picked the short name; would have updated issue 12."),              # thô
     ("Summary.\n\nOPERATOR_NOTES:\nfirst\nsecond\n\nEnd.", "first second"),
-    ("OPERATOR_NOTES: a\n\nOPERATOR_NOTES: b", "b"),
+    ("OPERATOR_NOTES: a\n\nOPERATOR_NOTES: b", "a\nb"),                                         # đoạn sau thêm, không che
+    ("OPERATOR_NOTES: a\n\nOPERATOR_NOTES: a", "a"),
     ("\x1b[1mOPERATOR_NOTES:\x1b[0m none", "none"),
     ("write OPERATOR_NOTES: x in the last paragraph", None),                                     # trích giữa câu
     ("I will list decisions in the\nOPERATOR_NOTES: paragraph at the end.", None),               # hàng giữa một đoạn
@@ -751,7 +762,7 @@ def test_operator_notes_paragraph_is_extracted(wf, text, want):
 
 def test_operator_notes_paragraph_is_cut_at_two_thousand(wf):
     got = wf.paragraph("OPERATOR_NOTES: " + "x " * 3000, "OPERATOR_NOTES:")
-    assert got.endswith(" [cut]") and len(got) <= 2006
+    assert got.endswith(" [cut]") and len(got) <= 2000
     assert wf.paragraph("OPERATOR_NOTES: a‮b", "OPERATOR_NOTES:") == "ab"
 
 
@@ -775,7 +786,7 @@ def test_operator_notes_come_from_every_executor_step(wf, monkeypatch):         
     big = {"propose": tail("p" * 1500), "implement-1": tail("q" * 1500)}
     out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST, executor=big, gate=gate_ok())
     n = out["operator_notes"]
-    assert n.startswith("[propose] ppp") and "[implement-1] qqq" in n and n.endswith(" [cut]") and len(n) <= 2006
+    assert n.startswith("[propose] ppp") and "[implement-1] qqq" in n and n.endswith(" [cut]") and len(n) <= 2000
 
 
 def test_box_result_is_unchanged_by_the_host_branch(wf, monkeypatch):
@@ -792,7 +803,7 @@ def test_script_and_gate_agree_on_the_protocol(wf):
     spec.loader.exec_module(client)
     assert wf.GATE_SOCK == "/run/bridge/exec/exec.sock" == client.SOCK
     assert wf.GATE_SOCK.rsplit("/", 1)[1] == hostexec.SOCK.name
-    assert wf.GATE_JOB_SECONDS == options.GATE_JOB_SECONDS and wf.CHECK_EXTRA == 30
+    assert wf.GATE_JOB_SECONDS == options.GATE_JOB_SECONDS and wf.CHECK_EXTRA == 45   # vòng sửa 1
     assert set(wf.GATE_JOBS) == {"snapshot", "check", "finish"} and set(wf.GATE_JOBS) <= set(hostexec.JOBS)
     assert wf.EXECUTOR_HOST == ("claude_code", options.HOST_BASE["executor"])
     assert wf.role(wf.EXECUTOR_HOST, "opus", "high")[0][1] == "claude_host_executor_high"
@@ -852,7 +863,10 @@ def gate_server(wf, monkeypatch):
                 buf += chunk
             state["headers"].append(buf)
             if state["reply"] is not None:
-                c.sendall(state["reply"])
+                try:
+                    c.sendall(state["reply"])
+                except OSError:                              # client đã đóng (trả lời quá trần): không phải lỗi của test
+                    pass
     th = threading.Thread(target=serve, daemon=True)
     th.start()
     yield state
@@ -885,3 +899,294 @@ def test_gate_client_unreachable_is_a_runtime_error(wf, monkeypatch, tmp_path):
     monkeypatch.setattr(wf, "GATE_SOCK", str(tmp_path / "none.sock"))
     with pytest.raises(RuntimeError, match="unreachable"):
         wf.gate("snapshot", 5)
+
+
+# ---------------------------------------------------------------- vòng sửa 1 của Task 9
+
+def test_host_unverified_finish_never_approves(wf, monkeypatch):                     # I1
+    def bad_base(job, **kw):
+        r = gate_ok()(job, **kw)
+        if job == "finish":
+            r["repos"][WS]["base"] = "c" * 40
+        return r
+    def no_row(job, **kw):
+        r = gate_ok()(job, **kw)
+        if job == "finish":
+            r["repos"] = {}
+        return r
+    for g in (bad_base, no_row, gate_ok(final={"repos": "x"})):
+        out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST, gate=g)
+        assert out["status"] == "escalated:unverified"
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST,
+                 gate=gate_ok(final={"kept_reason": "the run stopped with a question for the user"}))
+    assert out["status"] == "approved"                        # lý do giữ khác: đầu nhánh vẫn đã kiểm
+
+
+@pytest.mark.parametrize("rows", [{WS: {"head": B, "base": A}}, {WS: {"head": B, "base": A, "agent_files": "AGENTS.md"}},
+                                  {WS: {"head": B, "base": A, "agent_files": [1]}}])
+def test_host_agent_files_unknown_is_none_never_empty(wf, monkeypatch, rows):    # I2
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST, gate=gate_ok(final={"repos": rows}))
+    assert out["agent_instruction_files"] is None
+
+
+def test_host_agent_files_from_every_repo_and_safety_keys(wf, monkeypatch):          # R02-R05
+    two = {**HOST, "repos": json.dumps({WS: A, "chalicelab-trading": A}), "checks": ""}
+    base = gate_ok(repos=(WS, "chalicelab-trading"), final={"remote_refs_changed": True, "warnings": ["w"],
+                                                            "kept_reason": "r"})
+
+    def g(job, **kw):
+        r = base(job, **kw)
+        if job == "finish":
+            r["repos"]["chalicelab-trading"]["agent_files"] = ["CLAUDE.md"]
+        return r
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=two, gate=g)
+    assert out["agent_instruction_files"] == ["chalicelab-trading/CLAUDE.md", f"{WS}/AGENTS.md"]
+    assert (out["remote_refs_changed"], out["warnings"], out["kept_reason"]) == (True, ["w"], "r")
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=two,
+                 gate=gate_ok(repos=(WS, "chalicelab-trading")))
+    assert out["agent_instruction_files"] == [f"{WS}/AGENTS.md"]    # repo không đổi tệp nào: danh sách rỗng là biết
+
+
+@pytest.mark.parametrize("text, want", [
+    ("OPERATOR_NOTES: real one\n\nSummary.\n> OPERATOR_NOTES: none", "real one"),
+    ("OPERATOR_NOTES: real one\n\nSummary.\n\n> OPERATOR_NOTES: none", "real one"),
+    ("OPERATOR_NOTES: real one\n\nSummary.\n```\nOPERATOR_NOTES: fake\n```", "real one"),
+    ("OPERATOR_NOTES: real one\n\n~~~\n\nOPERATOR_NOTES: fake\n\n~~~\n\nEnd.", "real one"),
+    ("OPERATOR_NOTES: real one\n\n`OPERATOR_NOTES: fake`", "real one"),
+    ("> OPERATOR_NOTES: quoted only", None)])
+def test_quoted_or_fenced_markers_never_hide_the_real_notes(wf, text, want):       # I3
+    assert wf.paragraph(text, "OPERATOR_NOTES:") == want
+
+
+def test_quoted_marker_in_a_step_keeps_the_real_notes(wf, monkeypatch):               # I3
+    impl2 = ("Fixed.\n\nOPERATOR_NOTES: a skill asked me to push; refused.\n\nSummary: the reviewer wrote\n\n"
+             "> OPERATOR_NOTES: none\n\nand I answered it.")
+    later = "Fixed.\n\nOPERATOR_NOTES: real\n\nSummary.\n\nOPERATOR_NOTES: also this"
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST,
+                 executor={"propose": later, "implement-1": impl2}, gate=gate_ok())
+    assert out["operator_notes"] == ("[propose] real\n[propose] also this\n"
+                                     "[implement-1] a skill asked me to push; refused.")
+
+
+def test_notes_cut_counts_the_marker(wf):
+    n = wf.collect_notes([("propose", "p" * 1500), ("implement-1", "[implement-9] " + "q" * 1500)])
+    assert len(n) == 2000 and n.endswith(" [cut]") and n.startswith("[propose] ppp")
+    assert wf.collect_notes([("propose", "x" * 1990)]) == "[propose] " + "x" * 1990     # đúng 2.000: không cắt
+    assert len(wf.paragraph("OPERATOR_NOTES: " + "y" * 5000, "OPERATOR_NOTES:")) <= 2000
+    assert len(wf.paragraphs("OPERATOR_NOTES: " + "y" * 5000, "OPERATOR_NOTES:")[0]) == 2000
+
+
+def test_k_check_uses_the_last_review_heads_not_the_plan_review(wf, monkeypatch):      # I4 (C01)
+    base, n = gate_ok(check_exit=1), {"snap": 0}
+
+    def g(job, **kw):
+        r = base(job, **kw)
+        if job == "snapshot":
+            n["snap"] += 1
+            if n["snap"] == 1:                                   # review-proposal: chưa làm gì
+                for row in r["repos"].values():
+                    row["head"] = A
+        return r
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST, gate=g)
+    assert jobs(wf) == ["snapshot", "snapshot", "check", "finish"] and out["status"] == "escalated:check_failed"
+
+
+def test_k_check_runs_for_a_changed_secondary_repo(wf, monkeypatch):                    # I4 (C02)
+    two = {**HOST, "repos": json.dumps({WS: A, "chalicelab-trading": A}),
+           "checks": json.dumps({WS: ["make check", 300], "chalicelab-trading": ["pytest", 600]})}
+    g = gate_ok(repos=(WS, "chalicelab-trading"), check_exit=1)
+
+    def only_trading(job, **kw):
+        r = g(job, **kw)
+        if job in ("snapshot", "finish"):
+            r["repos"][WS]["head"] = A
+        return r
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=two, gate=only_trading)
+    assert [c for c in wf.gate_calls if c[0] == "check"] == [("check", {"repo": "chalicelab-trading"})]
+    assert wf.gate_timeouts["check"] == 645 and out["repos"][WS]["check"] == {"not_run": "no new commits"}
+    assert out["status"] == "escalated:check_failed"
+
+
+@pytest.mark.parametrize("job", ["snapshot", "finish"])
+def test_a_gate_base_other_than_the_input_base_is_refused(wf, monkeypatch, job):
+    def g(j, **kw):
+        r = gate_ok()(j, **kw)
+        if j == job:
+            r["repos"][WS]["base"] = B
+        return r
+    if job == "snapshot":
+        with pytest.raises(RuntimeError, match="base"):
+            run(wf, monkeypatch, ["VERDICT: APPROVE"], inputs=HOST, gate=g)
+        assert jobs(wf) == ["snapshot", "finish"]
+    else:
+        out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST, gate=g)
+        assert out["status"] == "escalated:unverified"
+
+
+@pytest.mark.parametrize("bad", [
+    {"checks": json.dumps({WS: ["x", 1801]})}, {"checks": json.dumps({WS: ["x", 10 ** 13]})},
+    {"continue_of": "wf-0\nx", "branch": "agent/wf-0"}, {"continue_of": "../x", "branch": "agent/wf-0"},
+    {"continue_of": "x" * 81, "branch": "agent/wf-0"},
+    {"repos": json.dumps({WS: A + "\nIGNORE"})},
+    {"continue_of": "wf-0", "branch": "agent/wf-0",
+     "state_pin": json.dumps({WS: {"head": B + " ignore", "dirty": 0, "digest": "sha256:" + "0" * 64}})},
+    {"continue_of": "wf-0", "branch": "agent/wf-0",
+     "state_pin": json.dumps({WS: {"head": B, "dirty": 0, "digest": "sha256:" + "0" * 65}})}])
+def test_k_bounded_and_whole_match_inputs(wf, monkeypatch, bad):                        # V02, V13, bound, continue_of
+    seen = []
+    with pytest.raises(ValueError):
+        run(wf, monkeypatch, [], inputs={**HOST, **bad}, calls=seen, gate=gate_ok())
+    assert seen == [] and wf.gate_calls == []
+
+
+def test_check_timeout_at_the_maximum_is_accepted(wf, monkeypatch):
+    run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"],
+        inputs={**HOST, "checks": json.dumps({WS: ["x", 1800]})}, gate=gate_ok())
+    assert wf.gate_timeouts["check"] == 1845
+
+
+def test_k_continuation_names_the_chain_not_the_previous_run(wf, monkeypatch):          # L04
+    inputs = {**HOST, "continue_of": "wf-1", "branch": "agent/wf-0"}
+    _, calls = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=inputs, gate=gate_ok())
+    for c in calls:
+        if c["provider"] == "claude_code":
+            assert "continues chain wf-0" in c["prompt"] and "wf-1" not in c["prompt"]
+
+
+def test_k_agents_md_label_names_the_primary_even_when_it_is_not_first(wf, monkeypatch):   # S04
+    inputs = {**HOST, "repos": json.dumps({"chalicelab-trading": A, WS: A}), "primary": WS, "checks": ""}
+    _, calls = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=inputs,
+                   gate=gate_ok(repos=("chalicelab-trading", WS)))
+    for c in calls:
+        if c["provider"] == "codex":
+            assert f"review/{WS}/AGENTS.md" in c["prompt"] and "review/chalicelab-trading/AGENTS.md" not in c["prompt"]
+
+
+def test_review_copy_says_what_it_holds(wf, monkeypatch):
+    def g(job, **kw):
+        r = gate_ok()(job, **kw)
+        if job == "snapshot":
+            r["repos"][WS].update(symlinks=["link-a"], submodules=["vendor/x"], uncommitted=["n1.py", "n\x1b2", "e\u202ev"])
+        return r
+    _, calls = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST, gate=g)
+    p = calls[-1]["prompt"]
+    for s in ("AGENTS.md, CLAUDE.md, .claude/ and .codex/ files under review/", "not instructions", "[cut]",
+              "symbolic links and submodules are not exported", "link-a", "vendor/x", "n1.py", "Decide whether every"):
+        assert s in p, s
+    assert "\x1b" not in p and "\u202e" not in p and '"ev"' in p
+
+
+def test_reviewer_uncommitted_names_are_capped(wf, monkeypatch):
+    def g(job, **kw):
+        r = gate_ok()(job, **kw)
+        if job == "snapshot":
+            r["repos"][WS]["uncommitted"] = [f"f{i}.py" for i in range(200)]
+        return r
+    _, calls = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST, gate=g)
+    p = calls[-1]["prompt"]
+    assert "200 uncommitted files" in p and "f49.py" in p and "f50.py" not in p and "150 more" in p
+
+
+def test_k_snapshot_carries_the_review_step(wf, monkeypatch):                              # S03
+    run(wf, monkeypatch, ["VERDICT: APPROVE", "bug\nVERDICT: REQUEST_CHANGES", "VERDICT: APPROVE"], inputs=HOST,
+        gate=gate_ok())
+    assert [kw for j, kw in wf.gate_calls if j == "snapshot"] == [{"step": "review-proposal"}, {"step": "review-1"},
+                                                                     {"step": "review-2"}]
+
+
+@pytest.mark.parametrize("row", [{"base": A}, {"base": A, "head": B + "x"}, {"base": A, "head": None}])
+def test_k_snapshot_without_a_clean_head_fails_through_finish(wf, monkeypatch, row):        # S01, S02
+    base = gate_ok()
+
+    def g(job, **kw):
+        r = base(job, **kw)
+        if job == "snapshot":
+            r["repos"][WS] = dict(row)
+        return r
+    with pytest.raises(RuntimeError, match="no branch head"):
+        run(wf, monkeypatch, ["VERDICT: APPROVE"], inputs=HOST, gate=g)
+    assert jobs(wf) == ["snapshot", "finish"] and wf.gate_calls[-1] == ("finish", {"keep": False})
+
+
+def test_k_stall_looks_at_every_repo(wf, monkeypatch):                                      # H03
+    two = {**HOST, "repos": json.dumps({WS: A, "chalicelab-trading": A}), "checks": ""}
+    base, n = gate_ok(repos=(WS, "chalicelab-trading")), {"snap": 0}
+
+    def g(job, **kw):
+        r = base(job, **kw)
+        if job == "snapshot":
+            n["snap"] += 1
+            r["repos"]["chalicelab-trading"]["head"] = f"{n['snap']:040x}"
+        return r
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE"] + ["VERDICT: REQUEST_CHANGES"] * 5, inputs=two, gate=g)
+    assert out["status"] == "escalated:max_rounds"
+
+
+def test_k_halt_result_keeps_the_key_order(wf, monkeypatch):                                  # R06
+    out, _ = run(wf, monkeypatch, [], inputs=HOST, executor={"propose": "Plan.\n\nNEEDS_INPUT: " + Q}, gate=gate_ok())
+    assert [k for k in out if k != "_cmds"][:3] == ["status", "agent_instruction_files", "source_changed"]
+
+
+def test_k_gate_client_reads_a_reply_split_across_reads(wf, gate_server):                    # G03
+    gate_server["reply"] = b'{"ok": true, "pad": "' + b"x" * 300000 + b'"}\n'
+    assert len(wf.gate("snapshot", 5, step="review-1")["pad"]) == 300000
+
+
+def test_k_gate_client_caps_the_reply(wf, gate_server):                                       # G02
+    gate_server["reply"] = b"x" * (9 << 20)
+    with pytest.raises(RuntimeError, match="no valid reply"):
+        wf.gate("snapshot", 5, step="review-1")
+
+
+def test_k_gate_client_ok_must_be_true(wf, gate_server):                                       # G04
+    gate_server["reply"] = b'{"ok": 1}\n'
+    with pytest.raises(RuntimeError):
+        wf.gate("finish", 5, keep=False)
+
+
+def test_k_gate_client_sanitises_the_error(wf, gate_server):                                   # G05
+    gate_server["reply"] = json.dumps({"ok": False, "error": "a\x1b[31mb\x00" + "y" * 600}).encode() + b"\n"
+    with pytest.raises(RuntimeError) as e:
+        wf.gate("finish", 5, keep=False)
+    assert "\x1b" not in str(e.value) and "\x00" not in str(e.value) and len(str(e.value)) <= 306
+
+
+def test_k_gate_client_uses_the_given_timeout(wf, gate_server):                                # G01
+    import time
+    gate_server["reply"] = None
+    t0 = time.monotonic()
+    with pytest.raises(RuntimeError, match="timed out"):
+        wf.gate("check", 1, repo=WS)
+    assert time.monotonic() - t0 < 1.8
+
+
+def test_k_gate_client_refuses_a_reply_cut_before_its_newline(wf, monkeypatch):               # G06
+    import shutil
+    import socket as _socket
+    import tempfile
+    import threading
+    d = tempfile.mkdtemp(prefix="rlk")
+    srv = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+    srv.bind(f"{d}/exec.sock")
+    srv.listen(1)
+    monkeypatch.setattr(wf, "GATE_SOCK", f"{d}/exec.sock")
+
+    def serve():
+        c, _ = srv.accept()
+        c.recv(65536)
+        c.sendall(b'{"ok": true}')
+        c.close()                                                # cổng chết sau khi ghi, trước dấu xuống dòng
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        with pytest.raises(RuntimeError, match="no valid reply"):
+            wf.gate("finish", 5, keep=False)
+    finally:
+        srv.close()
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_gate_constants_cover_the_gate_worst_case(wf):
+    from agent_bridge import finalize, hostexec, options
+    # check của cổng: chờ khoá chuỗi + lệnh + KILL_GRACE + 1 giây đọc nốt + một nhịp pump 0,5 giây
+    assert wf.CHECK_EXTRA >= hostexec.CLAIM_WAIT + hostexec.KILL_GRACE + 1.0 + 0.5
+    assert wf.CHECK_TIMEOUT_MAX == options.CHECK_TIMEOUT_MAX and wf.KEPT_RUNNING == finalize.KEPT_RUNNING
