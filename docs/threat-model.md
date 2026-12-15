@@ -20,7 +20,7 @@ trong hộp chuyển bước của người làm sang cổng chạy lệnh (`src
 một worktree của repo thật ở nhánh `agent/<mã run>`. CAO, tmux, kịch bản và người soát (Codex) vẫn ở trong hộp.
 Chặng 2 chỉ có mức giao `branch` và một repo mỗi workspace: cầu nối không push, không mở PR, không merge.
 
-Các dòng T1–T25 ở bảng dưới nói về hộp. Với người làm của `host`, phần lớn chúng không còn đúng. Nói thẳng (rủi ro 18
+Các dòng T1–T25 ở bảng dưới nói về hộp. Với người làm của `host`, không dòng nào trong số đó còn đúng. Nói thẳng (rủi ro 18
 của spec 10/12, mục 7):
 
 - **Người làm chạy bằng tài khoản của Linh, với mọi quyền ở rủi ro 1:** quản trị cụm prod, đọc mọi Secret trên cụm,
@@ -29,7 +29,15 @@ của spec 10/12, mục 7):
   với một phiên Claude Code Linh tự mở: run được khởi động từ xa và không ai nhìn từng bước.
 - **Hộp không còn là ranh giới cho người làm**, chỉ cho người soát và cho các workspace `box` (như `poc1`). Không dòng
   nào trong T1–T25 áp cho người làm `host`: các dòng đó dựa vào việc người làm ở trong hộp.
-- **Chế độ `auto` của Claude Code là lớp chặn tự động duy nhất**, và nó không chắc: lúc đo (M3, 14/12/2026) nó không
+- **Phần không bị giới hạn của hộp được tin cho một run `host`.** Máy chủ CAO, tmux, kịch bản `review_loop.py` và
+  client của cổng chạy trong hộp nhưng ngoài Landlock, và chúng nối thẳng tới phiên người làm: thứ gì chúng gõ vào
+  phiên đó cũng như Linh gõ, kể cả một lệnh ở chế độ shell (`!`) đi thẳng, không qua `auto`, cho tới khi run được
+  chốt hay quá hạn. Ai chiếm được các thành phần đó (ví dụ qua một lỗ của CAO) là chiếm được người làm với quyền của
+  Linh. Cầu nối không có công tắc nào tắt chế độ shell. Thứ cổng giới hạn: mỗi run tối đa 1 (`propose`) +
+  `max_rounds` (`implement-1` tới `implement-N`) phiên người làm theo kế hoạch đã duyệt, mỗi bước một lần (cổng từ
+  chối bước đã chạy, kể cả khi CAO chạy lại bước đó), và `--model`/`--effort` phải đúng giá trị đã duyệt.
+- **Chế độ `auto` của Claude Code là lớp chặn tự động duy nhất cho hành động của chính người làm** (lệnh và công cụ
+  nó tự gọi), và nó không chắc: lúc đo (M3, 14/12/2026) nó không
   chặn một lệnh `git push --force` gõ thẳng. Mọi giới hạn khác (trừ `sudo`, xem dòng dưới) là lời dặn trong lời nhắc
   của profile `claude_host_executor` (rủi ro 2): không đặt lệnh thật, không phá prod, ở mức `branch` không
   push và không ghi gì lên GitHub, không đụng checkout chính của repo thật, không ghi vào ghi nhớ của Claude. Không
@@ -117,7 +125,7 @@ lỗi cần sửa.
 | T19 | Agent mượn tiến trình ngoài Landlock: gọi `tmux run-shell` để máy chủ tmux (không bị giới hạn) chạy lệnh hộ, tức thoát cả lớp Landlock | Bộ lọc seccomp của lớp bọc (`landlock.py --no-unix`) cấm tạo socket `AF_UNIX`. Landlock của nhân này không quản việc nối tới socket unix, nên chỉ riêng Landlock là không đủ | Đã đo: trước khi sửa, lệnh ghi ngoài vùng thành công qua tmux; sau khi sửa `tmux` thoát mã 1 ở cả hai agent thật |
 | T20 | Agent gọi API của CAO (không xác thực): tự duyệt `plan_id`, ghi đè kết quả một bước, mở phiên với profile khác, huỷ run | Landlock chỉ cho nối TCP tới cổng proxy 8118; socket API do máy chủ tạo rồi trao vào hộp dưới dạng fd, trong hộp không có đường dẫn nào tới nó | Đã đo với Claude và Codex thật (`curl` tới 9889: 08/12 trả 200, 09/12 trả 000) |
 | T21 | Repo do executor viết chạy chương trình với quyền của `cao-server` (đọc được phiên ChatGPT, sổ CAO, ghi được mọi thứ trong hộp): qua `check_cmd`, hoặc qua cấu hình git của repo (`core.fsmonitor`, `filter.*`…) mỗi khi kịch bản, CAO hay Codex gọi `git` | `check_cmd` chạy trong Landlock với quyền của executor, không có token; mọi `git` trong hộp là `deploy/box/confined/git` (chỉ đọc workspace, không ghi ngoài `/tmp`) | Đã đo |
-| T22 | Máy chủ ghi tệp vào thư mục mà hộp ghi được (sổ mạng, tệp pid, socket và nhật ký của gateway): agent đổi tệp thành symlink để máy chủ ghi đè tệp của máy, hoặc sửa sổ mạng | `run/` chỉ máy chủ thấy. Hộp CAO chỉ được gắn tệp socket của proxy; hộp tunnel chỉ hai tệp socket | Đã đo |
+| T22 | Máy chủ ghi tệp vào thư mục mà hộp ghi được (sổ mạng, tệp pid, socket và nhật ký của gateway): agent đổi tệp thành symlink để máy chủ ghi đè tệp của máy, hoặc sửa sổ mạng | `run/` chỉ máy chủ thấy. Hộp CAO chỉ được gắn tệp socket của proxy, và khi có workspace `host` thêm thư mục `STATE/exec` (socket của cổng chạy lệnh, tệp `host-workspaces`) gắn chỉ đọc ở `/run/bridge/exec`; hộp tunnel chỉ hai tệp socket | Đã đo |
 | T23 | Repo mang cấu hình của agent vào phiên reviewer: `.codex/config.toml` (máy chủ MCP và hook chạy ngoài sandbox lệnh của Codex, với quyền của chính Codex), `AGENTS.md` (nạp thành chỉ dẫn). CAO tự trả lời "tin thư mục này" nên Codex nạp cả hai | `.codex` và `.agents` của mỗi workspace bị ghim thành thư mục rỗng chỉ đọc; `project_doc_max_bytes = 0`; lớp bọc codex thoát mã 67 nếu workspace chưa được ghim | Đã đo với Codex thật: trước khi sửa, lệnh cài trong repo **đã chạy** |
 | T24 | Executor commit thêm sau lần review cuối: thứ được duyệt khác thứ nằm ở `HEAD` | Kịch bản so `HEAD` sau lệnh kiểm với commit reviewer đã duyệt; khác thì `escalated:head_moved` | Luật có kiểm thử |
 | T25 | Repo làm lệch thứ ChatGPT thấy hoặc làm treo gateway: `refs/replace`, thuộc tính `-diff`, FIFO, symlink đổi giữa lúc kiểm và lúc đọc | `GIT_NO_REPLACE_OBJECTS`, `--text`; chỉ đọc tệp thường, mở không chặn; hết giờ hoặc mã thoát khác 0 là lỗi, không phải kết quả rỗng; ba lệnh đọc cùng lúc là tối đa | Đã đo (`tests/test_gateway.py`) |

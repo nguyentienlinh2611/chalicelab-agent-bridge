@@ -3,13 +3,18 @@ tiến trình `python -m agent_bridge.hostexec` với kết nối ở fd 0.
 
 Hộp (CAO, người soát, kịch bản) chỉ chạm tới máy qua bốn việc cố định của cổng này, và chỉ cho một run `host` đã
 duyệt còn đang chạy (dòng sổ của gateway, `runs.book_running`):
-- `claude`: phiên người làm. Cổng dựng lại argv từ danh sách cho phép, chép tệp lời nhắc không theo symlink, dựng môi
-  trường từ môi trường của chính nó (không lấy biến nào của hộp), rồi chuyển pty qua kết nối (`_relay`). Đóng kết nối
-  là giết cả nhóm tiến trình của phiên.
+- `claude`: phiên người làm. Cổng dựng lại argv từ danh sách cho phép (`--model`/`--effort` chỉ nhận đúng giá trị đã
+  duyệt), chép tệp lời nhắc không theo symlink, dựng môi trường từ môi trường của chính nó (không lấy biến nào của hộp),
+  rồi chuyển pty qua kết nối (`_relay`). Mỗi run tối đa 1 + max_rounds phiên (`propose`, `implement-1..N` theo input đã
+  duyệt), mỗi bước một lần (`_claim_step`). Đóng kết nối là giết cả nhóm tiến trình của phiên.
 - `snapshot`: xuất đúng nội dung đã commit ở đầu nhánh run vào `review/` của workspace cho người soát chỉ đọc; tệp
   không thuộc git chỉ được liệt kê tên.
 - `check`: chạy lệnh kiểm đã duyệt, lấy từ sổ run (`host.checks`), không bao giờ từ hộp.
 - `finish`: gọi `finalize.finalize` (vẫn phục vụ sau khi dấu "đang chạy" quá hạn, Quyết định R12).
+
+Phần không bị giới hạn của hộp (máy chủ CAO, tmux, kịch bản `review_loop`, phía khách của cổng) được tin cho một run
+`host`: nó chọn lúc gọi bốn việc trên. Cổng chỉ giới hạn số phiên, bước, model và mức suy luận; nó không phân biệt
+được một lời gọi hợp lệ với một lời gọi do phần đó bị chiếm.
 
 Mọi thứ đến từ hộp là dữ liệu lạ: header chỉ được đọc qua các khoá đã kiểm, không bao giờ thành cờ, đường dẫn hay lệnh.
 Chữ trả về hộp là câu tiếng Anh cố định (`Refused`); lỗi nội bộ chỉ ra "internal error; see the gate log", sổ của cổng

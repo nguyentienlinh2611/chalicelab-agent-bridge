@@ -69,8 +69,11 @@ hình nào được nhận nên để mặc định của từng CLI.
   (đã che bí mật, 256 KiB cuối). Huỷ: `POST …/cancel`. Chạy tiếp sau sự cố: `POST …/resume`.
 - **Kết quả cấp run (`emit_output`) không được ghi sổ**; chỉ câu trả lời từng bước được giữ. Kịch bản của
   ta tự ghi `~/results/<run_id>.json`.
-- Kịch bản phải tất định (không đồng hồ, không số ngẫu nhiên) vì chạy tiếp là chạy lại từ đầu và CAO
-  phát lại kết quả đã ghi. `review_loop.py` qua bước kiểm (`validate`: pass, không cảnh báo).
+- Kịch bản phải tất định (không đồng hồ, không số ngẫu nhiên) vì chạy tiếp là chạy lại kịch bản từ đầu.
+  Lời gọi đã xong không chắc được phát lại từ sổ: resume của CAO chạy lại cả những lời gọi đã hoàn tất
+  (`workflow_journal.py:1376-1379`), tức chạy lại bước người làm dưới cùng một lần duyệt. Vì vậy **không bao giờ
+  `resume` một run `host`**: huỷ run rồi tạo run mới. Cổng cũng từ chối phiên người làm cho một bước đã chạy của run
+  đó. `review_loop.py` qua bước kiểm (`validate`: pass, không cảnh báo).
 
 **Authentication** (`src/…/security/auth.py`). API **tắt xác thực theo mặc định**. Có hai chế độ bật:
 IdP (JWKS, có ba phạm vi `cao:read`/`cao:write`/`cao:admin`) và token cục bộ `CAO_AUTH_LOCAL_TOKEN`

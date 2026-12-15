@@ -88,15 +88,21 @@ kiểm, không bao giờ thành cờ, đường dẫn hay lệnh. Chữ trả v�
 
 | Việc | Ai gọi | Làm gì |
 |---|---|---|
-| `claude` | lớp bọc `claude` trong hộp, khi CAO mở một bước của người làm (`propose`, `implement-N`) | Dựng lại argv từ danh sách cho phép (từ chối `--dangerously-skip-permissions`, `bypassPermissions`, `--disallowedTools`), chép tệp lời nhắc của CAO không theo symlink, dựng môi trường từ chín biến của chính cổng (không lấy biến nào của hộp) cộng các giá trị cố định (tắt tự cập nhật, tắt màn hình phụ, tắt việc nền, `pushurl` chết) và hook chặn push, chạy Claude Code trong pty tại worktree của repo chính, chuyển luồng byte và cỡ màn hình hai chiều. Giữ khoá chuỗi; đọc lại sổ mỗi 5 giây và giết phiên khi run đã chốt hay quá hạn. Đóng kết nối là giết cả nhóm tiến trình, rồi quét cgroup tới trống |
+| `claude` | lớp bọc `claude` trong hộp, khi CAO mở một bước của người làm (`propose`, `implement-N`) | Dựng lại argv từ danh sách cho phép (từ chối `--dangerously-skip-permissions`, `bypassPermissions`, `--disallowedTools`), chép tệp lời nhắc của CAO không theo symlink, dựng môi trường từ chín biến của chính cổng (không lấy biến nào của hộp) cộng các giá trị cố định (tắt tự cập nhật, tắt màn hình phụ, tắt việc nền, `pushurl` chết) và hook chặn push, chạy Claude Code trong pty tại worktree của repo chính, chuyển luồng byte và cỡ màn hình hai chiều. `--model` và `--effort` chỉ nhận đúng giá trị đã duyệt. Mỗi run tối đa 1 + `max_rounds` phiên (`propose`, `implement-1..N` theo input đã duyệt), mỗi bước một lần; bước lặp lại bị từ chối. Giữ khoá chuỗi; đọc lại sổ mỗi 5 giây và giết phiên khi run đã chốt hay quá hạn. Đóng kết nối là giết cả nhóm tiến trình, rồi quét cgroup tới trống |
 | `snapshot` | kịch bản, trước `review-proposal` và trước mỗi `review-N` | Ghi đầu nhánh của từng repo, xuất bản để soát, trả bảng: repo, gốc, đầu nhánh, số tệp đổi, tên tệp chưa commit |
 | `check` | kịch bản, sau vòng làm–soát | Chạy lệnh kiểm của một repo trong worktree của run, lấy lệnh và hạn từ sổ run (input đã duyệt), không bao giờ từ hộp; trả mã thoát và phần cuối kết quả |
-| `finish` | kịch bản, việc cuối trước khi viết tệp kết quả | Gọi `finalize.finalize`: bảng đầu nhánh, gỡ worktree rỗng, báo những gì run đổi ngoài nhánh (repo thật, ref trên origin, cấu hình git, ghi nhớ, container). Vẫn phục vụ sau khi dấu "đang chạy" quá hạn |
+| `finish` | kịch bản, việc cuối trước khi viết tệp kết quả | Gọi `finalize.finalize`: bảng đầu nhánh, gỡ worktree rỗng, báo những gì run đổi ngoài nhánh (repo thật, ref trên origin, cấu hình git, ghi nhớ, container). Trả về hộp bảng rút gọn (như bảng gateway trả ChatGPT). Run dừng vì câu hỏi giữ worktree với lý do câu hỏi. Vẫn phục vụ sau khi dấu "đang chạy" quá hạn |
 
-Ai gọi được cổng: CAO, kịch bản và lớp bọc `claude` trong hộp. Người soát và người làm của `poc1` chạy dưới Landlock
+Ai gọi được cổng: CAO, kịch bản và lớp bọc `claude` trong hộp. Các thành phần này không chạy dưới Landlock và được tin
+cho một run `host`: cổng giới hạn số phiên, bước, model và mức suy luận, nhưng không phân biệt được lời gọi hợp lệ với
+lời gọi do chúng bị chiếm (xem `threat-model.md`). Người soát và người làm của `poc1` chạy dưới Landlock
 `--no-unix` nên không tạo được socket unix. Cổng chỉ chạy khi Linh đăng nhập (`Linger=no`). `cancel_workflow` chốt run nó
 huỷ. Run chết khác (CAO giết, kịch bản hỏng) được chốt ở lời gọi `start_workflow` kế tiếp, hay bằng `finish <mã run>`
-ở máy; `finish` từ chối khi run còn trong hạn "đang chạy" (giờ nộp + 8.700 giây) mà chưa chốt.
+ở máy; `finish` hỏi CAO và từ chối khi run còn đang chạy ở CAO trong hạn "đang chạy" (giờ nộp + 8.700 giây). Run mà CAO
+báo đã dừng, hay CAO không có (404: CAO khởi động lại, sandbox mất), thì được chốt. Dòng sổ CAO không có cũng được chốt ở
+lời gọi `start_workflow` kế tiếp, kiểm dưới khoá nộp nên không đụng run đang được nộp. Lượt nối tiếp bị từ chối khi
+`clean` đang giữ khoá chuỗi. Không bao giờ `resume` một run `host` ở CAO: resume chạy lại các bước đã xong, và cổng từ
+chối bước lặp lại; huỷ run rồi tạo run mới.
 
 Kịch bản ở `host` giống `box` (đề xuất, soát đề xuất, vòng làm–soát, lệnh kiểm sau vòng, so đầu nhánh với commit đã
 soát), cộng: `snapshot` trước mỗi lượt soát, `check` qua cổng, `finish` cuối run; đầu nhánh nhích sau lượt soát cuối,

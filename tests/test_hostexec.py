@@ -1671,3 +1671,23 @@ def test_client_sets_raw_mode_and_restores_the_terminal(client):
     c.type(b"exit 0\r")
     assert c.finish() == 0
     assert termios.tcgetattr(c.master) == before
+
+
+DOCS = Path(__file__).resolve().parent.parent
+
+
+@pytest.mark.parametrize("doc, phrases", [
+    ("docs/threat-model.md", ["1 (`propose`) +\n  `max_rounds`", "không có công tắc nào tắt chế độ shell",
+                              "cho hành động của chính người làm"]),
+    ("README.vi.md", ["1 + `max_rounds`", "không có công tắc nào tắt chế độ shell",
+                      "cho hành động của chính người làm", "Không bao giờ `resume` một run `host`"]),
+    ("README.md", ["1 + `max_rounds`", "no switch\n  that turns off that shell mode",
+                   "only automatic check on the executor's own actions", "Never `resume` a host run"]),
+    ("docs/architecture.md", ["1 + `max_rounds`", "Không bao giờ `resume` một run `host`"]),
+    ("docs/cao-integration.md", ["không bao giờ\n  `resume` một run `host`"]),
+])
+def test_docs_say_the_box_is_trusted_and_the_gate_caps_sessions(doc, phrases):
+    # I3: tài liệu phải nói đúng thứ cổng giới hạn (số phiên, bước) và không hứa một công tắc tắt shell không có.
+    text = (DOCS / doc).read_text()
+    for p in phrases:
+        assert p in text, (doc, p)
