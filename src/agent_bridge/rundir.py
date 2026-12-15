@@ -6,7 +6,8 @@ Nhánh đang mở, index và tệp chưa commit của checkout chính không bao
 - mọi lệnh git chạy với `GIT_OPTIONAL_LOCKS=0` (status không ghi lại index), `core.fsmonitor=false` và
   `core.hooksPath=/dev/null` (không hook nào của repo chạy), stdin là /dev/null, có hạn, cả nhóm tiến trình bị giết khi
   quá hạn;
-- fetch chỉ ghi `refs/remotes/origin/main`: không FETCH_HEAD, không tag, không submodule, không gc;
+- fetch chỉ ghi `refs/remotes/origin/main` (`--refmap=`: không theo `remote.origin.fetch`): không FETCH_HEAD,
+  không tag, không submodule, không gc;
 - không bao giờ `-B` hay `--force` lên một nhánh đã có; nhánh chỉ bị xoá khi tên bắt đầu bằng `agent/`;
 - xoá thư mục chỉ bằng `git worktree remove` cộng `os.rmdir`, không bao giờ `shutil.rmtree`.
 
@@ -229,8 +230,12 @@ def fetch(source: Path, *, timeout: int = 45, env: Mapping | None = None) -> str
                           f"have keys that could run a program or redirect origin when fetching: {', '.join(risky)}. "
                           "The run is refused; the user removes them on the server (git config --unset) and tries "
                           "again")
-    p = _remote_git(source, "fetch", "--no-write-fetch-head", "--no-auto-gc", "--no-tags", "--no-recurse-submodules",
-             "origin", "+refs/heads/main:refs/remotes/origin/main", timeout=timeout, env=env)
+    # --refmap= (I2): không có nó, git áp thêm `remote.origin.fetch` của cấu hình repo lên ref vừa lấy; với
+    # `+refs/heads/*:refs/heads/*` (Linh tự đặt, hay người làm cài vào .git/config chung) lần fetch này ép mọi nhánh
+    # cục bộ không đang mở theo origin, và commit chưa push chỉ còn trong reflog.
+    p = _remote_git(source, "fetch", "--refmap=", "--no-write-fetch-head", "--no-auto-gc", "--no-tags",
+                    "--no-recurse-submodules", "origin", "+refs/heads/main:refs/remotes/origin/main", timeout=timeout,
+                    env=env)
     if not _ok(p):
         raise err
     sha = _sha(source, "refs/remotes/origin/main")

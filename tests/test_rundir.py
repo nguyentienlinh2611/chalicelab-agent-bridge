@@ -76,6 +76,32 @@ def test_fetch_moves_only_origin_main(origin_and_source):
     assert git(o.source, "rev-parse", "refs/remotes/origin/main") == new
 
 
+def test_fetch_with_a_mirror_refspec_moves_no_local_branch(origin_and_source):
+    """I2: `remote.origin.fetch = +refs/heads/*:refs/heads/*` (Linh tự đặt, hay người làm cài vào .git/config chung)
+    không biến fetch của gateway thành lệnh ép mọi nhánh cục bộ theo origin: chỉ refs/remotes/origin/main đổi."""
+    o = origin_and_source
+    git(o.source, "config", "remote.origin.fetch", "+refs/heads/*:refs/heads/*")
+    git(o.source, "checkout", "-q", "-b", "main-local", "origin/main")
+    git(o.source, "branch", "-q", "-f", "main", "HEAD")
+    unpushed = commit(o.source, {"local.txt": "only here\n"}, "unpushed on main-local")
+    git(o.source, "branch", "-q", "-f", "main", unpushed)
+    git(o.source, "checkout", "-q", "feat/x")
+    new = commit(o.seed, {"NEW.md": "x\n"}, "new on main")
+    git(o.seed, "push", "-q", "origin", "main")
+
+    def refs():   # symref (origin/HEAD) so theo đích, không theo commit nó trỏ tới
+        return dict(line.split(" ", 1) for line in git(
+            o.source, "for-each-ref",
+            "--format=%(refname) %(if)%(symref)%(then)-> %(symref)%(else)%(objectname)%(end)").splitlines())
+    before = refs()
+    assert rundir.fetch(o.source) == new
+    after = refs()
+    assert after["refs/heads/main"] == unpushed == before["refs/heads/main"]
+    assert after["refs/remotes/origin/main"] == new
+    assert {k: v for k, v in after.items() if k != "refs/remotes/origin/main"} == \
+        {k: v for k, v in before.items() if k != "refs/remotes/origin/main"}
+
+
 def test_fetch_failure_is_an_error_not_an_old_base(origin_and_source):
     o = origin_and_source
     git(o.source, "remote", "set-url", "origin", str(o.tmp / "nowhere.git"))
