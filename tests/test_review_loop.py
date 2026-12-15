@@ -804,6 +804,7 @@ def test_script_and_gate_agree_on_the_protocol(wf):
     assert wf.GATE_SOCK == "/run/bridge/exec/exec.sock" == client.SOCK
     assert wf.GATE_SOCK.rsplit("/", 1)[1] == hostexec.SOCK.name
     assert wf.GATE_JOB_SECONDS == options.GATE_JOB_SECONDS and wf.CHECK_EXTRA == 45   # vòng sửa 1
+    assert (wf.CHECK_EXTRA, wf.CLOSE_TIMEOUT) == (options.CHECK_EXTRA, options.CLOSE_TIMEOUT)   # Task 10: worst_case_host
     assert set(wf.GATE_JOBS) == {"snapshot", "check", "finish"} and set(wf.GATE_JOBS) <= set(hostexec.JOBS)
     assert wf.EXECUTOR_HOST == ("claude_code", options.HOST_BASE["executor"])
     assert wf.role(wf.EXECUTOR_HOST, "opus", "high")[0][1] == "claude_host_executor_high"

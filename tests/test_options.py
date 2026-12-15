@@ -224,8 +224,11 @@ def test_ceiling_and_the_most_rounds_that_fit():
 
 def test_host_worst_case_and_the_most_rounds_that_fit():
     w = options.worst_case_host
+    # Task 10: mỗi lệnh kiểm cộng CHECK_EXTRA (45, phần chờ của kịch bản quanh việc `check`), cả run cộng một lần
+    # CLOSE_TIMEOUT (120, kịch bản đóng terminal của bước hết hạn rồi mới chạy finish)
     assert (w(2, 900, [300]), w(3, 900, [300]), w(3, 900, [700]), w(5, 600, []), w(2, 900, [300], 900)) \
-        == (6120, 8040, 8440, 7980, 7050)
+        == (6285, 8205, 8605, 8100, 7215)
+    assert (options.CHECK_EXTRA, options.CLOSE_TIMEOUT) == (45, 120)
     m = options.max_rounds_within_host
     assert (m(900, [300]), m(900, [700]), m(900, [1800]), m(2000, [1800])) == (3, 2, 2, 0)
     assert options.HOST_DEFAULT_ROUNDS == 2 and options.DELIVER_LEVELS == ("branch", "pr", "merge")

@@ -74,6 +74,15 @@ def load() -> dict | None:
     return {"token": d["token"], "user_id": d["user_id"], "chat_id": d["chat_id"]}
 
 
+def host_lines(show: dict) -> list[str]:
+    """Mức giao và gốc từng repo của kế hoạch `host` (lượt nối tiếp thêm đầu nhánh và số tệp chưa commit). Dùng chung
+    cho tin Telegram và lệnh duyệt ở terminal."""
+    return [f"Mức giao: {show['deliver']} (không push)"] + [
+        f"Repo {r['name']}: gốc {str(r['base'])[:12]}"
+        + (f", đầu nhánh {str(r['head'])[:12]}, {r['uncommitted']} tệp chưa commit" if r["head"] else "")
+        for r in show["repos"]]
+
+
 def plan_text(ref: str, show: dict) -> str:
     """Chữ của tin, chỉ từ `show` của tệp chờ duyệt. Câu về model và hạn giờ như lệnh duyệt ở terminal."""
     def say(v: object) -> str:
@@ -83,7 +92,12 @@ def plan_text(ref: str, show: dict) -> str:
     lines = [
         f"Kế hoạch chờ duyệt: {ref}",
         f"Workspace: {s['workspace']}",
-        f"Commit gốc: {s['head']}, {s['uncommitted_files']} tệp chưa commit",
+    ]
+    if s.get("mode") == "host":  # thứ Linh duyệt ở `host` là gốc của từng repo; `head` cấp trên chỉ để đếm khoá
+        lines += host_lines(s)
+    else:
+        lines.append(f"Commit gốc: {s['head']}, {s['uncommitted_files']} tệp chưa commit")
+    lines += [
         f"Người làm (Claude): model {say(s['executor_model'])}, mức suy luận {say(s['executor_effort'])}",
         f"Người soát (Codex): model {say(s['reviewer_model'])}, mức suy luận {say(s['reviewer_effort'])}",
         f"Tối đa {s['max_rounds']} vòng, hạn mỗi bước {s['step_timeout_seconds']} giây: "
@@ -137,6 +151,25 @@ def split(text: str, limit: int = LIMIT) -> list[str]:
         if len(str(len(parts))) <= len(str(n)):
             return [f"(phần {i}/{len(parts)})\n{p}" for i, p in enumerate(parts, 1)]
         n = len(parts)
+
+
+def notify_text(text: str) -> bool:
+    """Gửi một tin chữ trơn (cảnh báo) tới cuộc trò chuyện đã ghi danh, không nút, cùng trần SEND_SECONDS.
+    False nếu chưa ghi danh, Telegram lỗi hay hết giờ."""
+    conf = load()
+    if conf is None:
+        return False
+    deadline = time.monotonic() + SEND_SECONDS
+    try:
+        for part in split(runs.plain(text)):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            api(conf["token"], "sendMessage", {"chat_id": conf["chat_id"], "text": part,
+                                               "link_preview_options": {"is_disabled": True}}, timeout=left)
+    except TelegramError:
+        return False
+    return True
 
 
 def notify_plan(ref: str, show: dict) -> bool:

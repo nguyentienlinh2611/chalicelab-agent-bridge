@@ -235,6 +235,29 @@ def test_worker_text_is_made_visible_and_final_round_trips(env):
     assert runs.book_read(env.book, "wf-1")["host"]["final"] == f
 
 
+def test_huge_worker_text_is_capped_so_the_row_stays_readable(env):
+    """Task 10 (mang từ Task 5): tiêu đề commit, tên tệp và diff --stat khổng lồ không làm dòng sổ quá 1 MB (book_read
+    bỏ dòng đó, `finish` không xác nhận được, run host kế tiếp bị chặn mãi)."""
+    r = env.start("wf-1")
+    (r.wt / "a.txt").write_text("x\n")
+    msg = env.tmp / "msg.txt"
+    msg.write_text("s" * 2_000_000)
+    git(r.wt, "add", "a.txt")
+    git(r.wt, "commit", "-q", "-F", str(msg))
+    for i in range(250):
+        (r.wt / f"{i:03d}{'n' * 240}.txt").write_text("x\n")
+    (r.wt / ".claude").mkdir()
+    for i in range(250):
+        (r.wt / ".claude" / f"{i:03d}{'c' * 240}.md").write_text("x\n")
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    row = f["repos"]["source"]
+    assert all(len(c) <= finalize.TEXT_MAX + len(finalize.CUT) for c in row["commits"])
+    assert row["commits"][0].endswith(finalize.CUT)
+    assert len(row["uncommitted"]) <= rundir.LIST_MAX and len(row["agent_files"]) <= rundir.LIST_MAX
+    assert all(len(x) <= finalize.TEXT_MAX + len(finalize.CUT) for x in row["uncommitted"] + row["agent_files"])
+    assert runs.book_read(env.book, "wf-1")["host"]["final"] == f              # dòng sổ vẫn đọc được
+
+
 def test_final_has_every_field_and_only_json_types(env):
     env.start("wf-1")
     f = fin(env, "wf-1")

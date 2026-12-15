@@ -29,6 +29,9 @@ CHECK_TIMEOUT_MAX = 1800
 GATE_JOB_SECONDS = 60  # một việc ngắn của cổng chạy lệnh (snapshot, finish)
 HOST_STEP_OVERHEAD = 30  # đo chặng 2: lớn nhất 16,9 giây, làm tròn lên 30
 CAO_KILL_SECONDS = 8700  # CAO giết kịch bản ở đây; RUN_CEILING_SECONDS chừa 300 giây
+# Hai khoảng chờ của kịch bản `review_loop` ở chế độ host (bằng hằng số cùng tên ở đó; test giữ khớp):
+CHECK_EXTRA = 45     # mỗi lệnh kiểm: kịch bản chờ cổng thêm chừng này quanh hạn của lệnh (khoá chuỗi, giết, đọc nốt)
+CLOSE_TIMEOUT = 120  # một bước hết hạn: kịch bản đóng terminal của nó (tối đa chừng này) rồi mới chạy finish
 
 
 def allowed(raw: object) -> dict[str, dict[str, list[str]]]:
@@ -58,10 +61,11 @@ def worst_case_host(max_rounds: int, step_timeout: int, check_timeouts: Sequence
                     step_overhead: int = HOST_STEP_OVERHEAD) -> int:
     """Thời lượng dài nhất của run `host`: hai bước kế hoạch và hai bước mỗi vòng (mỗi bước cộng phần chờ thêm), một
     việc 60 giây của cổng cho mỗi snapshot (trước review-proposal, trước mỗi review-N) và cho `finish`, cộng hạn mọi
-    lệnh kiểm (chỉ repo có check_cmd) và bước giao nếu có."""
+    lệnh kiểm (chỉ repo có check_cmd) kèm CHECK_EXTRA mỗi lệnh, một lần CLOSE_TIMEOUT (bước hết hạn: kịch bản đóng
+    terminal trước khi dừng) và bước giao nếu có."""
     o = step_overhead
-    return ((2 + 2 * max_rounds) * (step_timeout + o) + GATE_JOB_SECONDS * (max_rounds + 2) + sum(check_timeouts)
-            + (ship_timeout + o if ship_timeout else 0))
+    return ((2 + 2 * max_rounds) * (step_timeout + o) + GATE_JOB_SECONDS * (max_rounds + 2)
+            + sum(t + CHECK_EXTRA for t in check_timeouts) + CLOSE_TIMEOUT + (ship_timeout + o if ship_timeout else 0))
 
 
 def max_rounds_within_host(step_timeout: int, check_timeouts: Sequence[int], ship_timeout: int = 0,

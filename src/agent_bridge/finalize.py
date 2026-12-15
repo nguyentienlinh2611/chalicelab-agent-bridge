@@ -80,6 +80,11 @@ KEPT_UNREADABLE = "the branch table could not be read"
 KEPT_ASKED = "the caller asked to keep the worktrees"
 KEPT_QUESTION = "the run stopped with a question for the user"
 KEPT_CONTINUATION = "a continuation of the chain ended without approval"
+# Trần chữ do người làm điều khiển trong `final` (Task 10, mang từ Task 5): một tiêu đề commit hay tên tệp khổng lồ làm
+# dòng sổ quá 1 MB, book_read bỏ dòng đó, `finish` không xác nhận được và run host kế tiếp bị chặn mãi.
+TEXT_MAX = 500          # ký tự mỗi dòng commit, mỗi tên tệp (sau khi hiện ký tự lạ)
+STAT_MAX = 20_000       # ký tự của diff --stat
+CUT = " [cut]"
 _SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,127}")
 _LIST_MAX = rundir.LIST_MAX
 _plain = runs.plain
@@ -129,13 +134,17 @@ def _keep(entry: dict, keep_worktrees: bool | None, result_of: Callable[[str], d
     return ""
 
 
+def _cap(text: str, limit: int = TEXT_MAX) -> str:
+    return text if len(text) <= limit else text[:limit] + CUT
+
+
 def _clean_row(row: dict) -> dict:
-    """Một dòng bảng đầu nhánh, chữ do người làm điều khiển đã hiện ký tự lạ; chỉ dict, list, str, None."""
+    """Một dòng bảng đầu nhánh, chữ do người làm điều khiển đã hiện ký tự lạ và có trần; chỉ dict, list, str, None."""
     return {"base": row.get("base"), "head": row.get("head"),
-            "commits": [_plain(c) for c in row.get("commits") or []],
-            "diff_stat": _plain(row.get("diff_stat") or ""),
-            "uncommitted": [_plain_line(f) for f in row.get("uncommitted") or []],
-            "agent_files": [_plain_line(f) for f in row.get("agent_files") or []]}
+            "commits": [_cap(_plain(c)) for c in (row.get("commits") or [])[:_LIST_MAX]],
+            "diff_stat": _cap(_plain(row.get("diff_stat") or ""), STAT_MAX),
+            "uncommitted": [_cap(_plain_line(f)) for f in (row.get("uncommitted") or [])[:_LIST_MAX]],
+            "agent_files": [_cap(_plain_line(f)) for f in (row.get("agent_files") or [])[:_LIST_MAX]]}
 
 
 def _source_changes(host: dict) -> dict[str, list[str]]:

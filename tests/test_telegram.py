@@ -137,6 +137,41 @@ def test_plan_text_continuation_shows_question_and_answer():
     assert text.index("bỏ dở") < text.index("Mục tiêu:")
 
 
+HOST = {**SHOW, "head": "", "uncommitted_files": 0, "mode": "host", "deliver": "branch",
+        "repos": [{"name": "chalicelab-workspace", "base": "d" * 40, "uncommitted": 0, "head": ""}]}
+
+
+def test_plan_text_host_shows_level_and_each_repo_base():
+    text = telegram.plan_text(REF, HOST)
+    assert "Mức giao: branch (không push)" in text and "Repo chalicelab-workspace: gốc " + "d" * 12 + "\n" in text
+    assert "Commit gốc" not in text and "d" * 13 not in text
+    order = [REF, "Workspace: demo", "Mức giao", "Repo chalicelab-workspace", "Người làm (Claude)", "Mục tiêu:"]
+    at = [text.index(s) for s in order]
+    assert at == sorted(at)
+    box = telegram.plan_text(REF, {**SHOW, "mode": "box", "deliver": "", "repos": []})
+    assert box == telegram.plan_text(REF, SHOW) and "Mức giao" not in box
+
+
+def test_plan_text_host_continuation_shows_branch_head_and_dirty_files():
+    show = {**HOST, "head": "e" * 40, "uncommitted_files": 3, "continue_run": "wf-1", "question": "q", "answer": "a",
+            "repos": [{"name": "chalicelab-workspace", "base": "d" * 40, "uncommitted": 3, "head": "e" * 40}]}
+    text = telegram.plan_text(REF, show)
+    assert ("Repo chalicelab-workspace: gốc " + "d" * 12 + ", đầu nhánh " + "e" * 12 + ", 3 tệp chưa commit\n") in text
+    assert "Commit gốc" not in text
+
+
+def test_notify_text_sends_plain_parts_without_buttons(conf, monkeypatch):
+    enrolled(conf)
+    rec = Recorder()
+    monkeypatch.setattr(telegram, "api", rec)
+    text = "CẢNH BÁO\n" + vietnamese(6000)
+    assert telegram.notify_text(text) is True
+    assert len(rec.calls) >= 2 and all("reply_markup" not in c[2] and "parse_mode" not in c[2] for c in rec.calls)
+    assert "".join(body_of(c[2]["text"]) for c in rec.calls) == text
+    monkeypatch.setattr(telegram, "CONF", conf.parent / "none.json")
+    assert telegram.notify_text("x") is False
+
+
 # --- notify_plan ---
 
 def test_notify_plan_buttons_on_last_part_only(conf, monkeypatch):
