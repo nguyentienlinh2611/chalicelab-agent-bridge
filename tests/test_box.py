@@ -432,10 +432,18 @@ def test_box_git_never_discovers_a_bare_repo(tmp_path):
     text = SETUP.read_text()
     start = text.index('box.py" run -- sh -c \'') + len('box.py" run -- sh -c \'')
     block = text[start:text.index("'", start)]
-    lines = [ln.strip() for ln in block.splitlines() if ln.strip().startswith("git config --global")]
+    lines = [ln.strip() for ln in block.splitlines() if "git config --global" in ln]
     assert any("safe.bareRepository" in ln for ln in lines), lines
+    # `git` trong hộp là lớp bọc confined/git, chỉ đọc ~/.gitconfig: mọi lệnh ghi/đọc cấu hình phải gọi /usr/bin/git.
+    # Bài thử: đặt một `git` giả luôn lỗi lên đầu PATH; dòng nào gọi `git` trần sẽ hỏng.
+    assert all(ln.count("git config --global") == ln.count("/usr/bin/git config --global") for ln in lines), lines
+    fake = tmp_path / "fakebin"
+    fake.mkdir()
+    (fake / "git").write_text("#!/bin/sh\nexit 1\n")
+    (fake / "git").chmod(0o755)
+    env_fake = {**env, "PATH": f"{fake}:/usr/bin:/bin"}
     for ln in lines:
-        subprocess.run(["/bin/sh", "-c", ln], env=env, check=True)
+        subprocess.run(["/bin/sh", "-c", ln], env=env_fake, check=True)
     r = subprocess.run(["/usr/bin/git", "status"], cwd=evil, env=env, capture_output=True, text=True)
     assert not marker.exists() and r.returncode == 128 and "safe.bareRepository" in r.stderr, r.stderr
     # Repo thường (có .git) vẫn chạy được qua lớp bọc.
