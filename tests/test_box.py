@@ -219,11 +219,15 @@ def test_repo_cannot_carry_agent_config_into_the_box():
 # ---------------------------------------------------------------- cổng chạy lệnh (workspace `host`)
 
 REVIEWER = "--ro / --rw /dev --rw /tmp --rw /home/agent/.codex --connect 8118 --no-unix"   # luật của shim codex
-# Dưới `--no-unix`, seccomp làm chính socket(AF_UNIX) trả EACCES, nên lời tạo socket phải nằm trong try: bị chặn ở
-# bước tạo hay ở bước nối đều là "chan". Để ngoài try thì bài thử văng lỗi thay vì in kết quả.
-PROBE = ("import socket, sys\n"
+# Dưới `--no-unix`, seccomp làm chính socket(AF_UNIX) trả EACCES, nên lời tạo socket nằm trong try. Chỉ bị từ chối vì
+# quyền (EACCES, EPERM) mới là "chan"; lỗi khác (ENOENT khi listener chưa có, ECONNREFUSED…) in `=err<errno>`: đó là
+# hỏng của chính bài thử, không phải bằng chứng là bị chặn, và assert dưới sẽ đỏ.
+PROBE = ("import errno, socket, sys\n"
          "try:\n    s = socket.socket(socket.AF_UNIX); s.connect('/tmp/gate.sock'); print(sys.argv[1] + '=DUOC')\n"
-         "except OSError:\n    print(sys.argv[1] + '=chan')\n")
+         "except OSError as e:\n"
+         "    print(sys.argv[1] + ('=chan' if e.errno in (errno.EACCES, errno.EPERM) else '=err%s' % e.errno))\n")
+# Chờ listener (tối đa 5 giây) thay vì ngủ một khoảng cố định: thăm dò trước khi bind thì nhận ENOENT.
+WAIT_LISTENER = "i=0; until [ -S /tmp/gate.sock ] || [ $i -ge 100 ]; do sleep 0.05; i=$((i+1)); done;"
 
 
 @needs_box
@@ -232,14 +236,15 @@ def test_agents_cannot_reach_the_exec_gate():
     chạy dưới Landlock `--no-unix`: không nối được. Không có `--no-unix` thì nối được (bài thử có cắn)."""
     r = box("cd /workspace/boxtest; rm -f /tmp/gate.sock;"
             "python3 -c 'import socket, time; s = socket.socket(socket.AF_UNIX); s.bind(\"/tmp/gate.sock\");"
-            " s.listen(8); time.sleep(20)' & sleep 0.8;"
+            " s.listen(8); time.sleep(20)' & " + WAIT_LISTENER +
             f"cat > /tmp/probe.py <<'EOF'\n{PROBE}EOF\n"
             f"A='{AGENT}'; N='{NET}'; R='{REVIEWER}';"
+            "/opt/box/landlock.py $A -- /usr/bin/python3 /tmp/probe.py open;"   # đối chứng trước: listener đã nghe
             "/opt/box/landlock.py $A $N -- /usr/bin/python3 /tmp/probe.py executor;"
-            "/opt/box/landlock.py $R -- /usr/bin/python3 /tmp/probe.py reviewer;"
-            "/opt/box/landlock.py $A -- /usr/bin/python3 /tmp/probe.py open")
-    assert "executor=chan" in r.stdout and "reviewer=chan" in r.stdout, r.stdout + r.stderr
-    assert "open=DUOC" in r.stdout, r.stdout + r.stderr
+            "/opt/box/landlock.py $R -- /usr/bin/python3 /tmp/probe.py reviewer")
+    lines = r.stdout.split()
+    assert "open=DUOC" in lines, r.stdout + r.stderr
+    assert "executor=chan" in lines and "reviewer=chan" in lines, r.stdout + r.stderr
     assert NET in (BOX.parent / "box/shims/claude").read_text()
     assert REVIEWER in (BOX.parent / "box/shims/codex").read_text()
 
@@ -421,9 +426,14 @@ def test_box_git_never_discovers_a_bare_repo(tmp_path):
     wrapper.chmod(0o755)
     r = subprocess.run([str(wrapper), "status"], cwd=evil, env=env, capture_output=True, text=True)
     assert not marker.exists() and r.returncode == 128 and "safe.bareRepository" in r.stderr, r.stderr
-    # 2. ~/.gitconfig của hộp: chạy đúng các dòng `git config --global` setup.sh chạy trong hộp.
-    lines = [ln.strip() for ln in SETUP.read_text().splitlines() if ln.strip().startswith("git config --global")]
-    assert lines
+    # 2. ~/.gitconfig của hộp: chạy đúng các dòng `git config --global` của khối script setup.sh chạy TRONG hộp
+    # (`box.py" run -- sh -c '…'`; khối trong nháy đơn nên không chứa nháy đơn). Dòng nằm ngoài khối đó ghi
+    # ~/.gitconfig của máy, không của hộp: không được tính.
+    text = SETUP.read_text()
+    start = text.index('box.py" run -- sh -c \'') + len('box.py" run -- sh -c \'')
+    block = text[start:text.index("'", start)]
+    lines = [ln.strip() for ln in block.splitlines() if ln.strip().startswith("git config --global")]
+    assert any("safe.bareRepository" in ln for ln in lines), lines
     for ln in lines:
         subprocess.run(["/bin/sh", "-c", ln], env=env, check=True)
     r = subprocess.run(["/usr/bin/git", "status"], cwd=evil, env=env, capture_output=True, text=True)

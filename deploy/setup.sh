@@ -30,6 +30,7 @@ rm -rf "$STATE/home/profile-variants"  # chỗ cũ (bản đầu ngày 09/12); x
 python3 "$HERE/box.py" run -- sh -c '
   git config --global user.name agent; git config --global user.email agent@box.invalid
   git config --global safe.bareRepository explicit  # repo trần ngầm chạy được core.fsmonitor của nó
+  [ "$(git config --global --get safe.bareRepository)" = explicit ] || { echo "thiếu safe.bareRepository" >&2; exit 1; }
   for p in /opt/box/profiles/*.md /opt/box/profile-variants/*.md; do
     cao install "$p" >/dev/null 2>&1 && echo "profile: $(basename "$p" .md)"; done
   # Biến thể của một mức đã bỏ khỏi tập thì gỡ: tập profile đã cài phải đúng bằng gốc cộng biến thể hiện hành,
