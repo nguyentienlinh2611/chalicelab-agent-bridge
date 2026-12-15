@@ -20,6 +20,7 @@ _PATTERNS = [
     # vị trí và tốn thời gian bình phương (đo 09/12/2026: tệp 399 KB mất 30 giây).
     re.compile(r"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{10,}"),
     re.compile(r"tunnel_[0-9a-f]{32}"),
+    re.compile(r"(?<![0-9])[0-9]{6,12}:AA[A-Za-z0-9_\-]{33}"),   # Telegram bot token
 ]
 
 
@@ -88,7 +89,9 @@ def _above_end(text: str) -> str:
 
 # N7: phần người dùng và mật khẩu trước @ trong URL thành ***. Độ dài có trần: không trần, chuỗi dài nhiều dấu chấm
 # làm mẫu quét lại từ mọi ranh giới từ (thời gian bình phương, test_redact_and_paging).
-_USERINFO = re.compile(r"\b([A-Za-z][A-Za-z0-9+.\-]{0,31}://)[^/\s@]{1,512}@")
+# Đầu scheme là chữ cái không đứng sau chữ cái (không dùng \b: giữa chữ số và chữ cái không có ranh giới từ, nên
+# một URL có tên và mật khẩu viết dính sau `x=1` từng lọt).
+_USERINFO = re.compile(r"(?<![A-Za-z])([A-Za-z][A-Za-z0-9+.\-]{0,31}://)[^/\s@]{1,512}@")
 
 
 def redact(text: str) -> str:

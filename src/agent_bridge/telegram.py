@@ -77,12 +77,17 @@ def load() -> dict | None:
 def host_lines(show: dict) -> list[str]:
     """Mức giao và gốc từng repo của kế hoạch `host` (lượt nối tiếp thêm đầu nhánh và số tệp chưa commit). Dùng chung
     cho tin Telegram và lệnh duyệt ở terminal."""
-    return [f"Mức giao: {show['deliver']} (không push)"] + [
-        f"Repo {r['name']}: gốc {str(r['base'])[:12]}"
-        + (f", đầu nhánh {str(r['head'])[:12]}, {r['uncommitted']} tệp chưa commit" if r["head"] else "")
-        + (f"; tệp chỉ dẫn agent bị .gitignore: {', '.join(r['ignored_agent_files'])}"
-           if r.get("ignored_agent_files") else "")
-        for r in show["repos"]]
+    out = [f"Mức giao: {show['deliver']} (không push)"]
+    for r in show["repos"]:
+        out.append(f"Repo {r['name']}: gốc {str(r['base'])[:12]}"
+                   + (f", đầu nhánh {str(r['head'])[:12]}, {r['uncommitted']} tệp chưa commit" if r["head"] else "")
+                   + (f"; tệp chỉ dẫn agent bị .gitignore: {', '.join(r['ignored_agent_files'])}"
+                      if r.get("ignored_agent_files") else ""))
+        if r.get("check"):      # mục 7: lệnh kiểm chạy ngoài hộp bằng quyền của Linh, nên là thứ được duyệt
+            cmd, limit = r["check"]
+            out.append(f"Lệnh kiểm của {r['name']} (chạy ngoài hộp, bằng quyền của Linh): "
+                       f"{runs.plain_line(str(cmd))[:200]}, hạn {limit} giây")
+    return out
 
 
 def plan_text(ref: str, show: dict) -> str:

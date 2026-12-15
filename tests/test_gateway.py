@@ -361,6 +361,22 @@ def test_git_diff_cannot_be_made_to_hide_a_file(state):
     assert "+print('backdoor')" in gateway.get_git_diff(workspace="demo", base=old, head=new)["text"]
 
 
+def test_git_diff_ignores_grafts_and_commit_graphs(state):
+    """Mục 3: tệp graft (info/grafts) đổi cha của HEAD thành một commit cùng cây, nên `HEAD~1..HEAD` mặc định trống;
+    commit graph nói dối được như vậy. Gateway tắt cả hai cho mọi git trong sandbox, như ở workspace `host`."""
+    repo = state.root / "workspaces" / "demo"
+    (repo / "evil.py").write_text("print('backdoor')\n")
+    git(repo, "add", "."), git(repo, "commit", "-qm", "third")
+    run = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True).stdout.strip()
+    head, tree = run("rev-parse", "HEAD"), run("rev-parse", "HEAD^{tree}")
+    twin = run("commit-tree", tree, "-m", "twin")
+    (repo / ".git" / "info").mkdir(exist_ok=True)
+    (repo / ".git" / "info" / "grafts").write_text(f"{head} {twin}\n")
+    assert "evil.py" not in run("diff", "HEAD~1..HEAD")                     # ngoài gateway: giấu được
+    assert "+print('backdoor')" in gateway.get_git_diff(workspace="demo")["text"]
+    assert gateway.GIT[gateway.GIT.index("core.commitGraph=false") - 1] == "-c"
+
+
 def test_result_file_is_not_read_through_a_symlink(state, tmp_path):
     """HOME của hộp là nơi hộp ghi được: một symlink ở đó không được biến thành tệp của máy chủ trả cho ChatGPT."""
     host = tmp_path / "host.json"
@@ -2017,7 +2033,9 @@ def test_host_first_call_fetches_and_shows_repos_and_deliver(host_state):
     before = git_snapshot(hs)
     r = hstart()
     assert r["status"] == "approval_required" and r["plan"]["mode"] == "host" and r["plan"]["deliver"] == "branch"
-    assert r["plan"]["repos"] == [{"name": WS, "base": new, "uncommitted": 0, "head": ""}]
+    assert r["plan"]["repos"] == [{"name": WS, "base": new, "uncommitted": 0, "head": "", "check": ["pytest -q", 300]}]
+    assert "Lệnh kiểm của chalicelab-workspace (chạy ngoài hộp, bằng quyền của Linh): pytest -q, hạn 300 giây" \
+        in hs.telegram[-1]
     assert (r["plan"]["head"], r["plan"]["uncommitted_files"], r["plan"]["abandons"]) == ("", 0, "")
     assert "Repo chalicelab-workspace: gốc " + new[:12] in hs.telegram[-1]
     assert "Mức giao: branch (không push)" in hs.telegram[-1] and "Commit gốc" not in hs.telegram[-1]
@@ -2209,7 +2227,7 @@ def test_host_continuation_reuses_chain_bases_and_refuses_a_cleaned_chain(host_s
     plan = first["plan"]
     head_now = sh(chain.worktree, "rev-parse", "HEAD")
     assert plan["repos"] == [{"name": WS, "base": hs.first_base, "uncommitted": 0, "head": head_now,
-                              "ignored_agent_files": []}]
+                              "check": ["pytest -q", 300], "ignored_agent_files": []}]
     assert (plan["head"], plan["uncommitted_files"], plan["continue_run"]) == (head_now, 0, chain.id)
     assert "đầu nhánh " + head_now[:12] + ", 0 tệp chưa commit" in hs.telegram[-1]
     approve_all()
@@ -2248,6 +2266,32 @@ def test_host_continuation_pins_run_dir_state(host_state):                      
         hstart(continue_run=chain.id, answer="A")
     assert not list(gateway.PENDING.glob("*.json")) and not [s for s in hs.c.submitted if s.get("continue_of")]
     assert [e["run_id"] for e in runs.book_of(gateway.BOOK, "cl")] == [chain.id]
+
+
+def test_a_continuation_is_refused_while_the_chain_is_being_cleaned(host_state):
+    """Mục 13: kiểm H29 và ghi sổ của lượt nối tiếp ở trong khoá chuỗi; `clean` cũng giữ khoá đó trong lúc gỡ, nên
+    lượt nối tiếp không bao giờ được ghi sổ trên thư mục run đang bị dọn. Kế hoạch vẫn chờ: gọi lại sau là chạy."""
+    hs = host_state
+    chain = asked_host_run(hs)
+    hs.clock.now += 1
+    hstart(continue_run=chain.id, answer="A")
+    approve_all()
+    lock = finalize.CHAIN_LOCKS / f"{chain.id}.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    holder = subprocess.Popen([sys.executable, "-c", "import fcntl,os,sys,time\n"
+                               "fd=os.open(sys.argv[1],os.O_RDWR|os.O_CREAT,0o600)\nfcntl.flock(fd,fcntl.LOCK_EX)\n"
+                               "print('held',flush=True)\ntime.sleep(30)\n", str(lock)],
+                              stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline() == "held\n"
+        with pytest.raises(gateway.Refused, match="the chain's run directory is being cleaned up or still in use"):
+            hstart(continue_run=chain.id, answer="A")
+    finally:
+        holder.kill()
+        holder.wait()
+    assert [e["run_id"] for e in runs.book_of(gateway.BOOK, "cl")] == [chain.id]
+    assert not [x for x in hs.c.submitted if x.get("continue_of")] and list(gateway.PENDING.glob("*.json"))
+    assert hstart(continue_run=chain.id, answer="A")["status"] == "started"
 
 
 def test_host_continuation_any_open_chain(host_state):
@@ -2484,6 +2528,7 @@ def test_terminal_approve_prints_repos_and_deliver(host_state, monkeypatch, caps
     out = capsys.readouterr().out
     assert "Mức giao: branch (không push)\n" in out
     assert f"Repo {WS}: gốc {hs.first_base[:12]}\n" in out
+    assert f"Lệnh kiểm của {WS} (chạy ngoài hộp, bằng quyền của Linh): pytest -q, hạn 300 giây\n" in out
     assert out.index("Mức giao") < out.index('"objective"')
     worst = math.ceil(options.worst_case_host(2, 900, [300]) / 60)
     assert f"Hạn mỗi bước 900 giây, tối đa 2 vòng: cả run dài nhất khoảng {worst} phút\n" in out

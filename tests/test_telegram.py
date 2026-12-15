@@ -152,6 +152,17 @@ def test_plan_text_host_shows_level_and_each_repo_base():
     assert box == telegram.plan_text(REF, SHOW) and "Mức giao" not in box
 
 
+def test_plan_text_host_shows_each_check_command():
+    """Mục 7: lệnh kiểm chạy ngoài hộp bằng quyền của Linh, nên là một phần của thứ được duyệt: một dòng mỗi repo."""
+    show = {**HOST, "repos": [{**HOST["repos"][0], "check": ["pytest -q\nrm -rf ~", 300]},
+                              {"name": "other", "base": "e" * 40, "uncommitted": 0, "head": "", "check": None}]}
+    text = telegram.plan_text(REF, show)
+    assert "Lệnh kiểm của chalicelab-workspace (chạy ngoài hộp, bằng quyền của Linh): pytest -q\\u000arm -rf ~, " \
+           "hạn 300 giây" in text
+    assert "Lệnh kiểm của other" not in text
+    assert telegram.plan_text(REF, HOST).count("Lệnh kiểm") == 0          # tệp chờ duyệt cũ: không có khoá check
+
+
 def test_plan_text_host_continuation_shows_branch_head_and_dirty_files():
     show = {**HOST, "head": "e" * 40, "uncommitted_files": 3, "continue_run": "wf-1", "question": "q", "answer": "a",
             "repos": [{"name": "chalicelab-workspace", "base": "d" * 40, "uncommitted": 3, "head": "e" * 40}]}

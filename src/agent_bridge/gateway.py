@@ -374,7 +374,8 @@ def _unreadable_rows() -> list[str]:
 
 
 _SLOTS = threading.BoundedSemaphore(3)  # ponytail: trần số sandbox chạy cùng lúc; đủ cho một người dùng
-GIT = ["git", "--no-pager", "-c", "core.quotepath=off"]
+# Mục 3: commit graph và tệp graft (GIT_GRAFT_FILE=/dev/null ở `_sandbox`) có thể nói dối về tổ tiên: tắt cả hai.
+GIT = ["git", "--no-pager", "-c", "core.quotepath=off", "-c", "core.commitGraph=false"]
 
 
 def _sandbox(ws: Path, argv: list[str], limit: int = 400_000, timeout: int = 10, env: dict | None = None) -> str:
@@ -391,6 +392,7 @@ def _sandbox(ws: Path, argv: list[str], limit: int = 400_000, timeout: int = 10,
                "--setenv", "GIT_TERMINAL_PROMPT", "0", "--setenv", "GIT_NO_LAZY_FETCH", "1",
                "--setenv", "GIT_OPTIONAL_LOCKS", "0",
                "--setenv", "GIT_NO_REPLACE_OBJECTS", "1",  # refs/replace giấu được một tệp khỏi diff
+               "--setenv", "GIT_GRAFT_FILE", "/dev/null",  # info/grafts cũng vậy (đổi cha của HEAD)
                *[x for k, v in (env or {}).items() for x in ("--setenv", k, v)],
                "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
                "--symlink", "usr/lib64", "/lib64", "--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache",
@@ -1153,11 +1155,15 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
                  "answer": answer if cont else "", "abandons": "", "mode": "host", "deliver": level,
                  "repos": [{"name": n, "base": bases[n], "uncommitted": pin[n]["dirty"] if pin else 0,
                             "head": pin[n]["head"] if pin else "",
+                            "check": [redact(runs.plain_line(checks[n][0]))[:200], checks[n][1]]
+                            if n in checks else None,
                             **({"ignored_agent_files": [redact(runs.plain_line(f)) for f in pin[n]["ignored_agent"]]}
                                if pin else {})} for n in names]}
     ctx = {"cont": cont, "sources": sources}
     pre = _host_pre(sources[primary]) if probe is not None and probe["approved_at"] is not None else None
-    with _START, runs.lock(PENDING):
+    # Mục 13: lượt nối tiếp giữ khoá chuỗi từ kiểm H29 tới khi ghi sổ xong; `finalize.clean` giữ cùng khoá khi gỡ.
+    chain_hold = contextlib.ExitStack()
+    with _START, runs.lock(PENDING), chain_hold:
         pend, note = runs.pending_find(PENDING, request, _now()), {}
         if probe is not None and pend is None:
             raise Refused("the waiting plan was claimed by another call; call start_workflow again")
@@ -1167,6 +1173,9 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
                 shown = {k: v for k, v in pend["show"].items() if k != "plan_ref"}
             ready = bool(pend) and pend["approved_at"] is not None
             if ready and cont:   # H29: thư mục run của chuỗi phải còn đúng như lúc kế hoạch được lập
+                if not chain_hold.enter_context(finalize.chain_lock(cont["chain"], 0)):
+                    raise Refused("the chain's run directory is being cleaned up or still in use on the server; call "
+                                  "start_workflow again in a minute")
                 bases = json.loads(fixed["repos"])
                 try:
                     now_pin = {n: rundir.state(cont["run_dir"] / n, bases[n]) for n in bases}
@@ -1192,6 +1201,7 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
             if ready:   # chỉ kế hoạch đã duyệt mới tạo worktree và dòng sổ (R5)
                 pre = pre or _host_pre(sources[primary])
                 made = _make_host_run(workspace, run_id, inputs, ctx, pre)
+            chain_hold.close()      # dòng sổ đã có: clean thấy run đang chạy; nhả trước khi nộp (cổng cần khoá này)
             try:
                 cao.call("POST", "/workflows/runs:submit", body={
                     "name_or_path": WORKFLOW, "inputs": inputs, "run_id": run_id,
@@ -1579,8 +1589,8 @@ def cancel_workflow(*, run_id: str) -> dict:
 # đã commit đọc được. Ref chỉ nhận một danh sách ghim (R2), đổi sang SHA bằng tên đầy đủ trước khi dùng: một tag hay
 # nhánh cục bộ tên `origin/main` không che được ref thật. Commit graph và tệp graft có thể nói dối về tổ tiên: tắt cả hai.
 _HG = "git --no-pager -c core.quotepath=off -c core.commitGraph=false --git-dir=/w"
-HGIT = [*GIT, "-c", "core.commitGraph=false", "--git-dir=/w"]
-HGIT_ENV = {"GIT_GRAFT_FILE": "/dev/null"}
+HGIT = [*GIT, "--git-dir=/w"]
+HGIT_ENV = {"GIT_GRAFT_FILE": "/dev/null"}     # `_sandbox` đã đặt; giữ cho rõ ở đường host
 _RESOLVE = f'for r do {_HG} rev-parse --verify -q --end-of-options "$r^{{commit}}" 2>/dev/null || echo -; done'
 _ANCESTOR = (f's=$1; shift; [ "$({_HG} cat-file -t "$s" 2>/dev/null)" = commit ] || {{ echo no; exit 0; }}; '
              f'for t do {_HG} merge-base --is-ancestor "$s" "$t" 2>/dev/null && {{ echo yes; exit 0; }}; done; echo no')
