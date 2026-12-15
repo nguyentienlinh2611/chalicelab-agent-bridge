@@ -548,10 +548,21 @@ def check(entry: dict, repo: str) -> dict:
 
 # ---------------------------------------------------------------- finish, claude
 
-def finish(entry: dict, keep: bool | None, now: float | None = None) -> dict:
-    """`finalize.finalize` của run. Gọi KHÔNG giữ khoá chuỗi (xem docstring module)."""
-    return finalize.finalize(gateway.BOOK, entry["run_id"], keep_worktrees=keep,
-                             now=time.time() if now is None else now, result_of=gateway._result_file)
+def finish_args(header: dict) -> tuple[bool | None, bool]:
+    """(`keep`, `question`) của header finish: `keep` là bool hay vắng, `question` là bool hay vắng (vắng = False)."""
+    keep, question = header.get("keep"), header.get("question", False)
+    if (keep is not None and type(keep) is not bool) or type(question) is not bool:
+        raise Refused("bad request")
+    return keep, question
+
+
+def finish(entry: dict, keep: bool | None, now: float | None = None, question: bool = False) -> dict:
+    """`finalize.finalize` của run, trả bảng rút gọn như ra ChatGPT (`gateway._host_final`: không đường dẫn bản ghi
+    phiên, tệp ghi nhớ chỉ còn số, khoá cấu hình chỉ còn tên đã lọc), vì trả lời này vào ~/results và tới người soát.
+    Bảng đủ nằm trong sổ cho `finish` ở máy. Gọi KHÔNG giữ khoá chuỗi (xem docstring module)."""
+    return gateway._host_final(finalize.finalize(gateway.BOOK, entry["run_id"], keep_worktrees=keep,
+                                                 now=time.time() if now is None else now,
+                                                 result_of=gateway._result_file, question=question))
 
 
 def _size(v: object) -> bool:
@@ -1012,10 +1023,8 @@ def serve(conn: socket.socket, *, now: Callable[[], float] = time.time) -> int:
                 exit_code = _with_chain(entry, job, now, lambda e: answer(check(e, header.get("repo"))),
                                         info=extra, late=log_once)["exit_code"]
             else:
-                keep = header.get("keep")
-                if keep is not None and type(keep) is not bool:
-                    raise Refused("bad request")
-                answer(finish(entry, keep, now()))
+                keep, question = finish_args(header)
+                answer(finish(entry, keep, now(), question))
                 exit_code = 0
             rc = 0
     except Refused as e:

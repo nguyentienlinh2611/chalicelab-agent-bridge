@@ -707,7 +707,10 @@ def host_main(i: dict) -> None:
         crashed = False
     finally:
         try:
-            reply = gate("finish", GATE_JOB_SECONDS, keep=keep_for(None) if crashed else keep)
+            # `question`: tệp kết quả chưa có lúc này, nên cổng chỉ biết run dừng vì câu hỏi qua cờ này (mục 10)
+            asked = not crashed and status == "escalated:needs_input"
+            reply = gate("finish", GATE_JOB_SECONDS, keep=keep_for(None) if crashed else keep,
+                         **({"question": True} if asked else {}))
             final = {k: v for k, v in reply.items() if k != "ok"}
         except Exception as e:  # noqa: BLE001 — lỗi của finish không đổi trạng thái run, chỉ được ghi lại
             finish_error = normalise(str(e), 300) if isinstance(e, RuntimeError) else type(e).__name__
@@ -743,8 +746,7 @@ def host_main(i: dict) -> None:
         "containers_new": final.get("containers_new"),
         "remote_branch": final.get("remote_branch"),
         "remote_refs_changed": final.get("remote_refs_changed"),
-        "memory_changed": final.get("memory_changed"),
-        "sessions": final.get("sessions"),
+        "memory_changed": final.get("memory_changed"),        # số tệp (cổng trả bảng rút gọn, mục 6)
         "kept_worktrees": final.get("kept_worktrees"),
         "kept_reason": final.get("kept_reason"),
         "warnings": final.get("warnings"),

@@ -125,14 +125,16 @@ def _project_dir(path: Path | str) -> Path:
     return Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(path))
 
 
-def _keep(entry: dict, keep_worktrees: bool | None, result_of: Callable[[str], dict | None]) -> str:
-    """Lý do giữ worktree (R39, luật 6.9 bước 5), hoặc "" khi không giữ."""
-    if keep_worktrees is not None:
-        return KEPT_ASKED if keep_worktrees else ""
+def _keep(entry: dict, keep_worktrees: bool | None, result_of: Callable[[str], dict | None],
+          question: bool = False) -> str:
+    """Lý do giữ worktree (R39, luật 6.9 bước 5), hoặc "" khi không giữ. Câu hỏi xét trước `keep_worktrees`: kịch bản
+    hộp gọi finish (với `keep` tường minh và cờ `question`) trước khi ghi tệp kết quả."""
     res = result_of(entry["run_id"])
     status = res.get("status") if isinstance(res, dict) else None
-    if status == "escalated:needs_input":
+    if question or status == "escalated:needs_input":
         return KEPT_QUESTION
+    if keep_worktrees is not None:
+        return KEPT_ASKED if keep_worktrees else ""
     if entry["chain"] != entry["run_id"] and status != "approved":
         return KEPT_CONTINUATION
     return ""
@@ -290,7 +292,7 @@ def _remove_empty(host: dict, table: dict) -> dict[str, bool]:
 
 
 def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now: float,
-             result_of: Callable[[str], dict | None], env: Mapping | None = None) -> dict:
+             result_of: Callable[[str], dict | None], env: Mapping | None = None, question: bool = False) -> dict:
     """Chốt run `host` một lần; trả và lưu `host.final`. Run đã có `final` thì trả lại nó, không làm gì thêm.
     `env`: môi trường cho hai lời gọi tới origin (ls-remote), như `rundir.remote_refs`."""
     with runs.lock(book):
@@ -302,7 +304,7 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
         if entry["host"].get("finalized_at") is None:
             entry = runs.book_update(book, run_id, finalized_at=now)    # trước hết: cổng ngừng, vòng canh giết phiên
     host = entry["host"]
-    reason = _keep(entry, keep_worktrees, result_of)
+    reason = _keep(entry, keep_worktrees, result_of, question)
     with chain_lock(entry["chain"], FINALIZE_WAIT) as got:
         if not got:
             reason = KEPT_RUNNING

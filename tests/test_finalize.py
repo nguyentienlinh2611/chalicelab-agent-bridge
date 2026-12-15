@@ -123,6 +123,18 @@ def test_needs_input_keeps_every_worktree(env):
     assert "question" in f["kept_reason"]
 
 
+@pytest.mark.parametrize("keep", [True, False, None])
+def test_a_question_is_the_keep_reason_even_with_an_explicit_keep(env, keep):
+    """Mục 10: hộp gửi `keep` tường minh trước khi ghi tệp kết quả, nên lý do phải đến từ cờ `question` (hay trạng thái
+    của tệp kết quả) và được xét TRƯỚC `keep`: không thì Linh đọc "the caller asked" thay cho "có câu hỏi"."""
+    r = env.start("wf-1")
+    f = fin(env, "wf-1", keep_worktrees=keep, question=True)
+    assert f["kept_reason"] == finalize.KEPT_QUESTION and f["kept_worktrees"] is True and r.wt.is_dir()
+    env.start("wf-2", now=T + 30)
+    f = fin(env, "wf-2", {"wf-2": {"status": "escalated:needs_input"}}, keep_worktrees=keep, now=T + 40)
+    assert f["kept_reason"] == finalize.KEPT_QUESTION
+
+
 def test_keep_requested_by_the_caller(env):
     r = env.start("wf-1")
     f = fin(env, "wf-1", keep_worktrees=True)

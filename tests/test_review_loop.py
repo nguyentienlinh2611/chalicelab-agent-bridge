@@ -445,8 +445,8 @@ def gate_ok(*, finish_head=None, head_equals_base=False, check_exit=0, repos=(WS
                              "uncommitted": [], "agent_files": ["AGENTS.md"] if n == WS else [], "removed": False}
                          for n in repos},
                "remote_branch": {n: "absent" for n in repos}, "remote_refs_changed": False, "containers_new": [],
-               "source_changed": [], "source_changed_parts": {}, "memory_changed": [], "memory_note": "m",
-               "sessions": [{"step": "implement-1"}], "kept_worktrees": False, "kept_reason": "", "warnings": []}
+               "source_changed": [], "source_changed_parts": {}, "memory_changed": 0, "memory_note": "m",
+               "kept_worktrees": False, "kept_reason": "", "warnings": []}     # bảng rút gọn (mục 6)
         out.update(final or {})
         return out
     return g
@@ -475,7 +475,8 @@ def test_host_result_shape(wf, monkeypatch):
     keys = [k for k in out if k != "_cmds"]
     assert keys[:3] == ["status", "agent_instruction_files", "source_changed"]
     assert {"mode", "deliver", "rounds_used", "max_rounds", "repos", "operator_notes", "containers_new", "remote_branch",
-            "memory_changed", "sessions", "kept_worktrees", "log", "options", "continue_of", "decisions"} <= set(keys)
+            "memory_changed", "kept_worktrees", "log", "options", "continue_of", "decisions"} <= set(keys)
+    assert "sessions" not in keys and out["memory_changed"] == 0
     assert out["agent_instruction_files"] == [f"{WS}/AGENTS.md"] and out["source_changed"] == []
     assert out["deliver"] == "branch" and out["rounds_used"] == 1 and out["remote_branch"] == {WS: "absent"}
     assert out["repos"] == {WS: {"base": A, "head": B, "commits": [f"{B} feat"], "diff_stat": " 1 file",
@@ -586,15 +587,29 @@ def test_host_stalls_when_no_branch_head_moves(wf, monkeypatch):
 
 def test_host_needs_input_finishes_with_keep(wf, monkeypatch):                  # H23 host, H28 một repo
     out, _ = run(wf, monkeypatch, [], inputs=HOST, executor={"propose": "Plan.\n\nNEEDS_INPUT: " + Q}, gate=gate_ok())
-    assert wf.gate_calls[-1] == ("finish", {"keep": True}) and out["status"] == "escalated:needs_input"
-    assert jobs(wf) == ["finish"] and out["question"] == Q
+    assert wf.gate_calls[-1] == ("finish", {"keep": True, "question": True})
+    assert jobs(wf) == ["finish"] and out["question"] == Q and out["status"] == "escalated:needs_input"
+
+
+def test_the_finish_header_the_box_sends_gives_the_question_reason(wf, monkeypatch, tmp_path):
+    """Mục 10, ghép hai phía: header finish mà kịch bản gửi khi dừng vì câu hỏi, qua đúng bộ đọc header của cổng, tới
+    `finalize._keep` lúc tệp kết quả CHƯA có (kịch bản gọi finish trước publish), cho lý do "có câu hỏi"."""
+    from agent_bridge import finalize, hostexec
+    entry = {"run_id": "t1", "chain": "t1"}
+    for executor, reason in (({"propose": "Plan.\n\nNEEDS_INPUT: " + Q}, finalize.KEPT_QUESTION), ({}, "")):
+        run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST, executor=executor, gate=gate_ok())
+        job, kw = wf.gate_calls[-1]
+        header = json.loads(wf.gate_header(job, "t1", **kw))
+        keep, question = hostexec.finish_args(header)
+        assert finalize._keep(entry, keep, lambda run_id: None, question) == reason
 
 
 def test_host_question_after_implement_commit_stays_needs_input(wf, monkeypatch):
     # implement-2 commit rồi hỏi: finish trả đầu nhánh khác lượt soát cuối, nhưng không phải head_moved
     out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "bug\nVERDICT: REQUEST_CHANGES"], inputs=HOST,
                  executor={"implement-2": "Done part.\n\nNEEDS_INPUT: " + Q}, gate=gate_ok(finish_head="c" * 40))
-    assert out["status"] == "escalated:needs_input" and wf.gate_calls[-1] == ("finish", {"keep": True})
+    assert out["status"] == "escalated:needs_input"
+    assert wf.gate_calls[-1] == ("finish", {"keep": True, "question": True})
     assert out["asked_at_step"] == "implement-2" and "check" not in jobs(wf)
 
 

@@ -685,6 +685,32 @@ def test_finish_without_a_live_executor_removes_the_empty_worktree(gate):
 @pytest.mark.parametrize("keep", ["yes", 1, [], {}])
 def test_finish_refuses_a_bad_keep(gate, keep):
     assert gate.ask({"v": 1, "job": "finish", "run_id": RUN, "keep": keep}) == {"ok": False, "error": "bad request"}
+    assert gate.ask({"v": 1, "job": "finish", "run_id": RUN, "question": keep}) == {"ok": False, "error": "bad request"}
+
+
+def test_finish_with_a_question_says_so(gate):
+    r = gate.ask({"v": 1, "job": "finish", "run_id": RUN, "keep": True, "question": True})
+    assert r["ok"] is True and r["kept_reason"] == finalize.KEPT_QUESTION and gate.wt.is_dir()
+
+
+def test_finish_reply_to_the_box_is_the_reduced_table(gate, monkeypatch):
+    """Mục 6: tên tệp ghi nhớ của Linh, đường dẫn bản ghi phiên và tiểu mục khoá cấu hình (có thể mang mật khẩu) không
+    ra hộp (rồi vào ~/results và tới người soát Codex). Sổ vẫn giữ bảng đủ cho `finish` ở máy."""
+    memory = ["/home/linh/.claude/projects/-x/memory/private-plans.md"]
+    monkeypatch.setattr(finalize, "_memory_changed", lambda host: memory)
+    monkeypatch.setattr(finalize, "_sessions", lambda run_id: ["/home/linh/.claude/projects/-x/" + SID + ".jsonl"])
+
+    def changes(host, config):
+        config[REPO] = ["url.https://bob:hunter2@git.example/.insteadof"]
+        return {}
+
+    monkeypatch.setattr(finalize, "_source_changes", changes)
+    r = gate.ask({"v": 1, "job": "finish", "run_id": RUN, "keep": True})
+    text = json.dumps(r)
+    assert r["ok"] is True and "sessions" not in r and r["memory_changed"] == 1
+    assert "private-plans" not in text and SID not in text and "hunter2" not in text
+    full = runs.book_read(gateway.BOOK, RUN)["host"]["final"]
+    assert full["memory_changed"] == memory and full["sessions"] and full["config_changed"][REPO]
 
 
 @pytest.mark.parametrize("job, extra", [("snapshot", {}), ("check", {"repo": REPO})])
