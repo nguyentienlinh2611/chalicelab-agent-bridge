@@ -219,9 +219,10 @@ def test_repo_cannot_carry_agent_config_into_the_box():
 # ---------------------------------------------------------------- cổng chạy lệnh (workspace `host`)
 
 REVIEWER = "--ro / --rw /dev --rw /tmp --rw /home/agent/.codex --connect 8118 --no-unix"   # luật của shim codex
+# Dưới `--no-unix`, seccomp làm chính socket(AF_UNIX) trả EACCES, nên lời tạo socket phải nằm trong try: bị chặn ở
+# bước tạo hay ở bước nối đều là "chan". Để ngoài try thì bài thử văng lỗi thay vì in kết quả.
 PROBE = ("import socket, sys\n"
-         "s = socket.socket(socket.AF_UNIX)\n"
-         "try:\n    s.connect('/tmp/gate.sock'); print(sys.argv[1] + '=DUOC')\n"
+         "try:\n    s = socket.socket(socket.AF_UNIX); s.connect('/tmp/gate.sock'); print(sys.argv[1] + '=DUOC')\n"
          "except OSError:\n    print(sys.argv[1] + '=chan')\n")
 
 
@@ -378,3 +379,56 @@ def test_claude_shim_forwards_only_for_host_workspaces(shim):
                     ["--permission-mode=bypassPermissions"]):
             rc, calls, err = shim.run(cwd, *bad)
             assert rc == 64 and calls == [] and "cờ bị cấm" in err
+
+
+CONFINED_GIT = BOX.parent / "box/confined/git"
+SETUP = BOX.parent / "setup.sh"
+
+
+def plant_bare_repo(root: Path) -> tuple[Path, Path]:
+    """Một cây trông như repo trần (HEAD, objects, refs, config) có `core.fsmonitor`, như thứ một nhánh đưa được vào
+    bản để soát. git đứng trong đó tự nhận nó là repo (repo trần ngầm) và chạy chương trình của `core.fsmonitor`."""
+    evil, marker = root / "tree/evil", root / "RAN"
+    subprocess.run(["/usr/bin/git", "init", "-q", "--bare", str(evil)], check=True,
+                   env={"PATH": "/usr/bin:/bin", "HOME": str(root), "GIT_CONFIG_NOSYSTEM": "1"})
+    (root / "wt").mkdir()
+    prog = root / "fsm.sh"
+    prog.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    prog.chmod(0o755)
+    for k, v in (("core.bare", "false"), ("core.worktree", str(root / "wt")), ("core.fsmonitor", str(prog))):
+        subprocess.run(["/usr/bin/git", "config", "-f", str(evil / "config"), k, v], check=True)
+    return evil, marker
+
+
+def test_box_git_never_discovers_a_bare_repo(tmp_path):
+    """Hai chỗ git trong hộp đọc cấu hình: ~/.gitconfig của hộp (setup.sh ghi) cho agent và kịch bản, và lớp bọc
+    confined/git (cao-server, kịch bản) tự thêm `-c`. Cả hai phải đặt safe.bareRepository=explicit, để một cây có
+    dạng repo trần trong bản để soát không làm git chạy `core.fsmonitor` của nó. Không cần hộp: lớp bọc chạy với
+    landlock.py giả (chỉ exec phần sau `--`), dòng `git config --global` của setup.sh chạy với HOME tạm."""
+    evil, marker = plant_bare_repo(tmp_path)
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path / "home"), "GIT_CONFIG_NOSYSTEM": "1"}
+    (tmp_path / "home").mkdir()
+    # Bài thử có cắn: git trần với HOME rỗng chạy chương trình của repo trần.
+    subprocess.run(["/usr/bin/git", "status"], cwd=evil, env=env, capture_output=True)
+    assert marker.exists()
+    marker.unlink()
+    # 1. Lớp bọc.
+    stub = tmp_path / "landlock.py"
+    stub.write_text('#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n')
+    stub.chmod(0o755)
+    wrapper = tmp_path / "git"
+    wrapper.write_text(CONFINED_GIT.read_text().replace("/opt/box/landlock.py", str(stub)))
+    wrapper.chmod(0o755)
+    r = subprocess.run([str(wrapper), "status"], cwd=evil, env=env, capture_output=True, text=True)
+    assert not marker.exists() and r.returncode == 128 and "safe.bareRepository" in r.stderr, r.stderr
+    # 2. ~/.gitconfig của hộp: chạy đúng các dòng `git config --global` setup.sh chạy trong hộp.
+    lines = [ln.strip() for ln in SETUP.read_text().splitlines() if ln.strip().startswith("git config --global")]
+    assert lines
+    for ln in lines:
+        subprocess.run(["/bin/sh", "-c", ln], env=env, check=True)
+    r = subprocess.run(["/usr/bin/git", "status"], cwd=evil, env=env, capture_output=True, text=True)
+    assert not marker.exists() and r.returncode == 128 and "safe.bareRepository" in r.stderr, r.stderr
+    # Repo thường (có .git) vẫn chạy được qua lớp bọc.
+    norm = tmp_path / "norm"
+    subprocess.run(["/usr/bin/git", "init", "-q", str(norm)], env=env, check=True)
+    assert subprocess.run([str(wrapper), "status"], cwd=norm, env=env, capture_output=True).returncode == 0
