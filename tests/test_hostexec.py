@@ -31,6 +31,9 @@ BOX_PROMPT = f"/home/agent/.aws/cli-agent-orchestrator/tmp/{TID}.prompt"
 GOOD = ["--permission-mode", "auto", "--session-id", SID, "--model", "claude-opus-5-5", "--effort", "high",
         "--append-system-prompt-file", BOX_PROMPT]
 HOOK = Path(__file__).resolve().parents[1] / "deploy" / "hooks" / "deny_remote_writes.py"
+# Đầu vào đã duyệt của run trong sổ: cổng ghim model, mức suy luận và số vòng của phiên người làm theo chúng.
+INPUTS = {"objective": "x", "executor_model": "claude-opus-5-5", "executor_effort": "high", "max_rounds": 2}
+PIN = {"model": "claude-opus-5-5", "effort": "high"}
 _RUNS_ROOT: list[Path] = []      # thư mục run của test đang chạy, cho no_process_left
 
 
@@ -131,7 +134,7 @@ def gate(tmp_path, monkeypatch, entry_patch):
         host = {"repos": repos, "primary": REPO, "run_dir": str(run_dir), "branch": f"agent/{RUN}",
                 "checks": {REPO: ["true", 60]}, "source_before": {REPO: rundir.source_state(source)},
                 "containers_before": ["c-a"], "remote_refs_before": None, "git_global_before": None}
-        runs.book_write(gateway.BOOK, RUN, workspace="cl", inputs={"objective": "x"}, chain=RUN, now=T0 - 10,
+        runs.book_write(gateway.BOOK, RUN, workspace="cl", inputs=INPUTS, chain=RUN, now=T0 - 10,
                         host=host)
         if patch:
             with runs.lock(gateway.BOOK):
@@ -265,8 +268,8 @@ def test_header_has_one_deadline_for_the_whole_line(gate, monkeypatch):
 def test_claude_argv_is_rebuilt_from_an_allowlist(argv):
     with pytest.raises(hostexec.Refused):
         hostexec.build_argv(["--permission-mode", "auto", *argv] if argv[:1] != ["--permission-mode"] and argv
-                            else argv, claude=CL, prompt_copy=P, terminal_id="ab12cd34")
-    ok = hostexec.build_argv(GOOD, claude=CL, prompt_copy=P, terminal_id="ab12cd34")
+                            else argv, claude=CL, prompt_copy=P, terminal_id="ab12cd34", **PIN)
+    ok = hostexec.build_argv(GOOD, claude=CL, prompt_copy=P, terminal_id="ab12cd34", **PIN)
     assert ok[-2:] == ["--settings", hostexec.SETTINGS_JSON] and "bypassPermissions" not in " ".join(ok)
     assert ok[ok.index("--append-system-prompt-file") + 1] == str(P)
 
@@ -292,14 +295,17 @@ def good_without(flag: str) -> list[str]:
     ["--fallback-model", "bypassPermissions"], ["--fallback-model", "--dangerously-skip-permissions"],  # khớp MODEL
     ["--fallback-model", "xbypassPermissions"], ["--model", "bypassPermissions-x"],   # chữ con, không chỉ nguyên chữ
     ["--fallback-model", "--allow-dangerously-skip-permissions"],
+    ["--fallback-model", "claude-x"],                   # không có ô duyệt cho model dự phòng: luôn từ chối
+    ["--model", "claude-other"], ["--effort", "low"],   # khác giá trị đã duyệt
+    ["--model", "-claude-opus-5-5"],
 ])
 def test_each_bad_part_is_refused_on_its_own(bad):
     """Mỗi ca là GOOD bỏ đúng cờ đó (nếu có) rồi thêm phần sai: lời từ chối đến từ chính phần sai, không từ việc lặp
     cờ. Bỏ phần sai thì argv qua."""
     if bad[0] != "--permission-mode":                   # cờ bắt buộc: bỏ nó đi thì argv không qua
-        hostexec.build_argv(good_without(bad[0]), claude=CL, prompt_copy=P, terminal_id=TID)
+        hostexec.build_argv(good_without(bad[0]), claude=CL, prompt_copy=P, terminal_id=TID, **PIN)
     with pytest.raises(hostexec.Refused) as e:
-        hostexec.build_argv(good_without(bad[0]) + bad, claude=CL, prompt_copy=P, terminal_id=TID)
+        hostexec.build_argv(good_without(bad[0]) + bad, claude=CL, prompt_copy=P, terminal_id=TID, **PIN)
     assert str(e.value).startswith("flag not allowed: ") and len(str(e.value)) <= len("flag not allowed: ") + 40
 
 
@@ -308,22 +314,35 @@ def test_each_bad_part_is_refused_on_its_own(bad):
 def test_a_flag_given_twice_is_refused(flag):
     i = GOOD.index(flag)
     with pytest.raises(hostexec.Refused, match="flag not allowed"):
-        hostexec.build_argv(GOOD + GOOD[i:i + 2], claude=CL, prompt_copy=P, terminal_id=TID)
+        hostexec.build_argv(GOOD + GOOD[i:i + 2], claude=CL, prompt_copy=P, terminal_id=TID, **PIN)
 
 
 def test_argv_order_and_defaults():
-    out = hostexec.build_argv(["--permission-mode", "auto"], claude=CL, prompt_copy=P, terminal_id=TID)
+    out = hostexec.build_argv(["--permission-mode", "auto"], claude=CL, prompt_copy=P, terminal_id=TID,
+                              model="", effort="")
     assert out[:3] == [str(CL), "--permission-mode", "auto"] and out[3] == "--session-id"
     import uuid
     assert uuid.UUID(out[4]).version == 4                       # CAO không gửi: cổng tự sinh
     assert out[5:] == ["--append-system-prompt-file", str(P), "--settings", hostexec.SETTINGS_JSON]
-    full = hostexec.build_argv(GOOD + ["--fallback-model", "claude-x"], claude=CL, prompt_copy=P, terminal_id=TID)
+    full = hostexec.build_argv(GOOD, claude=CL, prompt_copy=P, terminal_id=TID, **PIN)
     assert full == [str(CL), "--permission-mode", "auto", "--session-id", SID, "--model", "claude-opus-5-5",
-                    "--effort", "high", "--fallback-model", "claude-x", "--append-system-prompt-file", str(P),
-                    "--settings", hostexec.SETTINGS_JSON]
+                    "--effort", "high", "--append-system-prompt-file", str(P), "--settings", hostexec.SETTINGS_JSON]
     for tid in ("../../x", "AB12CD34", "ab12cd3"):       # không có cờ lời nhắc: chỉ kiểm terminal mới chặn được
         with pytest.raises(hostexec.Refused, match="terminal not allowed"):
-            hostexec.build_argv(["--permission-mode", "auto"], claude=CL, prompt_copy=P, terminal_id=tid)
+            hostexec.build_argv(["--permission-mode", "auto"], claude=CL, prompt_copy=P, terminal_id=tid, **PIN)
+
+
+@pytest.mark.parametrize("model, effort", [("", ""), ("claude-opus-5-5", ""), ("", "high"),
+                                           ("claude-sonnet-5", "high"), ("claude-opus-5-5", "max")])
+def test_model_and_effort_are_pinned_to_the_approved_inputs(model, effort):
+    """Mục 1: `--model`/`--effort` phải đúng bằng giá trị đã duyệt, và vắng mặt khi giá trị đã duyệt rỗng. Hộp không
+    đổi được model hay mức suy luận mà Linh đã duyệt (chi phí và hạn mức)."""
+    with pytest.raises(hostexec.Refused, match="flag not allowed"):
+        hostexec.build_argv(GOOD, claude=CL, prompt_copy=P, terminal_id=TID, model=model, effort=effort)
+    out = hostexec.build_argv(["--permission-mode", "auto", *(["--model", model] if model else []),
+                               *(["--effort", effort] if effort else [])],
+                              claude=CL, prompt_copy=P, terminal_id=TID, model=model, effort=effort)
+    assert (model in out) == bool(model) and (effort in out) == bool(effort)
 
 
 def state_with(tmp: Path, make: str) -> Path:
@@ -443,6 +462,9 @@ def test_hook_ignores_other_tools_and_denies_unreadable_input():
 def test_settings_json_carries_the_hook_and_the_old_keys():
     s = json.loads(hostexec.SETTINGS_JSON)
     assert s["remoteControlAtStartup"] is False and s["agentPushNotifEnabled"] is False
+    # Mục 2: một .claude/settings.json trên origin/main có `disableAllHooks: true` không tắt được hook chặn push;
+    # `--settings` thắng cấu hình của repo.
+    assert s["disableAllHooks"] is False
     assert s["permissions"] == {"disableBypassPermissionsMode": "disable"}
     (group,) = s["hooks"]["PreToolUse"]
     assert group["matcher"] == "Bash"
@@ -764,6 +786,32 @@ def test_claude_job_refuses_bad_headers(gate, claude_ready, patch, error):
     assert r["ok"] is False and r["error"].startswith(error) and claude_ready.seen == {}
 
 
+def test_claude_jobs_per_run_are_capped_at_propose_plus_the_approved_rounds(gate, claude_ready):
+    """I3: tối đa 1 (propose) + max_rounds (implement-1..N) phiên người làm mỗi run, theo đầu vào đã duyệt, và mỗi
+    (run, bước) chỉ một lần. Hộp không mở thêm phiên người làm (gõ thay Linh) ngoài số bước Linh đã duyệt."""
+    ok = [s for s in ("propose", "implement-1", "implement-2")
+          if gate.ask({**claude_ready.header, "step": s})["ok"]]
+    assert ok == ["propose", "implement-1", "implement-2"]              # INPUTS: max_rounds 2
+    for step, error in (("implement-3", "step is outside the approved rounds"),
+                        ("implement-0", "step is outside the approved rounds"),
+                        ("implement-01", "step is outside the approved rounds"),     # không có hai tên cho vòng 1
+                        ("propose", "this step already had an executor session"),
+                        ("implement-1", "this step already had an executor session")):
+        claude_ready.seen.clear()
+        r = gate.ask({**claude_ready.header, "step": step})
+        assert r["error"] == error and claude_ready.seen == {}, step
+    assert len([x for x in gate.log_lines() if x["job"] == "claude" and x["exit"] == 0]) == 3
+
+
+def test_a_step_whose_prompt_cannot_be_read_is_not_spent(gate, claude_ready):
+    """Bước chỉ bị tính khi phiên sắp chạy: lời nhắc chưa đọc được thì lần gọi lại của cùng bước vẫn chạy."""
+    prompt = gate.state / "home" / ".aws" / "cli-agent-orchestrator" / "tmp" / f"{TID}.prompt"
+    prompt.rename(prompt.with_suffix(".away"))
+    assert gate.ask(claude_ready.header)["error"] == "the prompt file cannot be read"
+    prompt.with_suffix(".away").rename(prompt)
+    assert gate.ask(claude_ready.header)["ok"] is True
+
+
 def test_claude_job_refuses_while_another_session_holds_the_chain(gate, claude_ready, monkeypatch):
     monkeypatch.setattr(hostexec, "CLAIM_WAIT", 0.3)
     p = hold_chain_lock(gate)
@@ -790,7 +838,7 @@ def test_claude_job_rereads_the_book_after_the_lock(gate, claude_ready, monkeypa
 
 
 def test_gate_log_names_the_fixed_env_for_every_claude_job(gate, claude_ready):
-    other = {**claude_ready.header, "terminal": "cd34ab12",
+    other = {**claude_ready.header, "terminal": "cd34ab12", "step": "propose",
              "argv": GOOD[:-1] + [GOOD[-1].replace(TID, "cd34ab12")]}
     gate.ask(claude_ready.header)
     assert gate.ask(other)["error"] == "the prompt file cannot be read"
@@ -1108,14 +1156,14 @@ def test_one_executor_session_per_chain(live, gate):
     assert second.kinds(b"E") == [b"another executor session of this run is still alive"]
     assert waited >= hostexec.CLAIM_WAIT - 0.1 and b"START" not in second.screen
     host = runs.book_read(gateway.BOOK, RUN)["host"]
-    runs.book_write(gateway.BOOK, "wf-2", workspace="cl", inputs={"objective": "x"}, chain=RUN, now=T0 - 5,
+    runs.book_write(gateway.BOOK, "wf-2", workspace="cl", inputs=INPUTS, chain=RUN, now=T0 - 5,
                     host={k: host[k] for k in ("repos", "primary", "run_dir", "branch", "checks", "source_before",
                                                "containers_before", "remote_refs_before", "git_global_before")})
     nxt = live.start(run_id="wf-2").wait_end(5)          # lượt nối tiếp cùng chuỗi
     assert nxt.kinds(b"E") == [b"another executor session of this run is still alive"]
     first.close()
     first.t.join(5)
-    third = live.start()                                 # nhóm đã chết, khoá đã nhả: phiên mới chạy
+    third = live.start(step="implement-2")               # nhóm đã chết, khoá đã nhả: phiên mới (bước khác) chạy
     assert third.line(b"START ").startswith(b"START 50x220")
 
 

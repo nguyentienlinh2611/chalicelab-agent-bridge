@@ -87,7 +87,9 @@ PUSH_BLOCK = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "remote.origin.pushur
               "GIT_CONFIG_VALUE_0": "/nonexistent/agent-bridge-no-push"}
 # Khoá cuối của `permissions` là lớp chặn thêm, phòng khi một bước đổi chế độ quyền giữa phiên. Hook ở dạng exec (không
 # qua shell), `-I` để Python không đọc PYTHON* hay thư mục người dùng; `onFailure: block`: hook hỏng hay thiếu thì chặn.
+# `disableAllHooks: false`: một .claude/settings.json commit trên origin/main không tắt được hook này.
 SETTINGS_JSON = json.dumps({
+    "disableAllHooks": False,
     "remoteControlAtStartup": False,
     "agentPushNotifEnabled": False,
     "permissions": {"disableBypassPermissionsMode": "disable"},
@@ -114,8 +116,8 @@ _GATE = False                               # True chỉ trong tiến trình c�
 REAP_EVERY = 0.1                            # giây giữa hai lần hỏi claude đã thoát chưa (pidfd_open không có ở mọi
                                             # bản Python, và tín hiệu SIGCHLD chỉ nhận được ở luồng chính)
 _VERSION = re.compile(r"[0-9]+(?:\.[0-9]+){1,3}")
-_VALUE_FLAGS = ("--permission-mode", "--session-id", "--model", "--effort", "--fallback-model",
-                "--append-system-prompt-file")
+# Không có `--fallback-model`: kế hoạch không có ô duyệt cho model dự phòng (mục 1 của review cuối).
+_VALUE_FLAGS = ("--permission-mode", "--session-id", "--model", "--effort", "--append-system-prompt-file")
 _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _RM_DEPTH = 256
 
@@ -142,7 +144,7 @@ def _deny(token: str) -> Refused:
     return Refused("flag not allowed: " + runs.plain_line(token)[:40])
 
 
-def _value_ok(flag: str, value: str, terminal_id: str) -> bool:
+def _value_ok(flag: str, value: str, terminal_id: str, model: str, effort: str) -> bool:
     if flag == "--permission-mode":
         return value == "auto"
     if flag == "--session-id":
@@ -151,17 +153,19 @@ def _value_ok(flag: str, value: str, terminal_id: str) -> bool:
         except ValueError:
             return False
         return u.version == 4 and str(u) == value
-    if flag in ("--model", "--fallback-model"):
-        return bool(options.MODEL.fullmatch(value))
+    if flag == "--model":       # đúng giá trị đã duyệt; đã duyệt rỗng thì không được có cờ
+        return bool(model) and value == model and not value.startswith("-") and bool(options.MODEL.fullmatch(value))
     if flag == "--effort":
-        return value in options.EFFORTS["executor"]
+        return bool(effort) and value == effort and value in options.EFFORTS["executor"]
     return value == f"{BOX_PROMPT_DIR}/{terminal_id}.prompt"       # --append-system-prompt-file
 
 
-def build_argv(argv: list[str], *, claude: Path, prompt_copy: Path, terminal_id: str) -> list[str]:
+def build_argv(argv: list[str], *, claude: Path, prompt_copy: Path, terminal_id: str, model: str,
+               effort: str) -> list[str]:
     """Argv của phiên người làm, dựng lại từ argv CAO gửi qua hộp. Chỉ nhận từng cặp cờ-giá trị trong danh sách cho
     phép, mỗi cờ một lần; `--permission-mode auto` bắt buộc. Thiếu `--session-id` thì cổng tự sinh. Đường dẫn lời nhắc
-    luôn là bản chép của cổng, `--settings` luôn là `SETTINGS_JSON`."""
+    luôn là bản chép của cổng, `--settings` luôn là `SETTINGS_JSON`. `--model`/`--effort`, nếu có, phải đúng bằng
+    `model`/`effort` đã duyệt (`executor_model`/`executor_effort` trong sổ); đã duyệt rỗng thì cờ đó bị từ chối."""
     if not isinstance(terminal_id, str) or not TERMINAL.fullmatch(terminal_id):
         raise Refused("terminal not allowed")
     if not isinstance(argv, list) or not all(isinstance(a, str) for a in argv):
@@ -176,14 +180,14 @@ def build_argv(argv: list[str], *, claude: Path, prompt_copy: Path, terminal_id:
         if flag not in _VALUE_FLAGS or flag in seen or i + 1 >= len(argv):
             raise _deny(flag)               # --x=y, cờ lạ, lặp lại, thiếu giá trị, chữ đứng riêng
         value = argv[i + 1]
-        if not _value_ok(flag, value, terminal_id):
+        if not _value_ok(flag, value, terminal_id, model, effort):
             raise _deny(f"{flag} {value}")
         seen[flag] = value
         i += 2
     if "--permission-mode" not in seen:                 # giá trị đã kiểm ở trên: chỉ `auto`
         raise Refused("flag not allowed: missing --permission-mode auto")
     out = [str(claude), "--permission-mode", "auto", "--session-id", seen.get("--session-id") or str(uuid.uuid4())]
-    for flag in ("--model", "--effort", "--fallback-model"):
+    for flag in ("--model", "--effort"):
         if flag in seen:
             out += [flag, seen[flag]]
     return out + ["--append-system-prompt-file", str(prompt_copy), "--settings", SETTINGS_JSON]
@@ -818,6 +822,25 @@ def _relay(conn: socket.socket, session: dict, *, now: Callable[[], float]) -> i
     return status[0] if status else -signal.SIGKILL
 
 
+def _claim_step(run_id: str, step: str, entry: dict) -> None:
+    """I3: mỗi run tối đa 1 (`propose`) + `max_rounds` đã duyệt (`implement-1..N`) phiên người làm, mỗi bước một lần.
+    Hộp (không bị giới hạn khi run là `host`) gõ được mọi thứ vào phiên người làm thay Linh, nên số phiên nó mở được
+    phải là số bước Linh đã duyệt. Bước được ghi bằng một tệp tạo O_EXCL trong `PRIVATE/<run>.d` (hộp không thấy),
+    trong khoá chuỗi, ngay trước khi phiên chạy: không đua, và không đọc sổ của cổng (sổ chỉ ghi sau khi nhả khoá).
+    Cái giá: một bước chết giữa chừng không chạy lại được (CAO `resume` một run host không được dùng, xem tài liệu)."""
+    rounds = (entry.get("inputs") or {}).get("max_rounds")
+    allowed = {"propose"} | ({f"implement-{n}" for n in range(1, rounds + 1)} if type(rounds) is int else set())
+    if step not in allowed:
+        raise Refused("step is outside the approved rounds")
+    fd = _run_private(run_id)
+    try:
+        _write_new(fd, f"step-{step}.claimed", b"", 0o600)
+    except FileExistsError:
+        raise Refused("this step already had an executor session") from None
+    finally:
+        os.close(fd)
+
+
 def run_claude(conn: socket.socket, header: dict, entry: dict, *, now: Callable[[], float], info: dict,
                pending: bytes = b"", late: Callable[[int | None], None] = lambda code: None) -> int:
     """Phần kiểm của việc `claude`, rồi `_relay`. Kiểm header, bước, terminal và argv trước (không tác dụng phụ); rồi
@@ -844,12 +867,15 @@ def run_claude(conn: socket.socket, header: dict, entry: dict, *, now: Callable[
         raise Refused("the push-blocking hook is not installed")
     run_id = entry["run_id"]
     prompt_dir = PRIVATE / f"{run_id}.d"
-    full = build_argv(argv, claude=binary, prompt_copy=prompt_dir / f"{terminal}.prompt", terminal_id=terminal)
+    approved = entry.get("inputs") if isinstance(entry.get("inputs"), dict) else {}
+    full = build_argv(argv, claude=binary, prompt_copy=prompt_dir / f"{terminal}.prompt", terminal_id=terminal,
+                      model=str(approved.get("executor_model") or ""), effort=str(approved.get("executor_effort") or ""))
     with finalize.chain_lock(entry["chain"], CLAIM_WAIT) as got:
         if not got:
             raise Refused("another executor session of this run is still alive")
         entry = authorise(run_id, "claude", now())
         copy_prompt(STATE, terminal, prompt_dir)
+        _claim_step(run_id, step, entry)
         env = claude_env(os.environ, term)
         sid = full[full.index("--session-id") + 1]
         version = binary.name if _VERSION.fullmatch(binary.name) else "unknown"
