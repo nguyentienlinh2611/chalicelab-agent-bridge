@@ -2666,7 +2666,7 @@ def test_a_corrupt_book_row_blocks_host_starts_and_hides_executor_screens(host_s
     assert out["note"] == gateway.HOST_STEP_NOTE
     result(run.id, status="escalated:step_timeout", timed_out_step="implement-1")
     res = gateway.get_workflow_result(run_id=run.id)
-    assert res["screen_tail"] is None and "status_note" in res
+    assert res["screen_tail"] is None and res["status_note"] == gateway.BOOK_UNREADABLE_NOTE
     assert not any(p.endswith(("/transcript", "/screen")) for p in hs.paths)
     assert gateway._human(["finish", run.id]) == 1
     gateway._human(["clean", run.id])

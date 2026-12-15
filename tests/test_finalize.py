@@ -1055,3 +1055,26 @@ def test_container_and_memory_names_are_capped(env, monkeypatch):
     assert len(f["containers_new"]) == rundir.LIST_MAX
     for x in f["containers_new"] + f["memory_changed"]:
         assert x.endswith(finalize.CUT) and len(json.dumps(x)) - 2 <= finalize.TEXT_MAX + len(finalize.CUT)
+
+
+def test_run_book_refuses_a_new_row_over_its_budget(env, monkeypatch):
+    """C1: book_write cũng từ chối dòng quá BOOK_MAX, không tạo tệp."""
+    monkeypatch.setattr(runs, "BOOK_MAX", 2000)
+    host = {"repos": {"source": {"source": str(env.source), "base": env.base}}, "primary": "source",
+            "run_dir": str(runs.RUNS_ROOT / "wf-9"), "branch": "agent/wf-9", "checks": {},
+            "source_before": {}, "containers_before": ["c" * 100] * 50}
+    with pytest.raises(ValueError):
+        runs.book_write(env.book, "wf-9", workspace="cl", inputs={"objective": "x"}, chain="wf-9", now=T, host=host)
+    assert not (env.book / "wf-9.json").exists()
+
+
+def test_a_changed_included_config_file_stops_calls_to_origin(env, tmp_path):
+    """I3: tệp cấu hình được include từ ngoài .git không đổi `gitdir`, chỉ đổi `config`; vẫn không gọi origin."""
+    inc = tmp_path / "extra.cfg"
+    inc.write_text("[core]\n\tautocrlf = false\n")
+    git(env.source, "config", "include.path", str(inc))
+    env.start("wf-1")
+    inc.write_text("[core]\n\tautocrlf = false\n\tgitProxy = /tmp/nowhere\n")
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert f["source_changed_parts"]["source"] == ["config"] and f["config_changed"] == {"source": ["core.gitproxy"]}
+    assert f["remote_refs_changed"] is None and finalize.REMOTE_SKIPPED in f["warnings"]
