@@ -104,8 +104,7 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 NOTES_MARKER = "OPERATOR_NOTES:"
 NOTES_MAX = 2000
 CUT = " [cut]"
-FENCE = re.compile(r"^\W*?(```|~~~)")
-QUOTE = set(">`\"'\u201c\u201d\u2018\u2019")    # dấu trước marker cho thấy đó là trích dẫn, không phải đoạn thật
+NOTES_LINES = 20                                 # quá số dòng này: giữ các dòng đầu, dòng cuối báo số bỏ
 
 ASK_RULE = (
     "\n\nIf you cannot continue correctly without a decision that only the operator can make, do not guess. First "
@@ -158,53 +157,60 @@ def question(text: str | None) -> str | None:
 
 
 def paragraphs(text: str | None, marker: str) -> list[str]:
-    """Mọi đoạn bắt đầu bằng `marker` (sau dấu đầu dòng), theo thứ tự, đoạn trùng giữ một lần. Hàng và đoạn tính như
-    `question`, nhưng đoạn không cần là đoạn cuối; hàng có dấu phải mở một đoạn (hàng trước không có chữ), nên một hàng
-    màn hình ngắt giữa câu không tính. Bỏ hàng trích dẫn (`>`, dấu nháy, backtick trước marker) và hàng trong khối
-    ``` hay ~~~: một đoạn trích về sau không bao giờ che đoạn thật. Mỗi đoạn đã lọc như `normalise`, tối đa
-    `NOTES_MAX` ký tự kể cả dấu cắt."""
+    """Mọi đoạn bắt đầu bằng `marker` (sau dấu đầu dòng hay dấu trích dẫn, có thể bọc `` ` `` hay `**`), theo thứ tự,
+    đoạn trùng giữ một lần. Hàng và đoạn tính như `question`, nhưng đoạn không cần là đoạn cuối; hàng có dấu phải mở
+    một đoạn (hàng trước không có chữ), nên một hàng màn hình ngắt giữa câu không tính. Không bỏ hàng trích dẫn hay
+    hàng trong khối ```: lấy mọi đoạn nên một đoạn trích chỉ thêm một dòng, không bao giờ che đoạn thật, còn đoán
+    khối mở/đóng trên màn hình đã render thì sai được (một ``` lẻ từng giấu ghi chú thật). Mỗi đoạn đã lọc như
+    `normalise`, tối đa `NOTES_MAX` ký tự kể cả dấu cắt."""
     rows = [ANSI.sub("", r).replace("│", " ").strip() for r in (text or "").split("\n")]
-    start = re.compile(r"^(\W*)" + re.escape(marker) + r"\s*(.*)$")
+    start = re.compile(r"^\W*" + re.escape(marker) + r"[`*_]*\s*(.*)$")
     out: list[str] = []
-    fenced, k = False, 0
+    k = 0
     while k < len(rows):
-        if FENCE.match(rows[k]):
-            fenced, k = not fenced, k + 1
-            continue
         m = start.match(rows[k])
-        if fenced or not m or set(m.group(1)) & QUOTE or (k and WORD.search(rows[k - 1])):
+        if not m or (k and WORD.search(rows[k - 1])):
             k += 1
             continue
         j = k + 1
-        while j < len(rows) and WORD.search(rows[j]) and not FENCE.match(rows[j]):
+        while j < len(rows) and WORD.search(rows[j]):
             j += 1
-        p = normalise(" ".join([m.group(2), *rows[k + 1:j]]), NOTES_MAX - len(CUT))
+        p = normalise(" ".join([m.group(1), *rows[k + 1:j]]), NOTES_MAX - len(CUT))
         if p and p not in out:
             out.append(p)
         k = j
     return out
 
 
-def _cut(s: str) -> str:
-    return s[:NOTES_MAX - len(CUT)].rstrip() + CUT if len(s) > NOTES_MAX else s
+def fit(lines: list[str]) -> str:
+    """Ghép các dòng, tổng tối đa `NOTES_MAX` ký tự kể cả xuống dòng và dấu cắt. Mỗi dòng một phần bằng nhau của chỗ
+    còn lại, dòng ngắn nhường phần thừa cho dòng dài, nên một dòng dài không cắt mất dòng sau; dòng bị cắt mang
+    dấu cắt. Quá `NOTES_LINES` dòng: giữ các dòng đầu, dòng cuối báo số dòng bỏ (mỗi dòng còn ít nhất ~100 ký tự)."""
+    if len(lines) > NOTES_LINES:
+        lines = lines[:NOTES_LINES - 1] + [f"[cut] {len(lines) - NOTES_LINES + 1} more notes"]
+    room, share = NOTES_MAX - max(len(lines) - 1, 0), {}
+    for k, i in enumerate(sorted(range(len(lines)), key=lambda i: len(lines[i]))):
+        share[i] = min(len(lines[i]), room // (len(lines) - k))
+        room -= share[i]
+    return "\n".join(s if len(s) <= share[i] else s[:share[i] - len(CUT)].rstrip() + CUT for i, s in enumerate(lines))
 
 
 def paragraph(text: str | None, marker: str) -> str | None:
-    """Các đoạn của `paragraphs`, mỗi đoạn một dòng, cắt ở `NOTES_MAX` ký tự kể cả dấu cắt; không có thì None."""
-    return _cut("\n".join(paragraphs(text, marker))) or None
+    """Các đoạn của `paragraphs`, mỗi đoạn một dòng, ghép bằng `fit`; không có thì None."""
+    return fit(paragraphs(text, marker)) or None
 
 
 def collect_notes(notes: list[tuple[str, str]]) -> str:
     """Đoạn OPERATOR_NOTES của mọi bước người làm, theo thứ tự bước, mỗi đoạn mang mã bước; đoạn trùng giữ một lần.
-    Mỗi bước là một phiên mới, nên đoạn của bước cuối không có ghi chú của các bước trước. Tổng tối đa `NOTES_MAX`
-    ký tự kể cả dấu cắt."""
+    Mỗi bước là một phiên mới, nên đoạn của bước cuối không có ghi chú của các bước trước. Ghép bằng `fit`: tổng
+    tối đa `NOTES_MAX` ký tự, mỗi đoạn một phần công bằng."""
     seen: set[str] = set()
     parts = []
     for at, text in notes:
         if text not in seen:
             seen.add(text)
             parts.append(f"[{at}] {text}")
-    return _cut("\n".join(parts))
+    return fit(parts)
 
 
 def close_terminal(tid: str) -> str:
@@ -558,8 +564,11 @@ def _files(n: object, word: str) -> str:
 
 
 def _names(v: object, cap: int) -> str:
-    """Tên tệp do người làm đặt (cổng đã lọc một dòng); lọc lại, có trần, trong ngoặc kép JSON."""
-    names = [normalise(str(x), 200) for x in v] if isinstance(v, list) else []
+    """Tên tệp do người làm đặt (cổng đã lọc một dòng); lọc lại, có trần, trong ngoặc kép JSON. Không đọc được danh
+    sách thì "unknown", không bao giờ "[]" (rỗng nghĩa là biết chắc không có)."""
+    if not isinstance(v, list):
+        return "unknown"
+    names = [normalise(str(x), 200) for x in v]
     more = f", and {len(names) - cap} more" if len(names) > cap else ""
     return json.dumps(names[:cap], ensure_ascii=False) + more
 

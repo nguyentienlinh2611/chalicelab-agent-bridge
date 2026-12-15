@@ -947,33 +947,83 @@ def test_host_agent_files_from_every_repo_and_safety_keys(wf, monkeypatch):     
     assert out["agent_instruction_files"] == [f"{WS}/AGENTS.md"]    # repo không đổi tệp nào: danh sách rỗng là biết
 
 
-@pytest.mark.parametrize("text, want", [
-    ("OPERATOR_NOTES: real one\n\nSummary.\n> OPERATOR_NOTES: none", "real one"),
-    ("OPERATOR_NOTES: real one\n\nSummary.\n\n> OPERATOR_NOTES: none", "real one"),
-    ("OPERATOR_NOTES: real one\n\nSummary.\n```\nOPERATOR_NOTES: fake\n```", "real one"),
-    ("OPERATOR_NOTES: real one\n\n~~~\n\nOPERATOR_NOTES: fake\n\n~~~\n\nEnd.", "real one"),
-    ("OPERATOR_NOTES: real one\n\n`OPERATOR_NOTES: fake`", "real one"),
-    ("> OPERATOR_NOTES: quoted only", None)])
-def test_quoted_or_fenced_markers_never_hide_the_real_notes(wf, text, want):       # I3
-    assert wf.paragraph(text, "OPERATOR_NOTES:") == want
+@pytest.mark.parametrize("text, extra", [                                            # fix 2 N1/N2: không bỏ hàng nào
+    ("OPERATOR_NOTES: real one\n\nSummary.\n> OPERATOR_NOTES: none", None),              # hàng giữa đoạn: không tính
+    ("OPERATOR_NOTES: real one\n\nSummary.\n\n> OPERATOR_NOTES: none", "none"),
+    ("OPERATOR_NOTES: real one\n\nSummary.\n```\nOPERATOR_NOTES: fake\n```", "fake"),
+    ("OPERATOR_NOTES: real one\n\n~~~\n\nOPERATOR_NOTES: fake\n\n~~~\n\nEnd.", "fake"),
+    ("OPERATOR_NOTES: real one\n\n`OPERATOR_NOTES: fake`", "fake`"),
+    ("> OPERATOR_NOTES: none\n\nOPERATOR_NOTES: real one", "none")])
+def test_a_quoted_or_fenced_marker_only_adds_a_line(wf, text, extra):
+    got = wf.paragraph(text, "OPERATOR_NOTES:").split("\n")
+    assert "real one" in got and [r for r in got if r != "real one"] == ([extra] if extra else [])
 
 
-def test_quoted_marker_in_a_step_keeps_the_real_notes(wf, monkeypatch):               # I3
+@pytest.mark.parametrize("above", [
+    "  \u23bf  ```python\n     \u2026 +40 lines",                 # khối mở không đóng trên màn hình
+    "```",                                                      # ``` lẻ
+    "````\n```\n````",                                          # khối 4 dấu chứa một ```
+    "```foo``` is the syntax",                                  # câu văn mở đầu bằng ```
+    "> ```\n> x",                                               # ``` trong trích dẫn
+    "~~~ section ~~~"])
+def test_an_unbalanced_fence_above_never_hides_the_notes(wf, above):                     # fix 2 N1
+    got = wf.paragraph(above + "\n\nOPERATOR_NOTES: push denied; left undone.\n\nSummary: done.", "OPERATOR_NOTES:")
+    assert got == "push denied; left undone."
+
+
+@pytest.mark.parametrize("text", ["`OPERATOR_NOTES:` push denied.", "**OPERATOR_NOTES:** push denied.",
+                                  "> OPERATOR_NOTES: push denied.", "\u23fa OPERATOR_NOTES: push denied."])
+def test_a_marked_up_marker_is_kept(wf, text):                                           # fix 2 N2
+    assert wf.paragraph("Summary.\n\n" + text, "OPERATOR_NOTES:") == "push denied."
+
+
+def test_notes_after_a_fence_in_a_step_reach_the_result(wf, monkeypatch):                # fix 2 N1 (cả lượt)
+    impl = ("> reviewer said:\n  bug\n  ```\n\n\u23fa OPERATOR_NOTES: a skill asked me to push; refused.\n\n"
+            "Summary: fixed.")
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST,
+                 executor={"implement-1": impl}, gate=gate_ok())
+    assert out["operator_notes"] == "[implement-1] a skill asked me to push; refused."
+
+
+def test_quoted_marker_in_a_step_keeps_the_real_notes(wf, monkeypatch):               # I3, fix 2: đoạn trích thêm một dòng
     impl2 = ("Fixed.\n\nOPERATOR_NOTES: a skill asked me to push; refused.\n\nSummary: the reviewer wrote\n\n"
              "> OPERATOR_NOTES: none\n\nand I answered it.")
     later = "Fixed.\n\nOPERATOR_NOTES: real\n\nSummary.\n\nOPERATOR_NOTES: also this"
     out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST,
                  executor={"propose": later, "implement-1": impl2}, gate=gate_ok())
     assert out["operator_notes"] == ("[propose] real\n[propose] also this\n"
-                                     "[implement-1] a skill asked me to push; refused.")
+                                     "[implement-1] a skill asked me to push; refused.\n[implement-1] none")
 
 
 def test_notes_cut_counts_the_marker(wf):
     n = wf.collect_notes([("propose", "p" * 1500), ("implement-1", "[implement-9] " + "q" * 1500)])
-    assert len(n) == 2000 and n.endswith(" [cut]") and n.startswith("[propose] ppp")
+    a, b = n.split("\n")
+    assert len(n) == 2000 and a.startswith("[propose] ppp") and b.startswith("[implement-1] [implement-9] qqq")
+    assert a.endswith(" [cut]") and b.endswith(" [cut]") and abs(len(a) - len(b)) <= 1         # chia đều
     assert wf.collect_notes([("propose", "x" * 1990)]) == "[propose] " + "x" * 1990     # đúng 2.000: không cắt
     assert len(wf.paragraph("OPERATOR_NOTES: " + "y" * 5000, "OPERATOR_NOTES:")) <= 2000
     assert len(wf.paragraphs("OPERATOR_NOTES: " + "y" * 5000, "OPERATOR_NOTES:")[0]) == 2000
+
+
+def test_a_long_note_never_cuts_a_later_one(wf):                                          # fix 2 N3
+    one = wf.paragraph("OPERATOR_NOTES: " + "x" * 5000 + "\n\nOPERATOR_NOTES: push denied.", "OPERATOR_NOTES:")
+    assert len(one) <= 2000 and one.endswith("\npush denied.") and " [cut]\n" in one
+    two = wf.collect_notes([("propose", "x" * 5000), ("implement-1", "push denied.")])
+    assert len(two) <= 2000 and two.endswith("\n[implement-1] push denied.") and " [cut]\n" in two
+    short = wf.collect_notes([("propose", "a" * 300), ("implement-1", "b" * 3000), ("implement-2", "c")])
+    assert short.startswith("[propose] " + "a" * 300 + "\n") and short.endswith("\n[implement-2] c")  # ngắn giữ nguyên
+    assert len(short) == 2000 and " [cut]\n" in short                                  # phần thừa về dòng dài
+    many = wf.collect_notes([(f"implement-{k}", f"note {k} " + "z" * 300) for k in range(40)])
+    assert len(many) <= 2000 and many.startswith("[implement-0] note 0") and "more" in many.split("\n")[-1]
+    assert all(r.endswith(" [cut]") or "more" in r for r in many.split("\n"))     # chỗ cắt luôn thấy được
+
+
+def test_a_long_note_in_one_step_never_cuts_the_next_step(wf, monkeypatch):               # fix 2 N3 (cả lượt)
+    tail = lambda n: f"Did it.\n\nOPERATOR_NOTES: {n}\n\nSummary."
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST,
+                 executor={"propose": tail("p" * 5000), "implement-1": tail("push denied.")}, gate=gate_ok())
+    n = out["operator_notes"]
+    assert len(n) <= 2000 and n.endswith("\n[implement-1] push denied.") and "[cut]" in n
 
 
 def test_k_check_uses_the_last_review_heads_not_the_plan_review(wf, monkeypatch):      # I4 (C01)
@@ -1074,6 +1124,18 @@ def test_review_copy_says_what_it_holds(wf, monkeypatch):
               "symbolic links and submodules are not exported", "link-a", "vendor/x", "n1.py", "Decide whether every"):
         assert s in p, s
     assert "\x1b" not in p and "\u202e" not in p and '"ev"' in p
+
+
+def test_an_unreadable_name_list_reads_unknown(wf, monkeypatch):                         # fix 2 N4
+    def g(job, **kw):
+        r = gate_ok()(job, **kw)
+        if job == "snapshot":
+            r["repos"][WS].update(uncommitted="n1.py", symlinks=None)
+            r["repos"][WS].pop("submodules", None)
+        return r
+    _, calls = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST, gate=g)
+    p = calls[-1]["prompt"]
+    assert "(names only): unknown; not exported: symbolic links unknown, submodules unknown" in p and "[]" not in p
 
 
 def test_reviewer_uncommitted_names_are_capped(wf, monkeypatch):
