@@ -1116,3 +1116,12 @@ def test_a_row_at_the_write_limit_still_takes_every_gateway_write(env, monkeypat
         runs.book_update(env.book, "wf-1", acknowledged_at=T + 30)
     e = runs.book_read(env.book, "wf-1")
     assert e["host"]["final"] == f and e["host"]["acknowledged_at"] == T + 30
+
+
+def test_a_changed_global_key_alone_needs_ack():
+    """N3: khoá chung đổi tự nó đòi Linh xem, kể cả khi băm cấu hình chung (git_global_state) không bắt được."""
+    final = {"repos": {}, "remote_refs_changed": False, "source_changed": [], "warnings": [],
+             "global_config_changed": ["core.gitproxy"]}
+    entry = {"host": {"finalized_at": T, "final": final}}
+    assert finalize.needs_ack(entry)
+    assert not finalize.needs_ack({"host": {"finalized_at": T, "final": {**final, "global_config_changed": []}}})

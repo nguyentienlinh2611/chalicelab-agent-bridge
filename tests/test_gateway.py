@@ -3161,3 +3161,16 @@ def test_a_credential_in_a_config_key_name_never_reaches_a_tool_result(host_stat
         hstart(objective="next", criteria="next")
     assert "secret" not in str(e.value) and "url.*.insteadof" in str(e.value)
     assert not any("secret" in w for w in hs.warnings + hs.telegram)
+
+
+def test_a_global_config_key_subsection_never_reaches_a_tool_result(host_state):
+    """N7 cho khoá chung: tiểu mục (ở đây một đường dẫn mang token) chỉ ở sổ và finish; ChatGPT thấy url.*.insteadof."""
+    hs = host_state
+    run = started_host_run(hs)
+    subprocess.run(["git", "config", "--global", "url.https://h.example/tok3n-in-path/.insteadOf", "/nowhere/"],
+                   check=True)
+    cao_state(hs, run.id, "completed")
+    f = finalize.finalize(gateway.BOOK, run.id, now=hs.clock.now, result_of=gateway._result_file)
+    assert f["global_config_changed"] == ["url.https://h.example/tok3n-in-path/.insteadof"]
+    shown = json.dumps(gateway.get_workflow_result(run_id=run.id))
+    assert "tok3n" not in shown and "url.*.insteadof" in shown

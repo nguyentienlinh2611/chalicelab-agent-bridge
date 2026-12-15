@@ -637,6 +637,20 @@ def test_config_names_are_bounded_in_bytes(bare_repo):
     assert len([n for n in names if n.startswith("branch.")]) > 100
 
 
+def test_the_whole_config_part_is_capped_and_the_rest_still_shows_a_change(bare_repo):
+    """N2: 3.000 khoá tên ~90 byte vượt CONFIG_BYTES_MAX: phần dư gộp vào `…`, cả phần vẫn trong trần, và đổi giá trị
+    một khoá nằm trong phần dư vẫn làm phần config đổi."""
+    import json
+    with open(bare_repo / ".git" / "config", "a") as f:
+        for i in range(3000):
+            f.write(f'[branch "{i:04d}' + "b" * 80 + '"]\n\tx = 1\n')
+    before = rundir.source_state(bare_repo)["config"]
+    assert "…" in before and len(json.dumps(before)) <= rundir.CONFIG_BYTES_MAX + 200
+    subprocess.run(["git", "-C", str(bare_repo), "config", f"branch.2999{'b' * 80}.x", "2"], check=True)
+    after = rundir.source_state(bare_repo)["config"]
+    assert after["…"] != before["…"] and set(after) == set(before)
+
+
 def test_global_config_keys_are_recorded_per_key(bare_repo):
     """N3: khoá cấu hình git chung (kể cả include) được ghi theo từng khoá, như phần config của repo."""
     gc = Path(os.environ["HOME"]) / ".gitconfig"
@@ -645,3 +659,15 @@ def test_global_config_keys_are_recorded_per_key(bare_repo):
     subprocess.run(["git", "config", "--global", "core.gitProxy", "/x"], check=True)
     after = rundir.git_global_keys(bare_repo)
     assert set(after) - set(before) == {"core.gitproxy"} and after["user.name"] == before["user.name"]
+
+
+def test_global_config_keys_leave_out_the_repo_own_keys(bare_repo):
+    """N3: khoá của repo (local) đã nằm ở phần config của source_state; khoá chung chỉ là phạm vi global."""
+    subprocess.run(["git", "-C", str(bare_repo), "config", "core.gitProxy", "/x"], check=True)
+    assert "core.gitproxy" not in rundir.git_global_keys(bare_repo)
+
+
+def test_shown_key_keeps_only_the_hash_tail_of_a_shortened_name():
+    """N7: `#` trong tiểu mục không được coi là đuôi băm (không thì phần sau `#` lọt ra ChatGPT)."""
+    assert rundir.shown_key(b"url.https://h.example/#tok3n.insteadof") == "url.*.insteadof"
+    assert rundir.shown_key("branch.*.x#0123456789ab") == "branch.*.x#0123456789ab"
