@@ -152,7 +152,9 @@ def test_host_run_dir_and_api_socket_stay_outside_the_box(tmp_path):
     finally:
         p.terminate()
         p.wait(10)
-    assert lines[:2] == ["bridge=proxy.sock,", "socket_fds=0"] and lines[2] in ("proxy=404", "proxy=200"), lines
+    # Từ chặng 2 hộp còn thấy /run/bridge/exec, đúng khi gateway.json có workspace `mode: host` (box.bwrap).
+    bridge = "bridge=exec,proxy.sock," if boxmod.host_workspaces() else "bridge=proxy.sock,"
+    assert lines[:2] == [bridge, "socket_fds=0"] and lines[2] in ("proxy=404", "proxy=200"), lines
     assert reply.startswith(b"HTTP/1.0 200")
 
 
