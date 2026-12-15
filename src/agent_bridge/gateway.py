@@ -952,7 +952,8 @@ def _finalize_dead(listed: list) -> None:
     now = _now()
     for e in finalize._host_rows(BOOK):
         h, rid = e["host"], e["run_id"]
-        if h.get("final") is not None or (states.get(rid, "running") == "running" and now < h["running_until"]):
+        if h.get("final") is not None or (states.get(rid, "running") == "running" and now < h["running_until"]
+                                          and (rid in states or not _close_if_lost(rid))):
             continue
         t0 = time.time()
         try:
@@ -960,6 +961,38 @@ def _finalize_dead(listed: list) -> None:
         except Exception as ex:  # noqa: BLE001 — một dòng hỏng không được chặn mọi run sau
             with contextlib.suppress(OSError):
                 _audit("start_workflow:finalize_dead", {"run_id": rid}, t0, f"{type(ex).__name__}: {ex}"[:300])
+
+
+def _close_if_lost(run_id: str) -> bool:
+    """Mục 14: dòng sổ `host` chưa chốt mà CAO không có run (404): gateway chết giữa `book_write` và nộp, hay CAO mất
+    run. Hỏi CAO trong `runs.lock(PENDING)`, khoá mà `_start_host` giữ từ `book_write` tới khi nộp xong, nên 404 ở đây
+    không phải run đang được nộp; ghi `finalized_at` trong khoá đó (cổng ngừng phục vụ run) rồi trả True để người gọi
+    chốt. CAO có run, hay không hỏi được: False, không làm gì."""
+    with runs.lock(PENDING):
+        try:
+            cao.call("GET", f"/workflows/runs/{run_id}", timeout=BUSY_RECHECK_SECONDS)
+            return False
+        except cao.CaoError as e:
+            if e.status != 404:
+                return False
+        except Exception:  # noqa: BLE001 — không nối được hay hết giờ: không biết, không chốt
+            return False
+        with runs.lock(BOOK):
+            e = runs.book_read(BOOK, run_id)
+            if e is not None and e.get("mode") == "host" and e["host"].get("finalized_at") is None:
+                runs.book_update(BOOK, run_id, finalized_at=_now())
+    return True
+
+
+def _stopped(run_id: str) -> bool:
+    """CAO báo run đã dừng (trạng thái khác `running`), hay không có run (`_close_if_lost`). Không hỏi được: False."""
+    try:
+        r = cao.call("GET", f"/workflows/runs/{run_id}", timeout=BUSY_RECHECK_SECONDS)
+    except cao.CaoError as e:
+        return e.status == 404 and _close_if_lost(run_id)
+    except Exception:  # noqa: BLE001
+        return False
+    return isinstance(r, dict) and isinstance(r.get("state"), str) and r["state"] != "running"
 
 
 def _warn_push(run_id: str, approved: bool) -> None:
@@ -1858,9 +1891,9 @@ def _human(argv: list[str]) -> int:
         if e is None or e.get("mode") != "host":
             print(f"Không có run host tên {run_id} trong sổ.", file=sys.stderr)
             return 1
-        if runs.book_running(e, _now()):
-            print("Run đang chạy: chưa chốt. Huỷ từ ChatGPT, hoặc chờ run kết thúc (gateway tự chốt).",
-                  file=sys.stderr)
+        if runs.book_running(e, _now()) and not _stopped(run_id):
+            print("Run đang chạy (hay không hỏi được CAO): chưa chốt. Huỷ từ ChatGPT, hoặc chờ run kết thúc (gateway "
+                  "tự chốt).", file=sys.stderr)
             return 1
         try:
             if e["host"].get("final") is None:

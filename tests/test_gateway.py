@@ -2573,10 +2573,11 @@ def test_human_screen_prints_the_last_lines(host_state, monkeypatch, capsys):
 
 
 def test_a_row_cao_does_not_list_is_closed_only_after_its_deadline(host_state):
-    """Run vừa ghi sổ ở tiến trình khác mà CAO chưa liệt kê: không chốt (có thể đang nộp); quá hạn thì chốt."""
+    """Run CAO không liệt kê mà GET theo mã vẫn trả: không chốt; quá hạn thì chốt. (CAO trả 404 thì chốt ngay, trong
+    khoá chờ duyệt: `test_a_row_cao_does_not_have_is_closed_at_the_next_start`, mục 14.)"""
     hs = host_state
     run = started_host_run(hs)
-    hs.c.runs[:] = [r for r in hs.c.runs if r["run_id"] != run.id]
+    hs.unlisted.add(run.id)
     hs.clock.now += 1
     assert hstart(objective="other")["status"] == "approval_required"
     assert runs.book_read(gateway.BOOK, run.id)["host"]["finalized_at"] is None and run.worktree.is_dir()
@@ -2798,6 +2799,74 @@ def test_an_open_row_cao_does_not_list_blocks_a_second_host_run(host_state):
     assert [e["run_id"] for e in runs.book_of(gateway.BOOK, "cl")] == [a.id]
     assert sorted(p.name for p in runs.RUNS_ROOT.iterdir()) == [a.id]
     assert runs.book_read(gateway.BOOK, a.id)["host"]["finalized_at"] is None
+
+
+def _lost_run(hs):
+    """Mục 14: dòng sổ đã ghi, worktree đã tạo, mà CAO không có run (gateway chết giữa book_write và submit, hay CAO
+    mất run): GET theo mã trả 404."""
+    run = started_host_run(hs)
+    hs.c.runs[:] = [r for r in hs.c.runs if r["run_id"] != run.id]
+    return run
+
+
+def test_a_row_cao_does_not_have_is_closed_at_the_next_start(host_state):
+    hs = host_state
+    run = _lost_run(hs)
+    hs.clock.now += 1
+    assert hstart(objective="other")["status"] == "approval_required"
+    approve_all()
+    hs.clock.now += 1
+    assert hstart(objective="other")["status"] == "started"                 # không chờ 2 giờ 25 phút
+    h = runs.book_read(gateway.BOOK, run.id)["host"]
+    assert h["finalized_at"] is not None and h["final"]["repos"] is not None
+
+
+def test_a_row_being_submitted_is_not_closed(host_state):
+    """Mục 14: CAO được hỏi trong khoá chờ duyệt, khoá mà lời gọi đang nộp giữ từ book_write tới khi nộp xong: một
+    404 thấy trước khi nộp xong không bao giờ chốt run đó."""
+    hs = host_state
+    run = _lost_run(hs)
+    out = {}
+    with runs.lock(gateway.PENDING):
+        t = threading.Thread(target=lambda: out.setdefault("closed", gateway._close_if_lost(run.id)))
+        t.start()
+        time.sleep(0.3)
+        assert t.is_alive()
+        hs.c.runs.append({"run_id": run.id, "state": "running"})              # nộp xong, rồi nhả khoá
+    t.join(5)
+    assert out["closed"] is False and runs.book_read(gateway.BOOK, run.id)["host"]["finalized_at"] is None
+
+
+def test_a_row_is_not_closed_when_cao_cannot_say(host_state, monkeypatch):
+    hs = host_state
+    run = _lost_run(hs)
+    inner = gateway.cao.call
+
+    def call(method, path, **kw):
+        if path == f"/workflows/runs/{run.id}":
+            raise OSError("connection refused")
+        return inner(method, path, **kw)
+
+    monkeypatch.setattr(gateway.cao, "call", call)
+    hs.clock.now += 1
+    hstart(objective="other")
+    assert gateway._human(["finish", run.id]) == 1
+    assert runs.book_read(gateway.BOOK, run.id)["host"]["finalized_at"] is None
+
+
+def test_finish_closes_a_row_cao_does_not_have_or_says_stopped(host_state, capsys):
+    """Mục 14: `finish` ở máy hỏi CAO khi đồng hồ của dòng sổ chưa hết: 404 hay CAO báo đã dừng thì chốt; CAO báo còn
+    chạy thì từ chối như cũ."""
+    hs = host_state
+    run = started_host_run(hs)
+    assert gateway._human(["finish", run.id]) == 1                              # CAO: running
+    cao_state(hs, run.id, "failed")
+    assert gateway._human(["finish", run.id]) == 0
+    assert runs.book_read(gateway.BOOK, run.id)["host"]["acknowledged_at"] is not None
+    hs.clock.now += 1
+    lost = _lost_run(hs)
+    assert gateway._human(["finish", lost.id]) == 0
+    assert runs.book_read(gateway.BOOK, lost.id)["host"]["final"] is not None
 
 
 def _pushed_run(hs):
