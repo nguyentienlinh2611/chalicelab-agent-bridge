@@ -3,8 +3,8 @@
 `gh pr|issue|release|repo` trừ các động từ chỉ đọc `gh issue view|list|status`, `gh pr view|list|diff|checks|status`,
 `gh repo view`, `gh release view|list` (Linh quyết 15/12/2026, dòng H9: người làm cần đọc issue/PR). Xét MỌI lần
 `gh` trong lệnh, không chỉ lần đầu (`gh pr list; gh pr merge 2` bị chặn). Từ ngay sau lệnh con phải đúng một động từ
-đọc; thiếu, bắt đầu bằng `-` (`gh issue --repo x view`), có ngoặc hay dính dấu (`view;…`) đều bị chặn. Chỉ thư viện
-chuẩn. Cổng chạy lệnh đặt hook này trong `--settings` của phiên
+đọc; thiếu, bắt đầu bằng `-` (`gh issue --repo x view`), có ngoặc hay `\\` đều bị chặn; `gh issue view;gh issue close 1`
+cho `view` rồi xét tiếp `gh issue close`. Chỉ thư viện chuẩn. Cổng chạy lệnh đặt hook này trong `--settings` của phiên
 (`hostexec.SETTINGS_JSON`); Task 7 cài tệp vào `STATE/run/hooks/`, nơi hộp không thấy.
 
 LỚP NÀY LÁCH ĐƯỢC, KHÔNG PHẢI RANH GIỚI. Người làm chạy bằng uid của Linh: nó viết được một script gọi `git push`,
@@ -46,7 +46,9 @@ REASON = ("Blocked by the agent bridge: `{what}` is not allowed in this session.
 
 def denied(command: str) -> str:
     """Lệnh bị cấm đầu tiên tìm thấy (`git push`, `gh api`, `gh issue comment`, `gh issue` khi thiếu động từ, …),
-    hoặc "" khi không có."""
+    hoặc "" khi không có. Bỏ trước các cặp `\\` + xuống dòng (nối dòng của shell), không thì `gh \\<xuống dòng> pr merge`
+    và `git \\<xuống dòng> push` lọt vì `\\` không phải khoảng trắng."""
+    command = command.replace("\\\n", "")
     if GIT_PUSH.search(command):
         return "git push"
     for m in GH.finditer(command):

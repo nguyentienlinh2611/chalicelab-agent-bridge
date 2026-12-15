@@ -136,6 +136,9 @@ def test_host_run_dir_and_api_socket_stay_outside_the_box(tmp_path):
     boxmod.start_proxy(proxy)
     api = boxmod.listen(api_path)
     assert stat.S_IMODE(api_path.stat().st_mode) == 0o600 and stat.S_IMODE(proxy.stat().st_mode) == 0o600
+    # Từ chặng 2 hộp còn thấy /run/bridge/exec, đúng khi gateway.json có workspace `mode: host` (box.bwrap). Đọc một
+    # lần, trước khi dựng lệnh bwrap, để kỳ vọng khớp đúng lần dựng hộp này.
+    bridge = "bridge=exec,proxy.sock," if boxmod.host_workspaces() else "bridge=proxy.sock,"
     script = ("python3 -m http.server 9889 --bind 127.0.0.1 >/dev/null 2>&1 & sleep 1.5;"
               "echo bridge=$(ls /run/bridge | tr '\n' ,); echo socket_fds=$(readlink /proc/$$/fd/* | grep -c '^socket:');"
               "echo proxy=$(curl -s -m 8 -x http://127.0.0.1:8118 -o /dev/null -w '%{http_code}' https://api.anthropic.com/); sleep 5")
@@ -152,8 +155,6 @@ def test_host_run_dir_and_api_socket_stay_outside_the_box(tmp_path):
     finally:
         p.terminate()
         p.wait(10)
-    # Từ chặng 2 hộp còn thấy /run/bridge/exec, đúng khi gateway.json có workspace `mode: host` (box.bwrap).
-    bridge = "bridge=exec,proxy.sock," if boxmod.host_workspaces() else "bridge=proxy.sock,"
     assert lines[:2] == [bridge, "socket_fds=0"] and lines[2] in ("proxy=404", "proxy=200"), lines
     assert reply.startswith(b"HTTP/1.0 200")
 

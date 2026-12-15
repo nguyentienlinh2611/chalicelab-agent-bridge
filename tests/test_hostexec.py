@@ -447,7 +447,7 @@ READS = ["gh issue view 543", "gh issue list", "gh issue status", "gh pr view 3"
     "gh -R owner/repo issue view 543", "gh --repo owner/repo pr list", "GH_TOKEN=x gh pr list",
     "gh issue view 543 --json number,title,body", "gh pr list -R owner/repo --state open --json number,title",
     "gh issue view 1 | cat", "gh pr view 3 && gh pr diff 3", "cd /x && gh issue list; gh release list",
-    "echo $(gh issue view 1)", "gh  issue  view\t1",
+    "echo $(gh issue view 1)", "gh  issue  view\t1", "gh \\\n pr view 1",
 ])
 def test_hook_allows_read_only_gh(cmd):
     p = hook(cmd)
@@ -476,11 +476,13 @@ def test_hook_denies_gh_write_verbs_and_names_them(sub, verb):
     ("gh pr list; gh pr merge 2", "gh pr merge"),
     ("echo $(gh issue view 1) | gh issue close 1", "gh issue close"),
     ("gh issue view 1\ngh issue close 1", "gh issue close"), ("gh pr view 1|gh pr merge 1", "gh pr merge"),
-    ("gh pr view 1;gh pr merge 1", "gh pr merge"), ("gh issue view;gh issue close 1", "gh issue"),
+    ("gh pr view 1;gh pr merge 1", "gh pr merge"), ("gh issue view;gh issue close 1", "gh issue close"),
     ("gh issue 'view' 1", "gh issue"), ('gh pr "list"', "gh pr"), ("gh issue view1", "gh issue"),
     ("gh issue view 1 & gh issue close 1", "gh issue close"), ("x=$(gh pr list)`gh pr merge 1`", "gh pr merge"),
     ("gh -R x$(gh issue view 1;gh pr merge 1) issue view", "gh pr merge"),
     ("gh pr list && git push", "git push"),
+    ("gh \\\n pr merge 1", "gh pr merge"), ("git \\\n push", "git push"),
+    ("gh issue \\\n comment 1", "gh issue comment"), ("gh -R o/r \\\n api user", "gh api"),
 ])
 def test_hook_checks_every_gh_and_blocks_unclear_forms(cmd, what):
     p = hook(cmd)
