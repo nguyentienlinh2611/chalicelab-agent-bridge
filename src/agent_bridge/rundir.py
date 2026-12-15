@@ -15,6 +15,7 @@ Chữ của `RunDirError` là câu tiếng Anh cố định: không mang đầu 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import signal
@@ -132,33 +133,56 @@ def _git(path: Path | str, *args: str, timeout: float = GIT_TIMEOUT,
 # chối. core.sshCommand và remote.origin.uploadpack đã ghim ở dòng lệnh (REMOTE_FLAGS, UPLOAD_PACK).
 _RISKY = re.compile(rb"(url|credential|http|protocol)\..*|core\.(gitproxy|askpass|alternaterefscommand)"
                     rb"|remote\.origin\.(vcs|proxy|proxyauthmethod|receivepack)", re.S)
-CONFIG_KEYS_MAX = 1000
+# Phần `config` (và khoá cấu hình chung) nằm trong dòng sổ run, mà người làm điều khiển tên khoá (tiểu mục là chữ tuỳ
+# ý): trần theo byte JSON ensure_ascii như sổ ghi (N2).
+CONFIG_NAME_MAX = 100       # byte mỗi tên; dài hơn thì thành <mục>.*.<khoá>#<băm>
+CONFIG_BYTES_MAX = 100_000  # byte cả phần; phần còn lại gộp vào khoá `…`
 
 
-def _local_config(path: Path | str) -> dict[bytes, list[bytes]] | None:
-    """{khoá: [giá trị]} của cấu hình repo phạm vi local và worktree, kể cả tệp include. Hỏng thì None."""
-    p = _git(path, "config", "--list", "--show-scope", "--includes", "-z")
+def _config_scopes(path: Path | str, scopes: tuple[bytes, ...],
+                   env: Mapping | None = None) -> dict[bytes, list[bytes]] | None:
+    """{khoá: [giá trị]} của cấu hình git trong các phạm vi `scopes`, kể cả tệp include. Hỏng thì None."""
+    p = _git(path, "config", "--list", "--show-scope", "--includes", "-z", env=env)
     if not _ok(p):
         return None
     out: dict[bytes, list[bytes]] = {}
     items = p.stdout.split(b"\0")
     for scope, kv in zip(items[::2], items[1::2]):
-        if scope in (b"local", b"worktree"):
+        if scope in scopes:
             key, _, value = kv.partition(b"\n")
             out.setdefault(key, []).append(scope + b"\0" + value)
     return out
 
 
-def _shown_key(key: bytes) -> str:
-    """Tên khoá để báo, không có tiểu mục (url.<địa chỉ có thể mang token>.insteadof thành url.*.insteadof)."""
-    parts = _text(key).split(".")
-    return f"{parts[0]}.*.{parts[-1]}" if len(parts) > 2 else ".".join(parts)
+def _local_config(path: Path | str) -> dict[bytes, list[bytes]] | None:
+    """Cấu hình repo phạm vi local và worktree, kể cả tệp include."""
+    return _config_scopes(path, (b"local", b"worktree"))
+
+
+def git_global_keys(source: Path | str | None = None, env: Mapping | None = None) -> dict[str, str] | None:
+    """Như phần `config` của source_state, cho cấu hình git chung (phạm vi global, kể cả include): finalize so với lúc
+    tạo run để `finish` nêu khoá chung nào đổi (N3). Hỏng thì None."""
+    cfg = _config_scopes(source if source is not None else "/", (b"global",), env)
+    return None if cfg is None else _config_digest(cfg)
+
+
+def shown_key(key: bytes | str) -> str:
+    """Tên khoá để báo ra ngoài máy, không có tiểu mục (url.<địa chỉ có thể mang mật khẩu>.insteadof thành
+    url.*.insteadof). Tên đã rút gọn (`…#<băm>`) giữ phần băm."""
+    text = _text(key) if isinstance(key, bytes) else key
+    m = _SHORT_TAIL.search(text)    # khoá git không có `#` ở phần cuối: đuôi này chỉ có ở tên đã rút gọn
+    tail = m.group() if m else ""
+    parts = text[:len(text) - len(tail)].split(".")
+    return (f"{parts[0]}.*.{parts[-1]}" if len(parts) > 2 else ".".join(parts)) + tail
+
+
+_SHORT_TAIL = re.compile(r"#[0-9a-f]{12}\Z")
 
 
 def risky_config(path: Path | str) -> list[str] | None:
     """Khoá `_RISKY` có trong cấu hình của repo (tên đã bỏ tiểu mục), [] khi không có, None khi không đọc được."""
     cfg = _local_config(path)
-    return None if cfg is None else sorted({_shown_key(k) for k in cfg if _RISKY.fullmatch(k.lower())})
+    return None if cfg is None else sorted({shown_key(k) for k in cfg if _RISKY.fullmatch(k.lower())})
 
 
 def _remote_git(path: Path | str, *args: str, timeout: float = GIT_TIMEOUT,
@@ -475,19 +499,35 @@ def source_state(source: Path) -> dict:
             "config": _config_digest(cfg)}
 
 
+def _json_size(text: str) -> int:
+    return len(json.dumps(text)) - 2
+
+
+def _config_name(key: bytes) -> str:
+    """Tên khoá tối đa CONFIG_NAME_MAX byte trong sổ; dài hơn thì <mục>.*.<khoá>#<12 hex băm tên đầy đủ>."""
+    name = _text(key)
+    if _json_size(name) <= CONFIG_NAME_MAX:
+        return name
+    short = f"{shown_key(key)}#{hashlib.sha256(key).hexdigest()[:12]}"
+    return short if _json_size(short) <= CONFIG_NAME_MAX else "#" + hashlib.sha256(key).hexdigest()[:12]
+
+
 def _config_digest(cfg: dict[bytes, list[bytes]]) -> dict[str, str]:
-    """{tên khoá (tối đa 200 ký tự): 16 hex sha256 các giá trị}. Không lưu giá trị (có thể là token). Quá
-    CONFIG_KEYS_MAX khoá thì phần còn lại gộp vào khoá `…`: vẫn thấy đổi, không biết khoá nào."""
+    """{tên khoá: 16 hex sha256 của khoá và các giá trị}. Không lưu giá trị (có thể là token). Quá CONFIG_BYTES_MAX
+    byte thì các khoá còn lại gộp vào khoá `…`: vẫn thấy đổi, không biết khoá nào."""
     out: dict[str, str] = {}
-    rest = hashlib.sha256()
-    for i, key in enumerate(sorted(cfg)):
+    rest, size, full = hashlib.sha256(), 0, False
+    for key in sorted(cfg):
         digest = hashlib.sha256(key + b"\0" + b"\0".join(cfg[key])).hexdigest()
-        if i < CONFIG_KEYS_MAX:
-            name = _text(key)[:200]
+        name = _config_name(key)
+        cost = _json_size(name) + 24
+        if not full and (name in out or size + cost <= CONFIG_BYTES_MAX):
+            size += 0 if name in out else cost
             out[name] = hashlib.sha256((out.get(name, "") + digest).encode()).hexdigest()[:16]
         else:
+            full = True
             rest.update(digest.encode())
-    if len(cfg) > CONFIG_KEYS_MAX:
+    if full:
         out["…"] = rest.hexdigest()[:16]
     return out
 

@@ -86,7 +86,13 @@ def _above_end(text: str) -> str:
     return "".join(out) + text[done:]
 
 
+# N7: phần người dùng và mật khẩu trước @ trong URL thành ***. Độ dài có trần: không trần, chuỗi dài nhiều dấu chấm
+# làm mẫu quét lại từ mọi ranh giới từ (thời gian bình phương, test_redact_and_paging).
+_USERINFO = re.compile(r"\b([A-Za-z][A-Za-z0-9+.\-]{0,31}://)[^/\s@]{1,512}@")
+
+
 def redact(text: str) -> str:
+    text = _USERINFO.sub(r"\1***@", text)
     for pat in _PATTERNS:
         text = pat.sub("[REDACTED]", text)
     text = _above_end(text)

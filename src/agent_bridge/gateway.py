@@ -977,7 +977,8 @@ def _host_pre(primary: Path) -> dict:
     """Ba số đo lúc tạo run, gọi NGOÀI khoá (ls-remote tới origin có thể mất tới 10 giây). Cùng môi trường mà
     finalize dùng lúc so (env None)."""
     return {"remote_refs_before": rundir.remote_refs(primary, timeout=finalize.REMOTE_REFS_TIMEOUT),
-            "git_global_before": rundir.git_global_state(primary), "containers_before": rundir.containers()}
+            "git_global_before": rundir.git_global_state(primary),
+            "git_global_keys_before": rundir.git_global_keys(primary), "containers_before": rundir.containers()}
 
 
 def _undo_host(made: dict, *, sure: bool) -> bool:
@@ -1082,7 +1083,7 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
         except rundir.RunDirError as e:
             raise Refused(str(e)) from None
         fixed = {**common, "base": bases[primary], "repos": json.dumps(bases),
-                 **({"state_pin": json.dumps(pin)} if pin else {})}
+                 **({"state_pin": json.dumps(_pin3(pin))} if pin else {})}
         over = runs.input_bytes({**fixed, "nonce": "0" * 32}) - runs.INPUT_BUDGET
         if over > 0:
             raise Refused(f"the question-and-answer history makes this run's inputs {over} bytes too large; shorten "
@@ -1117,12 +1118,13 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
                     now_pin = {n: rundir.state(cont["run_dir"] / n, bases[n]) for n in bases}
                 except rundir.RunDirError:
                     now_pin = None
-                if now_pin != json.loads(fixed.get("state_pin") or "null"):
+                if _pin3(now_pin) != json.loads(fixed.get("state_pin") or "null"):
                     with contextlib.suppress(OSError):
                         runs.pending_drop(PENDING, pend["plan_ref"])
                     raise Refused("the run directory changed after the plan was made; call start_workflow again "
                                   "to get a new plan to approve")
-            if ready:   # I1: trong khoá, trước khi giành lượt duyệt; danh sách của CAO đọc ngoài khoá có thể đã cũ
+            if ready:   # I1, N6: trong khoá, trước khi giành lượt duyệt; mọi thứ đọc ngoài khoá có thể đã cũ
+                _ack_gate(workspace)
                 still = next((e["run_id"] for e in finalize._host_rows(BOOK) if runs.book_running(e, _now())), None)
                 if still:
                     raise Refused(f"a host run is still open: {still}")
@@ -1362,7 +1364,25 @@ def _host_final(f: dict) -> dict:
     out = {k: v for k, v in f.items() if k != "sessions"}
     if isinstance(out.get("memory_changed"), list):
         out["memory_changed"] = len(out["memory_changed"])
+    # N7: tiểu mục của khoá cấu hình (url."https://u:mật-khẩu@…") không bao giờ ra ChatGPT hay Telegram
+    if isinstance(out.get("config_changed"), dict):
+        out["config_changed"] = {n: _shown_keys(v) for n, v in out["config_changed"].items()}
+    if "global_config_changed" in out:
+        out["global_config_changed"] = _shown_keys(out["global_config_changed"])
     return _clean(out)
+
+
+def _shown_keys(keys) -> list[str]:
+    return sorted({rundir.shown_key(k) for k in keys if isinstance(k, str)}) if isinstance(keys, list) else []
+
+
+_PIN = ("head", "dirty", "digest")
+
+
+def _pin3(pin: dict | None) -> dict | None:
+    """state_pin gửi hộp: chỉ head, dirty, digest mỗi repo (review_loop.host_inputs đòi đúng ba khoá; digest đã gồm
+    tệp bị .gitignore). Tên tệp chỉ dẫn agent bị bỏ qua chỉ ở kế hoạch (N1)."""
+    return None if pin is None else {n: {k: s[k] for k in _PIN} for n, s in pin.items()}
 
 
 @tool(read_only=True, title="Read an agent conversation")
@@ -1745,6 +1765,9 @@ def _final_lines(e: dict) -> list[str]:
     for name, keys in (f.get("config_changed") or {}).items():
         out.append(f"Khoá cấu hình git của repo {name} đã thêm, bỏ hay đổi giá trị: " + ", ".join(_line(k) for k in keys)
                    + ". Khoá có thể chạy chương trình khi gọi origin làm mọi lần fetch sau bị từ chối tới khi gỡ.")
+    if f.get("global_config_changed"):
+        out.append("Khoá cấu hình git chung (~/.gitconfig và tệp include) đã thêm, bỏ hay đổi giá trị trong lúc run: "
+                   + ", ".join(_line(k) for k in f["global_config_changed"]) + ". Kiểm trước khi chạy run kế tiếp.")
     if f.get("remote_refs_changed") is True:
         out.append("CẢNH BÁO: ref trên origin đã đổi trong lúc run mở: có thứ đã được push lên remote (bởi run này "
                    "hay người khác). Kiểm remote.")
@@ -1788,12 +1811,17 @@ def _human(argv: list[str]) -> int:
             print("Run đang chạy: chưa chốt. Huỷ từ ChatGPT, hoặc chờ run kết thúc (gateway tự chốt).",
                   file=sys.stderr)
             return 1
-        if e["host"].get("final") is None:
-            finalize.finalize(BOOK, run_id, now=_now(), result_of=_result_file)
-            e = runs.book_read(BOOK, run_id)
-        print(_plain("\n".join(_final_lines(e))))
-        with runs.lock(BOOK):               # Linh đã xem bảng: Task 10 cho run host kế tiếp (finalize.needs_ack)
-            runs.book_update(BOOK, run_id, acknowledged_at=_now())
+        try:
+            if e["host"].get("final") is None:
+                finalize.finalize(BOOK, run_id, now=_now(), result_of=_result_file)
+                e = runs.book_read(BOOK, run_id)
+            print(_plain("\n".join(_final_lines(e))))
+            with runs.lock(BOOK):           # Linh đã xem bảng: Task 10 cho run host kế tiếp (finalize.needs_ack)
+                runs.book_update(BOOK, run_id, acknowledged_at=_now())
+        except ValueError:                  # N2: dòng sổ không nhận thêm ghi (quá lớn)
+            print(f"Dòng sổ của run {run_id} không ghi thêm được (quá lớn): {BOOK / f'{run_id}.json'}. Xem worktree và "
+                  "repo thật của run, rồi chuyển tệp đó ra khỏi thư mục sổ để mở lại run host mới.", file=sys.stderr)
+            return 1
         return 0
     if argv[0] == "screen":   # màn hình bước của người làm `host`: chỉ đọc ở máy, không bao giờ qua ChatGPT
         run_id, step = _name(argv[1], "run id"), argv[2]

@@ -189,11 +189,17 @@ def _source_changes(host: dict, config: dict[str, list[str]]) -> dict[str, list[
         if diff:
             out[name] = diff
         b, a = before.get("config"), now.get("config")
-        keys = sorted(k for k in set(b) | set(a) if b.get(k) != a.get(k)) \
-            if isinstance(b, dict) and isinstance(a, dict) else []
+        keys = _changed_keys(b, a)
         if keys:
-            config[name] = _names(keys)
+            config[name] = keys
     return out
+
+
+def _changed_keys(b, a) -> list[str]:
+    """Tên khoá cấu hình đã thêm, bỏ hay đổi giá trị giữa hai bản {khoá: băm}; thiếu một bản thì []."""
+    if not (isinstance(b, dict) and isinstance(a, dict)):
+        return []
+    return _names(sorted(k for k in set(b) | set(a) if b.get(k) != a.get(k)))
 
 
 _UNSAFE_PARTS = {"gitdir", "config", "unreadable", "no_record_before"}
@@ -331,6 +337,9 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
             "source_changed": sorted(changes),
             "source_changed_parts": changes,
             "config_changed": config,
+            # N3: khoá chung không bị từ chối, nhưng Linh phải biết khoá nào đổi (needs_ack)
+            "global_config_changed": _changed_keys(host.get("git_global_keys_before"),
+                                                   rundir.git_global_keys(primary, env)),
             "memory_changed": _memory_changed(host),
             "memory_note": MEMORY_NOTE,
             "sessions": _sessions(run_id),
@@ -366,7 +375,7 @@ def needs_ack(entry: dict) -> bool:
         return False
     f = h.get("final") or {}        # chốt dở (không có final): không biết gì, phải xem
     return bool(f.get("source_changed") or f.get("remote_refs_changed") is not False or f.get("warnings")
-                or f.get("repos") is None)
+                or f.get("global_config_changed") or f.get("repos") is None)
 
 
 # ---------------------------------------------------------------- clean: lệnh của người ở máy

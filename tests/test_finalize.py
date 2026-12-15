@@ -1078,3 +1078,41 @@ def test_a_changed_included_config_file_stops_calls_to_origin(env, tmp_path):
     f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
     assert f["source_changed_parts"]["source"] == ["config"] and f["config_changed"] == {"source": ["core.gitproxy"]}
     assert f["remote_refs_changed"] is None and finalize.REMOTE_SKIPPED in f["warnings"]
+
+
+def _row_at_write_limit(env, run_id):
+    """Dòng sổ lớn nhất book_write còn nhận (đệm bằng objective)."""
+    def write(n):
+        runs.book_write(env.book, run_id, workspace="cl", inputs={"objective": "o" * n}, chain=run_id, now=T,
+                        host={**host, "repos": host["repos"]})
+    rd, branch = runs.RUNS_ROOT / run_id, f"agent/{run_id}"
+    repos = {"source": {"source": str(env.source), "base": env.base}}
+    rundir.create(rd, repos, branch)
+    host = {"repos": repos, "primary": "source", "run_dir": str(rd), "branch": branch, "checks": {},
+            "source_before": {"source": rundir.source_state(env.source)}, "containers_before": ["c-a"],
+            "remote_refs_before": rundir.remote_refs(env.source), "git_global_before": rundir.git_global_state(env.source)}
+    lo, hi = 0, runs.BOOK_MAX
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        try:
+            write(mid)
+            lo = mid
+        except ValueError:
+            hi = mid - 1
+    write(lo)
+    return (env.book / f"{run_id}.json").stat().st_size
+
+
+def test_a_row_at_the_write_limit_still_takes_every_gateway_write(env, monkeypatch):
+    """N2 (đảo e4_budget, e4b_open): book_write chừa BOOK_RESERVE byte, nên finalized_at, bảng chốt tối thiểu,
+    push_warned_at và acknowledged_at luôn ghi được; không có dòng nào kẹt ở "chưa chốt"."""
+    size = _row_at_write_limit(env, "wf-1")
+    assert runs.BOOK_MAX - runs.BOOK_RESERVE - 20 < size <= runs.BOOK_MAX - runs.BOOK_RESERVE
+    monkeypatch.setattr(finalize, "_memory_changed", lambda host: [f"{i:03d}" + "m" * 400 for i in range(200)])
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert f["error"] == "final_too_large"
+    with runs.lock(env.book):
+        runs.book_update(env.book, "wf-1", push_warned_at=T + 20)
+        runs.book_update(env.book, "wf-1", acknowledged_at=T + 30)
+    e = runs.book_read(env.book, "wf-1")
+    assert e["host"]["final"] == f and e["host"]["acknowledged_at"] == T + 30

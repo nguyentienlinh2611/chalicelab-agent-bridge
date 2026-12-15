@@ -101,3 +101,9 @@ def test_long_base64_without_an_end_line_is_linear(text):
     t0 = time.perf_counter()
     redact(text)
     assert time.perf_counter() - t0 < 1.0
+
+
+def test_userinfo_in_urls_is_masked():
+    """N7: tên khoá cấu hình như url.https://u:pass@h/.insteadof mang mật khẩu trong địa chỉ."""
+    out = redact("url.https://x-access-token:abcd1234@github.com/.insteadof and ssh://git:pw@h:22/r")
+    assert "abcd1234" not in out and ":pw@" not in out and "https://***@github.com/" in out

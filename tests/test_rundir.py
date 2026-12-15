@@ -576,3 +576,72 @@ def test_git_global_state_sees_global_config_and_includes(origin_and_source, mon
     g2 = rundir.git_global_state()
     inc.write_text("[a]\n\tb = 2\n")                                          # tệp được include đổi
     assert rundir.git_global_state() != g2
+
+
+# ---------------------------------------------------------------- Task 10 vòng sửa 2
+
+@pytest.fixture
+def bare_repo(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    r = tmp_path / "r"
+    subprocess.run(["git", "init", "-q", str(r)], check=True)
+    return r
+
+
+@pytest.mark.parametrize("key,shown", [
+    ("credential.helper", "credential.helper"), ("credential.https://h.example.helper", "credential.*.helper"),
+    ("http.proxy", "http.proxy"), ("http.https://h.example/.extraHeader", "http.*.extraheader"),
+    ("protocol.file.allow", "protocol.*.allow"), ("core.askPass", "core.askpass"),
+    ("core.gitProxy", "core.gitproxy"), ("core.alternateRefsCommand", "core.alternaterefscommand"),
+    ("remote.origin.proxy", "remote.*.proxy"), ("remote.origin.vcs", "remote.*.vcs"),
+    ("remote.origin.proxyAuthMethod", "remote.*.proxyauthmethod"),
+    ("remote.origin.receivepack", "remote.*.receivepack"), ("url.https://h.example/.insteadOf", "url.*.insteadof")])
+def test_each_risky_key_is_found(bare_repo, key, shown):
+    """Vòng soát lại 1: mỗi nhánh của _RISKY có một test (bảy nhánh từng xoá được mà bộ test vẫn xanh)."""
+    subprocess.run(["git", "-C", str(bare_repo), "config", key, "x"], check=True)
+    assert rundir.risky_config(bare_repo) == [shown]
+
+
+def test_ordinary_local_keys_are_not_risky(bare_repo):
+    for k, v in (("remote.origin.url", "https://h.example/x.git"),
+                 ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"), ("branch.main.remote", "origin"),
+                 ("branch.main.vscode-merge-base", "origin/main"), ("core.filemode", "true")):
+        subprocess.run(["git", "-C", str(bare_repo), "config", k, v], check=True)
+    assert rundir.risky_config(bare_repo) == []
+
+
+def test_config_part_changes_when_a_value_changes(bare_repo):
+    subprocess.run(["git", "-C", str(bare_repo), "config", "remote.origin.url", "https://h.example/a.git"], check=True)
+    a = rundir._config_digest(rundir._local_config(bare_repo))
+    subprocess.run(["git", "-C", str(bare_repo), "config", "remote.origin.url", "https://h.example/b.git"], check=True)
+    b = rundir._config_digest(rundir._local_config(bare_repo))
+    assert a["remote.origin.url"] != b["remote.origin.url"] and set(a) == set(b)
+
+
+def test_config_names_are_bounded_in_bytes(bare_repo):
+    """N2 (đảo e5_cfgsize): 400 khoá có tiểu mục emoji dài trong .git/config: phần config của source_state có trần byte,
+    mỗi tên có trần byte, và các khoá dài vẫn phân biệt được."""
+    import json
+    with open(bare_repo / ".git" / "config", "a") as f:
+        for i in range(400):
+            f.write(f'[branch "{i:03d}' + "\U0001F600" * 190 + '"]\n\tx = 1\n')
+    st = rundir.source_state(bare_repo)
+    names = list(st["config"])
+    assert all(len(json.dumps(n)) - 2 <= rundir.CONFIG_NAME_MAX for n in names)
+    assert len(json.dumps(st["config"])) <= rundir.CONFIG_BYTES_MAX + 200
+    assert len(json.dumps(st, indent=1)) < rundir.CONFIG_BYTES_MAX + 2000
+    assert len([n for n in names if n.startswith("branch.")]) > 100
+
+
+def test_global_config_keys_are_recorded_per_key(bare_repo):
+    """N3: khoá cấu hình git chung (kể cả include) được ghi theo từng khoá, như phần config của repo."""
+    gc = Path(os.environ["HOME"]) / ".gitconfig"
+    gc.write_text("[user]\n\tname = T\n")
+    before = rundir.git_global_keys(bare_repo)
+    subprocess.run(["git", "config", "--global", "core.gitProxy", "/x"], check=True)
+    after = rundir.git_global_keys(bare_repo)
+    assert set(after) - set(before) == {"core.gitproxy"} and after["user.name"] == before["user.name"]

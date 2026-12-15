@@ -33,6 +33,9 @@ _MAX_FILE = 1_000_000
 # Ngân sách một dòng sổ run, dưới trần đọc: dòng quá _MAX_FILE thì book_read bỏ nó, và mọi lớp bảo vệ `host` dựa vào
 # dòng sổ (cổng xác nhận, ẩn màn hình người làm, `finish`) thành mở (C1). Nên ghi thì từ chối trước.
 BOOK_MAX = 800_000
+# book_write chừa chỗ này cho mọi lần ghi sau của gateway (finalized_at, bảng chốt tối thiểu, push_warned_at,
+# acknowledged_at): một dòng ghi sát BOOK_MAX từng làm finalized_at không ghi được, run không bao giờ được chốt (N2).
+BOOK_RESERVE = 65_536
 _HEX40 = re.compile(r"[0-9a-f]{40}")
 # Thư mục run của workspace `host`; `clean` xoá theo nó nên `_book_ok` đòi đúng RUNS_ROOT/<chuỗi>.
 RUNS_ROOT = Path.home() / "Documents" / "chalicelab-runs"
@@ -211,7 +214,7 @@ def book_write(root: Path, run_id: str, *, workspace: str, inputs: dict, chain: 
                      "running_until": now + options.CAO_KILL_SECONDS, "finalized_at": None, "final": None}
     if not _book_ok(d, run_id):  # dòng không đọc lại được làm run vô hình: không ghi gì, dòng cũ giữ nguyên
         raise ValueError("run book row would not read back")
-    _write(path, d, BOOK_MAX)
+    _write(path, d, BOOK_MAX - BOOK_RESERVE)
 
 
 def book_update(root: Path, run_id: str, **fields) -> dict | None:

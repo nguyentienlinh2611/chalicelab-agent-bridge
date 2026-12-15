@@ -2216,7 +2216,8 @@ def test_host_continuation_reuses_chain_bases_and_refuses_a_cleaned_chain(host_s
     assert r["status"] == "started" and hs.fetches == 1
     assert json.loads(sent["repos"]) == {WS: hs.first_base} and sent["branch"] == chain.branch
     assert sent["continue_of"] == chain.id
-    assert json.loads(sent["state_pin"]) == {WS: rundir.state(chain.worktree, hs.first_base)}
+    st = rundir.state(chain.worktree, hs.first_base)
+    assert json.loads(sent["state_pin"]) == {WS: {k: st[k] for k in ("head", "dirty", "digest")}}
     e = runs.book_read(gateway.BOOK, r["run_id"])
     assert (e["chain"], e["host"]["run_dir"], e["host"]["branch"]) == (chain.id, str(runs.RUNS_ROOT / chain.id),
                                                                          chain.branch)
@@ -3052,3 +3053,111 @@ def test_global_git_settings_do_not_block_fetch(host_state):
     gc.write_text(gc.read_text() + "[credential]\n\thelper = \n[url \"/elsewhere/\"]\n\tinsteadOf = /never-used/\n")
     assert rundir.risky_config(hs.source) == []
     assert rundir.fetch(hs.source) == hs.origin_main
+
+
+# ---------------------------------------------------------------- Task 10, vòng sửa 2 (N1, N2, N3, N6, N7)
+
+def _review_loop(monkeypatch):
+    import importlib.util
+    stub = types.ModuleType("cao_workflow")
+    stub.emit_output = stub.get_inputs = stub.step = lambda *a, **k: None
+    stub.ShimHTTPError = type("ShimHTTPError", (Exception,), {})
+    monkeypatch.setitem(sys.modules, "cao_workflow", stub)
+    spec = importlib.util.spec_from_file_location(
+        "review_loop", Path(__file__).parents[1] / "deploy/box/workflows/review_loop.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def test_a_continuation_pin_passes_the_box_host_inputs(host_state, monkeypatch):
+    """N1: state_pin mà gateway nộp (từ rundir.state thật, có tệp chỉ dẫn agent bị .gitignore) qua được
+    review_loop.host_inputs thật của hộp; tên tệp chỉ ở trong kế hoạch."""
+    hs = host_state
+    chain = asked_host_run(hs)
+    put(chain.worktree, {".gitignore": ".env\n.claude/\n"}, "ignore")
+    (chain.worktree / ".claude").mkdir(exist_ok=True)
+    (chain.worktree / ".claude" / "settings.local.json").write_text("{}")
+    hs.clock.now += 1
+    plan = hstart(continue_run=chain.id, answer="A")["plan"]
+    assert plan["repos"][0]["ignored_agent_files"] == [".claude/settings.local.json"]
+    approve_all()
+    hs.clock.now += 1
+    r = hstart(continue_run=chain.id, answer="A")
+    assert r["status"] == "started"
+    sent = submitted_inputs(hs)
+    monkeypatch.setenv("CAO_WORKFLOW_RUN_ID", r["run_id"])
+    h = _review_loop(monkeypatch).host_inputs(sent, sent["continue_of"])
+    st = rundir.state(chain.worktree, hs.first_base)
+    assert h["pin"] == {WS: {k: st[k] for k in ("head", "dirty", "digest")}}
+    assert "settings.local.json" not in sent["state_pin"]
+
+
+def test_finish_on_a_row_that_cannot_take_a_write_says_what_to_do(host_state, monkeypatch, capsys):
+    """N2: finish bắt ValueError của sổ (dòng không nhận thêm ghi) và nói chuyển tệp ra, không in traceback."""
+    hs = host_state
+    run = started_host_run(hs)
+    cao_state(hs, run.id, "completed")
+    hs.clock.now += options.CAO_KILL_SECONDS
+    monkeypatch.setattr(runs, "BOOK_MAX", 100)
+    assert gateway._human(["finish", run.id]) == 1
+    assert "chuyển tệp" in capsys.readouterr().err
+
+
+def test_finish_names_changed_global_git_keys(host_state, tmp_path, capsys):
+    """N3 (theo e2_cfg): core.gitProxy cài vào cấu hình git chung trong lúc run: không từ chối khoá chung, nhưng finish
+    nêu tên khoá, để Linh xác nhận khi đã biết."""
+    hs = host_state
+    run = started_host_run(hs)
+    subprocess.run(["git", "config", "--global", "core.gitProxy", str(tmp_path / "proxy.sh")], check=True)
+    result(run.id, status="approved", mode="host")
+    cao_state(hs, run.id, "completed")
+    f = finalize.finalize(gateway.BOOK, run.id, now=hs.clock.now, result_of=gateway._result_file)
+    assert f["global_config_changed"] == ["core.gitproxy"] and finalize.needs_ack(runs.book_read(gateway.BOOK, run.id))
+    assert gateway._human(["finish", run.id]) == 0
+    assert "core.gitproxy" in capsys.readouterr().out
+
+
+def test_a_run_closed_between_the_ack_gate_and_the_lock_still_needs_its_ack(host_state, monkeypatch):
+    """N6 (đảo probe của vòng soát lại): A mở mà CAO không liệt kê; B qua cổng xác nhận ngoài khoá; A bị chốt (cần Linh
+    xem) trước khi B vào khoá. Trong khoá cổng xác nhận chạy lại: B bị từ chối."""
+    hs = host_state
+    a = started_host_run(hs)
+    hs.c.runs[:] = [r for r in hs.c.runs if r["run_id"] != a.id]
+    hs.clock.now += 300
+    hstart(objective="other")
+    approve_all()
+    hs.clock.now += 1
+    real = gateway._host_pre
+
+    def pre(primary):
+        sh(hs.source, "config", "core.hooksPath", "/tmp/planted")
+        result(a.id, status="approved", mode="host")
+        finalize.finalize(gateway.BOOK, a.id, now=hs.clock.now, result_of=gateway._result_file)
+        assert finalize.needs_ack(runs.book_read(gateway.BOOK, a.id))
+        return real(primary)
+    monkeypatch.setattr(gateway, "_host_pre", pre)
+    with pytest.raises(gateway.Refused, match=f"finish {a.id}"):
+        hstart(objective="other")
+    assert [e["run_id"] for e in runs.book_of(gateway.BOOK, "cl")] == [a.id]
+
+
+def test_a_credential_in_a_config_key_name_never_reaches_a_tool_result(host_state):
+    """N7: url."https://u:secret@h/".insteadOf cài trong lúc run: tên khoá đầy đủ chỉ ở sổ và ở finish; ChatGPT chỉ
+    thấy url.*.insteadof."""
+    hs = host_state
+    run = started_host_run(hs)
+    sh(hs.source, "config", "url.https://u:secret@h.example/.insteadOf", "/nowhere/")
+    cao_state(hs, run.id, "completed")
+    f = finalize.finalize(gateway.BOOK, run.id, now=hs.clock.now, result_of=gateway._result_file)
+    assert "url.https://u:secret@h.example/.insteadof" in f["config_changed"][WS]
+    out = gateway.get_workflow_result(run_id=run.id)
+    shown = json.dumps(out)
+    assert "secret" not in shown and "url.*.insteadof" in shown
+    with runs.lock(gateway.BOOK):
+        runs.book_update(gateway.BOOK, run.id, acknowledged_at=hs.clock.now)
+    hs.clock.now += 300
+    with pytest.raises(gateway.Refused) as e:
+        hstart(objective="next", criteria="next")
+    assert "secret" not in str(e.value) and "url.*.insteadof" in str(e.value)
+    assert not any("secret" in w for w in hs.warnings + hs.telegram)
