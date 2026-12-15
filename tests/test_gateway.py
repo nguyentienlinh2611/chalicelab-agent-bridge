@@ -2563,3 +2563,31 @@ def test_human_screen_prints_the_last_lines(host_state, monkeypatch, capsys):
     assert gateway._human(["screen", "wf-1", "../x"]) == 1
     assert gateway._human(["screen", "wf-1", "review-9"]) == 1                    # không đọc được: nói ra, mã 1
 
+
+
+def test_a_row_cao_does_not_list_is_closed_only_after_its_deadline(host_state):
+    """Run vừa ghi sổ ở tiến trình khác mà CAO chưa liệt kê: không chốt (có thể đang nộp); quá hạn thì chốt."""
+    hs = host_state
+    run = started_host_run(hs)
+    hs.c.runs[:] = [r for r in hs.c.runs if r["run_id"] != run.id]
+    hs.clock.now += 1
+    assert hstart(objective="other")["status"] == "approval_required"
+    assert runs.book_read(gateway.BOOK, run.id)["host"]["finalized_at"] is None and run.worktree.is_dir()
+    hs.clock.now += options.CAO_KILL_SECONDS
+    hstart(objective="other")
+    assert runs.book_read(gateway.BOOK, run.id)["host"]["finalized_at"] == hs.clock.now
+
+
+def test_a_plan_claimed_between_probe_and_lock_is_refused(host_state, monkeypatch):
+    hs = host_state
+    hstart()
+    approve_all()
+    real, seen = runs.pending_find, []
+
+    def find(root, request, now):   # lời gọi thứ hai (trong khoá) thấy tệp đã bị lấy
+        seen.append(1)
+        return real(root, request, now) if len(seen) == 1 else None
+    monkeypatch.setattr(runs, "pending_find", find)
+    with pytest.raises(gateway.Refused, match="claimed by another call"):
+        hstart()
+    assert not hs.c.submitted and not (runs.RUNS_ROOT.exists() and any(runs.RUNS_ROOT.iterdir()))
