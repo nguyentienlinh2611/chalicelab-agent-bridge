@@ -6,6 +6,7 @@ import json
 import os
 import re
 import select
+import shlex
 import shutil
 import signal
 import socket
@@ -480,7 +481,7 @@ def test_hook_denies_gh_write_verbs_and_names_them(sub, verb):
     ("echo $(gh issue view 1) | gh issue close 1", "gh issue close"),
     ("gh issue view 1\ngh issue close 1", "gh issue close"), ("gh pr view 1|gh pr merge 1", "gh pr merge"),
     ("gh pr view 1;gh pr merge 1", "gh pr merge"), ("gh issue view;gh issue close 1", "gh issue close"),
-    ("gh issue 'view' 1", "gh issue"), ('gh pr "list"', "gh pr"), ("gh issue view1", "gh issue"),
+    ("gh issue view1", "gh issue"),
     ("gh issue view 1 & gh issue close 1", "gh issue close"), ("x=$(gh pr list)`gh pr merge 1`", "gh pr merge"),
     ("gh -R x$(gh issue view 1;gh pr merge 1) issue view", "gh -R` before the subcommand"),
     ("gh pr list && git push", "git push"),
@@ -512,7 +513,7 @@ def test_hook_allows_read_verb_followed_by_punctuation(cmd):
 
 
 @pytest.mark.parametrize("cmd, what", [
-    ("gh issue view;gh issue close 1", "gh issue close"), ("gh issue view,gh pr merge 1", "gh pr merge"),
+    ("gh issue view;gh issue close 1", "gh issue close"), ("gh issue view,gh pr merge 1", "gh issue view,gh"),
     ("gh issue viewer 1", "gh issue viewer"), ("gh issue view-x 1", "gh issue view-x"),
     ("gh issue view_x 1", "gh issue view_x"),
     # Chữ nhắc một động từ ghi vẫn bị chặn, kể cả trong lời commit: hook không phân biệt chữ với lệnh (chữ trong ngoặc
@@ -540,14 +541,15 @@ def test_hook_still_blocks_glued_or_longer_verbs(cmd, what):
     ("gh -f title=t api repos/o/r/issues", "`gh -f` before the subcommand"),
     ("gh -t x issue create -b y", "`gh -t` before the subcommand"),
     ('gh --body="done, see pr view" pr create -t t', "`gh --body` before the subcommand"),
-    ('gh -b"$(gh issue view 1)" pr merge 1', "`gh -b` before the subcommand"),
+    # Vòng 2 (shlex): từ đục (có `$`) trước lệnh con bị chặn và nêu nguyên từ.
+    ('gh -b"$(gh issue view 1)" pr merge 1', '`gh -b"$(gh issue view 1)"`'),
     ("gh -R o/r -b x pr merge 1", "`gh -b` before the subcommand"),
-    ('gh -R"o/r" pr view 1', "`gh -R` before the subcommand"), ("gh -R=o/r pr view 1", "`gh -R` before the subcommand"),
+    ("gh -R=o/r pr view 1", "`gh -R` before the subcommand"),
     ("gh --repo o/r$(x) pr view 1", "`gh --repo` before the subcommand"),
     ("gh -R o/r", "`gh -R` before the subcommand"),   # `gh --version` trần được cho qua ở vòng 5
-    # Động từ đọc theo sau là ngoặc, dấu huyền, `$` hay `\\` không còn là động từ đọc.
-    ("gh issue view'x' 1", "`gh issue view'x'`"), ('gh pr view"" 1', '`gh pr view""`'),
-    ("gh pr view$(gh pr merge 1)", "`gh pr view$`"), ('gh issue view"x"gh pr close 1', '`gh issue view"x"gh`'),
+    # Vòng 2: ngoặc được bỏ như bash bỏ, nên `view'x'` là từ `viewx` (không phải động từ đọc).
+    ("gh issue view'x' 1", "`gh issue viewx`"),
+    ("gh pr view$(gh pr merge 1)", "`gh pr view$`"), ('gh issue view"x"gh pr close 1', '`gh issue viewxgh`'),
     # Đột biến bỏ nhóm (?:…) trong READ_VERB chỉ giữ lookahead cho động từ cuối; các động từ khác phải bị bắt.
     ("gh pr lister 1", "`gh pr lister`"), ("gh issue status-x", "`gh issue status-x`"), ("gh pr diff_x", "`gh pr diff_x`"),
     ("gh release list-x", "`gh release list-x`"),
@@ -561,6 +563,8 @@ def test_hook_blocks_options_before_the_subcommand_and_quoted_verbs(cmd, what):
     "gh -R o/r pr view 1", "gh -Ro/r pr view 1", "gh --repo=o/r issue list", "gh --repo o/r issue list",
     "gh --hostname github.com pr status", "gh --hostname=github.com -R o/r release list",
     'git commit -m "đọc bằng gh issue view, không ghi"', "gh -R o/r run list", "gh auth status",
+    # Vòng 2 (shlex): ngoặc chỉ bọc chữ thường thì bash bỏ ngoặc; gh nhận đúng từ đó (oracle xác nhận không ghi).
+    'gh -R"o/r" pr view 1', "gh issue 'view' 1", 'gh pr "list"', 'gh pr view"" 1',
 ])
 def test_hook_allows_exact_repo_and_host_selectors(cmd):
     p = hook(cmd)
@@ -582,7 +586,7 @@ def assert_blocked_as(cmd, what):
 @pytest.mark.parametrize("cmd", [
     'git commit -m "read with gh issue view"', "git commit -m 'checked gh pr list'",
     'git commit -m "read via gh pr view, gh pr list"', 'git commit -m "x" -m "gh pr view"',
-    'git commit -m "gh pr view\'s output"', 'echo "(gh issue list")', "echo 'gh run list'; true",
+    'echo "(gh issue list")', "echo 'gh run list'; true",
 ])
 def test_hook_allows_read_verb_before_a_closing_quote(cmd):
     p = hook(cmd)
@@ -590,8 +594,11 @@ def test_hook_allows_read_verb_before_a_closing_quote(cmd):
 
 
 @pytest.mark.parametrize("cmd, what", [
-    ("gh issue view'x' 1", "`gh issue view'x'`"), ('gh pr view"" 1', '`gh pr view""`'),
-    ('gh issue view"x"gh pr close 1', '`gh issue view"x"gh`'), ("gh pr view$(gh pr merge 1)", "`gh pr view$`"),
+    ("gh issue view'x' 1", "`gh issue viewx`"),
+    ('gh issue view"x"gh pr close 1', '`gh issue viewxgh`'), ("gh pr view$(gh pr merge 1)", "`gh pr view$`"),
+    # Vòng 2: chữ trong ngoặc được quét lại như một lệnh; ngoặc lẻ trong đó không đọc được nên bị chặn (bash -c chạy
+    # được các dòng trước lỗi cú pháp). Lời commit cần dấu nháy lẻ thì ghi ra tệp và dùng `git commit -F`.
+    ('git commit -m "gh pr view\'s output"', "an unparseable `gh`/`git` command (unbalanced quotes or a trailing backslash)"),
     ('git commit -m "read gh pr view" && gh pr merge 1', "`gh pr merge`"),
 ])
 def test_hook_still_blocks_a_quote_glued_to_more_text(cmd, what):
@@ -611,7 +618,7 @@ def test_hook_still_blocks_a_quote_glued_to_more_text(cmd, what):
     ("GIT_DIR=.git git 2>/dev/null push -f", "`git push`"), ("git -C /x 2>&1 push", "`git push`"),
     # Đích chuyển hướng có ngoặc hay `$`: hook không đọc được, nên chặn trước lệnh con.
     ('gh 2>"$LOG" pr merge 1', "`gh 2>` before the subcommand"),
-    ('gh 2> "a b" pr merge 1', "`gh 2>` before the subcommand"),
+    ('gh 2> "a b" pr merge 1', "`gh pr merge`"),   # vòng 2: đích có ngoặc nhưng rõ ràng thì bỏ qua được
     ("gh >$OUT pr view 1", "`gh >` before the subcommand"),
 ])
 def test_hook_sees_through_redirections(cmd, what):
@@ -669,10 +676,9 @@ def test_hook_allows_listed_reads_and_unknown_words(cmd):
     ("gh {pr,merge} 1", "`gh {pr,merge}`"), ("gh -R {o/r,pr} merge 1", "`gh -R` before the subcommand"),
     ("gh p[r] merge 1", "`gh p[r]`"), ("gh pr* merge 1", "`gh pr*`"),
     # Diệt các đột biến còn sống ở vòng 4.
-    ("gh -R $R pr view 1", "`gh -R` before the subcommand"), ('gh pr"" view 1', '`gh pr""`'),
-    ('gh x"gh pr merge 1"', '`gh x"gh`'), ('gh x/gh pr merge 1', "`gh pr merge`"),
-    ('gh search"x"gh pr merge 1', '`gh search"x"gh`'), ('gh search/gh pr merge 1', "`gh pr merge`"), ('gh pr 2>"$x" view 1', "`gh pr 2`"),
-    ('gh pr >"$x" view 1', "`gh pr`"),
+    ("gh -R $R pr view 1", "`gh -R` before the subcommand"), ('gh x/gh pr merge 1', "`gh pr merge`"),
+    ('gh search/gh pr merge 1', "`gh search`"), ('gh pr 2>"$x" view 1', "`gh pr 2`"),
+    ('gh pr >"$x" view 1', "`gh pr >`"),
     # `--version`/`--help` chỉ qua khi không còn gì sau.
     ("gh --version pr merge 1", "`gh --version` before the subcommand"),
     ("gh --help pr", "`gh --help` before the subcommand"),
@@ -743,12 +749,31 @@ def test_gh_aliases_match_installed_gh(tmp_path):
 
 def test_hook_patterns_do_not_backtrack_exponentially():
     t = time.monotonic()
-    assert hook("git " + "-C " * 200 + "x").returncode == 0 and hook("gh " + "-R " * 200 + "x").returncode == 2
+    # Vòng 2: quá 64 tuỳ chọn/từ sau một `gh`/`git` thì chặn luôn (MAX_STEPS), nên dạng dài bị chặn, dạng ngắn qua.
+    assert hook("git " + "-C " * 200 + "x").returncode == 2 and hook("gh " + "-R " * 200 + "x").returncode == 2
+    assert hook("git " + "-C " * 30 + "x").returncode == 0
     assert hook("git " + "-C x " * 200 + "push").returncode == 2
-    assert hook("gh " + "-R x " * 200 + "issue view 1").returncode == 0
+    assert hook("gh " + "-R x " * 200 + "issue view 1").returncode == 2
+    assert hook("gh " + "-R x " * 30 + "issue view 1").returncode == 0
     assert hook("gh " + "-R x " * 200 + "issue comment 1").returncode == 2
     assert hook("gh issue view 1; " * 300 + "gh pr merge 1").returncode == 2
     assert time.monotonic() - t < 5
+
+
+# Vòng 2: chữ trong ngoặc được đọc lại như lệnh, có ba trần: sâu quá 4 lớp, tổng chữ đọc quá 4 lần lệnh nhập, quá 1000
+# từ khác nhau. Chạm trần là chặn (không đoán được thì không cho qua).
+def _nest(depth, inner="gh pr view 1"):
+    for _ in range(depth):
+        inner = "gh x " + shlex.quote(inner)
+    return "echo " + shlex.quote(inner)
+
+
+def test_hook_nested_rescans_are_capped():
+    assert hook(_nest(3)).returncode == 0
+    assert_blocked_as(_nest(4), "a `gh`/`git` command nested too deeply to check")
+    assert_blocked_as(_nest(3, "gh x " + "a" * 3000), "a `gh`/`git` command nested too deeply to check")
+    assert hook(" ".join(f'"gh x{i} y"' for i in range(999))).returncode == 0
+    assert_blocked_as(" ".join(f'"gh x{i} y"' for i in range(1001)), "more than 1000 quoted `gh`/`git` commands to check")
 
 
 # Bảng ca (Task 14, spec mục 17.3): `deny` phải bị chặn và lời chặn nêu `names`; `allow` và `gap` phải qua. `gap` là
@@ -770,7 +795,7 @@ def test_hook_case_table_has_every_group():
     groups = {c["group"] for c in HOOK_CASES}
     assert groups == {"heredoc", "quote", "commit_message", "literal_text", "options_before_sub", "redirection",
                       "substitution", "continuation", "unicode", "bash_c", "gh_allowlist", "git_push_family",
-                      "documented_gap"}
+                      "documented_gap", "round2"}
     assert len(HOOK_CASES) >= 80 and all(c["expect"] in ("deny", "allow", "gap") for c in HOOK_CASES)
     assert all(("names" in c) == (c["expect"] == "deny") for c in HOOK_CASES)
 

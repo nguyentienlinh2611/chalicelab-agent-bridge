@@ -5,194 +5,61 @@ lệnh gốc của gh 2.107 trong `KNOWN`, kể cả alias dựng sẵn như `gh
 `gh issue view|list|status`, `gh pr view|list|diff|checks|status|checkout`, `gh repo view|list|clone`, `gh release
 view|list`, `gh run view|list|watch|download`, `gh workflow view|list`, `gh label list`, `gh search …`, `gh status`,
 `gh auth status` không có `-t`/`--show-token` (Linh quyết 15/12/2026, dòng H9: người làm cần đọc issue/PR; controller
-mở rộng 16/12; `checkout`, `clone`, `watch`, `download` chỉ ghi máy này). Lệnh gh hay lệnh đẩy git kết thúc bằng
-`--help`/`-h` chỉ in trợ giúp, nên qua: với gh, từ trước nó không phải tuỳ chọn, không có `--`/`--end-of-options`,
-không chuyển hướng hay ngoặc (`gh pr merge 1 --help`), trừ `gh api`, `gh extension`, `gh copilot`; với git, `--help`
-(hay `-h`, trừ `http-push`) phải là từ duy nhất sau lệnh đẩy (`git push --help`; `git push origin -h` bị chặn). `gh api` luôn bị chặn. Một từ sau `gh` không phải lệnh gh đã biết (chữ thường như `gh fix`) cho qua: gh tự báo lệnh lạ,
-còn alias và extension (`gh alias set`, `gh extension install`) đã bị chặn. Xét MỌI lần `gh` trong lệnh, không chỉ lần
-đầu (`gh pr list; gh pr merge 2` bị chặn). Chuyển hướng của bash (`2>/dev/null`, `2>&1`, `&>x`, `<<<x`, …) bị bỏ qua khi
-tìm lệnh con, động từ và `push`, vì bash bỏ nó khỏi argv (`gh 2>&1 pr merge 1` chạy `gh pr merge 1`); đích có ngoặc hay
-`$` thì không đọc được và bị chặn trước lệnh con (trước `push` cũng vậy). Từ có `$` hay dấu huyền trước lệnh con
-(`gh $X pr merge`, `gh $(true) pr merge`, `git $X push`, `git -C x $X push`) có thể nở thành tuỳ chọn hay thành không
-gì, nên bị chặn; từ ở chỗ lệnh con của gh có ngoặc hay `\\` cũng vậy (`gh '' pr merge`, `gh '-R' o/r pr merge`,
-`gh p"r" merge`), trừ một ngoặc ở cuối từ (ngoặc ngoài đóng lại: `-m "gh fix"`). Với git, từ có ngoặc hay `\\` mà bỏ
-chúng đi thì bắt đầu bằng `-` là tuỳ chọn (`git '--no-pager' push`, `git "-C" x push`); khi lượt tìm `push` dừng ở một
-từ có ngoặc, hay sau một giá trị có `$(`/`$'` (cách tách từ có thể sai: `git -C "$(echo "a b")" push`), hook tìm
-`push`/`send-pack`/`http-push` ở phần còn lại của dòng và chặn nếu thấy (chặn thừa hơn bỏ lọt). Giữa `gh` và lệnh con
-ngoài chuyển hướng chỉ được có bộ chọn repo/host
-đúng dạng (`-R x`, `-Rx`, `--repo x`, `--repo=x`, `--hostname x`, `--hostname=x`, `x` không có ngoặc, `$`, dấu huyền,
-`(`, `)`, `;`, ngoặc nhọn hay `*?[`); mọi tuỳ chọn khác ở đó bị chặn (`gh -b x pr merge 1`: cobra bỏ qua giá trị của tuỳ
-chọn lạ rồi tìm lệnh con thật), trừ `gh --version`/`gh --help` khi không còn gì sau. Từ ở chỗ lệnh con có ngoặc nhọn hay
-`*?[` bị chặn (`gh {pr,merge} 1`). Từ ngay sau lệnh con phải bắt đầu bằng một động từ đọc, theo sau là hết chuỗi, khoảng
-trắng hay một dấu như `,` `.` `;` `)` `:` (`view,` trong lời commit là `view`), hay một dấu ngoặc mà sau nó là khoảng
-trắng, `)` hay hết chuỗi (`-m "đọc bằng gh issue view"`), hay `'s` (`view's`); theo sau là chữ/số/`_`/`-`, dấu huyền,
-`$`, `\\` hay ngoặc dính thêm chữ thì không (`viewer`, `view-x`, `view'x'`, `view$(…)`). Thiếu từ, hay từ bắt đầu bằng
-`-` (`gh issue --repo x view`): chặn. Sau một động từ đọc, việc tìm `gh` đi tiếp ngay sau động từ, nên `gh issue view;gh
-issue close 1` vẫn bị chặn ở lần `gh` sau. Hook quét cả chữ trong ngoặc và thân heredoc (chạy được qua `bash -c`), nên
-lời commit nhắc một lệnh ghi (hay một lệnh gh đã biết theo sau là chữ thường: `-m "fix gh run parsing"`) cũng bị chặn.
-Hook chỉ xét git và gh: lệnh ghi của `kubectl` nằm ngoài phạm vi (cụm máy dựa vào profile và chế độ `auto`). Quét tuyến
-tính: mỗi lần `gh`/`git` đi tiếp từ chỗ đã dừng, và lượt tìm `push` nhớ các ranh giới từ đã xét. Chỉ thư viện chuẩn. Cổng chạy lệnh đặt hook này trong `--settings` của phiên
+mở rộng 16/12; `checkout`, `clone`, `watch`, `download` chỉ ghi máy này). `gh api` luôn bị chặn.
+
+Cách đọc lệnh (controller quyết 16/12/2026, vòng sửa 2 của Task 14): lệnh được tách từ bằng `shlex` của thư viện chuẩn
+(`posix=True`, `punctuation_chars=True`, `whitespace_split=True`, không có chú thích), nên mỗi từ là từ bash chuyển cho
+lệnh sau khi bỏ ngoặc (`-'c'`, `-C''`, `"-C"`, `\\-R`, `"-"t` chỉ là `-c`, `-C`, `-R`, `-t`). Luật nằm trên từ đã bỏ
+ngoặc. Một từ "đục" khi phần nguồn của nó có `$`/dấu huyền (nở ra lúc chạy) hay, ngoài ngoặc, `\\`, ngoặc nhọn,
+`*?[` (bash dựng ra từ khác: `git \\push`, `git {push,}`). Ranh giới lệnh là dấu `;`, `&`, `&&`, `||`, `|`, `(`, `)`
+của shlex và xuống dòng; chuyển hướng (`2>&1`, `&>x`, `<<<x`, `<<EOF`) được bỏ qua cùng đích của nó, vì bash bỏ nó khỏi
+argv (`gh 2>&1 pr merge 1` chạy `gh pr merge 1`).
+
+- gh: một từ kết thúc bằng `gh` (`gh`, `/usr/bin/gh`, `X=gh`) mở một lần xét. Sau nó chỉ được có chuyển hướng và bộ
+  chọn repo/host với giá trị trơn (`-R x`, `-Rx`, `--repo x`, `--repo=x`, `--hostname x`, `--hostname=x`; giá trị
+  không rỗng, không đục, không bắt đầu bằng `-`/`=`), rồi tới lệnh con. Ở chỗ lệnh con: từ đục hay rỗng (`gh $X pr
+  merge`, `gh '' pr merge`) bị chặn; tuỳ chọn khác bị chặn (cobra bỏ qua giá trị của tuỳ chọn lạ rồi tìm lệnh con thật:
+  `gh -b x pr merge 1`), trừ `gh --version`/`gh --help` khi không còn gì sau; lệnh gh đã biết chỉ qua khi theo sau là
+  một động từ đọc (`GH_READS`; sau động từ chỉ được thêm dấu câu `.,:;!?)`), khi là `search`/`status`, hay khi cả lệnh
+  kết thúc bằng `--help`/`-h` (từ trơn, từ trước không là tuỳ chọn, không có `--`/`--end-of-options`; không áp cho
+  `api`, `extension`, `copilot`). Từ khác (`gh fix`): cho qua, gh tự báo lệnh lạ. `gh auth status` có một từ `-t`,
+  `-…t…`, `--show-token…` trước ranh giới lệnh kế tiếp bị chặn; khi phần nguồn có `$(`, dấu huyền hay `$'` không cân
+  (shlex có thể tách sai), xét tới hết lệnh.
+- git: một từ kết thúc bằng `git` mở một lần xét. Tuỳ chọn được bỏ qua (`-C`, `-c`, `--git-dir`, … ăn thêm từ sau);
+  từ có `$` được bỏ qua như một tuỳ chọn có thể có; từ đục kiểu `\\`/ngoặc nhọn/`*?[` trước lệnh con bị chặn. Lệnh con
+  `push`, `send-pack`, `http-push`, `subtree … push`, `lfs … push` bị chặn, trừ khi từ duy nhất sau nó là `--help`/`-h`
+  (`http-push`: chỉ `--help`), vì git.c chỉ đổi `git <lệnh> --help` thành `git help <lệnh>` khi `--help` đứng ngay
+  sau lệnh, và parse-options chỉ coi `-h` là trợ giúp khi nó đứng một mình. Tuỳ chọn có giá trị của `subtree` theo
+  OPTS_SPEC của git-subtree (`-P`, `-b`, `-m`, `--prefix`, `--annotate`, `--branch`, `--onto`, `--message`, kể cả
+  viết tắt và chùm `-qP`). Khi một từ trước lệnh con có `$(`/dấu huyền/`$'` không cân (shlex có thể tách sai giá trị
+  `-C "$(echo "a b")"`), hook tìm `push`/`send-pack`/`http-push` ở mọi từ còn lại của lệnh nhập và chặn nếu thấy.
+- Từ có khoảng trắng hay `;&|()` (chữ trong ngoặc, `bash -c '…'`, `"$(…)"`) được đọc lại như một lệnh, sâu tối đa 4
+  tầng, tổng số chữ đọc không quá 4 lần lệnh nhập; vượt thì chặn. Thân heredoc là từ bình thường của lệnh, nên cũng
+  được đọc. Vì vậy lời commit nhắc một lệnh ghi (`-m "fix gh run parsing"`) cũng bị chặn.
+- shlex không tách được (ngoặc lẻ, `\\` ở cuối) mà chữ có `gh`/`git`: chặn.
+
+Hook chỉ xét git và gh: lệnh ghi của `kubectl` nằm ngoài phạm vi (cụm máy dựa vào profile và chế độ `auto`). Mỗi lần
+`gh`/`git` đi tiếp từ chỗ lần trước dừng, lượt tìm `push` dự phòng và lượt xét `auth status` nhớ chỗ đã tìm, nên cả
+lượt quét tuyến tính. Chỉ thư viện chuẩn. Cổng chạy lệnh đặt hook này trong `--settings` của phiên
 (`hostexec.SETTINGS_JSON`); Task 7 cài tệp vào `STATE/run/hooks/`, nơi hộp không thấy.
 
 LỚP NÀY LÁCH ĐƯỢC, KHÔNG PHẢI RANH GIỚI. Người làm chạy bằng uid của Linh: nó viết được một script gọi `git push`, dùng
-`git "push"`, `$(echo git) push`, một alias git, Python, hay `curl` tới API của GitHub; nó cũng sửa được tệp này. Ghép
-tên lệnh gh/git (`"gh" pr merge`, `{gh,pr,merge}`, `gh\\ pr merge` qua `eval`, `$(echo git) push`) vẫn lọt: ngoài
-phạm vi. Hook chỉ chặn lệnh gõ thẳng, do nhầm. Phát hiện chắc chắn
-(sau khi đã xảy ra) nằm ở `finalize` (`remote_refs_changed`). Lớp `remote.origin.pushurl` trong môi trường của phiên
-cũng lách được như vậy.
+`$(echo git) push`, một alias git, Python, hay `curl` tới API của GitHub; nó cũng sửa được tệp này. Dựng tên lệnh gh/git
+lúc chạy (`$(echo git) push`, `{gh,pr,merge}`, `gh\\ pr merge` qua `eval`, `git $X` với `X=push`) vẫn lọt: ngoài phạm
+vi. Hook chỉ chặn lệnh gõ thẳng, do nhầm. Phát hiện chắc chắn (sau khi đã xảy ra) nằm ở `finalize`
+(`remote_refs_changed`). Lớp `remote.origin.pushurl` trong môi trường của phiên cũng lách được như vậy.
 
 Hợp đồng của Claude Code (docs code.claude.com/docs/en/hooks, đọc 15/12/2026): JSON của lời gọi công cụ đến trên
 stdin (`tool_name`, `tool_input.command`); thoát 2 là chặn, chữ trên stderr là lý do Claude thấy; thoát 0 không in gì
 là không quyết định (luồng quyền thường đi tiếp). Hook đặt `onFailure: "block"`, nên hook hỏng cũng chặn.
 """
-import bisect
+import io
 import json
 import re
+import shlex
 import sys
+from collections import deque
 
-# Một từ "trơn": không khoảng trắng, ngoặc, `$`, dấu huyền, `();&|<>`, `\`, ngoặc nhọn hay ký tự khớp tên tệp (`*?[`).
-_PLAIN = r"[^\s'\"$`();&|<>\\{}*?\[]"
-# Chuyển hướng của bash (`2>x`, `2>&1`, `&>x`, `>>x`, `>|x`, `<x`, `<<<x`, `<<x`, `<&-`): bash bỏ nó khỏi argv dù nó
-# đứng ở đâu, nên `gh 2>&1 pr merge 1` chạy `gh pr merge 1`. Hook bỏ qua nó khi tìm lệnh con, động từ và `push`. Với
-# gh, đích phải là từ trơn; đích có ngoặc hay `$` (`2>"$LOG"`) không đọc được, nên trước lệnh con thì chặn
-# (`BAD_REDIR`). Với git, đích nào cũng được bỏ qua (`GIT_REDIR`), nên `git 2>"$LOG" push` vẫn thấy `push`.
-_REDIR = (r"\s*\d*(?:[<>]&(?:\d+-?|-)(?![^\s;&|()])"
-          r"|(?:&>>?|>>|>\||>&|<<<|<<-?|<>|[<>])\s*" + _PLAIN + r"+)")
-REDIR = re.compile(_REDIR)
-BAD_REDIR = re.compile(r"\s*(\d*(?:&>|[<>]))")
-
-# git: giữa `git` và lệnh con chỉ được có tuỳ chọn của git (`-C <dir>`, `-c <k=v>`, `--git-dir <dir>`, `--no-pager`, …),
-# chuyển hướng (đích đọc được hay không: `2>/dev/null`, `2>"$LOG"`) và từ có `$` hay dấu huyền (`$X`, `$(…)`, `` `…` ``:
-# có thể nở thành `-C x` hay thành không gì), nên `git stash push` hay `git log --grep push` không bị chặn mà
-# `git $X push` thì có. Giá trị có thể nằm trong ngoặc (`-c 'core.sshCommand=ssh -i k'`) hay có `\` (`-C a\ b`). Bị chặn:
-# `push`, `send-pack`, `http-push`, `subtree push`, `lfs push` (tuỳ chọn giữa `subtree`/`lfs` và `push` được bỏ qua như
-# trên), trừ khi lệnh kết thúc bằng `--help`/`-h` (xem `_help_tail`). Quét bằng tay từng từ, mỗi chỗ ranh giới giữa hai
-# từ chỉ được xét một lần cho mỗi trạng thái (`seen`): một `git` nằm trong giá trị (`-C git -C git …`) bắt đầu ở đúng
-# một ranh giới đã quét, nên kết quả từ đó đã biết (không có push). Nhờ vậy cả lượt quét tuyến tính.
-_PIECE = r"""(?:'[^']*'|"(?:[^"\\]|\\.)*+"|\$\([^()]*\)|`[^`]*`|\\.|[^\s'"`\\])"""
-_GWORD = "(?:" + _PIECE + ")++"
-GIT_AT = re.compile(r"(?<![\w-])git(?=[\s<>&])")
-GIT_VALUED_NAMES = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--exec-path",
-                    "--attr-source", "--shallow-file", "--super-prefix"}
-SUB_VALUED_NAMES = {"-P", "-m", "-b", "--prefix", "--message", "--onto", "--branch"}
-GIT_VALUED = re.compile(r"\s+(?:" + "|".join(sorted(GIT_VALUED_NAMES)) + r")(?=\s)\s+(?=[^\s-])" + _GWORD)
-SUB_VALUED = re.compile(r"\s+(?:" + "|".join(sorted(SUB_VALUED_NAMES)) + r")(?=\s)\s+(?=[^\s-])" + _GWORD)
-UNQUOTE = re.compile(r"[\\'\"]")
-# Giá trị có `$(` hay `$'` (`-C "$(echo "a b")"`, `-C $'a\' b'`) hay ngoặc lẻ: cách tách từ ở trên có thể sai, nên khi
-# lượt quét dừng mà chưa gặp lệnh đẩy thì tìm lệnh đẩy ở phần còn lại của dòng (`MURKY_PUSH`); chặn thừa hơn bỏ lọt.
-MURKY = re.compile(r"\$[(']")
-STOP_QUOTE = re.compile(r"\s*\S*['\"]")
-MURKY_PUSH = re.compile(r"(?<![^\s'\"])(push|send-pack|http-push)(?![\w-])")
-GIT_OPT = re.compile(r"\s+-" + _PIECE + "*+")
-GIT_REDIR = re.compile(r"\s*\d*(?:[<>]&(?:\d+-?|-)(?![^\s;&|()])|(?:&>>?|>>|>\||>&|<<<|<<-?|<>|[<>])\s*" + _GWORD + ")")
-GIT_DYN = re.compile(r"\s+(" + _GWORD + ")")                # chỉ tính khi từ có `$` hay dấu huyền
-GIT_SUB = re.compile(r"\s+(push|send-pack|http-push|subtree|lfs)(?![\w-])")
-GIT_PUSH_WORD = re.compile(r"\s+push(?![\w-])")
-# Đuôi trợ giúp: từ ngay sau lệnh con tới hết lệnh (`;&|)`, xuống dòng, hết chuỗi) chỉ gồm từ trơn, từ cuối là `--help`
-# hay `-h`, từ trước nó không bắt đầu bằng `-` (không thì `-b --help` cho `--help` làm giá trị của `-b` và lệnh vẫn chạy),
-# và không có `--`/`--end-of-options` (sau đó `--help` là đối số). Với git (`only`) đuôi phải đúng một từ. `#` không phải chữ trơn (`… # --help` là chú thích).
-_TAIL = re.compile(r"(?:[ \t]+[\w./:@%+,=-]+)*+[ \t]*(?=$|[\n;&|)])")
-
-
-def _help_tail(command: str, i: int, only: tuple[str, ...] = ()) -> int | None:
-    """Vị trí hết lệnh khi lệnh từ `i` là một đuôi trợ giúp (`gh pr merge 1 --help`, `git push -h`), không thì None.
-    `only`: đuôi phải đúng một từ trong đó (git: `--help`/`-h` chỉ là trợ giúp khi là từ duy nhất sau lệnh con)."""
-    m = _TAIL.match(command, i)
-    if m is None:
-        return None
-    words = m.group().split()
-    if only:
-        return m.end() if len(words) == 1 and words[0] in only else None
-    if words and words[-1] in ("--help", "-h") and "--" not in words and "--end-of-options" not in words and (
-            len(words) == 1 or not words[-2].startswith("-")):
-        return m.end()
-    return None
-
-
-def _git_steps(command: str, i: int, valued: re.Pattern | None) -> int | None:
-    """Một bước qua tuỳ chọn, chuyển hướng hay từ động bắt đầu ở `i`; vị trí sau nó, hay None. Từ có ngoặc hay `\\`
-    mà bỏ chúng đi thì bắt đầu bằng `-` (`'--no-pager'`, `"-C" x`) cũng là tuỳ chọn; nếu là tên tuỳ chọn có giá trị
-    thì từ sau là giá trị của nó."""
-    for rx in (valued, GIT_OPT, GIT_REDIR):
-        if rx is not None and (m := rx.match(command, i)):
-            return m.end()
-    if m := GIT_DYN.match(command, i):
-        if "$" in m.group(1) or "`" in m.group(1):
-            return m.end()
-        bare = UNQUOTE.sub("", m.group(1))
-        if bare.startswith("-"):
-            if (valued is GIT_VALUED and bare in GIT_VALUED_NAMES or valued is SUB_VALUED and bare in SUB_VALUED_NAMES) \
-                    and (v := GIT_DYN.match(command, m.end())):
-                return v.end()
-            return m.end()
-    return None
-
-
-def _git_push(command: str) -> str:
-    """Lệnh đẩy git đầu tiên, đã có dấu huyền (`` `git push` ``, `` `git subtree push` ``), hay ""."""
-    seen: set[tuple[str, int]] = set()
-    pos = searched = 0                                         # `searched`: dòng đã tìm `MURKY_PUSH` tới đó, không thấy
-    murky: list[int] | None = None                             # vị trí mọi `$(`/`$'`, tính một lần khi cần
-    while at := GIT_AT.search(command, pos):
-        pos, i = at.end(), at.end()
-        while ("git", i) not in seen:
-            seen.add(("git", i))
-            if sub := GIT_SUB.match(command, i):
-                name, i = sub.group(1), sub.end()
-                if name in ("subtree", "lfs"):                 # tuỳ chọn của subtree/lfs rồi `push`
-                    while (name, i) not in seen:
-                        seen.add((name, i))
-                        if push := GIT_PUSH_WORD.match(command, i):
-                            i = push.end()
-                            name += " push"
-                            break
-                        if (i := _git_steps(command, i, SUB_VALUED if name == "subtree" else None)) is None:
-                            break
-                    else:
-                        break
-                    if not name.endswith(" push"):
-                        break
-                if (end := _help_tail(command, i, ("--help",) if name == "http-push" else ("--help", "-h"))) is not None:
-                    pos = end                                  # `git push --help`: chỉ in trợ giúp
-                    break
-                return f"`git {name}`"
-            if (j := _git_steps(command, i, GIT_VALUED)) is None:
-                if murky is None:
-                    murky = [m.start() for m in MURKY.finditer(command)]
-                k = bisect.bisect_left(murky, at.end())
-                if i >= searched and (k < len(murky) and murky[k] < i or STOP_QUOTE.match(command, i)):
-                    eol = command.find("\n", i)
-                    searched = eol if eol >= 0 else len(command)
-                    if push := MURKY_PUSH.search(command, i, searched):
-                        return f"`git {push.group(1)}`"
-                break
-            i = j
-    return ""
-
-
-# gh: một lần `gh` là từ trọn vẹn `gh` theo sau là khoảng trắng, `<`, `>` hay `&`. Sau nó: bộ chọn đúng dạng (`-R x`,
-# `-Rx`, `--repo x`, `--repo=x`, `--hostname x`, `--hostname=x`, `x` là từ trơn) và chuyển hướng, rồi một từ (`WORD`,
-# dừng ở khoảng trắng, `;&|()<>` và dấu huyền). Từ đó bắt đầu bằng `-`: tuỳ chọn khác trước lệnh con, chặn (cobra bỏ
-# qua giá trị của tuỳ chọn lạ rồi tìm lệnh con thật: `gh -b x pr merge 1`), trừ `--version`/`--help` khi không còn gì
-# sau. Có `$`, dấu huyền, ngoặc hay `\` (trừ một ngoặc ở cuối từ), hay dính ngay `(` (`gh $X pr merge`, `gh $(true)
-# pr merge`, ``gh `x` pr merge``, `gh "$@" pr merge`, `gh '' pr merge`, `gh '-R' o/r …`): từ có thể nở thành `-R o/r`
-# hay thành không gì, chặn. Có ngoặc nhọn hay `*?[`: bash dựng ra lệnh
-# con khác (`gh {pr,merge} 1`), chặn. Là một lệnh gh đã biết (`KNOWN`, kể cả alias dựng sẵn của gh trong `ALIASES`):
-# chỉ qua khi theo sau là một động từ đọc trong `GH_READS` (hay lệnh nằm trong `GH_FREE`), hay khi cả lệnh kết thúc
-# bằng `--help`/`-h` (`_help_tail`; không áp cho `api`, `extension`, `copilot`, những lệnh chuyển đối số đi tiếp);
-# `api` không bao giờ qua. `gh auth status` có `-t`/`--show-token` (in token ra) tới ranh giới lệnh thật (`_cmd_end`:
-# xuống dòng, hay `;&|)` ngoài ngoặc, ngoài `$(…)`, không thuộc chuyển hướng; không xác định được thì tới hết dòng) bị
-# chặn. Từ khác (chữ thường như
-# `gh fix`): cho qua, gh tự báo "unknown command" (alias và extension bị chặn ở trên). Mỗi lần `gh` được xét riêng; tìm
-# tiếp ngay sau dãy bộ chọn, ngay sau động từ đọc hay ngay sau đuôi trợ giúp, nên mỗi ký tự chỉ được quét một số lần
-# có hạn.
-_SEL_VALUE = r"[^\s'\"$`();&|<>\\{}*?\[=-]" + _PLAIN + r"*(?=[\s<>]|$)"   # không bắt đầu bằng `-` hay `=` (`-R=x`)
-GH_AT = re.compile(r"(?<![\w-])gh(?=[\s<>&])")
-SELECTOR = re.compile(r"\s+(?:-R\s+|-R|--repo(?:\s+|=)|--hostname(?:\s+|=))" + _SEL_VALUE)
-WORD = re.compile(r"\s+([^\s;&|()<>`]+)")
-SHOWN = re.compile(r"\s+([^\s;&|<>]+)")                      # từ ở chỗ lệnh con, để xét `$`/dấu huyền và để in
-GLUED_PAREN = re.compile(r"[^\s;&|()<>`]+\(")
-QUOTED = re.compile(r"[$`'\"\\]")      # từ ở chỗ lệnh con có ngoặc, `\`, `$`, dấu huyền: bash bỏ/nở ra thứ khác, chặn
 # Alias dựng sẵn của gh 2.107 (dòng ALIASES của `gh <lệnh> --help`, đọc 16/12/2026): alias → lệnh gốc.
 ALIASES = {"cs": "codespace", "skills": "skill", "agent-tasks": "agent-task", "agent": "agent-task",
            "agents": "agent-task", "at": "attestation", "extensions": "extension", "ext": "extension",
@@ -202,26 +69,40 @@ KNOWN = ("auth browse codespace discussion gist issue org pr project release rep
          "ruleset search secret ssh-key status variable").split() + list(ALIASES)       # gh 2.107
 HELP_NEVER = {"api", "extension", "extensions", "ext", "copilot"}  # `--help` có thể chỉ là đối số chuyển đi tiếp
 SUB = re.compile(r"(" + "|".join(sorted(KNOWN, key=len, reverse=True)) + r")(?![\w-])")
-GLOB = re.compile(r"[{}*?\[]")
-FLAG = re.compile(r"-+[^-='\"$`\\]*")                         # tên tuỳ chọn để in: `-b"x` → `-b`, `--body=x` → `--body`
-BARE_FLAG = re.compile(r"--(?:version|help)(?=[ \t]*(?:$|[\n;|)]|&(?!>))|['\"](?:[\s)]|$))")
 GH_READS = {"issue": {"view", "list", "status"}, "pr": {"view", "list", "diff", "checks", "status", "checkout"},
             "repo": {"view", "list", "clone"}, "release": {"view", "list"},
             "run": {"view", "list", "watch", "download"}, "workflow": {"view", "list"}, "label": {"list"},
             "auth": {"status"}}                               # `api` không có: ghi được bằng -X/-f
 GH_FREE = {"search", "status"}                                # `gh search …`, `gh status`: chỉ đọc, không cần động từ
-# Động từ đọc ở đầu từ, theo sau không là chữ/số/`_`/`-`, dấu huyền, `$` hay `\`; ngoặc đơn/kép chỉ được khi sau nó là
-# khoảng trắng, `)` hay hết chuỗi, hay là `'s` hết từ (`-m "đọc bằng gh issue view"`, `gh pr view's output` qua;
-# `view'x'`, `view""`, `view"x"gh …` không). Dính thêm gì thì gh chỉ thấy một lệnh lạ (`views`), không phải lệnh ghi.
-_END = r"(?![\w'\"`$\\-])"
-# Ranh giới lệnh cho `gh auth status`: xuống dòng, hay `;&|)` ngoài ngoặc, ngoài `$(…)` và không thuộc chuyển hướng.
-_BWORD = r"""(?:'[^']*'|"(?:[^"\\]|\\.)*+"|\$\([^()]*\)|`[^`]*`|\\.|[^\s'"`\\;&|()<>])++"""
-B_REDIR = re.compile(r"\d*(?:[<>]&(?:\d+-?|-)|(?:&>>?|>>|>\||>&|<<<|<>|[<>])[ \t]*" + _BWORD + ")")
-B_WORD = re.compile(_BWORD)
-B_SPACE = re.compile(r"[ \t]*")
-SHOW_TOKEN = re.compile(r"(?<![^\s'\"(`])(--show-token|-[A-Za-z]*t[A-Za-z]*)")   # `gh auth status -t`: in token ra
-READ_VERB = {sub: re.compile(r"(?:" + "|".join(sorted(verbs)) + r")(?![\w`$\\-]|\"(?![\s)]|$)|'(?![\s)]|$|s" + _END
-                             + "))") for sub, verbs in GH_READS.items()}
+GH_NAME = re.compile(r"(?:^|[^\w-])gh\Z")                     # `gh`, `/usr/bin/gh`, `X=gh`
+GIT_NAME = re.compile(r"(?:^|[^\w-])git\Z")
+SELECTORS = ("-R", "--repo", "--hostname")
+READ_TAIL = re.compile(r"[.,:;!?)]*\Z")                       # `view,` trong lời commit vẫn là `view`
+FLAG = re.compile(r"-+[^-='\"$`\\]*")                         # tên tuỳ chọn để in: `-b"x` → `-b`, `--body=x` → `--body`
+SHOW_TOKEN = re.compile(r"--show-token|-(?!-)[A-Za-z]*t")     # `gh auth status -t`: in token ra
+PLAIN = re.compile(r"[\w./:@%+,=-]+\Z")                       # từ của đuôi trợ giúp
+GIT_VALUED = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--exec-path",
+              "--attr-source", "--shallow-file", "--super-prefix"}
+# git-subtree (OPTS_SPEC, git 2.53): `P,prefix=`, `annotate=`, `b,branch!=`, `onto=`, `m,message!=`; parse-options nhận
+# cả tên dài viết tắt (`--ann x`) và chùm tuỳ chọn ngắn (`-qP x`).
+SUBTREE_SHORT = {"P", "b", "m"}
+SUBTREE_LONG = ("prefix", "annotate", "branch", "onto", "message")
+PUSHES = ("push", "send-pack", "http-push")
+PUSH_WORD = re.compile(r"(?<![\w-])(push|send-pack|http-push)(?![\w-])")
+SPECIAL = re.compile(r"[$`{}*?\[]")
+# Từ cần đọc lại như một lệnh: có `gh`/`git` theo sau là khoảng trắng hay dấu rồi thêm chữ (`gh` đứng cuối thì không
+# có gì để chặn).
+NESTED_CMD = re.compile(r"g(?:h|it)[\s;&|()<>'\"\\]+[^\s;&|()<>]")
+WS = "".join(c for c in map(chr, range(0x3001)) if c.isspace())   # bash chỉ tách ở ` \t\n`; tách thêm thì chặn thừa
+PUNCT = "();<>|&"
+WSSET = frozenset(WS)
+NONWS = re.compile("[^" + re.escape(WS) + "]")
+_proto = shlex.shlex("", posix=True, punctuation_chars=True)
+_proto.whitespace_split, _proto.commenters, _proto.whitespace = True, "", WS
+_PROTO = {k: v for k, v in vars(_proto).items() if k not in ("instream", "pushback", "_pushback_chars", "filestack")}
+MAX_DEPTH = 4
+MAX_NESTED = 1000    # số từ trong ngoặc được đọc lại như lệnh, cho cả lệnh nhập; quá thì chặn
+MAX_STEPS = 64       # từ xét cho một lần `gh`/`git` (tuỳ chọn, chuyển hướng, đuôi trợ giúp, `auth status`); quá thì chặn
 REASON = ("Blocked by the agent bridge: {what} is not allowed in this session. This run must not push or write to "
           "GitHub; leave the work as local commits on the run branch. Only these read-only gh commands are allowed: "
           "gh issue view|list|status, gh pr view|list|diff|checks|status|checkout, gh repo view|list|clone, "
@@ -236,87 +117,438 @@ REASON = ("Blocked by the agent bridge: {what} is not allowed in this session. T
           "command itself allowed.")
 
 
-def _skip(command: str, i: int, selectors: bool) -> tuple[int, str]:
-    """Bỏ qua chuyển hướng (và bộ chọn nếu `selectors`) bắt đầu ở `i`; trả vị trí sau đó và bộ chọn đầu tiên ("" khi
-    không có). Mỗi vòng ăn ít nhất một ký tự không phải khoảng trắng."""
-    first = ""
-    while True:
-        m = (SELECTOR.match(command, i) if selectors else None) or REDIR.match(command, i)
-        if m is None:
-            return i, first
-        if not first and m.re is SELECTOR:
-            first = m.group().split()[0]
-        i = m.end()
+class Tok:
+    """Từ thứ `i` của shlex (hay một dấu, `punct`). `text`: từ sau khi bỏ ngoặc; `core`: phần nguồn của nó (để in và để
+    xét `murky`); `nl`: có xuống dòng giữa nó và từ trước; `glued`: dính ngay vào từ trước. Các thuộc tính chỉ tính khi
+    cần, vì phần lớn từ không nằm gần `gh`/`git`."""
+    __slots__ = ("toks", "i", "text", "_core", "_punct", "_murky")
+
+    def __init__(self, toks: "Toks", i: int):
+        self.toks, self.i, self.text, self._core, self._punct, self._murky = toks, i, toks.words[i], None, None, None
+
+    @property
+    def core(self) -> str:
+        if self._core is None:
+            start, stop = self.toks.span(self.i)
+            self._core = self.toks.text[start:stop]
+        return self._core
+
+    @property
+    def punct(self) -> bool:
+        if self._punct is None:
+            self._punct = self.text[:1] in PUNCT and not self.text.strip(PUNCT) and self.text == self.core
+        return self._punct
+
+    @property
+    def nl(self) -> bool:
+        if not self.toks.has_nl or not self.i:
+            return False
+        return self.toks.text.find("\n", self.toks.span(self.i - 1)[1], self.toks.span(self.i)[0]) >= 0
+
+    @property
+    def glued(self) -> bool:
+        return bool(self.i) and self.toks.span(self.i)[0] == self.toks.span(self.i - 1)[1]
+
+    @property
+    def murky(self) -> str:
+        """"glob" (ngoài ngoặc có ngoặc nhọn hay `*?[`: bash dựng ra từ khác), "dollar" (`$`/dấu huyền: nở ra lúc
+        chạy) hay "". shlex giữ nguyên các ký tự này trong từ, nên từ không có chúng thì không đục."""
+        if self._murky is None:
+            self._murky = _murky(self.core) if SPECIAL.search(self.text) else ""
+        return self._murky
+
+    @property
+    def unbalanced(self) -> bool:
+        return ("$" in self.text or "`" in self.text) and _unbalanced(self.core)
+
+    @property
+    def redirect(self) -> bool:
+        return self.punct and ("<" in self.text or ">" in self.text) and (set(self.text) <= set("<>&") or
+                                                                          self.text in (">|", "<(", ">("))
 
 
-def _cmd_end(command: str, i: int) -> int:
-    """Ranh giới lệnh đầu tiên từ `i`; không xác định được (ngoặc lẻ, `(`, `$(` lồng) thì hết dòng."""
-    while True:
-        i = B_SPACE.match(command, i).end()
-        if i == len(command) or command[i] == "\n" or (command[i] in ";&|)" and not B_REDIR.match(command, i)):
-            return i
-        if m := B_REDIR.match(command, i) or B_WORD.match(command, i):
-            i = m.end()
-            continue
-        eol = command.find("\n", i)
-        return eol if eol >= 0 else len(command)
+def _murky(raw: str) -> str:
+    if not SPECIAL.search(raw):
+        return ""
+    quote, kind, i = "", "", 0
+    while i < len(raw):
+        c = raw[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+        elif quote == '"':
+            if c == "\\":
+                i += 1
+            elif c == '"':
+                quote = ""
+            elif c in "$`":
+                kind = "dollar"
+        elif c in "'\"":
+            quote = c
+        elif c == "\\":
+            i += 1                                            # shlex bỏ `\` ngoài ngoặc đúng như bash
+        elif c in "{}*?[":
+            return "glob"
+        elif c in "$`":
+            kind = "dollar"
+        i += 1
+    return kind
+
+
+def _unbalanced(raw: str) -> bool:
+    """Phần nguồn có `$(`, dấu huyền hay `$'` mà shlex có thể đã tách sai (ngoặc lồng trong `"$(…)"`)."""
+    if "$" not in raw and "`" not in raw:
+        return False
+    return raw.count("$(") > raw.count(")") or raw.count("`") % 2 == 1 or "$'" in raw
+
+
+def _lexer(text: str) -> shlex.shlex:
+    """`shlex.shlex(text, posix=True, punctuation_chars=True)` với `whitespace_split`, không chú thích; các thuộc tính
+    cố định chép từ một mẫu dựng sẵn, vì `__init__` của shlex dựng lại bảng ký tự mỗi lần (đắt khi đọc lại nhiều từ)."""
+    lx = shlex.shlex.__new__(shlex.shlex)
+    lx.__dict__.update(_PROTO)
+    lx.instream, lx.pushback, lx._pushback_chars, lx.filestack = io.StringIO(text), deque(), deque(), deque()
+    return lx
+
+
+class Toks:
+    """Các từ của shlex cho `text`; `Tok` của từ thứ i (phần nguồn, dấu, xuống dòng, dính) chỉ dựng khi cần, vì phần lớn
+    từ không nằm gần `gh`/`git`."""
+
+    def __init__(self, text: str):
+        lx = _lexer(text)
+        read, tell, pending = lx.read_token, lx.instream.tell, lx._pushback_chars
+        words: list[str] = []
+        ends: list[int] = []
+        add_word, add_end = words.append, ends.append
+        while (tok := read()) is not None:                  # ValueError khi ngoặc lẻ
+            add_word(tok)
+            add_end(tell() - len(pending))
+        self.text, self.words, self.ends, self.has_nl = text, words, ends, "\n" in text
+        self.cache: list[Tok | None] = [None] * len(words)
+        self.spans: list[tuple[int, int] | None] = [None] * len(words)
+
+    def __len__(self) -> int:
+        return len(self.words)
+
+    def span(self, i: int) -> tuple[int, int]:
+        """Phần nguồn của từ i, không có khoảng trắng shlex đã ăn trước và sau nó."""
+        sp = self.spans[i]
+        if sp is None:
+            pos, end = (self.ends[i - 1] if i else 0), self.ends[i]
+            m = NONWS.search(self.text, pos, end)
+            start = m.start() if m else end
+            sp = self.spans[i] = start, (end - 1 if end > start and self.text[end - 1] in WSSET else end)
+        return sp
+
+    def __getitem__(self, i: int) -> Tok:
+        tok = self.cache[i]
+        if tok is None:
+            tok = self.cache[i] = Tok(self, i)
+        return tok
+
+
+class TooLong(Exception):
+    pass
+
+
+class Scan:
+    def __init__(self, toks: Toks):
+        self.t = toks
+        self.steps = 0
+        self.searched = len(toks)                             # `fallback` đã tìm từ đây tới hết, không thấy
+        self.clean = 0                                        # `auth status` đã xét tới đây, không thấy
+
+    def tick(self) -> None:
+        self.steps += 1
+        if self.steps > MAX_STEPS:
+            raise TooLong
+
+    def end(self, j: int) -> bool:
+        """Hết lệnh ở `j`: hết từ, xuống dòng, hay một dấu không phải chuyển hướng."""
+        return j >= len(self.t) or self.t[j].nl or (self.t[j].punct and not self.t[j].redirect)
+
+    def redirs(self, j: int, strict: bool = True) -> tuple[int, str]:
+        """Bỏ qua chuyển hướng từ `j`; trả vị trí sau đó và tên của chuyển hướng có đích đục hay `<(…)` ("" khi không).
+        Không `strict` (git): đích nào cũng bỏ qua, `<(…)` bỏ qua tới ngoặc đóng."""
+        t, words, n = self.t, self.t.words, len(self.t.words)
+        while j < n and (words[j][:1] in "<>&" or words[j].isdigit() and j + 1 < n and words[j + 1][:1] in "<>") \
+                and not t[j].nl:
+            self.tick()
+            k = j
+            if not t[k].punct and t[k].text.isdigit() and t[k].core == t[k].text and k + 1 < len(t) and \
+                    t[k + 1].redirect and t[k + 1].glued:
+                k += 1                                        # `2>x`: số fd dính ngay dấu chuyển hướng
+            if not t[k].redirect:
+                return j, ""
+            op = "".join(t[x].text for x in range(j, k + 1))
+            if "(" in t[k].text:
+                if strict:
+                    return j, op
+                j = self.close(k)
+                continue
+            if k + 1 >= len(t) or t[k + 1].punct or t[k + 1].nl:
+                return k + 1, ""
+            if t[k + 1].murky and strict:
+                return j, op
+            j = self.word_end(k + 1)
+        return j, ""
+
+    def close(self, j: int) -> int:
+        """`t[j]` có `(`: vị trí sau dấu `)` khớp với nó (hết từ nếu không có)."""
+        depth = 0
+        for i in range(j, len(self.t)):
+            self.tick()
+            if self.t[i].punct:
+                for c in self.t[i].text:
+                    depth += (c == "(") - (c == ")" and depth > 0)
+                if depth == 0:
+                    return i + 1
+        return len(self.t)
+
+    def word_end(self, j: int) -> int:
+        """Vị trí sau từ shell bắt đầu ở `j`, gộp `$(…)` mà shlex tách ra (`$`, `(`, …, `)`) và phần dính sau nó."""
+        t, words = self.t, self.t.words
+        j += 1
+        while j < len(t) and words[j - 1][-1:] in ("$", ")") and t[j].glued and not t[j].nl and (
+                (t[j].punct and t[j].text.startswith("(") and t[j - 1].text.endswith("$")) or
+                (not t[j].punct and t[j - 1].punct and t[j - 1].text.endswith(")"))):
+            self.tick()
+            j = self.close(j) if t[j].punct else j + 1
+        return j
+
+    def selector(self, j: int) -> int | None:
+        t = self.t[j]
+        if t.punct or t.murky:
+            return None
+        if t.text in SELECTORS:
+            if not self.end(j + 1) and not self.t[j + 1].punct and _value_ok(self.t[j + 1]):
+                return j + 2
+            return None
+        for name in ("--repo=", "--hostname=", "-R"):
+            if t.text.startswith(name) and len(t.text) > len(name) and t.text[len(name)] not in "-=":
+                return j + 1
+        return None
+
+    def help_tail(self, j: int, only: tuple[str, ...] = ()) -> int | None:
+        """Vị trí hết lệnh khi các từ từ `j` là một đuôi trợ giúp, không thì None."""
+        words = []
+        while not self.end(j):
+            self.tick()
+            x = self.t[j]
+            if x.punct or x.murky or not PLAIN.match(x.text) or (only and words):
+                return None
+            words.append(x.text)
+            j += 1
+        if only:
+            return j if len(words) == 1 and words[0] in only else None
+        if words and words[-1] in ("--help", "-h") and "--" not in words and "--end-of-options" not in words and (
+                len(words) == 1 or not words[-2].startswith("-")):
+            return j
+        return None
+
+    def gh(self, k: int) -> tuple[str, int]:
+        t, j, sel = self.t, k + 1, ""
+        while True:
+            self.tick()
+            j, bad = self.redirs(j)
+            if bad:
+                return f"`gh {bad}` before the subcommand", j
+            if self.end(j) or (s := self.selector(j)) is None:
+                break
+            sel, j = sel or t[j].text, s
+        if self.end(j):
+            return (f"`gh {sel}` before the subcommand" if sel else ""), j
+        w = t[j]
+        if w.murky or w.text == "":
+            return f"`gh {_source([t[x] for x in range(j, self.word_end(j))])}`", j                        # `gh $X pr merge`, `gh '' pr merge`, `gh {pr,merge}`
+        if w.text.startswith("-"):
+            if w.text in ("--version", "--help"):
+                after, bad = self.redirs(j + 1)
+                if not bad and self.end(after):
+                    return "", after                          # `gh --version` và không gì sau
+            flag = FLAG.match(w.core) or FLAG.match(w.text)
+            return f"`gh {flag.group()}` before the subcommand", j
+        sub = SUB.match(w.text)
+        if sub is None:
+            return "", j                                      # không phải lệnh gh đã biết: gh báo lệnh lạ
+        sub = sub.group(1)
+        if len(sub) < len(w.text):
+            return f"`gh {sub}`", j                            # `gh pr/x`, `gh pr.`
+        if sub in GH_FREE:
+            return "", j + 1
+        jv, _ = self.redirs(j + 1)
+        verb = None if self.end(jv) else t[jv]
+        read = verb is not None and sub in GH_READS and not verb.murky and any(
+            verb.text.startswith(v) and READ_TAIL.match(verb.text, len(v)) for v in GH_READS[sub])
+        if not read:
+            if sub not in HELP_NEVER and (e := self.help_tail(j + 1)) is not None:
+                return "", e                                  # `gh pr merge 1 --help`: chỉ in trợ giúp
+            if sub != "api" and verb is not None and verb.text and not verb.text.startswith("-"):
+                return f"`gh {sub} {verb.text}`", j
+            return f"`gh {sub}`", j
+        if sub == "auth" and jv + 1 >= self.clean:
+            return self.auth(jv + 1), jv + 1
+        return "", jv + 1
+
+    def auth(self, j: int) -> str:
+        """`-t`/`--show-token` từ `j` tới ranh giới lệnh thật; nguồn không cân thì tới hết lệnh nhập."""
+        t, depth, whole = self.t, 0, False
+        while j < len(t):
+            self.tick()
+            x = t[j]
+            if not whole and depth == 0 and x.nl:
+                break
+            if x.punct and not x.redirect:
+                stop = False
+                for c in x.text:
+                    if c == "(":
+                        depth += 1
+                    elif c == ")":
+                        depth -= depth > 0                    # `)` lẻ: có thể là ngoặc của `$(` bị tách sai
+                    elif depth == 0 and not whole:
+                        stop = True                           # `;`, `&`, `|` ở ngoài mọi ngoặc
+                if stop:
+                    break
+            else:
+                if m := SHOW_TOKEN.match(x.text):
+                    return f"`gh auth status {m.group()}`"
+                whole = whole or x.unbalanced
+            j += 1
+        self.clean = j
+        return ""
+
+    def git(self, k: int) -> tuple[str, int]:
+        t, j, murk = self.t, k + 1, False
+        while True:
+            self.tick()
+            j, _ = self.redirs(j, strict=False)
+            if self.end(j):
+                return self.fallback(k) if murk else "", j
+            w = t[j]
+            if w.murky == "glob":
+                return f"`git {w.core}`", j                    # `git \push`, `git {push,}`, `git {-C,.} push`
+            murk = murk or w.unbalanced
+            if w.murky or w.text.startswith("-"):
+                nxt = self.word_end(j)
+                if not w.murky and w.text in GIT_VALUED and not self.end(nxt):
+                    if t[nxt].murky == "glob":
+                        return f"`git {t[nxt].core}`", nxt
+                    murk = murk or t[nxt].unbalanced
+                    nxt = self.word_end(nxt)
+                j = nxt
+                continue
+            break
+        name = w.text
+        if name in ("subtree", "lfs"):
+            j += 1
+            while True:
+                self.tick()
+                j, _ = self.redirs(j, strict=False)
+                if self.end(j):
+                    return self.fallback(k) if murk else "", j
+                w = t[j]
+                if w.murky == "glob":
+                    return f"`git {name} {w.core}`", j
+                murk = murk or w.unbalanced
+                if w.murky or w.text.startswith("-"):
+                    nxt = self.word_end(j)
+                    if name == "subtree" and not w.murky and _subtree_valued(w.text) and not self.end(nxt):
+                        if t[nxt].murky == "glob":
+                            return f"`git {name} {t[nxt].core}`", nxt
+                        murk = murk or t[nxt].unbalanced
+                        nxt = self.word_end(nxt)
+                    j = nxt
+                    continue
+                break
+            if w.text != "push":
+                return self.fallback(k) if murk else "", j
+            name += " push"
+        elif name not in PUSHES:
+            return self.fallback(k) if murk else "", j
+        if (e := self.help_tail(j + 1, ("--help",) if name == "http-push" else ("--help", "-h"))) is not None:
+            return "", e                                      # `git push --help`: chỉ in trợ giúp
+        return f"`git {name}`", j
+
+    def fallback(self, k: int) -> str:
+        """Tách từ có thể đã sai: tìm lệnh đẩy ở mọi từ sau `git` (ở `k`) tới hết lệnh nhập. Đã tìm [searched, hết) mà
+        không thấy, nên chỉ tìm phần mới [k, searched)."""
+        for word in self.t.words[k:self.searched]:
+            if m := PUSH_WORD.search(word):
+                return f"`git {m.group(1)}`"
+        self.searched = min(k, self.searched)
+        return ""
+
+
+def _source(toks: list[Tok]) -> str:
+    return "".join(("" if x.glued or i == 0 else " ") + x.core for i, x in enumerate(toks))
+
+
+def _value_ok(t: Tok) -> bool:
+    return bool(t.text) and not t.murky and t.text[0] not in "-="
+
+
+def _subtree_valued(text: str) -> bool:
+    """Tuỳ chọn của git-subtree ăn từ kế tiếp làm giá trị (kể cả viết tắt `--ann` và chùm `-qP`)."""
+    if text.startswith("--"):
+        name = text[2:]
+        return bool(name) and "=" not in name and any(long.startswith(name) for long in SUBTREE_LONG)
+    letters = text[1:]
+    for i, c in enumerate(letters):
+        if c in SUBTREE_SHORT:
+            return i == len(letters) - 1
+        if c not in "hqd":
+            return False                                      # `-S…`: phần sau là khoá ký; chữ lạ: git báo lỗi
+    return False
+
+
+class Budget:
+    def __init__(self, size: int):
+        self.left, self.nested, self.clean = 4 * size + 64, 0, set()   # `clean`: từ đã đọc lại, không thấy gì
+
+
+def _scan(text: str, depth: int, budget: Budget) -> str:
+    if "gh" not in text and "git" not in text:
+        return ""
+    budget.left -= len(text)
+    if budget.left < 0 or depth > MAX_DEPTH:
+        return "a `gh`/`git` command nested too deeply to check"
+    try:
+        toks = Toks(text)
+    except ValueError:
+        return "an unparseable `gh`/`git` command (unbalanced quotes or a trailing backslash)"
+    scan, words, k = Scan(toks), toks.words, 0
+    while k < len(words):
+        word = words[k]                                       # một dấu của shlex không bao giờ kết thúc bằng chữ
+        if word.endswith(("gh", "git")) and (GH_NAME.search(word) or GIT_NAME.search(word)):
+            scan.steps = 0
+            try:
+                what, nxt = (scan.gh if GH_NAME.search(word) else scan.git)(k)
+            except TooLong:
+                return f"a `{word}` command with more than {MAX_STEPS} options or words to check"
+            if what:
+                return what
+            k = max(k + 1, nxt)
+        else:
+            k += 1
+    if any(c in text for c in "'\"\\"):                     # chỉ từ có ngoặc hay `\` mới chứa khoảng trắng, `;&|()`
+        for word in words:                                    # chữ trong ngoặc, `bash -c '…'`, `"$(…)"`
+            if word in budget.clean or not NESTED_CMD.search(word):
+                continue
+            budget.nested += 1
+            if budget.nested > MAX_NESTED:
+                return f"more than {MAX_NESTED} quoted `gh`/`git` commands to check"
+            if what := _scan(word, depth + 1, budget):
+                return what
+            budget.clean.add(word)
+    return ""
 
 
 def denied(command: str) -> str:
     """Điều bị cấm đầu tiên tìm thấy, đã có dấu huyền để in (`` `git push` ``, `` `gh api` ``, `` `gh issue comment` ``,
     `` `gh -b` before the subcommand ``, `` `gh issue` `` khi thiếu động từ, …), hoặc "" khi không có. Bỏ trước các cặp
-    `\\` + xuống dòng (nối dòng của shell), không thì `gh \\<xuống dòng> pr merge` và `git \\<xuống dòng> push` lọt vì
-    `\\` không phải khoảng trắng."""
+    `\\` + xuống dòng (nối dòng của shell)."""
     command = command.replace("\\\n", "")
-    if git := _git_push(command):
-        return git
-    pos = clean = 0
-    while at := GH_AT.search(command, pos):
-        i, sel = _skip(command, at.end(), selectors=True)
-        if bad := BAD_REDIR.match(command, i):               # chuyển hướng không đọc được (`2>"$LOG"`, `<(…)`)
-            return f"`gh {bad.group(1)}` before the subcommand"
-        shown = SHOWN.match(command, i)
-        if shown and not shown.group(1).startswith("-") and (     # một ngoặc ở cuối từ là ngoặc ngoài đóng lại
-                QUOTED.search(shown.group(1)[:-1] if shown.group(1)[-1] in "'\"" else shown.group(1))
-                or GLUED_PAREN.match(shown.group(1))):
-            return f"`gh {shown.group(1)}`"                    # `gh $X pr merge 1`, `gh '' pr …`, `gh '-R' o/r …`
-        word = WORD.match(command, i)
-        if word is None:
-            if sel:                                           # `gh -R o/r` rồi hết: không tới lệnh con nào
-                return f"`gh {sel}` before the subcommand"
-            pos = at.end()
-            continue
-        token = word.group(1)
-        if token.startswith("-"):
-            if BARE_FLAG.match(command, word.start(1)):        # `gh --version`, `gh --help` và không gì sau
-                pos = word.start(1) + 2
-                continue
-            return f"`gh {FLAG.match(token).group()}` before the subcommand"
-        if GLOB.search(token):                                # `gh {pr,merge} 1`, `gh p[r] merge 1`
-            return f"`gh {token}`"
-        sub = SUB.match(token)
-        if sub is None:                                       # không phải lệnh gh đã biết: chữ thường
-            pos = i
-            continue
-        sub = sub.group(1)
-        if sub in GH_FREE:
-            pos = word.start(1) + len(sub)
-            continue
-        j, _ = _skip(command, word.start(1) + len(sub), selectors=False)
-        after = WORD.match(command, j)                        # `2>"$x"` hay `<x"y"`: không có từ, chặn
-        verb = after.group(1) if after else None
-        read = READ_VERB[sub].match(verb) if sub in READ_VERB and verb else None
-        if not read:
-            if sub not in HELP_NEVER and (end := _help_tail(command, word.start(1) + len(sub))) is not None:
-                pos = end                                     # `gh pr merge 1 --help`: chỉ in trợ giúp
-                continue
-            return f"`gh {sub} {verb}`" if sub != "api" and verb and not verb.startswith("-") else f"`gh {sub}`"
-        pos = after.start(1) + read.end()                     # tìm tiếp ngay sau động từ, không phải cuối từ
-        if sub == "auth" and pos >= clean:                   # `gh auth status -t`: xét tới hết lệnh, mỗi đoạn một lần
-            clean = _cmd_end(command, pos)
-            if flag := SHOW_TOKEN.search(command, pos, clean):
-                return f"`gh auth status {flag.group(1)}`"
-    return ""
+    return _scan(command, 0, Budget(len(command)))
 
 
 def main() -> int:

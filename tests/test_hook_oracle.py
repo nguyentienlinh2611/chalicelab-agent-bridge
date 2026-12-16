@@ -51,13 +51,18 @@ def git_asks_help(sub: str, rest: list[str]) -> bool:
 
 
 GH_NO_HELP = {"api", "extension", "extensions", "ext", "copilot"}   # chuyển đối số đi tiếp, hay `--help` là dữ liệu
-GH_H_IS_HOST = {"auth", "config"}                                   # `-h` là `--hostname`/`--host` ở đây
+GH_H_IS_VALUE = {"auth": None, "config": None, "repo": {"create", "edit"}}   # `-h` là `--hostname`/`--host`/`--homepage`
 
 
-def gh_asks_help(argv: list[str], cmd: str, alias: bool) -> bool:
+def h_is_value(cmd: str, words: list[str]) -> bool:
+    verbs = GH_H_IS_VALUE.get(cmd, ())
+    return verbs is None or (len(words) > 1 and words[1] in verbs)
+
+
+def gh_asks_help(argv: list[str], cmd: str, alias: bool, words: list[str] = ()) -> bool:
     """cobra: `--help`/`-h` ở bất cứ đâu trước `--` là trợ giúp, trừ khi từ trước là một tuỳ chọn đứng riêng không `=`
     (có thể ăn nó làm giá trị); không áp cho lệnh tắt đọc tuỳ chọn (`api`, extension, `copilot`) và alias tự tạo.
-    `-h` ở `auth`/`config` là tên máy, chỉ coi là trợ giúp khi đứng cuối cùng."""
+    `-h` ở `auth`/`config` là tên máy, ở `repo create`/`repo edit` là trang chủ: chỉ coi là trợ giúp khi đứng cuối."""
     if cmd in GH_NO_HELP or alias or cmd not in GH_KNOWN:
         return False
     for k, a in enumerate(argv):
@@ -67,7 +72,7 @@ def gh_asks_help(argv: list[str], cmd: str, alias: bool) -> bool:
             prev = argv[k - 1] if k else ""
             if prev.startswith("-") and "=" not in prev and prev not in ("--help", "-h"):
                 continue
-            if a == "-h" and cmd in GH_H_IS_HOST and k != len(argv) - 1:
+            if a == "-h" and h_is_value(cmd, words) and k != len(argv) - 1:
                 continue
             return True
     return False
@@ -115,7 +120,7 @@ def classify_gh(argv: list[str]) -> str:
     if alias:
         words = GH_USER_ALIAS[words[0]] + words[1:]
     cmd = GH_BUILTIN.get(words[0], words[0])
-    if gh_asks_help(argv, cmd, alias):
+    if gh_asks_help(argv, cmd, alias, [cmd] + words[1:]):
         return "read"
     if cmd not in GH_KNOWN or cmd in GH_FREE:
         return "read"                                          # gh: "unknown command"; `search`, `status`
@@ -132,7 +137,29 @@ def classify_gh(argv: list[str]) -> str:
 GIT_VALUED = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--attr-source", "--config-env",
               "--super-prefix", "--shallow-file"}
 GIT_EXITS = {"--help", "-h", "--version", "-v", "--html-path", "--man-path", "--info-path", "--exec-path"}
-SUBTREE_VALUED = {"-P", "--prefix", "-m", "--message", "-b", "--branch", "--onto"}
+# Lấy từ OPTS_SPEC của git-subtree (git 2.53); `test_subtree_options_match_installed_git` giữ cho khỏi cũ.
+SUBTREE_LONG = {"help", "quiet", "debug", "prefix", "annotate", "branch", "ignore-joins", "onto", "rejoin", "squash",
+                "message", "gpg-sign"}
+SUBTREE_NO_NEG = {"help", "quiet", "debug", "branch", "message"}       # `!`: không có dạng `--no-…`
+SUBTREE_VALUED = {"prefix", "annotate", "branch", "onto", "message"}  # `=`: bắt buộc có giá trị
+SUBTREE_SHORT = {"h": False, "q": False, "d": False, "P": True, "b": True, "m": True}   # `S` chỉ nhận giá trị dính
+
+
+def subtree_eats_next(a: str) -> bool:
+    """`rev-parse --parseopt`: tuỳ chọn dài viết tắt được nếu không lẫn; `-qP` gộp, chữ sau `P` là giá trị."""
+    if a.startswith("--"):
+        name = a[2:]
+        if "=" in name or not name:
+            return False
+        names = SUBTREE_LONG | {"no-" + n for n in SUBTREE_LONG - SUBTREE_NO_NEG}
+        hits = [name] if name in names else [n for n in names if n.startswith(name)]
+        return len(hits) == 1 and hits[0] in SUBTREE_VALUED
+    for k, c in enumerate(a[1:], 1):
+        if c not in SUBTREE_SHORT:
+            return False                                   # `S` (giá trị dính) hay chữ lạ: không ăn từ sau
+        if SUBTREE_SHORT[c]:
+            return k == len(a) - 1
+    return False
 
 
 def classify_git(argv: list[str]) -> str:
@@ -167,7 +194,7 @@ def classify_git(argv: list[str]) -> str:
     if sub in ("subtree", "lfs"):
         j = 1
         while j < len(rest) and rest[j].startswith("-"):
-            j += 2 if sub == "subtree" and rest[j] in SUBTREE_VALUED else 1
+            j += 2 if sub == "subtree" and subtree_eats_next(rest[j]) else 1
         if j < len(rest) and rest[j] == "push":
             return "read" if git_asks_help(sub, rest[j + 1:]) else "write"
     return "read"
@@ -209,6 +236,34 @@ def classify(tool: str, argv: list[str]) -> str:
             "curl": classify_http, "wget": classify_http}[tool](argv)
 
 
+def test_subtree_options_match_installed_git():
+    """Đọc OPTS_SPEC từ git-subtree đã cài để SUBTREE_* không cũ đi khi git đổi."""
+    path = Path("/usr/lib/git-core/git-subtree")
+    if not path.exists():
+        pytest.skip("không có git-subtree")
+    text = path.read_text(encoding="utf-8")
+    spec = text.split('OPTS_SPEC="', 1)[1].split("\n--\n", 1)[1].split('\n"', 1)[0]
+    longs, valued, no_neg, short = set(), set(), set(), {}
+    for line in spec.splitlines():
+        if not line or line[0] == " ":
+            continue
+        flag = line.split()[0]
+        names, sep, _ = flag.partition("?")
+        names = names.rstrip("=!") if not sep else names
+        kinds = flag[len(names):len(names) + 2] if not sep else "?"
+        parts = names.split(",")
+        long_name = parts[-1]
+        longs.add(long_name)
+        if "=" in kinds:
+            valued.add(long_name)
+        if "!" in kinds:
+            no_neg.add(long_name)
+        if len(parts) == 2 and sep != "?":
+            short[parts[0]] = "=" in kinds
+    assert (longs, valued, no_neg) == (SUBTREE_LONG, SUBTREE_VALUED, SUBTREE_NO_NEG)
+    assert short == SUBTREE_SHORT
+
+
 @pytest.mark.parametrize("tool, argv, want", [
     ("gh", ["pr", "merge", "1"], "write"), ("gh", ["-R", "o/r", "pr", "view", "1"], "read"),
     ("gh", ["-b", "x", "pr", "merge"], "write"), ("gh", ["--repo=o/r", "issue", "close", "1"], "write"),
@@ -228,6 +283,14 @@ def classify(tool: str, argv: list[str]) -> str:
     ("git", ["subtree", "-P", "x", "push", "o", "m"], "write"), ("git", ["lfs", "push", "o"], "write"),
     ("git", ["subtree", "split", "-P", "x"], "read"), ("git", ["push", "--help"], "read"),
     ("git", ["--shallow-file", "x", "push"], "write"), ("git", ["--exec-path", "push"], "read"),
+    ("git", ["subtree", "--annotate", "x", "push", "o", "m"], "write"),
+    ("git", ["subtree", "--ann", "push", "split"], "read"), ("git", ["subtree", "--ann", "x", "push"], "write"),
+    ("git", ["subtree", "-qP", "push", "split"], "read"), ("git", ["subtree", "-qP", "x", "push"], "write"),
+    ("git", ["subtree", "-Px", "push"], "write"), ("git", ["subtree", "--annotate=x", "push"], "write"),
+    ("git", ["subtree", "--no-annotate", "push"], "write"), ("git", ["subtree", "--re", "push"], "write"),
+    ("gh", ["repo", "edit", "-h", "x", "--visibility", "public"], "write"),
+    ("gh", ["repo", "create", "x", "-h", "y", "--public"], "write"), ("gh", ["repo", "view", "-h", "x"], "read"),
+    ("gh", ["auth", "status", "-h", "x"], "read"),
     ("kubectl", ["-n", "a", "rollout", "restart", "d"], "write"), ("kubectl", ["get", "pods"], "read"),
     ("curl", ["-X", "POST", "https://api.github.com/x"], "write"), ("curl", ["https://api.github.com/x"], "read"),
     ("curl", ["-d", "x", "https://example.com"], "read"), ("wget", ["--post-data=x", "https://api.github.com/x"], "write"),
