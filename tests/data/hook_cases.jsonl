@@ -8,7 +8,7 @@
 {"cmd": "git commit -m 'checked gh pr list'", "expect": "allow", "group": "quote"}
 {"cmd": "git commit -m \"read via gh pr view, gh pr list\"", "expect": "allow", "group": "quote"}
 {"cmd": "git commit -m \"x\" -m \"gh pr view\"", "expect": "allow", "group": "quote"}
-{"cmd": "git commit -m \"gh pr view's output\"", "expect": "deny", "group": "quote", "names": "an unparseable `gh`/`git` command"}
+{"cmd": "git commit -m \"gh pr view's output\"", "expect": "deny", "group": "quote", "names": "`gh pr views`"}
 {"cmd": "gh issue view'x' 1", "expect": "deny", "group": "quote", "names": "`gh issue viewx`"}
 {"cmd": "gh pr view\"\" 1", "expect": "allow", "group": "quote"}
 {"cmd": "gh issue view\"x\"gh pr close 1", "expect": "deny", "group": "quote", "names": "`gh issue viewxgh`"}
@@ -85,22 +85,22 @@
 {"cmd": "git \"-C\" x push", "expect": "deny", "group": "options_before_sub", "names": "`git push`"}
 {"cmd": "git \\-C x push", "expect": "deny", "group": "options_before_sub", "names": "`git push`"}
 {"cmd": "git '-c' 'a=b c' push", "expect": "deny", "group": "options_before_sub", "names": "`git push`"}
-{"cmd": "git -C \"$(echo \"a b\")\" push", "expect": "deny", "group": "options_before_sub", "names": "`git push`"}
+{"cmd": "git -C \"$(echo \"a b\")\" push", "expect": "deny", "group": "options_before_sub", "names": "`git -C \"$(echo \"a`"}
 {"cmd": "git -C $'a\\' b' push", "expect": "deny", "group": "options_before_sub", "names": "an unparseable `gh`/`git` command"}
 {"cmd": "git -C $'a\\' b c' push", "expect": "deny", "group": "options_before_sub", "names": "an unparseable `gh`/`git` command"}
-{"cmd": "git -C \"$(echo \"a b c\")\" push", "expect": "deny", "group": "options_before_sub", "names": "`git push`"}
-{"cmd": "git -c x=\"$(printf '%s' \"a b\")\" push", "expect": "deny", "group": "options_before_sub", "names": "`git push`"}
+{"cmd": "git -C \"$(echo \"a b c\")\" push", "expect": "deny", "group": "options_before_sub", "names": "`git -C \"$(echo \"a`"}
+{"cmd": "git -c x=\"$(printf '%s' \"a b\")\" push", "expect": "deny", "group": "options_before_sub", "names": "`git -c x=\"$(printf '%s' \"a`"}
 {"cmd": "gh --version &>x pr merge 1", "expect": "deny", "group": "options_before_sub", "names": "`gh --version` before the subcommand"}
 {"cmd": "gh --help &>x pr merge 1", "expect": "deny", "group": "options_before_sub", "names": "`gh --help` before the subcommand"}
 {"cmd": "gh --version && ls", "expect": "allow", "group": "options_before_sub"}
-{"cmd": "git $X push", "expect": "deny", "group": "options_before_sub", "names": "`git push`"}
+{"cmd": "git $X push", "expect": "deny", "group": "options_before_sub", "names": "`git $X`"}
 {"cmd": "git ${X} push", "expect": "deny", "group": "options_before_sub", "names": "`git ${X}`"}
-{"cmd": "git -C x $X push", "expect": "deny", "group": "options_before_sub", "names": "`git push`"}
+{"cmd": "git -C x $X push", "expect": "deny", "group": "options_before_sub", "names": "`git $X`"}
 {"cmd": "gh $(true) pr merge 1", "expect": "deny", "group": "substitution", "names": "`gh $(true)`"}
 {"cmd": "gh `true` pr merge 1", "expect": "deny", "group": "substitution", "names": "`gh `true``"}
 {"cmd": "gh $'pr' merge 1", "expect": "deny", "group": "substitution", "names": "`gh $'pr'`"}
-{"cmd": "git $(true) push", "expect": "deny", "group": "substitution", "names": "`git push`"}
-{"cmd": "git `true` push", "expect": "deny", "group": "substitution", "names": "`git push`"}
+{"cmd": "git $(true) push", "expect": "deny", "group": "substitution", "names": "`git $(true)`"}
+{"cmd": "git `true` push", "expect": "deny", "group": "substitution", "names": "`git `true``"}
 {"cmd": "echo $(gh issue view 1)", "expect": "allow", "group": "substitution"}
 {"cmd": "x=$(gh pr list)`gh pr merge 1`", "expect": "deny", "group": "substitution", "names": "`gh pr merge`"}
 {"cmd": "gh pr view$(gh pr merge 1)", "expect": "deny", "group": "substitution", "names": "`gh pr view$`"}
@@ -123,22 +123,22 @@
 {"cmd": "gh 1>&2 api -X DELETE repos/o/r", "expect": "deny", "group": "redirection", "names": "`gh api`"}
 {"cmd": "LOG=l; gh 2>\"$LOG\" pr merge 1", "expect": "deny", "group": "redirection", "names": "`gh 2>` before the subcommand"}
 {"cmd": "OUT=o; gh >$OUT pr merge 1", "expect": "deny", "group": "redirection", "names": "`gh >` before the subcommand"}
-{"cmd": "git 2>/dev/null push", "expect": "deny", "group": "redirection", "names": "`git push`"}
-{"cmd": "git<x push", "expect": "deny", "group": "redirection", "names": "`git push`"}
-{"cmd": "GIT_DIR=.git git 2>/dev/null push -f", "expect": "deny", "group": "redirection", "names": "`git push`"}
-{"cmd": "git -C /x 2>&1 push", "expect": "deny", "group": "redirection", "names": "`git push`"}
-{"cmd": "LOG=l; git 2>\"$LOG\" push", "expect": "deny", "group": "redirection", "names": "`git push`"}
-{"cmd": "LOG=l; git >\"$LOG\" push", "expect": "deny", "group": "redirection", "names": "`git push`"}
-{"cmd": "LOG=l; git 2>$LOG push", "expect": "deny", "group": "redirection", "names": "`git push`"}
-{"cmd": "git 2>\"x\" push origin main", "expect": "deny", "group": "redirection", "names": "`git push`"}
-{"cmd": "git 2>a\\ b push", "expect": "deny", "group": "redirection", "names": "`git push`"}
-{"cmd": "git lfs 2>/dev/null push", "expect": "deny", "group": "redirection", "names": "`git lfs push`"}
+{"cmd": "git 2>/dev/null push", "expect": "deny", "group": "redirection", "names": "`git 2>` before the subcommand"}
+{"cmd": "git<x push", "expect": "deny", "group": "redirection", "names": "`git <` before the subcommand"}
+{"cmd": "GIT_DIR=.git git 2>/dev/null push -f", "expect": "deny", "group": "redirection", "names": "`git 2>` before the subcommand"}
+{"cmd": "git -C /x 2>&1 push", "expect": "deny", "group": "redirection", "names": "`git 2>&` before the subcommand"}
+{"cmd": "LOG=l; git 2>\"$LOG\" push", "expect": "deny", "group": "redirection", "names": "`git 2>` before the subcommand"}
+{"cmd": "LOG=l; git >\"$LOG\" push", "expect": "deny", "group": "redirection", "names": "`git >` before the subcommand"}
+{"cmd": "LOG=l; git 2>$LOG push", "expect": "deny", "group": "redirection", "names": "`git 2>` before the subcommand"}
+{"cmd": "git 2>\"x\" push origin main", "expect": "deny", "group": "redirection", "names": "`git 2>` before the subcommand"}
+{"cmd": "git 2>a\\ b push", "expect": "deny", "group": "redirection", "names": "`git 2>` before the subcommand"}
+{"cmd": "git lfs 2>/dev/null push", "expect": "deny", "group": "redirection", "names": "`git lfs 2>` before the subcommand"}
 {"cmd": "gh pr view 1 2>/dev/null", "expect": "allow", "group": "redirection"}
 {"cmd": "gh 2>/dev/null pr view 1", "expect": "allow", "group": "redirection"}
 {"cmd": "gh -R o/r 2>&1 issue list", "expect": "allow", "group": "redirection"}
 {"cmd": "gh issue list >out.txt", "expect": "allow", "group": "redirection"}
 {"cmd": "gh pr 2>&1 view 1", "expect": "allow", "group": "redirection"}
-{"cmd": "git 2>/dev/null status", "expect": "allow", "group": "redirection"}
+{"cmd": "git 2>/dev/null status", "expect": "deny", "group": "redirection", "names": "`git 2>` before the subcommand"}
 {"cmd": "gh \\\n pr merge 1", "expect": "deny", "group": "continuation", "names": "`gh pr merge`"}
 {"cmd": "git \\\n push", "expect": "deny", "group": "continuation", "names": "`git push`"}
 {"cmd": "gh \\\n pr view 1", "expect": "allow", "group": "continuation"}
@@ -159,7 +159,7 @@
 {"cmd": "sh -c 'gh issue list'", "expect": "allow", "group": "bash_c"}
 {"cmd": "bash -c 'gh issue view 1; gh issue close 1'", "expect": "deny", "group": "bash_c", "names": "`gh issue close`"}
 {"cmd": "bash -c 'gh $X pr merge 1'", "expect": "deny", "group": "bash_c", "names": "`gh $X`"}
-{"cmd": "bash -c 'g''h pr merge 1'", "expect": "gap", "group": "bash_c"}
+{"cmd": "bash -c 'g''h pr merge 1'", "expect": "deny", "group": "bash_c", "names": "`gh pr merge`"}
 {"cmd": "gh agent create \"x\"", "expect": "deny", "group": "gh_allowlist", "names": "`gh agent create`"}
 {"cmd": "gh agents create \"do x\"", "expect": "deny", "group": "gh_allowlist", "names": "`gh agents create`"}
 {"cmd": "gh agent-tasks create \"do x\"", "expect": "deny", "group": "gh_allowlist", "names": "`gh agent-tasks create`"}
@@ -201,14 +201,14 @@
 {"cmd": "gh auth status -at", "expect": "deny", "group": "gh_allowlist", "names": "`gh auth status -at`"}
 {"cmd": "gh auth status; gh auth status -t", "expect": "deny", "group": "gh_allowlist", "names": "`gh auth status -t`"}
 {"cmd": "gh auth status '-t'", "expect": "deny", "group": "gh_allowlist", "names": "`gh auth status -t`"}
-{"cmd": "gh pr view'sx", "expect": "deny", "group": "gh_allowlist", "names": "an unparseable `gh`/`git` command"}
+{"cmd": "gh pr view'sx", "expect": "deny", "group": "gh_allowlist", "names": "`gh pr viewsx`"}
 {"cmd": "gh auth status 2>&1 -t", "expect": "deny", "group": "gh_allowlist", "names": "`gh auth status -t`"}
 {"cmd": "gh auth status &>/dev/null -t", "expect": "deny", "group": "gh_allowlist", "names": "`gh auth status -t`"}
-{"cmd": "gh auth status $(true) --show-token", "expect": "deny", "group": "gh_allowlist", "names": "`gh auth status --show-token`"}
-{"cmd": "gh auth status -h \"$(echo github.com)\" -t", "expect": "deny", "group": "gh_allowlist", "names": "`gh auth status -t`"}
+{"cmd": "gh auth status $(true) --show-token", "expect": "deny", "group": "gh_allowlist", "names": "`gh auth status $`"}
+{"cmd": "gh auth status -h \"$(echo github.com)\" -t", "expect": "deny", "group": "gh_allowlist", "names": "`gh auth status \"$(echo github.com)\"`"}
 {"cmd": "gh auth status -h \"a)b\" -t", "expect": "deny", "group": "gh_allowlist", "names": "`gh auth status -t`"}
-{"cmd": "gh auth status $(echo -t)", "expect": "deny", "group": "gh_allowlist", "names": "`gh auth status -t`"}
-{"cmd": "gh &>x auth status -b x \"$(echo \"a b\")\" --show-token", "expect": "deny", "group": "gh_allowlist", "names": "`gh auth status --show-token`"}
+{"cmd": "gh auth status $(echo -t)", "expect": "deny", "group": "gh_allowlist", "names": "`gh auth status $`"}
+{"cmd": "gh &>x auth status -b x \"$(echo \"a b\")\" --show-token", "expect": "deny", "group": "gh_allowlist", "names": "`gh auth status \"$(echo \"a`"}
 {"cmd": "gh auth status -h 'a;b' --show-token=1", "expect": "deny", "group": "gh_allowlist", "names": "`gh auth status --show-token`"}
 {"cmd": "gh pr merge 1 --end-of-options --help", "expect": "deny", "group": "gh_allowlist", "names": "`gh pr merge`"}
 {"cmd": "gh pr merge --end-of-options 1 --help", "expect": "deny", "group": "gh_allowlist", "names": "`gh pr merge`"}
@@ -219,7 +219,7 @@
 {"cmd": "gh auth status --active", "expect": "allow", "group": "gh_allowlist"}
 {"cmd": "gh auth status -h \"a;b\"; echo -t", "expect": "allow", "group": "gh_allowlist"}
 {"cmd": "gh auth status 2>&1; echo -t", "expect": "allow", "group": "gh_allowlist"}
-{"cmd": "gh auth status $(true); echo -t", "expect": "allow", "group": "gh_allowlist"}
+{"cmd": "gh auth status $(true); echo -t", "expect": "deny", "group": "gh_allowlist", "names": "`gh auth status $`"}
 {"cmd": "gh auth status 'x'; echo -t", "expect": "allow", "group": "gh_allowlist"}
 {"cmd": "gh auth status; gh pr view 1 -t x", "expect": "allow", "group": "gh_allowlist"}
 {"cmd": "gh auth status 2>&1 | grep -e -t", "expect": "allow", "group": "gh_allowlist"}
@@ -317,9 +317,9 @@
 {"cmd": "git subtree --annotate=x push origin main", "expect": "deny", "group": "round2", "names": "`git subtree push`"}
 {"cmd": "git subtree -SP push origin main", "expect": "deny", "group": "round2", "names": "`git subtree push`"}
 {"cmd": "git subtree -qSP push origin main", "expect": "deny", "group": "round2", "names": "`git subtree push`"}
-{"cmd": "gh auth status -h \"$(echo \")\")\" -t", "expect": "deny", "group": "round2", "names": "`gh auth status -t`"}
-{"cmd": "gh auth status -h \"$(echo \"a;b\")\" -t", "expect": "deny", "group": "round2", "names": "`gh auth status -t`"}
-{"cmd": "gh auth status -h \"$(echo \"a\nb\")\" -t", "expect": "deny", "group": "round2", "names": "`gh auth status -t`"}
+{"cmd": "gh auth status -h \"$(echo \")\")\" -t", "expect": "deny", "group": "round2", "names": "`gh auth status \"$(echo \"`"}
+{"cmd": "gh auth status -h \"$(echo \"a;b\")\" -t", "expect": "deny", "group": "round2", "names": "`gh auth status \"$(echo \"a`"}
+{"cmd": "gh auth status -h \"$(echo \"a\nb\")\" -t", "expect": "deny", "group": "round2", "names": "`gh auth status \"$(echo \"a`"}
 {"cmd": "gh auth status \\-t", "expect": "deny", "group": "round2", "names": "`gh auth status -t`"}
 {"cmd": "gh auth status -''t", "expect": "deny", "group": "round2", "names": "`gh auth status -t`"}
 {"cmd": "gh auth status \"-\"t", "expect": "deny", "group": "round2", "names": "`gh auth status -t`"}
@@ -331,25 +331,25 @@
 {"cmd": "git -C'' . push", "expect": "deny", "group": "round2", "names": "`git push`"}
 {"cmd": "git -\"C\" . push", "expect": "deny", "group": "round2", "names": "`git push`"}
 {"cmd": "git -\\C . push", "expect": "deny", "group": "round2", "names": "`git push`"}
-{"cmd": "git -C \"$(echo \"a\nb\")\" push", "expect": "deny", "group": "round2", "names": "`git push`"}
-{"cmd": "git -c \"a.b=$(echo \"\n\")\" push", "expect": "deny", "group": "round2", "names": "`git push`"}
+{"cmd": "git -C \"$(echo \"a\nb\")\" push", "expect": "deny", "group": "round2", "names": "`git -C \"$(echo \"a`"}
+{"cmd": "git -c \"a.b=$(echo \"\n\")\" push", "expect": "deny", "group": "round2", "names": "`git -c \"a.b=$(echo \"`"}
 {"cmd": "git \\push", "expect": "deny", "group": "round2", "names": "`git push`"}
 {"cmd": "git pu\\sh", "expect": "deny", "group": "round2", "names": "`git push`"}
-{"cmd": "git -c \"x=$(git \"push\")\" status", "expect": "deny", "group": "round2", "names": "`git push`"}
-{"cmd": "git -c \"x=$(git -C \"$(echo \"a b\")\" push)\" status", "expect": "deny", "group": "round2", "names": "`git push`"}
-{"cmd": "git $(true) push", "expect": "deny", "group": "round2", "names": "`git push`"}
-{"cmd": "git -C $(echo .) push", "expect": "deny", "group": "round2", "names": "`git push`"}
+{"cmd": "git -c \"x=$(git \"push\")\" status", "expect": "deny", "group": "round2", "names": "`git -c \"x=$(git \"push\")\"`"}
+{"cmd": "git -c \"x=$(git -C \"$(echo \"a b\")\" push)\" status", "expect": "deny", "group": "round2", "names": "`git -c \"x=$(git -C \"$(echo \"a b\")\" push)\"`"}
+{"cmd": "git $(true) push", "expect": "deny", "group": "round2", "names": "`git $(true)`"}
+{"cmd": "git -C $(echo .) push", "expect": "deny", "group": "round2", "names": "`git -C $(echo .)`"}
 {"cmd": "git {push,}", "expect": "deny", "group": "round2", "names": "`git {push,}`"}
 {"cmd": "git p{ush,}", "expect": "deny", "group": "round2", "names": "`git p{ush,}`"}
 {"cmd": "git {-C,.} push", "expect": "deny", "group": "round2", "names": "`git {-C,.}`"}
-{"cmd": "git -C ${x:-. } push", "expect": "deny", "group": "round2", "names": "`git ${x:-.`"}
+{"cmd": "git -C ${x:-. } push", "expect": "deny", "group": "round2", "names": "`git -C ${x:-.`"}
 {"cmd": "gh repo edit -h x --visibility public", "expect": "deny", "group": "round2", "names": "`gh repo edit`"}
 {"cmd": "gh repo create x -h y --public", "expect": "deny", "group": "round2", "names": "`gh repo create`"}
 {"cmd": "gh -R 'o/r' pr view 1", "expect": "allow", "group": "round2"}
 {"cmd": "gh \\-R o/r pr view 1", "expect": "allow", "group": "round2"}
 {"cmd": "git -C \"$(pwd)\" status", "expect": "allow", "group": "round2"}
 {"cmd": "git -C a\\ b status", "expect": "allow", "group": "round2"}
-{"cmd": "gh auth status $(true) && echo -t", "expect": "allow", "group": "round2"}
+{"cmd": "gh auth status $(true) && echo -t", "expect": "deny", "group": "round2", "names": "`gh auth status $`"}
 {"cmd": "git subtree split --annotate x -P y", "expect": "allow", "group": "round2"}
 {"cmd": "git log --format='%H {x}'", "expect": "allow", "group": "round2"}
 {"cmd": "git -c 'x=a*b' status", "expect": "allow", "group": "round2"}
@@ -365,11 +365,127 @@
 {"cmd": "git push origin --help", "expect": "deny", "group": "round2", "names": "`git push`"}
 {"cmd": "gh pr merge 1 --end-of-options --help", "expect": "deny", "group": "round2", "names": "`gh pr merge`"}
 {"cmd": "gh pr merge -b --help", "expect": "deny", "group": "round2", "names": "`gh pr merge`"}
-{"cmd": "git $'push'", "expect": "deny", "group": "round2", "names": "`git push`"}
-{"cmd": "git $''push", "expect": "deny", "group": "round2", "names": "`git push`"}
+{"cmd": "git $'push'", "expect": "deny", "group": "round2", "names": "`git $'push'`"}
+{"cmd": "git $''push", "expect": "deny", "group": "round2", "names": "`git $''push`"}
 {"cmd": "gh -R$R pr view 1", "expect": "deny", "group": "round2", "names": "`gh -R$R`"}
-{"cmd": "gh auth status $(true; echo) -t", "expect": "deny", "group": "round2", "names": "`gh auth status -t`"}
-{"cmd": "git --git-dir=\"$(echo \"a b\")\" push", "expect": "deny", "group": "round2", "names": "`git push`"}
+{"cmd": "gh auth status $(true; echo) -t", "expect": "deny", "group": "round2", "names": "`gh auth status $`"}
+{"cmd": "git --git-dir=\"$(echo \"a b\")\" push", "expect": "deny", "group": "round2", "names": "`git --git-dir=\"$(echo \"a`"}
 {"cmd": "gh <(x) pr merge 1", "expect": "deny", "group": "round2", "names": "`gh <(` before the subcommand"}
 {"cmd": "gh -R- pr view 1", "expect": "deny", "group": "round2", "names": "`gh -R` before the subcommand"}
 {"cmd": "gh -R -b x pr view 1", "expect": "deny", "group": "round2", "names": "`gh -R` before the subcommand"}
+{"cmd": "git -C $(git push origin main) status", "expect": "deny", "group": "round3", "names": "`git -C $(git push origin main)`"}
+{"cmd": "git -C $(echo .; git push origin HEAD) log --oneline", "expect": "deny", "group": "round3", "names": "`git -C $(echo .; git push origin HEAD)`"}
+{"cmd": "git $(gh pr merge 1) status", "expect": "deny", "group": "round3", "names": "`git $(gh pr merge 1)`"}
+{"cmd": "git --git-dir $(gh api -X POST /x) log", "expect": "deny", "group": "round3", "names": "`git --git-dir $(gh api -X POST /x)`"}
+{"cmd": "git -C `gh pr merge 1` status", "expect": "deny", "group": "round3", "names": "`git -C `gh`"}
+{"cmd": "git -c x=`gh api -X POST /x` log", "expect": "deny", "group": "round3", "names": "`git -c x=`gh`"}
+{"cmd": "git -c x=$(git push) status", "expect": "deny", "group": "round3", "names": "`git -c x=$(git push)`"}
+{"cmd": "git <(git push) status", "expect": "deny", "group": "round3", "names": "`git <(` before the subcommand"}
+{"cmd": "git <(gh pr merge 1) log", "expect": "deny", "group": "round3", "names": "`git <(` before the subcommand"}
+{"cmd": "git 2>$(git push) log", "expect": "deny", "group": "round3", "names": "`git 2>` before the subcommand"}
+{"cmd": "git >$(gh pr merge 1) log", "expect": "deny", "group": "round3", "names": "`git >` before the subcommand"}
+{"cmd": "git <<<$(gh pr merge 1) log", "expect": "deny", "group": "round3", "names": "`git <<<` before the subcommand"}
+{"cmd": "git -C . -c core.x=$(gh issue close 3) status", "expect": "deny", "group": "round3", "names": "`git -c core.x=$(gh issue close 3)`"}
+{"cmd": "git subtree -P $(git push) split", "expect": "deny", "group": "round3", "names": "`git subtree -P $(git push)`"}
+{"cmd": "git subtree --prefix=x -b $(gh pr close 2) split", "expect": "deny", "group": "round3", "names": "`git subtree -b $(gh pr close 2)`"}
+{"cmd": "git lfs <(git push) ls-files", "expect": "deny", "group": "round3", "names": "`git lfs <(` before the subcommand"}
+{"cmd": "git -C $(\ngit push\n) status", "expect": "deny", "group": "round3", "names": "`git -C $( git push )`"}
+{"cmd": "git $\"push\" origin main", "expect": "deny", "group": "round3", "names": "`git $\"push\"`"}
+{"cmd": "git $\"\"push origin main", "expect": "deny", "group": "round3", "names": "`git $\"\"push`"}
+{"cmd": "git $@push origin main", "expect": "deny", "group": "round3", "names": "`git $@push`"}
+{"cmd": "git \"$@\"push origin main", "expect": "deny", "group": "round3", "names": "`git \"$@\"push`"}
+{"cmd": "git $9push origin main", "expect": "deny", "group": "round3", "names": "`git $9push`"}
+{"cmd": "git $'\\x70ush' origin main", "expect": "deny", "group": "round3", "names": "`git $'\\x70ush'`"}
+{"cmd": "git $'\\160ush' origin main", "expect": "deny", "group": "round3", "names": "`git $'\\160ush'`"}
+{"cmd": "git -C . $\"push\"", "expect": "deny", "group": "round3", "names": "`git $\"push\"`"}
+{"cmd": "git $(echo push) origin main", "expect": "deny", "group": "round3", "names": "`git $(echo push)`"}
+{"cmd": "git \"$(echo push)\" origin main", "expect": "deny", "group": "round3", "names": "`git \"$(echo push)\"`"}
+{"cmd": "git -C \"$PWD\" $(echo push)", "expect": "deny", "group": "round3", "names": "`git $(echo push)`"}
+{"cmd": "git -c x=y $(echo send-pack) z", "expect": "deny", "group": "round3", "names": "`git $(echo send-pack)`"}
+{"cmd": "git -C . $'\\x73end-pack' x", "expect": "deny", "group": "round3", "names": "`git $'\\x73end-pack'`"}
+{"cmd": "git subtree $\"push\" -P x origin main", "expect": "deny", "group": "round3", "names": "`git subtree $\"push\"`"}
+{"cmd": "git subtree $(echo push) -P x o m", "expect": "deny", "group": "round3", "names": "`git subtree $(echo push)`"}
+{"cmd": "git subtree $'\\x70ush' -P x origin main", "expect": "deny", "group": "round3", "names": "`git subtree $'\\x70ush'`"}
+{"cmd": "git lfs $\"\"push origin", "expect": "deny", "group": "round3", "names": "`git lfs $\"\"push`"}
+{"cmd": "cat <<E\n'\nE\ngit $\"push\"\ncat <<E\n'\nE", "expect": "deny", "group": "round3", "names": "`git $\"push\"`"}
+{"cmd": "git push$X", "expect": "deny", "group": "round3", "names": "`git push$X`"}
+{"cmd": "git push\"$X\"", "expect": "deny", "group": "round3", "names": "`git push\"$X\"`"}
+{"cmd": "git push$(true)", "expect": "deny", "group": "round3", "names": "`git push$(true)`"}
+{"cmd": "git -C . push$X origin", "expect": "deny", "group": "round3", "names": "`git push$X`"}
+{"cmd": "git send-pack$X", "expect": "deny", "group": "round3", "names": "`git send-pack$X`"}
+{"cmd": "git lfs push$X origin", "expect": "deny", "group": "round3", "names": "`git lfs push$X`"}
+{"cmd": "git subtree push$X -P x origin main", "expect": "deny", "group": "round3", "names": "`git subtree push$X`"}
+{"cmd": "git $(echo -C) . push", "expect": "deny", "group": "round3", "names": "`git $(echo -C)`"}
+{"cmd": "git -C $(case x in x) echo .;; esac) push", "expect": "deny", "group": "round3", "names": "`git -C $(case x in x)`"}
+{"cmd": "git -C <(true) push", "expect": "deny", "group": "round3", "names": "`git -C <(` before the subcommand"}
+{"cmd": "echo push; git $_", "expect": "deny", "group": "round3", "names": "`git $_`"}
+{"cmd": "git -C 2>/dev/null . push", "expect": "deny", "group": "round3", "names": "`git -C 2>` before the subcommand"}
+{"cmd": "git -C >x . push", "expect": "deny", "group": "round3", "names": "`git -C >` before the subcommand"}
+{"cmd": "git -C 2>&1 . push", "expect": "deny", "group": "round3", "names": "`git -C 2>&` before the subcommand"}
+{"cmd": "git -c <<<x a.b=c push", "expect": "deny", "group": "round3", "names": "`git -c <<<` before the subcommand"}
+{"cmd": "git subtree -P 2>/dev/null x push origin main", "expect": "deny", "group": "round3", "names": "`git subtree -P 2>` before the subcommand"}
+{"cmd": "bash -c 'git -C 2>/dev/null . push'", "expect": "deny", "group": "round3", "names": "`git -C 2>` before the subcommand"}
+{"cmd": "gh -R 2>/dev/null o/r pr merge 1", "expect": "deny", "group": "round3", "names": "`gh -R 2>` before the subcommand"}
+{"cmd": "gh --repo 2>&1 o/r issue close 3", "expect": "deny", "group": "round3", "names": "`gh --repo 2>&` before the subcommand"}
+{"cmd": "git${IFS}push origin main", "expect": "deny", "group": "round3", "names": "`git${IFS}push`: a `gh`/`git` name glued to an expansion or escape"}
+{"cmd": "git$IFS'push'", "expect": "deny", "group": "round3", "names": "`git$IFSpush`: a `gh`/`git` name glued to an expansion or escape"}
+{"cmd": "gh${IFS}pr${IFS}merge${IFS}1", "expect": "deny", "group": "round3", "names": "`gh${IFS}pr${IFS}merge${IFS}1`: a `gh`/`git` name glued to an expansion or escape"}
+{"cmd": "gh$IFS\"pr\"${IFS}merge 1", "expect": "deny", "group": "round3", "names": "`gh$IFSpr${IFS}merge`: a `gh`/`git` name glued to an expansion or escape"}
+{"cmd": "git$(echo) push", "expect": "deny", "group": "round3", "names": "`git$`: a `gh`/`git` name glued to an expansion or escape"}
+{"cmd": "git$(printf ' push')", "expect": "deny", "group": "round3", "names": "`git$`: a `gh`/`git` name glued to an expansion or escape"}
+{"cmd": "bash -c $'git\\tpush'", "expect": "deny", "group": "round3", "names": "`$git\\tpush`: a `gh`/`git` name glued to an expansion or escape"}
+{"cmd": "bash -c $'git\\x20push origin main'", "expect": "deny", "group": "round3", "names": "`$git\\x20push origin main`: a `gh`/`git` name glued to an expansion or escape"}
+{"cmd": "eval $'git\\x20push'", "expect": "deny", "group": "round3", "names": "`$git\\x20push`: a `gh`/`git` name glued to an expansion or escape"}
+{"cmd": "sh -c $'gh\\tpr merge 1'", "expect": "deny", "group": "round3", "names": "`$gh\\tpr merge 1`: a `gh`/`git` name glued to an expansion or escape"}
+{"cmd": "bash -c git$'\\x20'push", "expect": "deny", "group": "round3", "names": "`git$\\x20push`: a `gh`/`git` name glued to an expansion or escape"}
+{"cmd": "bash -c \"git\"$'\\t'\"push\"", "expect": "deny", "group": "round3", "names": "`git$\\tpush`: a `gh`/`git` name glued to an expansion or escape"}
+{"cmd": "bash <<< $'git\\tpush'", "expect": "deny", "group": "round3", "names": "`$git\\tpush`: a `gh`/`git` name glued to an expansion or escape"}
+{"cmd": "printf 'git\\tpush' | bash", "expect": "deny", "group": "round3", "names": "`git\\tpush`: a `gh`/`git` name glued to an expansion or escape"}
+{"cmd": "printf 'gh\\tpr merge 1' | sh", "expect": "deny", "group": "round3", "names": "`gh\\tpr merge 1`: a `gh`/`git` name glued to an expansion or escape"}
+{"cmd": "gh auth status $'-t'", "expect": "deny", "group": "round3", "names": "`gh auth status $'-t'`"}
+{"cmd": "gh auth status $\"-t\"", "expect": "deny", "group": "round3", "names": "`gh auth status $\"-t\"`"}
+{"cmd": "gh auth status $@-t", "expect": "deny", "group": "round3", "names": "`gh auth status $@-t`"}
+{"cmd": "gh auth status $'\\x2dt'", "expect": "deny", "group": "round3", "names": "`gh auth status $'\\x2dt'`"}
+{"cmd": "g''h pr merge 1", "expect": "deny", "group": "round3", "names": "`gh pr merge`"}
+{"cmd": "g\\h api -X POST /repos/o/r/issues -f title=x", "expect": "deny", "group": "round3", "names": "`gh api`"}
+{"cmd": "gi\\t push", "expect": "deny", "group": "round3", "names": "`git push`"}
+{"cmd": "'g'it push", "expect": "deny", "group": "round3", "names": "`git push`"}
+{"cmd": "g\"i\"t push origin main", "expect": "deny", "group": "round3", "names": "`git push`"}
+{"cmd": "ls; gi''t push", "expect": "deny", "group": "round3", "names": "`git push`"}
+{"cmd": "/usr/bin/g''it push", "expect": "deny", "group": "round3", "names": "`git push`"}
+{"cmd": "echo push | xargs git", "expect": "deny", "group": "round3", "names": "`xargs git` (the subcommand would come from the input)"}
+{"cmd": "echo pr merge 1 | xargs gh", "expect": "deny", "group": "round3", "names": "`xargs gh` (the subcommand would come from the input)"}
+{"cmd": "git -c help.autocorrect=immediate pussh origin main", "expect": "deny", "group": "round3", "names": "`git -c help.autocorrect=immediate`"}
+{"cmd": "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.p GIT_CONFIG_VALUE_0=push git p", "expect": "deny", "group": "round3", "names": "`GIT_CONFIG_COUNT=` set for git"}
+{"cmd": "git --config-env=help.autocorrect=X pussh", "expect": "deny", "group": "round3", "names": "`git --config-env=help.autocorrect=X`"}
+{"cmd": "git -c help.autoCorrect=1 pussh", "expect": "deny", "group": "round3", "names": "`git -c help.autoCorrect=1`"}
+{"cmd": "git -C \"$PWD\" status", "expect": "allow", "group": "round3"}
+{"cmd": "git -C \"$(git rev-parse --show-toplevel)\" status", "expect": "allow", "group": "round3"}
+{"cmd": "git -C \"$DIR\" log --oneline", "expect": "allow", "group": "round3"}
+{"cmd": "git commit -m \"fix bug, though it's partial\"", "expect": "allow", "group": "round3"}
+{"cmd": "git commit -m \"doesn't call git status anymore\"", "expect": "allow", "group": "round3"}
+{"cmd": "git commit -m \"Linh's git setup\"", "expect": "allow", "group": "round3"}
+{"cmd": "git commit -m \"handle git's config\"", "expect": "allow", "group": "round3"}
+{"cmd": "git commit -m \"fix it's broken; see git log\"", "expect": "allow", "group": "round3"}
+{"cmd": "echo \"it's a git repo\"", "expect": "allow", "group": "round3"}
+{"cmd": "git commit -m \"$(cat <<'EOF'\nDon't run git fetch twice\n\nCo-Authored-By: X <x@y>\nEOF\n)\"", "expect": "allow", "group": "round3"}
+{"cmd": "git commit -m \"rough 'draft\"", "expect": "allow", "group": "round3"}
+{"cmd": "echo \"enough, don't\"", "expect": "allow", "group": "round3"}
+{"cmd": "git commit -m \"fix: it's done\"", "expect": "allow", "group": "round3"}
+{"cmd": "git commit -m \"don't push yet\"", "expect": "allow", "group": "round3"}
+{"cmd": "gh pr view 12 --json title,body", "expect": "allow", "group": "round3"}
+{"cmd": "git diff", "expect": "allow", "group": "round3"}
+{"cmd": "echo push | xargs git log", "expect": "allow", "group": "round3"}
+{"cmd": "rg 'git\\s+push' src", "expect": "allow", "group": "round3"}
+{"cmd": "git rebase -x \"git push origin HEAD\" main", "expect": "deny", "group": "round3", "names": "`git push`"}
+{"cmd": "git -c core.editor=\"gh pr merge 1\" commit", "expect": "deny", "group": "round3", "names": "`gh pr merge`"}
+{"cmd": "bash -c \"echo 'git log\"", "expect": "deny", "group": "round3", "names": "an unparseable `gh`/`git` command (unbalanced quotes or a trailing backslash)"}
+{"cmd": "x='gh pr merge 1'; $x", "expect": "deny", "group": "round3", "names": "`gh pr merge`"}
+{"cmd": "git --exec-path=$(echo x) push", "expect": "deny", "group": "round3", "names": "`git --exec-path=$(echo x)`"}
+{"cmd": "git -c \"$(echo help.autocorrect=1)\" pussh", "expect": "deny", "group": "round3", "names": "`git -c \"$(echo help.autocorrect=1)\"`"}
+{"cmd": "git -C $'a b' push", "expect": "deny", "group": "round3", "names": "`git -C $'a b'`"}
+{"cmd": "git -C {.,push}", "expect": "deny", "group": "round3", "names": "`git -C {.,push}`"}
+{"cmd": "cat <(gh pr merge 1)", "expect": "deny", "group": "round3", "names": "`gh pr merge`"}
+{"cmd": "x=$(git push)", "expect": "deny", "group": "round3", "names": "`git push`"}
+{"cmd": "echo x | xargs echo; git --version", "expect": "allow", "group": "round3"}
+{"cmd": "cmd=gh; $cmd pr merge 1", "expect": "gap", "group": "round3"}

@@ -10,10 +10,11 @@ mở rộng 16/12; `checkout`, `clone`, `watch`, `download` chỉ ghi máy này)
 Cách đọc lệnh (controller quyết 16/12/2026, vòng sửa 2 của Task 14): lệnh được tách từ bằng `shlex` của thư viện chuẩn
 (`posix=True`, `punctuation_chars=True`, `whitespace_split=True`, không có chú thích), nên mỗi từ là từ bash chuyển cho
 lệnh sau khi bỏ ngoặc (`-'c'`, `-C''`, `"-C"`, `\\-R`, `"-"t` chỉ là `-c`, `-C`, `-R`, `-t`). Luật nằm trên từ đã bỏ
-ngoặc. Một từ "đục" khi phần nguồn của nó có `$`/dấu huyền (nở ra lúc chạy) hay, ngoài ngoặc, `\\`, ngoặc nhọn,
-`*?[` (bash dựng ra từ khác: `git \\push`, `git {push,}`). Ranh giới lệnh là dấu `;`, `&`, `&&`, `||`, `|`, `(`, `)`
-của shlex và xuống dòng; chuyển hướng (`2>&1`, `&>x`, `<<<x`, `<<EOF`) được bỏ qua cùng đích của nó, vì bash bỏ nó khỏi
-argv (`gh 2>&1 pr merge 1` chạy `gh pr merge 1`).
+ngoặc. Một từ "đục" khi phần nguồn của nó có `$`/dấu huyền (nở ra lúc chạy) hay, ngoài ngoặc, ngoặc nhọn, `*?[`
+(bash dựng ra từ khác: `git {push,}`); `\\` ngoài ngoặc thì không, vì shlex bỏ nó đúng như bash (`git pu\\sh`).
+Ranh giới lệnh là dấu `;`, `&`, `&&`, `||`, `|`, `(`, `)` của shlex và xuống dòng; ở gh, chuyển hướng (`2>&1`, `&>x`,
+`<<<x`) được bỏ qua cùng đích của nó, vì bash bỏ nó khỏi argv (`gh 2>&1 pr merge 1` chạy `gh pr merge 1`); ở git thì
+bị chặn (xem dưới).
 
 - gh: một từ kết thúc bằng `gh` (`gh`, `/usr/bin/gh`, `X=gh`) mở một lần xét. Sau nó chỉ được có chuyển hướng và bộ
   chọn repo/host với giá trị trơn (`-R x`, `-Rx`, `--repo x`, `--repo=x`, `--hostname x`, `--hostname=x`; giá trị
@@ -23,25 +24,34 @@ argv (`gh 2>&1 pr merge 1` chạy `gh pr merge 1`).
   một động từ đọc (`GH_READS`; sau động từ chỉ được thêm dấu câu `.,:;!?)`), khi là `search`/`status`, hay khi cả lệnh
   kết thúc bằng `--help`/`-h` (từ trơn, từ trước không là tuỳ chọn, không có `--`/`--end-of-options`; không áp cho
   `api`, `extension`, `copilot`). Từ khác (`gh fix`): cho qua, gh tự báo lệnh lạ. `gh auth status` có một từ `-t`,
-  `-…t…`, `--show-token…` trước ranh giới lệnh kế tiếp bị chặn; khi phần nguồn có `$(`, dấu huyền hay `$'` không cân
-  (shlex có thể tách sai), xét tới hết lệnh.
-- git: một từ kết thúc bằng `git` mở một lần xét. Tuỳ chọn được bỏ qua (`-C`, `-c`, `--git-dir`, … ăn thêm từ sau);
-  từ có `$` được bỏ qua như một tuỳ chọn có thể có; từ đục kiểu `\\`/ngoặc nhọn/`*?[` trước lệnh con bị chặn. Lệnh con
-  `push`, `send-pack`, `http-push`, `subtree … push`, `lfs … push` bị chặn, trừ khi từ duy nhất sau nó là `--help`/`-h`
-  (`http-push`: chỉ `--help`), vì git.c chỉ đổi `git <lệnh> --help` thành `git help <lệnh>` khi `--help` đứng ngay
-  sau lệnh, và parse-options chỉ coi `-h` là trợ giúp khi nó đứng một mình. Tuỳ chọn có giá trị của `subtree` theo
-  OPTS_SPEC của git-subtree (`-P`, `-b`, `-m`, `--prefix`, `--annotate`, `--branch`, `--onto`, `--message`, kể cả
-  viết tắt và chùm `-qP`). Khi một từ trước lệnh con có `$(`/dấu huyền/`$'` không cân (shlex có thể tách sai giá trị
-  `-C "$(echo "a b")"`), hook tìm `push`/`send-pack`/`http-push` ở mọi từ còn lại của lệnh nhập và chặn nếu thấy.
-- Từ có khoảng trắng hay `;&|()` (chữ trong ngoặc, `bash -c '…'`, `"$(…)"`) được đọc lại như một lệnh, sâu tối đa 4
-  tầng, tổng số chữ đọc không quá 4 lần lệnh nhập; vượt thì chặn. Thân heredoc là từ bình thường của lệnh, nên cũng
-  được đọc. Vì vậy lời commit nhắc một lệnh ghi (`-m "fix gh run parsing"`) cũng bị chặn.
-- shlex không tách được (ngoặc lẻ, `\\` ở cuối) mà chữ có `gh`/`git`: chặn.
+  `-…t…`, `--show-token…` hay một từ đục (`$'-t'`, `$@-t`) trước ranh giới lệnh kế tiếp bị chặn; khi phần nguồn có
+  `$(`, dấu huyền hay `$'` không cân (shlex có thể tách sai), xét tới hết lệnh. Chuyển hướng xen giữa bộ chọn và giá
+  trị của nó (`gh -R 2>/dev/null o/r …`) bị chặn.
+- git: một từ kết thúc bằng `git` mở một lần xét. Đầu lệnh (từ sau `git` tới lệnh con, và vùng tuỳ chọn của `git
+  subtree`/`git lfs`) chặn mặc định (controller quyết, vòng sửa 3): chuyển hướng, từ đục (`$X`, `$@`, `$"…"`, `$'…'`,
+  `$(…)`, `$_`, dấu huyền, `<(…)`, ngoặc nhọn, `*?[`, `push$X`), từ shlex có thể tách sai, và `-c help.autocorrect…`
+  đều bị chặn. Riêng giá trị của tuỳ chọn có giá trị chỉ đường dẫn (`-C`, `--git-dir`, `--work-tree`, `-P`, …; không
+  phải `-c`/`--config-env`) được đục khi nó là một từ trọn (`"$PWD"`, `$DIR`, `"$(git rev-parse --show-toplevel)"`).
+  Lệnh con `push`, `send-pack`, `http-push`, `subtree … push`, `lfs … push` bị chặn, trừ khi từ duy nhất sau nó là
+  `--help`/`-h` (`http-push`: chỉ `--help`), vì git.c chỉ đổi `git <lệnh> --help` thành `git help <lệnh>` khi `--help`
+  đứng ngay sau lệnh, và parse-options chỉ coi `-h` là trợ giúp khi nó đứng một mình. Tuỳ chọn có giá trị của
+  `subtree` theo OPTS_SPEC của git-subtree (`-P`, `-b`, `-m`, `--prefix`, `--annotate`, `--branch`, `--onto`,
+  `--message`, kể cả viết tắt và chùm `-qP`).
+- Mọi từ đều được xét, kể cả từ nằm trong `$(…)`, dấu huyền, `<(…)` hay giá trị mà lần xét một lệnh đã đi qua. Từ có
+  tên gh/git dính ngay `$`, dấu huyền hay `(` (`git${IFS}push`, `git$(echo) push`) bị chặn; ở tầng có trình thông dịch
+  (`INTERP`: `bash`, `sh`, `eval`, `xargs`, …) tên dính `\` (`$'git\tpush'`) cũng vậy. `GIT_CONFIG_*=` bị chặn.
+  `xargs gh`/`xargs git` không có lệnh con gõ thẳng bị chặn (lệnh con đến từ đầu vào).
+- Từ có khoảng trắng hay `;&|()` (chữ trong ngoặc, `bash -c '…'`, `"$(…)"`, thân heredoc) được đọc lại như một lệnh,
+  sâu tối đa 4 tầng, tổng số chữ đọc không quá 4 lần lệnh nhập, không quá 1000 từ khác nhau; vượt thì chặn. Chữ trong
+  ngoặc là đối số thường vẫn được đọc lại, vì nhiều lệnh chạy đối số qua shell (`git rebase -x '…'`, `core.editor`):
+  lời commit nhắc một lệnh ghi (`-m "fix gh run parsing"`) cũng bị chặn. Chỉ ngoặc lẻ trong chữ đó (`doesn't`) được bỏ
+  rồi đọc lại; ở tầng có trình thông dịch, và khi có `$'`, shlex không tách được thì chặn.
+- Lệnh nhập dài hơn 100.000 ký tự mà có tên gh/git: chặn (shlex chậm bậc hai trên một từ dài).
 
 Hook chỉ xét git và gh: lệnh ghi của `kubectl` nằm ngoài phạm vi (cụm máy dựa vào profile và chế độ `auto`). Mỗi lần
-`gh`/`git` đi tiếp từ chỗ lần trước dừng, lượt tìm `push` dự phòng và lượt xét `auth status` nhớ chỗ đã tìm, nên cả
-lượt quét tuyến tính. Chỉ thư viện chuẩn. Cổng chạy lệnh đặt hook này trong `--settings` của phiên
-(`hostexec.SETTINGS_JSON`); Task 7 cài tệp vào `STATE/run/hooks/`, nơi hộp không thấy.
+`gh`/`git` xét tối đa 64 từ, lượt xét `auth status` nhớ chỗ đã xét, nên cả lượt quét gần tuyến tính. Chỉ thư viện chuẩn.
+Cổng chạy lệnh đặt hook này trong `--settings` của phiên (`hostexec.SETTINGS_JSON`); Task 7 cài tệp vào
+`STATE/run/hooks/`, nơi hộp không thấy.
 
 LỚP NÀY LÁCH ĐƯỢC, KHÔNG PHẢI RANH GIỚI. Người làm chạy bằng uid của Linh: nó viết được một script gọi `git push`, dùng
 `$(echo git) push`, một alias git, Python, hay `curl` tới API của GitHub; nó cũng sửa được tệp này. Dựng tên lệnh gh/git
@@ -83,16 +93,27 @@ SHOW_TOKEN = re.compile(r"--show-token|-(?!-)[A-Za-z]*t")     # `gh auth status 
 PLAIN = re.compile(r"[\w./:@%+,=-]+\Z")                       # từ của đuôi trợ giúp
 GIT_VALUED = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--exec-path",
               "--attr-source", "--shallow-file", "--super-prefix"}
+GIT_CONFIG = {"-c", "--config-env"}                           # giá trị là cấu hình: không được đục
+AUTOCORRECT = re.compile(r"(?:--config-env=)?help\.autocorrect", re.I)   # git tự sửa `pussh` thành `push`
 # git-subtree (OPTS_SPEC, git 2.53): `P,prefix=`, `annotate=`, `b,branch!=`, `onto=`, `m,message!=`; parse-options nhận
 # cả tên dài viết tắt (`--ann x`) và chùm tuỳ chọn ngắn (`-qP x`).
 SUBTREE_SHORT = {"P", "b", "m"}
 SUBTREE_LONG = ("prefix", "annotate", "branch", "onto", "message")
 PUSHES = ("push", "send-pack", "http-push")
-PUSH_WORD = re.compile(r"(?<![\w-])(push|send-pack|http-push)(?![\w-])")
 SPECIAL = re.compile(r"[$`{}*?\[]")
 # Từ cần đọc lại như một lệnh: có `gh`/`git` theo sau là khoảng trắng hay dấu rồi thêm chữ (`gh` đứng cuối thì không
 # có gì để chặn).
-NESTED_CMD = re.compile(r"g(?:h|it)[\s;&|()<>'\"\\]+[^\s;&|()<>]")
+NESTED_CMD = re.compile(r"(?<![\w-])g(?:h|it)[\s;&|()<>'\"\\]+[^\s;&|()<>]")
+# Tên gh/git dính ngay một phép nở (`git${IFS}push`, `git$(echo) push`): bash tách kết quả thành `git` `push`.
+GLUED_NAME = re.compile(r"(?:^|[^\w-])g(?:h|it)[$`(]")
+# Ở tầng có trình thông dịch, `\` ngay sau tên (`$'git\tpush'`, `printf 'gh\tpr' | sh`) là khoảng trắng viết thoát.
+ESCAPED_NAME = re.compile(r"(?:^|[^\w-])g(?:h|it)\\")
+# Lệnh chạy chuỗi hay đầu vào như script: chữ trong ngoặc ở tầng có chúng được đọc lại nghiêm (không đọc được: chặn).
+INTERP = {"bash", "sh", "zsh", "dash", "ksh", "mksh", "fish", "busybox", "eval", "source", ".", "su", "ssh", "script",
+          "flock", "watch", "trap", "alias", "env", "xargs", "parallel"}
+# Tên gh/git, kể cả khi ngoặc hay `\` chen vào (`g''h`, `gi\t`): lối tắt "không có gh/git" xét bằng nó.
+NAME_SPLICE = re.compile(r"g['\"\\]*(?:h|i['\"\\]*t)")
+MAX_TEXT = 100_000   # lệnh nhập dài hơn mà có gh/git thì chặn: shlex chậm bậc hai trên một từ dài
 WS = "".join(c for c in map(chr, range(0x3001)) if c.isspace())   # bash chỉ tách ở ` \t\n`; tách thêm thì chặn thừa
 PUNCT = "();<>|&"
 WSSET = frozenset(WS)
@@ -102,7 +123,8 @@ _proto.whitespace_split, _proto.commenters, _proto.whitespace = True, "", WS
 _PROTO = {k: v for k, v in vars(_proto).items() if k not in ("instream", "pushback", "_pushback_chars", "filestack")}
 MAX_DEPTH = 4
 MAX_NESTED = 1000    # số từ trong ngoặc được đọc lại như lệnh, cho cả lệnh nhập; quá thì chặn
-MAX_STEPS = 64       # từ xét cho một lần `gh`/`git` (tuỳ chọn, chuyển hướng, đuôi trợ giúp, `auth status`); quá thì chặn
+MAX_STEPS = 64       # từ xét cho một lần `gh`/`git` (tuỳ chọn, chuyển hướng, đuôi trợ giúp, `auth status`); quá: chặn
+MAX_RETRY = 8        # số ngoặc lẻ bỏ đi khi đọc lại chữ trong ngoặc ở tầng không có trình thông dịch
 REASON = ("Blocked by the agent bridge: {what} is not allowed in this session. This run must not push or write to "
           "GitHub; leave the work as local commits on the run branch. Only these read-only gh commands are allowed: "
           "gh issue view|list|status, gh pr view|list|diff|checks|status|checkout, gh repo view|list|clone, "
@@ -111,7 +133,8 @@ REASON = ("Blocked by the agent bridge: {what} is not allowed in this session. T
           "and git push --help or git push -h with nothing else after push (or use git help <cmd>) "
           "(with the verb right after the subcommand and nothing before the subcommand except -R/--repo/--hostname "
           "with a plain value; put -R/--repo after the verb instead, e.g. gh pr view 1 --repo \"$R\"; `gh api` is "
-          "never allowed). The hook also reads quoted text and heredocs, so a commit message that names a gh write "
+          "never allowed; before a git subcommand, no redirection and no word with $, backticks, braces or globs, except a "
+          "plain path value such as -C \"$PWD\"). The hook also reads quoted text and heredocs, so a commit message that names a gh write "
           "command is blocked too: reword the message, or write it to a file with the Write tool (not a Bash "
           "heredoc, which the hook also reads) and commit with `git commit -F <file>`; this does not make the denied "
           "command itself allowed.")
@@ -195,10 +218,10 @@ def _murky(raw: str) -> str:
 
 
 def _unbalanced(raw: str) -> bool:
-    """Phần nguồn có `$(`, dấu huyền hay `$'` mà shlex có thể đã tách sai (ngoặc lồng trong `"$(…)"`)."""
+    """Phần nguồn có `$(` hay dấu huyền lẻ mà shlex có thể đã tách sai (ngoặc lồng trong `"$(…)"`)."""
     if "$" not in raw and "`" not in raw:
         return False
-    return raw.count("$(") > raw.count(")") or raw.count("`") % 2 == 1 or "$'" in raw
+    return raw.count("$(") > raw.count(")") or raw.count("`") % 2 == 1
 
 
 def _lexer(text: str) -> shlex.shlex:
@@ -255,7 +278,6 @@ class Scan:
     def __init__(self, toks: Toks):
         self.t = toks
         self.steps = 0
-        self.searched = len(toks)                             # `fallback` đã tìm từ đây tới hết, không thấy
         self.clean = 0                                        # `auth status` đã xét tới đây, không thấy
 
     def tick(self) -> None:
@@ -267,28 +289,28 @@ class Scan:
         """Hết lệnh ở `j`: hết từ, xuống dòng, hay một dấu không phải chuyển hướng."""
         return j >= len(self.t) or self.t[j].nl or (self.t[j].punct and not self.t[j].redirect)
 
-    def redirs(self, j: int, strict: bool = True) -> tuple[int, str]:
-        """Bỏ qua chuyển hướng từ `j`; trả vị trí sau đó và tên của chuyển hướng có đích đục hay `<(…)` ("" khi không).
-        Không `strict` (git): đích nào cũng bỏ qua, `<(…)` bỏ qua tới ngoặc đóng."""
-        t, words, n = self.t, self.t.words, len(self.t.words)
-        while j < n and (words[j][:1] in "<>&" or words[j].isdigit() and j + 1 < n and words[j + 1][:1] in "<>") \
-                and not t[j].nl:
+    def redir_at(self, j: int) -> str:
+        """Tên chuyển hướng bắt đầu ở `j` (`2>`, `>`, `<(`, `&>`), "" khi không có."""
+        t, words = self.t, self.t.words
+        if j >= len(t) or t[j].nl or not (words[j][:1] in "<>&" or words[j].isdigit()):
+            return ""
+        k = j
+        if not t[k].punct and t[k].text.isdigit() and t[k].core == t[k].text and k + 1 < len(t) and \
+                t[k + 1].redirect and t[k + 1].glued:
+            k += 1                                            # `2>x`: số fd dính ngay dấu chuyển hướng
+        return "".join(t[x].text for x in range(j, k + 1)) if t[k].redirect else ""
+
+    def redirs(self, j: int) -> tuple[int, str]:
+        """Bỏ qua chuyển hướng từ `j`; trả vị trí sau đó và tên chuyển hướng có đích đục hay `<(…)` ("" khi không)."""
+        t = self.t
+        while op := self.redir_at(j):
             self.tick()
-            k = j
-            if not t[k].punct and t[k].text.isdigit() and t[k].core == t[k].text and k + 1 < len(t) and \
-                    t[k + 1].redirect and t[k + 1].glued:
-                k += 1                                        # `2>x`: số fd dính ngay dấu chuyển hướng
-            if not t[k].redirect:
-                return j, ""
-            op = "".join(t[x].text for x in range(j, k + 1))
-            if "(" in t[k].text:
-                if strict:
-                    return j, op
-                j = self.close(k)
-                continue
+            k = j + (len(op) > len(t[j].text))
+            if "(" in op:
+                return j, op
             if k + 1 >= len(t) or t[k + 1].punct or t[k + 1].nl:
                 return k + 1, ""
-            if t[k + 1].murky and strict:
+            if t[k + 1].murky:
                 return j, op
             j = self.word_end(k + 1)
         return j, ""
@@ -316,11 +338,24 @@ class Scan:
             j = self.close(j) if t[j].punct else j + 1
         return j
 
-    def selector(self, j: int) -> int | None:
+    def word(self, j: int) -> str:
+        return _source([self.t[x] for x in range(j, self.word_end(j))])
+
+    def single(self, j: int) -> bool:
+        """`t[j]` là một từ trọn mà shlex không tách: không dính từ sau, không `$(`/dấu huyền lẻ, không `$'`, không
+        ngoặc nhọn, `*?[`: giá trị đục được phép của tuỳ chọn có giá trị (`"$PWD"`, `$DIR`, `"$(git rev-parse …)"`)."""
+        t = self.t[j]
+        return not t.punct and t.murky != "glob" and not t.unbalanced and "$'" not in t.core and \
+            not (j + 1 < len(self.t) and self.t[j + 1].glued)
+
+    def selector(self, j: int) -> int | str | None:
+        """Vị trí sau bộ chọn repo/host ở `j`; None khi không phải bộ chọn; tên để chặn khi có chuyển hướng xen giữa."""
         t = self.t[j]
         if t.punct or t.murky:
             return None
         if t.text in SELECTORS:
+            if op := self.redir_at(j + 1):
+                return f"`gh {t.text} {op}` before the subcommand"
             if not self.end(j + 1) and not self.t[j + 1].punct and _value_ok(self.t[j + 1]):
                 return j + 2
             return None
@@ -346,137 +381,133 @@ class Scan:
             return j
         return None
 
-    def gh(self, k: int) -> tuple[str, int]:
+    def under(self, k: int, name: str) -> bool:
+        """Từ `name` (theo tên tệp) đứng trước `t[k]` trong cùng lệnh đơn; quá MAX_STEPS từ thì coi như có."""
+        t = self.t
+        for n, x in enumerate(range(k - 1, -1, -1)):
+            if n >= MAX_STEPS:
+                return True
+            if t[x + 1].nl or (t[x].punct and not t[x].redirect):
+                return False
+            if t[x].text.rsplit("/", 1)[-1] == name:
+                return True
+        return False
+
+    def gh(self, k: int) -> tuple[str, bool]:
+        """(điều bị cấm hay "", có lệnh con gõ thẳng)."""
         t, j, sel = self.t, k + 1, ""
         while True:
             self.tick()
             j, bad = self.redirs(j)
             if bad:
-                return f"`gh {bad}` before the subcommand", j
+                return f"`gh {bad}` before the subcommand", False
             if self.end(j) or (s := self.selector(j)) is None:
                 break
+            if isinstance(s, str):
+                return s, False
             sel, j = sel or t[j].text, s
         if self.end(j):
-            return (f"`gh {sel}` before the subcommand" if sel else ""), j
+            return (f"`gh {sel}` before the subcommand" if sel else ""), False
         w = t[j]
         if w.murky or w.text == "":
-            return f"`gh {_source([t[x] for x in range(j, self.word_end(j))])}`", j                        # `gh $X pr merge`, `gh '' pr merge`, `gh {pr,merge}`
+            return f"`gh {self.word(j)}`", True                # `gh $X pr merge`, `gh '' pr merge`, `gh {pr,merge}`
         if w.text.startswith("-"):
             if w.text in ("--version", "--help"):
                 after, bad = self.redirs(j + 1)
                 if not bad and self.end(after):
-                    return "", after                          # `gh --version` và không gì sau
+                    return "", True                           # `gh --version` và không gì sau
             flag = FLAG.match(w.core) or FLAG.match(w.text)
-            return f"`gh {flag.group()}` before the subcommand", j
+            return f"`gh {flag.group()}` before the subcommand", True
         sub = SUB.match(w.text)
         if sub is None:
-            return "", j                                      # không phải lệnh gh đã biết: gh báo lệnh lạ
+            return "", True                                   # không phải lệnh gh đã biết: gh báo lệnh lạ
         sub = sub.group(1)
         if len(sub) < len(w.text):
-            return f"`gh {sub}`", j                            # `gh pr/x`, `gh pr.`
+            return f"`gh {sub}`", True                         # `gh pr/x`, `gh pr.`
         if sub in GH_FREE:
-            return "", j + 1
+            return "", True
         jv, _ = self.redirs(j + 1)
         verb = None if self.end(jv) else t[jv]
         read = verb is not None and sub in GH_READS and not verb.murky and any(
             verb.text.startswith(v) and READ_TAIL.match(verb.text, len(v)) for v in GH_READS[sub])
         if not read:
-            if sub not in HELP_NEVER and (e := self.help_tail(j + 1)) is not None:
-                return "", e                                  # `gh pr merge 1 --help`: chỉ in trợ giúp
+            if sub not in HELP_NEVER and self.help_tail(j + 1) is not None:
+                return "", True                               # `gh pr merge 1 --help`: chỉ in trợ giúp
             if sub != "api" and verb is not None and verb.text and not verb.text.startswith("-"):
-                return f"`gh {sub} {verb.text}`", j
-            return f"`gh {sub}`", j
+                return f"`gh {sub} {verb.text}`", True
+            return f"`gh {sub}`", True
         if sub == "auth" and jv + 1 >= self.clean:
-            return self.auth(jv + 1), jv + 1
-        return "", jv + 1
+            return self.auth(jv + 1), True
+        return "", True
 
     def auth(self, j: int) -> str:
-        """`-t`/`--show-token` từ `j` tới ranh giới lệnh thật; nguồn không cân thì tới hết lệnh nhập."""
-        t, depth, whole = self.t, 0, False
-        while j < len(t):
+        """`-t`/`--show-token` hay một từ đục (`$'-t'`, `$@-t`, `$(…)`) từ `j` tới ranh giới lệnh. Mọi `$(`/dấu huyền
+        đều đục, nên shlex có tách sai bên trong chúng thì từ đục đã chặn trước."""
+        t = self.t
+        while j < len(t) and not t[j].nl and not (t[j].punct and not t[j].redirect):
             self.tick()
             x = t[j]
-            if not whole and depth == 0 and x.nl:
-                break
-            if x.punct and not x.redirect:
-                stop = False
-                for c in x.text:
-                    if c == "(":
-                        depth += 1
-                    elif c == ")":
-                        depth -= depth > 0                    # `)` lẻ: có thể là ngoặc của `$(` bị tách sai
-                    elif depth == 0 and not whole:
-                        stop = True                           # `;`, `&`, `|` ở ngoài mọi ngoặc
-                if stop:
-                    break
-            else:
-                if m := SHOW_TOKEN.match(x.text):
-                    return f"`gh auth status {m.group()}`"
-                whole = whole or x.unbalanced
+            if m := SHOW_TOKEN.match(x.text):
+                return f"`gh auth status {m.group()}`"
+            if x.murky:
+                return f"`gh auth status {x.core}`"
             j += 1
         self.clean = j
         return ""
 
-    def git(self, k: int) -> tuple[str, int]:
-        t, j, murk = self.t, k + 1, False
+    def head(self, j: int, name: str, valued) -> tuple[str, int]:
+        """Đi qua tuỳ chọn của `git` (hay `git subtree`/`git lfs`) từ `j` tới lệnh con. Chặn mặc định mọi thứ đục ở
+        đây: chuyển hướng, từ có `$`/dấu huyền/`<(`/ngoặc nhọn/`*?[`, từ shlex có thể tách sai. Chỉ giá trị của tuỳ
+        chọn có giá trị (trừ `-c`/`--config-env`) được đục, khi nó là một từ trọn (`single`). Trả (điều bị cấm,
+        vị trí lệnh con)."""
+        t = self.t
         while True:
             self.tick()
-            j, _ = self.redirs(j, strict=False)
             if self.end(j):
-                return self.fallback(k) if murk else "", j
+                return "", j
+            if op := self.redir_at(j):
+                return f"`{name} {op}` before the subcommand", j
             w = t[j]
-            if w.murky == "glob":
-                return f"`git {w.core}`", j                    # `git \push`, `git {push,}`, `git {-C,.} push`
-            murk = murk or w.unbalanced
-            if w.murky or w.text.startswith("-"):
-                nxt = self.word_end(j)
-                if not w.murky and w.text in GIT_VALUED and not self.end(nxt):
-                    if t[nxt].murky == "glob":
-                        return f"`git {t[nxt].core}`", nxt
-                    murk = murk or t[nxt].unbalanced
-                    nxt = self.word_end(nxt)
-                j = nxt
-                continue
-            break
-        name = w.text
-        if name in ("subtree", "lfs"):
+            if w.murky:
+                attached = w.text.split("=", 1)[0]
+                if not (w.text.startswith("--") and valued(attached) == "path" and
+                        w.core.startswith(attached + "=") and self.single(j)):
+                    return f"`{name} {self.word(j)}`", j      # `git $X push`, `git push$X`, `git {push,}`
+            elif not w.text.startswith("-"):
+                return "", j
+            if AUTOCORRECT.match(w.text):
+                return f"`{name} {w.text}`", j
+            kind = valued(w.text)
             j += 1
-            while True:
-                self.tick()
-                j, _ = self.redirs(j, strict=False)
-                if self.end(j):
-                    return self.fallback(k) if murk else "", j
-                w = t[j]
-                if w.murky == "glob":
-                    return f"`git {name} {w.core}`", j
-                murk = murk or w.unbalanced
-                if w.murky or w.text.startswith("-"):
-                    nxt = self.word_end(j)
-                    if name == "subtree" and not w.murky and _subtree_valued(w.text) and not self.end(nxt):
-                        if t[nxt].murky == "glob":
-                            return f"`git {name} {t[nxt].core}`", nxt
-                        murk = murk or t[nxt].unbalanced
-                        nxt = self.word_end(nxt)
-                    j = nxt
-                    continue
-                break
-            if w.text != "push":
-                return self.fallback(k) if murk else "", j
+            if kind and not self.end(j):
+                if op := self.redir_at(j):
+                    return f"`{name} {w.text} {op}` before the subcommand", j
+                v = t[j]
+                if v.murky and (kind != "path" or not self.single(j)):
+                    return f"`{name} {w.text} {self.word(j)}`", j
+                if kind == "config" and AUTOCORRECT.match(v.text):
+                    return f"`{name} {w.text} {v.text}`", j
+                j += 1
+
+    def git(self, k: int) -> tuple[str, bool]:
+        """(điều bị cấm hay "", có lệnh con gõ thẳng)."""
+        t = self.t
+        what, j = self.head(k + 1, "git", _git_valued)
+        if what or self.end(j):
+            return what, not self.end(j)
+        name = t[j].text
+        if name in ("subtree", "lfs"):
+            what, j = self.head(j + 1, f"git {name}", _subtree_valued if name == "subtree" else _no_value)
+            if what or self.end(j):
+                return what, True
+            if t[j].text != "push":
+                return "", True
             name += " push"
         elif name not in PUSHES:
-            return self.fallback(k) if murk else "", j
-        if (e := self.help_tail(j + 1, ("--help",) if name == "http-push" else ("--help", "-h"))) is not None:
-            return "", e                                      # `git push --help`: chỉ in trợ giúp
-        return f"`git {name}`", j
-
-    def fallback(self, k: int) -> str:
-        """Tách từ có thể đã sai: tìm lệnh đẩy ở mọi từ sau `git` (ở `k`) tới hết lệnh nhập. Đã tìm [searched, hết) mà
-        không thấy, nên chỉ tìm phần mới [k, searched)."""
-        for word in self.t.words[k:self.searched]:
-            if m := PUSH_WORD.search(word):
-                return f"`git {m.group(1)}`"
-        self.searched = min(k, self.searched)
-        return ""
+            return "", True
+        if self.help_tail(j + 1, ("--help",) if name == "http-push" else ("--help", "-h")) is not None:
+            return "", True                                   # `git push --help`: chỉ in trợ giúp
+        return f"`git {name}`", True
 
 
 def _source(toks: list[Tok]) -> str:
@@ -487,18 +518,26 @@ def _value_ok(t: Tok) -> bool:
     return bool(t.text) and not t.murky and t.text[0] not in "-="
 
 
-def _subtree_valued(text: str) -> bool:
-    """Tuỳ chọn của git-subtree ăn từ kế tiếp làm giá trị (kể cả viết tắt `--ann` và chùm `-qP`)."""
+def _git_valued(text: str) -> str:
+    return "config" if text in GIT_CONFIG else "path" if text in GIT_VALUED else ""
+
+
+def _no_value(text: str) -> str:
+    return ""
+
+
+def _subtree_valued(text: str) -> str:
+    """"path" khi tuỳ chọn của git-subtree ăn từ kế tiếp làm giá trị (kể cả viết tắt `--ann` và chùm `-qP`)."""
     if text.startswith("--"):
         name = text[2:]
-        return bool(name) and "=" not in name and any(long.startswith(name) for long in SUBTREE_LONG)
+        return "path" if name and "=" not in name and any(long.startswith(name) for long in SUBTREE_LONG) else ""
     letters = text[1:]
     for i, c in enumerate(letters):
         if c in SUBTREE_SHORT:
-            return i == len(letters) - 1
+            return "path" if i == len(letters) - 1 else ""
         if c not in "hqd":
-            return False                                      # `-S…`: phần sau là khoá ký; chữ lạ: git báo lỗi
-    return False
+            return ""                                         # `-S…`: phần sau là khoá ký; chữ lạ: git báo lỗi
+    return ""
 
 
 class Budget:
@@ -506,30 +545,42 @@ class Budget:
         self.left, self.nested, self.clean = 4 * size + 64, 0, set()   # `clean`: từ đã đọc lại, không thấy gì
 
 
-def _scan(text: str, depth: int, budget: Budget) -> str:
-    if "gh" not in text and "git" not in text:
+def _scan(text: str, depth: int, budget: Budget, strict: bool = True) -> str:
+    """Điều bị cấm đầu tiên trong `text`. `strict`: `text` là script của một trình thông dịch (lệnh nhập, `bash -c`,
+    chữ trong ngoặc ở tầng có `INTERP`), nên shlex không đọc được thì chặn; không `strict` (chữ trong ngoặc là đối số
+    thường: lời commit, `echo "…"`) thì bỏ ngoặc lẻ rồi đọc lại."""
+    if not NAME_SPLICE.search(text):
         return ""
     budget.left -= len(text)
     if budget.left < 0 or depth > MAX_DEPTH:
         return "a `gh`/`git` command nested too deeply to check"
-    try:
-        toks = Toks(text)
-    except ValueError:
+    for _ in range(MAX_RETRY + 1):
+        try:
+            toks = Toks(text)
+            break
+        except ValueError:
+            if strict or "$'" in text or (cut := _unmatched(text)) is None:
+                return "an unparseable `gh`/`git` command (unbalanced quotes or a trailing backslash)"
+            text = text[:cut] + text[cut + 1:]                # ngoặc lẻ trong lời: bỏ nó, đọc phần còn lại
+    else:
         return "an unparseable `gh`/`git` command (unbalanced quotes or a trailing backslash)"
-    scan, words, k = Scan(toks), toks.words, 0
-    while k < len(words):
-        word = words[k]                                       # một dấu của shlex không bao giờ kết thúc bằng chữ
+    scan, words = Scan(toks), toks.words
+    interp = any(w.rsplit("/", 1)[-1] in INTERP for w in words)
+    for k, word in enumerate(words):                          # mọi từ, kể cả trong `$(…)`, `<(…)`, giá trị đã qua
+        if "g" in word and (GLUED_NAME.search(word) or (interp and ESCAPED_NAME.search(word))):
+            return f"`{word}`: a `gh`/`git` name glued to an expansion or escape"
+        if word.startswith("GIT_CONFIG") and "=" in word:
+            return f"`{word.split('=', 1)[0]}=` set for git"   # GIT_CONFIG_COUNT/KEY/VALUE: alias, autocorrect
         if word.endswith(("gh", "git")) and (GH_NAME.search(word) or GIT_NAME.search(word)):
             scan.steps = 0
             try:
-                what, nxt = (scan.gh if GH_NAME.search(word) else scan.git)(k)
+                what, has_sub = (scan.gh if GH_NAME.search(word) else scan.git)(k)
             except TooLong:
                 return f"a `{word}` command with more than {MAX_STEPS} options or words to check"
             if what:
                 return what
-            k = max(k + 1, nxt)
-        else:
-            k += 1
+            if not has_sub and scan.under(k, "xargs"):
+                return f"`xargs {word}` (the subcommand would come from the input)"
     if any(c in text for c in "'\"\\"):                     # chỉ từ có ngoặc hay `\` mới chứa khoảng trắng, `;&|()`
         for word in words:                                    # chữ trong ngoặc, `bash -c '…'`, `"$(…)"`
             if word in budget.clean or not NESTED_CMD.search(word):
@@ -537,10 +588,32 @@ def _scan(text: str, depth: int, budget: Budget) -> str:
             budget.nested += 1
             if budget.nested > MAX_NESTED:
                 return f"more than {MAX_NESTED} quoted `gh`/`git` commands to check"
-            if what := _scan(word, depth + 1, budget):
+            if what := _scan(word, depth + 1, budget, interp):
                 return what
             budget.clean.add(word)
     return ""
+
+
+def _unmatched(text: str) -> int | None:
+    """Chỗ của ngoặc mở không đóng (hay `\\` cuối) theo luật của shlex posix; None khi không thấy."""
+    quote, start, i = "", -1, 0
+    while i < len(text):
+        c = text[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+        elif quote == '"':
+            if c == "\\" and text[i + 1:i + 2] in ('"', "\\"):
+                i += 1
+            elif c == '"':
+                quote = ""
+        elif c in "'\"":
+            quote, start = c, i
+        elif c == "\\":
+            if i == len(text) - 1:
+                return i
+            i += 1
+        i += 1
+    return start if quote else None
 
 
 def denied(command: str) -> str:
@@ -548,7 +621,9 @@ def denied(command: str) -> str:
     `` `gh -b` before the subcommand ``, `` `gh issue` `` khi thiếu động từ, …), hoặc "" khi không có. Bỏ trước các cặp
     `\\` + xuống dòng (nối dòng của shell)."""
     command = command.replace("\\\n", "")
-    return _scan(command, 0, Budget(len(command)))
+    if len(command) > MAX_TEXT and NAME_SPLICE.search(command):
+        return f"a `gh`/`git` command too long to check (over {MAX_TEXT} characters)"
+    return _scan(command, 0, Budget(len(command)), strict=False)
 
 
 def main() -> int:

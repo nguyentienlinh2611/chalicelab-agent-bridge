@@ -596,9 +596,8 @@ def test_hook_allows_read_verb_before_a_closing_quote(cmd):
 @pytest.mark.parametrize("cmd, what", [
     ("gh issue view'x' 1", "`gh issue viewx`"),
     ('gh issue view"x"gh pr close 1', '`gh issue viewxgh`'), ("gh pr view$(gh pr merge 1)", "`gh pr view$`"),
-    # Vòng 2: chữ trong ngoặc được quét lại như một lệnh; ngoặc lẻ trong đó không đọc được nên bị chặn (bash -c chạy
-    # được các dòng trước lỗi cú pháp). Lời commit cần dấu nháy lẻ thì ghi ra tệp và dùng `git commit -F`.
-    ('git commit -m "gh pr view\'s output"', "an unparseable `gh`/`git` command (unbalanced quotes or a trailing backslash)"),
+    # Vòng 3: chữ trong ngoặc là đối số thường thì ngoặc lẻ được bỏ rồi đọc lại: `view's` thành `views`.
+    ('git commit -m "gh pr view\'s output"', "`gh pr views`"),
     ('git commit -m "read gh pr view" && gh pr merge 1', "`gh pr merge`"),
 ])
 def test_hook_still_blocks_a_quote_glued_to_more_text(cmd, what):
@@ -614,8 +613,10 @@ def test_hook_still_blocks_a_quote_glued_to_more_text(cmd, what):
     ("gh >> log pr merge 1", "`gh pr merge`"), ("gh 2>|x pr merge 1", "`gh pr merge`"),
     ("gh >&/dev/null pr merge 1", "`gh pr merge`"), ("gh 3<&- pr merge 1", "`gh pr merge`"),
     ("gh pr 2>/dev/null merge 1", "`gh pr merge`"), ("gh pr>x merge 1", "`gh pr merge`"),
-    ("git 2>/dev/null push", "`git push`"), ("git<x push", "`git push`"),
-    ("GIT_DIR=.git git 2>/dev/null push -f", "`git push`"), ("git -C /x 2>&1 push", "`git push`"),
+    # Vòng 3: ở git, chuyển hướng trước lệnh con bị chặn luôn (không bỏ qua nữa).
+    ("git 2>/dev/null push", "`git 2>` before the subcommand"), ("git<x push", "`git <` before the subcommand"),
+    ("GIT_DIR=.git git 2>/dev/null push -f", "`git 2>` before the subcommand"),
+    ("git -C /x 2>&1 push", "`git 2>&` before the subcommand"),
     # Đích chuyển hướng có ngoặc hay `$`: hook không đọc được, nên chặn trước lệnh con.
     ('gh 2>"$LOG" pr merge 1', "`gh 2>` before the subcommand"),
     ('gh 2> "a b" pr merge 1', "`gh pr merge`"),   # vòng 2: đích có ngoặc nhưng rõ ràng thì bỏ qua được
@@ -627,7 +628,7 @@ def test_hook_sees_through_redirections(cmd, what):
 
 @pytest.mark.parametrize("cmd", [
     "gh pr view 1 2>/dev/null", "gh 2>/dev/null pr view 1", "gh -R o/r 2>&1 issue list", "gh issue list >out.txt",
-    "gh pr 2>&1 view 1", "echo gh >> notes.txt", "git push-docs 2>/dev/null", "git 2>/dev/null status",
+    "gh pr 2>&1 view 1", "echo gh >> notes.txt", "git push-docs 2>/dev/null", "git status 2>/dev/null",
 ])
 def test_hook_allows_reads_with_redirections(cmd):
     p = hook(cmd)
@@ -776,6 +777,13 @@ def test_hook_nested_rescans_are_capped():
     assert_blocked_as(" ".join(f'"gh x{i} y"' for i in range(1001)), "more than 1000 quoted `gh`/`git` commands to check")
 
 
+def test_hook_long_input_is_capped():
+    # shlex chậm bậc hai trên một từ dài: quá 100.000 ký tự mà có gh/git thì chặn, không quét.
+    assert hook("git status " + "x" * 99_000).returncode == 0
+    assert_blocked_as("git status " + "x" * 100_000, "a `gh`/`git` command too long to check (over 100000 characters)")
+    assert hook("echo " + "x" * 200_000).returncode == 0
+
+
 # Bảng ca (Task 14, spec mục 17.3): `deny` phải bị chặn và lời chặn nêu `names`; `allow` và `gap` phải qua. `gap` là
 # đường lách đã ghi trong tài liệu: lệnh có ghi, hook cho qua. `tests/test_hook_oracle.py` chạy cùng bảng trong bwrap.
 HOOK_CASES = [json.loads(line) for line in
@@ -795,7 +803,7 @@ def test_hook_case_table_has_every_group():
     groups = {c["group"] for c in HOOK_CASES}
     assert groups == {"heredoc", "quote", "commit_message", "literal_text", "options_before_sub", "redirection",
                       "substitution", "continuation", "unicode", "bash_c", "gh_allowlist", "git_push_family",
-                      "documented_gap", "round2"}
+                      "documented_gap", "round2", "round3"}
     assert len(HOOK_CASES) >= 80 and all(c["expect"] in ("deny", "allow", "gap") for c in HOOK_CASES)
     assert all(("names" in c) == (c["expect"] == "deny") for c in HOOK_CASES)
 

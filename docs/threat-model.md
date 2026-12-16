@@ -89,36 +89,47 @@ bị chặn, trừ `gh issue view|list|status`, `gh pr view|list|diff|checks|sta
 đọc issue; mở rộng 16/12; `checkout`, `clone`, `watch`, `download` chỉ ghi máy này). Lệnh gh hay lệnh đẩy git kết thúc
 bằng `--help`/`-h` chỉ in trợ giúp nên qua (gh: từ trước nó không là tuỳ chọn, không `--`/`--end-of-options`, trừ
 `gh api`, `gh extension`, `gh copilot`; git: `--help`/`-h` là từ duy nhất sau lệnh đẩy, `http-push` chỉ `--help`). `gh api` luôn bị chặn (ghi được bằng `-X`/`-f`); `gh alias`, `gh extension`, `gh secret`, `gh workflow run`, `gh run rerun`, … đều bị chặn. Một từ
-sau `gh` không phải lệnh gh nào (chữ thường) thì cho qua. Hook tách lệnh bằng bộ tách từ của thư viện chuẩn
-(`shlex`, kiểu POSIX, có dấu `;&|()<>`), rồi áp luật lên từ đã bỏ ngoặc: `-'c'`, `"-C"`, `\-R`, `gh pr "list"` là đúng
-`-c`, `-C`, `-R`, `gh pr list`, như bash thấy. Ranh giới lệnh là các dấu của shlex (`;`, `&&`, `||`, `|`, `&`, `(`, `)`)
-và xuống dòng. Một từ là **đục** khi nguồn của nó có `$`, dấu huyền, hay (ngoài ngoặc) ngoặc nhọn hay `*?[`: bash nở
-nó ra thứ khác lúc chạy. `\` ngoài ngoặc không làm từ đục vì shlex bỏ nó đúng như bash (`git pu\sh` là `git push`).
-Từ đục, hay từ rỗng, ở chỗ lệnh con của gh bị chặn và nêu nguyên từ (`gh $X pr merge`, `gh '' pr merge`,
-`gh {pr,merge}`); với git, từ có ngoặc nhọn hay `*?[` trước lệnh đẩy bị chặn (`git {push,}`, `git {-C,.} push`), còn từ
-có `$` được coi như tuỳ chọn. shlex không hiểu `$(…)`, dấu huyền và `$'…'`, nên khi một từ trước lệnh con có `$(` lẻ,
-dấu huyền lẻ hay `$'` (shlex có thể đã tách sai) hook tìm lệnh đẩy ở mọi từ sau `git` tới hết lệnh nhập
-(`git $'push'`, `git --git-dir="$(echo "a b")" push` bị chặn), và `gh auth status` xét `-t` tới hết lệnh nhập. Mọi từ
-còn chứa khoảng trắng hay `;&|()` sau khi bỏ ngoặc (chữ trong ngoặc, `bash -c '…'`, thân heredoc, `"$(…)"`) được đọc lại
-như một lệnh, sâu tối đa 4 lớp; nên lời commit nhắc một lệnh ghi bị chặn: người làm viết lời commit ra tệp bằng công cụ
-Write rồi `git commit -F <tệp>`. Chặn luôn, không đoán: shlex báo lỗi (ngoặc lẻ, `\` cuối) trên chữ có `gh`/`git`
-(kể cả `git commit -m "gh pr view's output"`, vì `bash -c` chạy được các dòng trước lỗi cú pháp); quá 64 tuỳ chọn hay từ
-phải xét sau một `gh`/`git`; đọc lại quá 4 lớp, quá 4 lần độ dài lệnh nhập, hay quá 1.000 từ trong ngoặc khác nhau.
-Chuyển hướng (`2>/dev/null`, `2>&1`, `&>x`, `<<<x`) được bỏ qua khi tìm lệnh con và `push`, vì bash bỏ chúng khỏi argv;
-với gh, đích đục hay `<(…)` bị chặn trước lệnh con; với git, đích nào cũng được bỏ qua nên `git 2>"$LOG" push` vẫn bị
-chặn. Giữa `gh` và lệnh con chỉ được có `-R`/`--repo`/`--hostname` với giá trị không đục, không bắt đầu bằng `-`/`=`;
-mọi tuỳ chọn khác ở đó bị chặn, vì cobra bỏ qua giá trị của tuỳ chọn lạ rồi tìm lệnh con thật (`gh -b x pr merge 1`); chỉ
-`gh --version`/`gh --help` trần được qua. Động từ đọc phải là cả từ ngay sau lệnh con, có thể kèm `,` `.` `:` `;` `!`
-`?` `)` ở cuối (lời commit: `gh issue view,`); dài hơn (`viewer`, `view-x`, `view'x'` = `viewx`) hay đục thì bị chặn.
-Giá trị của tuỳ chọn git (`-C`, `-c`, `--git-dir`, …) và của git-subtree (`-P`/`--prefix`, `--annotate`, `-b`/`--branch`,
-`--onto`, `-m`/`--message`, theo OPTS_SPEC của git 2.53, kể cả tên dài viết tắt `--ann` và chùm `-qP`; `-S` ăn phần còn
-lại của chùm) được bỏ qua khi tìm lệnh đẩy. Ghép tên lệnh gh/git bằng ngoặc nhọn hay `$(…)` (`{gh,pr,merge}`,
-`$(echo git) push`) và ngoặc trong `bash -c` (`bash -c 'g''h pr merge'`) vẫn lọt: ngoài phạm vi. Nó cũng không
-chặn một script hay alias git gọi push, một `claude -p` lồng, Python hay `curl` tới API của GitHub. Lệnh ghi của
-`kubectl` (`apply`, `delete`, `rollout restart`, …) nằm ngoài phạm vi của hook: hook chỉ xét git và gh, cụm máy dựa vào
-profile và chế độ `auto` (controller quyết 16/12/2026). Bảng ca `tests/data/hook_cases.jsonl` ghi các đường lách này là
-dòng `gap`; `tests/test_hook_oracle.py` chạy từng dòng thật trong bwrap không mạng với gh/git/kubectl/curl giả để chắc
-rằng dòng `allow` không ghi và dòng `gap` vẫn ghi; `tests/hook_mutants.py` (chạy tay) đột biến hook và đòi mọi bản chết.
+sau `gh` không phải lệnh gh nào (chữ thường) thì cho qua. Hook tách lệnh bằng bộ tách từ của thư viện chuẩn (`shlex`,
+kiểu POSIX, có dấu `;&|()<>`), rồi áp luật lên từ đã bỏ ngoặc: `-'c'`, `"-C"`, `\-R`, `gh pr "list"` là đúng `-c`, `-C`,
+`-R`, `gh pr list`, như bash thấy. Ranh giới lệnh là các dấu của shlex (`;`, `&&`, `||`, `|`, `&`, `(`, `)`) và xuống
+dòng. Một từ là **đục** khi nguồn của nó có `$`, dấu huyền, hay (ngoài ngoặc) ngoặc nhọn hay `*?[`: bash nở nó ra thứ
+khác lúc chạy. `\` ngoài ngoặc không làm từ đục vì shlex bỏ nó đúng như bash (`git pu\sh` là `git push`). Đầu lệnh (từ
+sau `gh`/`git` tới lệnh con) **chặn mặc định** (controller quyết ở vòng sửa 3 của Task 14): từ đục hay rỗng ở chỗ lệnh
+con của gh, mọi từ đục trước lệnh con của git và trong vùng tuỳ chọn của `git subtree`/`git lfs` (`git $X push`, `git
+$"push"`, `git $(echo push)`, `git push$X`, `git $_`, `git {push,}`), mọi chuyển hướng trước lệnh con của git (`git
+2>/dev/null status` cũng bị chặn), chuyển hướng xen giữa `-R`/`--repo` và giá trị của nó, và `-c help.autocorrect…` đều
+bị chặn. Riêng giá trị của tuỳ chọn git chỉ đường dẫn (`-C`, `--git-dir`, `--work-tree`, `-P`, …; không phải
+`-c`/`--config-env`) được đục khi nó là một từ trọn: `git -C "$PWD" status`, `git -C "$(git rev-parse --show-toplevel)"
+status` qua; `git -C $(case …) push`, `git -C <(true) push` thì không. Mọi từ được xét như một lệnh có thể có, kể cả từ
+nằm trong `$(…)`, dấu huyền hay `<(…)` mà lần xét đầu lệnh đã đi qua (`git -C $(git push) status` bị chặn). Từ có tên
+gh/git dính ngay `$`, dấu huyền hay `(` bị chặn (`git${IFS}push`, `git$(echo) push`); ở tầng có trình thông dịch
+(`bash`, `sh`, `eval`, `xargs`, `env`, `ssh`, …) tên dính `\` cũng vậy (`bash -c $'git\tpush'`, `printf 'gh\tpr merge 1'
+| sh`). Tên ghép bằng ngoặc hay `\` (`g''h`, `gi\t`, `/usr/bin/g''it`) được tìm thấy như tên thường. `gh auth status`
+chặn `-t`/`--show-token` và mọi từ đục (`$'-t'`, `$@-t`, `$(…)`) tới ranh giới lệnh. Mọi từ còn chứa khoảng trắng hay
+`;&|()` sau khi bỏ ngoặc (chữ trong ngoặc, `bash -c '…'`, thân heredoc, `"$(…)"`) được đọc lại như một lệnh, sâu tối
+đa 4 lớp. Chữ đó được đọc lại kể cả khi chỉ là đối số, vì
+nhiều lệnh chạy đối số của mình qua shell (`git rebase -x '…'`, `git -c core.editor='…'`), nên lời commit nhắc một lệnh
+ghi bị chặn: người làm viết lời commit ra tệp bằng công cụ Write rồi `git commit -F <tệp>`. Ngoặc lẻ trong chữ đó
+(`doesn't`, `it's`) được bỏ rồi đọc lại, nên lời commit thường (kể cả dạng `-m "$(cat <<'EOF' … EOF)"`) qua; ở tầng có
+trình thông dịch, hay khi có `$'`, ngoặc lẻ là chặn. Chặn luôn, không đoán: quá 64 tuỳ chọn hay từ phải xét sau một
+`gh`/`git`; đọc lại quá 4 lớp, quá 4 lần độ dài lệnh nhập, hay quá 1.000 từ trong ngoặc khác nhau; lệnh nhập dài hơn
+100.000 ký tự có tên gh/git. Với gh, chuyển hướng trước lệnh con được bỏ qua (bash bỏ chúng khỏi argv), trừ khi đích đục
+hay là `<(…)`. Giữa `gh` và lệnh con chỉ được có `-R`/`--repo`/`--hostname` với giá trị không đục, không bắt đầu bằng
+`-`/`=`; mọi tuỳ chọn khác ở đó bị chặn, vì cobra bỏ qua giá trị của tuỳ chọn lạ rồi tìm lệnh con thật (`gh -b x pr
+merge 1`); chỉ `gh --version`/`gh --help` trần được qua. Động từ đọc phải là cả từ ngay sau lệnh con, có thể kèm `,` `.`
+`:` `;` `!` `?` `)` ở cuối (lời commit: `gh issue view,`); dài hơn (`viewer`, `view-x`, `view'x'` = `viewx`) hay đục thì
+bị chặn. Giá trị của tuỳ chọn git (`-C`, `-c`, `--git-dir`, …) và của git-subtree (`-P`/`--prefix`, `--annotate`,
+`-b`/`--branch`, `--onto`, `-m`/`--message`, theo OPTS_SPEC của git 2.53, kể cả tên dài viết tắt `--ann` và chùm `-qP`;
+`-S` ăn phần còn lại của chùm) được bỏ qua khi tìm lệnh đẩy. `xargs git`/`xargs gh` không có lệnh con gõ thẳng (lệnh con
+đến từ đầu vào) và `GIT_CONFIG_*=` (alias, autocorrect qua biến môi trường) bị chặn. Dựng tên lệnh gh/git lúc chạy
+(`{gh,pr,merge}`, `$(echo git) push`, `cmd=gh; $cmd pr merge 1`) vẫn lọt: ngoài phạm vi. Nó cũng không chặn một script
+hay alias git gọi push (`git -c alias.p=push p`), một `claude -p` lồng, Python hay `curl` tới API của GitHub;
+`help.autocorrect` chỉ bị chặn khi đặt trên dòng lệnh hay `GIT_CONFIG_*`, không khi nằm trong tệp cấu hình git (Linh
+chưa đặt nó). Lệnh ghi của `kubectl` (`apply`, `delete`, `rollout restart`, …) nằm ngoài phạm vi của hook: hook chỉ xét
+git và gh, cụm máy dựa vào profile và chế độ `auto` (controller quyết 16/12/2026). Bảng ca `tests/data/hook_cases.jsonl`
+ghi các đường lách này là dòng `gap`; `tests/test_hook_oracle.py` chạy từng dòng thật trong bwrap không mạng với
+gh/git/kubectl/curl giả để chắc rằng dòng `allow` không ghi và dòng `gap` vẫn ghi; `tests/hook_mutants.py` (chạy tay)
+đột biến hook và đòi mọi bản chết.
 
 ### Những gì có thật, và giới hạn của chúng
 

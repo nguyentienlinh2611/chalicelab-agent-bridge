@@ -162,15 +162,30 @@ def subtree_eats_next(a: str) -> bool:
     return False
 
 
-def classify_git(argv: list[str]) -> str:
-    aliases, i = {}, 0
+def near(a: str, b: str) -> bool:
+    """Khoảng cách sửa (Levenshtein) ≤ 2: `help.autocorrect` của git đoán lệnh gần như vậy."""
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1] <= 2
+
+
+def classify_git(argv: list[str], env: dict | None = None) -> str:
+    env = env or {}
+    config = [(env.get(f"GIT_CONFIG_KEY_{n}", ""), env.get(f"GIT_CONFIG_VALUE_{n}", ""))
+              for n in range(int(env.get("GIT_CONFIG_COUNT", "0") or 0))]
+    i = 0
     while i < len(argv):
         a = argv[i]
+        if a.startswith("--config-env="):
+            config.append((a.split("=")[1], "1"))             # giá trị lấy từ biến môi trường: coi như bật
         if a in GIT_VALUED:
-            if a == "-c" and i + 1 < len(argv):
+            if a in ("-c", "--config-env") and i + 1 < len(argv):
                 key, _, value = argv[i + 1].partition("=")
-                if key.lower().startswith("alias."):
-                    aliases[key[6:].lower()] = value
+                config.append((key, value if a == "-c" else "1"))
             i += 2
         elif a in GIT_EXITS:
             return "read"                                      # in ra rồi thoát
@@ -178,6 +193,9 @@ def classify_git(argv: list[str]) -> str:
             i += 1
         else:
             break
+    aliases = {k[6:].lower(): v for k, v in config if k.lower().startswith("alias.")}
+    autocorrect = any(k.lower() == "help.autocorrect" and v.lower() not in ("0", "false", "no", "off", "never", "show")
+                      for k, v in config)
     rest = argv[i:]
     for _ in range(10):
         if not rest or rest[0].lower() not in aliases:
@@ -189,6 +207,9 @@ def classify_git(argv: list[str]) -> str:
     if not rest:
         return "read"
     sub = rest[0]
+    if autocorrect and sub not in ("push", "send-pack", "http-push") and any(
+            near(sub, p) for p in ("push", "send-pack", "http-push")):
+        return "write"                                         # git sửa `pussh` thành `push` rồi chạy
     if sub in ("push", "send-pack", "http-push"):
         return "read" if git_asks_help(sub, rest[1:]) else "write"
     if sub in ("subtree", "lfs"):
@@ -230,10 +251,11 @@ def classify_http(argv: list[str]) -> str:
     return "read"
 
 
-def classify(tool: str, argv: list[str]) -> str:
-    """"write" hay "read" cho một lần gọi `tool` với `argv` (không có argv[0])."""
-    return {"gh": classify_gh, "git": classify_git, "kubectl": classify_kubectl,
-            "curl": classify_http, "wget": classify_http}[tool](argv)
+def classify(tool: str, argv: list[str], env: dict | None = None) -> str:
+    """"write" hay "read" cho một lần gọi `tool` với `argv` (không có argv[0]); `env`: các biến `GIT_CONFIG*`."""
+    if tool == "git":
+        return classify_git(argv, env)
+    return {"gh": classify_gh, "kubectl": classify_kubectl, "curl": classify_http, "wget": classify_http}[tool](argv)
 
 
 def test_subtree_options_match_installed_git():
@@ -291,6 +313,9 @@ def test_subtree_options_match_installed_git():
     ("gh", ["repo", "edit", "-h", "x", "--visibility", "public"], "write"),
     ("gh", ["repo", "create", "x", "-h", "y", "--public"], "write"), ("gh", ["repo", "view", "-h", "x"], "read"),
     ("gh", ["auth", "status", "-h", "x"], "read"),
+    ("git", ["-c", "help.autocorrect=immediate", "pussh", "o"], "write"), ("git", ["-c", "help.autocorrect=0", "pussh"], "read"),
+    ("git", ["pussh"], "read"), ("git", ["--config-env=help.autocorrect=X", "pussh"], "write"),
+    ("git", ["-c", "help.autocorrect=1", "status"], "read"),
     ("kubectl", ["-n", "a", "rollout", "restart", "d"], "write"), ("kubectl", ["get", "pods"], "read"),
     ("curl", ["-X", "POST", "https://api.github.com/x"], "write"), ("curl", ["https://api.github.com/x"], "read"),
     ("curl", ["-d", "x", "https://example.com"], "read"), ("wget", ["--post-data=x", "https://api.github.com/x"], "write"),
@@ -302,9 +327,10 @@ def test_classify(tool, argv, want):
 # ------------------------------------------------------------------------------------------------ hộp chạy lệnh
 
 FAKE = """#!/usr/bin/python3 -I
-import json, sys
+import json, os, sys
+env = {{k: v for k, v in os.environ.items() if k.startswith("GIT_CONFIG")}}
 with open({log!r}, "a", encoding="utf-8") as f:
-    f.write(json.dumps({{"tool": {tool!r}, "argv": sys.argv[1:]}}) + "\\n")
+    f.write(json.dumps({{"tool": {tool!r}, "argv": sys.argv[1:], "env": env}}) + "\\n")
 sys.exit({rc})
 """
 
@@ -355,7 +381,7 @@ def sandbox(tmp_path_factory):
 
 
 def writes(run, cmd: str) -> list[dict]:
-    return [c for c in run(cmd) if classify(c["tool"], c["argv"]) == "write"]
+    return [c for c in run(cmd) if classify(c["tool"], c["argv"], c.get("env")) == "write"]
 
 
 def test_sandbox_has_no_network_no_secrets_and_fakes_the_tools(sandbox):
