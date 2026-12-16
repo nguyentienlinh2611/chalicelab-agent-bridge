@@ -3499,3 +3499,63 @@ def test_plan_hint_reaches_telegram_plan_text(host_state):
            "step_timeout_seconds": 1, "worst_case_minutes": 1, "continue_run": "", "abandons": "", "objective": "o",
            "criteria": "c"}                                            # tệp chờ duyệt cũ, chưa có plan_hint
     assert "Gợi ý" not in telegram.plan_text("ref", old)
+
+
+def test_policy_conflict_closes_the_chains_earlier_question(state, clock):
+    """Fix 1 (review adversarial): A hỏi, B nối tiếp A rồi dừng vì xung đột. Câu hỏi của A đã đóng: nối tiếp A bị từ chối
+    bằng POLICY_NOTE, và list_workspaces không còn mời nối tiếp nó."""
+    c = plans(state)
+    rid = asking(state, c)
+    assert {w["name"]: w for w in gateway.list_workspaces()["workspaces"]}["demo"]["open_question"]["run_id"] == rid
+    b = continuation(state, c, clock, rid, "Giữ.")
+    result(b, status="escalated:policy_conflict", conflict="needs gh issue comment", conflict_at_step="propose",
+           conflict_by="executor")
+    for run_id in (b, rid):
+        with pytest.raises(gateway.Refused, match=re.escape(gateway.POLICY_NOTE)):
+            gateway.start_workflow(workspace="demo", continue_run=run_id, answer="go ahead anyway")
+    assert {w["name"]: w for w in gateway.list_workspaces()["workspaces"]}["demo"]["open_question"] is None
+    assert runs.CHAIN_CLOSERS == ("approved", "escalated:policy_conflict")
+
+
+def test_host_policy_conflict_closes_the_chains_earlier_question(host_state):
+    hs = host_state
+    chain = asked_host_run(hs)
+    listed = {w["name"]: w for w in gateway.list_workspaces()["workspaces"]}["cl"]["open_questions"]
+    assert [q["run_id"] for q in listed] == [chain.id]
+    hs.clock.now += 1
+    hstart(continue_run=chain.id, answer="A")
+    approve_all()
+    hs.clock.now += 1
+    r = hstart(continue_run=chain.id, answer="A")
+    result(r["run_id"], status="escalated:policy_conflict", conflict="needs gh issue comment",
+           conflict_at_step="review-1", conflict_by="reviewer")
+    cao_state(hs, r["run_id"], "completed")
+    hs.clock.now += 1
+    finalize.finalize(gateway.BOOK, r["run_id"], now=hs.clock.now, result_of=gateway._result_file)
+    for run_id in (r["run_id"], chain.id):
+        with pytest.raises(gateway.Refused, match=re.escape(gateway.POLICY_NOTE)):
+            hstart(continue_run=run_id, answer="B")
+    assert {w["name"]: w for w in gateway.list_workspaces()["workspaces"]}["cl"]["open_questions"] == []
+
+
+TOK = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+
+
+def test_a_secret_split_by_a_screen_wrap_is_hidden(state):
+    """Kịch bản nối các hàng của đoạn bằng một khoảng trắng: bí mật bị ngắt dòng vẫn bị che, ở đoạn xung đột lẫn câu hỏi."""
+    state.fake.reply = lambda m, p, kw: {"run_id": "r1", "state": "completed", "steps": []}
+    split = f"needs gh issue comment with token {TOK[:20]} {TOK[20:]} then stop"
+    result("r1", status="escalated:policy_conflict", conflict=split, conflict_at_step="propose", conflict_by="executor")
+    text = gateway.get_workflow_result(run_id="r1")["policy_conflict"]["text"]
+    assert text == "needs gh issue comment with token [REDACTED] then stop"
+    result("r1", status="escalated:needs_input", question=split)
+    assert TOK[20:] not in gateway.get_workflow_status(run_id="r1")["needs_input"]["question"]
+    assert gateway._agent_text("Giữ tên cũ   hay đổi? token " + TOK) == "Giữ tên cũ hay đổi? token [REDACTED]"
+    assert gateway._agent_text("a b c") == "a b c"
+
+
+def test_plan_hint_is_redacted(host_state):
+    r = hstart(criteria=f"gh issue {TOK}\ngh issue \x1b[2J\u202ecomment")
+    assert TOK not in json.dumps(r["plan_hint"]) and "[REDACTED]" in r["plan_hint"][0]
+    assert "\x1b" not in r["plan_hint"][1] and "\\u001b" in r["plan_hint"][1]
+    assert TOK not in host_state.telegram[-1].split("Gợi ý")[1]

@@ -485,10 +485,29 @@ def _result_file(run_id: str) -> dict | None:
     return res if isinstance(res, dict) else None
 
 
+def _unwrapped(text: str) -> str:
+    """Che cả bí mật bị màn hình ngắt dòng: kịch bản nối các hàng của một đoạn bằng một khoảng trắng, nên mỗi khoảng
+    trắng có thể là chỗ ngắt. Hai từ liền nhau mà ghép lại (bỏ khoảng trắng) thành bí mật thì cả hai thành [REDACTED]."""
+    words = text.split(" ")
+    hit = {j for i in range(len(words) - 1) if redact(words[i] + words[i + 1]) != words[i] + words[i + 1]
+           for j in (i, i + 1)}
+    if not hit:
+        return text
+    out: list[str] = []
+    for i, w in enumerate(words):
+        if i not in hit:
+            out.append(w)
+        elif not out or out[-1] != "[REDACTED]":
+            out.append("[REDACTED]")
+    return " ".join(out)
+
+
 def _agent_text(v: object) -> str:
-    """Chữ do agent viết trong tệp kết quả (câu hỏi, đoạn xung đột), đã che bí mật rồi chuẩn hoá; rỗng nếu sai kiểu.
-    Chỉ là dữ liệu."""
-    return runs.normalise(redact(runs.normalise(v[:20_000]))).strip() if isinstance(v, str) else ""
+    """Chữ do agent viết trong tệp kết quả (câu hỏi, đoạn xung đột): che bí mật (cả bí mật bị ngắt dòng) như các dòng
+    lệnh kiểm (`redact(plain_line(…))`), rồi chuẩn hoá; rỗng nếu sai kiểu. Chỉ là dữ liệu."""
+    if not isinstance(v, str):
+        return ""
+    return runs.normalise(_unwrapped(runs.normalise(redact(runs.plain_line(runs.normalise(v[:20_000])))))).strip()
 
 
 def _question(res: dict | None) -> str:
@@ -506,6 +525,21 @@ def _policy_conflict(res: dict | None) -> dict:
     return {"policy_conflict": {"text": _agent_text(res.get("conflict")),
                                 "at_step": step if isinstance(step, str) and STEP.fullmatch(step) else "",
                                 "by": by if isinstance(by, str) and by in CONFLICT_BY else "", "note": POLICY_NOTE}}
+
+
+def _closed_note(entries: list[dict], chain: str, continue_run: str) -> str:
+    """Vì sao câu hỏi của chuỗi đã đóng: run đóng nó sau cùng là `approved`, hay `escalated:policy_conflict` (khi đó
+    chính POLICY_NOTE: việc phải viết lại thành run mới, kể cả khi nối tiếp một câu hỏi cũ hơn của chuỗi)."""
+    last = None
+    for e in entries:
+        if e["chain"] == chain:
+            res = _result_file(e["run_id"])
+            status = res.get("status") if isinstance(res, dict) else None
+            if status in runs.CHAIN_CLOSERS:
+                last = status
+    if last == "escalated:policy_conflict":
+        return POLICY_NOTE
+    return f"the question of run {continue_run} is closed: the work was approved in a later run"
 
 
 def _hook_denied():
@@ -545,7 +579,7 @@ def _plan_hint(objective: str, criteria: str, *, host: bool) -> list[str]:
             except Exception:  # noqa: BLE001
                 return [HINT_UNCHECKED]
             if isinstance(token, str) and token:
-                out.append(runs.plain_line(HINT.format(what=f"{what} {n}", token=token[:200])))
+                out.append(redact(runs.plain_line(HINT.format(what=f"{what} {n}", token=token[:200]))))
     return out[:HINT_MAX] + ([f"and {len(out) - HINT_MAX} more"] if len(out) > HINT_MAX else [])
 
 
@@ -782,7 +816,7 @@ def _continued(workspace: str, continue_run: str) -> dict:
                       "its question can no longer be continued")
     oq = runs.open_question(entries, _result_file)
     if oq is None:
-        raise Refused(f"the question of run {continue_run} is closed: the work was approved in a later run")
+        raise Refused(_closed_note(entries, entry["chain"], continue_run))
     if oq["run_id"] != continue_run:
         raise Refused(f"the open question of this work is now in run {oq['run_id']}")
     i = entry["inputs"]
@@ -1003,7 +1037,7 @@ def _continued_host(workspace: str, continue_run: str, h: dict) -> dict:
     mine = {e["run_id"] for e in entries if e["chain"] == entry["chain"]}
     oq = next((q for q in runs.open_questions(entries, _result_file) if q["run_id"] in mine), None)
     if oq is None:
-        raise Refused(f"the question of run {continue_run} is closed: the work was approved in a later run")
+        raise Refused(_closed_note(entries, entry["chain"], continue_run))
     if oq["run_id"] != continue_run:
         raise Refused(f"the open question of this work is now in run {oq['run_id']}")
     i, first = entry["inputs"], runs.book_read(BOOK, entry["chain"])
@@ -1447,7 +1481,8 @@ def get_workflow_result(*, run_id: str) -> dict:
     commit list, diff stat, and the exit code of the check command the workflow ran itself. needs_input carries the
     coding agent's question for the user when it stopped to ask one: show it word for word and never answer it
     yourself. policy_conflict (status escalated:policy_conflict) carries an agent's report that a criterion can only
-    be met by a forbidden action, with a fixed note: rewrite the task and start a new run; it cannot be continued. For a step that timed out the script closes the step's terminal at once (terminal_closed: closed,
+    be met by a forbidden action, with a fixed note: rewrite the task and start a new run; it cannot be continued.
+    For a step that timed out the script closes the step's terminal at once (terminal_closed: closed,
     skipped, unreachable or http_<code>; anything but closed means the agent may still be running). screen_tail is
     at most the last 40 lines of its screen, from its saved transcript or, if the terminal is still open, as read now
     (screen_captured_at says when); null with a screen_note when neither exists.

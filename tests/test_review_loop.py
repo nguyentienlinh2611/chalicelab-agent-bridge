@@ -1342,9 +1342,25 @@ SHAPES = [(FIX / f"step-output-{s}.txt").read_text() for s in ("clean", "panel",
     "Summary.\n\nNEEDS_INPUT:" + RAW_TAIL, "NEEDS_INPUT: a\n\nmore\n\nNEEDS_INPUT: b", "Summary.\n\n● NEEDS_INPUT: c?"]
 
 
+def old_question(wf, text):
+    """Thân `question()` trước Task 12, chép nguyên văn (đóng băng): bản rút ra phải cho đúng kết quả này."""
+    rows = [wf.ANSI.sub("", r).replace("│", " ").strip() for r in (text or "").split("\n")]
+    hits = [k for k, r in enumerate(rows) if wf.ASK.match(r)]
+    if not hits:
+        return None
+    k = j = hits[-1]
+    while j < len(rows) and wf.WORD.search(rows[j]):
+        j += 1
+    after = rows[j:]
+    tail = [r for r in after if wf.WORD.search(r)]
+    if tail and not (len(tail) <= wf.CHROME_TEXT_ROWS and any(wf.RULE.match(r) for r in after)):
+        return None
+    return wf.normalise(" ".join([wf.ASK.match(rows[k]).group(1), *rows[k + 1:j]])) or None
+
+
 @pytest.mark.parametrize("text", SHAPES)
 def test_marker_paragraph_matches_question_rules(wf, text):
-    assert wf.question(text) == wf.marker_paragraph(text, wf.ASK)
+    assert wf.question(text) == wf.marker_paragraph(text, wf.ASK) == old_question(wf, text)
     if text in SHAPES[:3]:                                                    # ba dạng màn hình thật
         assert wf.question(text) == wf.normalise(QUESTION)
     # cùng luật cho dấu xung đột: đổi tên dấu, kết quả y như câu hỏi
@@ -1379,17 +1395,21 @@ def test_reviewer_conflict_stops_the_run(wf, monkeypatch, at, reviews):
                      executor={at: "Findings: criterion 2 asks for a GitHub comment.\n\n" + conflict(before="")})
     assert (out["status"], out["conflict_by"], out["conflict_at_step"]) == ("escalated:policy_conflict", "reviewer", at)
     assert calls[-1]["step_id"] == at and "check" not in jobs(wf) and jobs(wf)[-1] == "finish"
-    # một dòng VERDICT trước đoạn xung đột không thắng nó; đoạn xung đột trước dòng VERDICT thì không phải đoạn cuối
-    out, _ = run(wf, monkeypatch, reviews, inputs=HOST, gate=gate_ok(), executor={at: "VERDICT: APPROVE\n\n" + conflict(before="")})
-    assert out["status"] == "escalated:policy_conflict"
-    out, _ = run(wf, monkeypatch, [], inputs=HOST, gate=gate_ok(),
-                 executor={"review-proposal": conflict(before="") + "\n\nVERDICT: APPROVE",
-                           "review-1": "VERDICT: APPROVE"})
-    assert out["status"] == "approved"
+    assert out["log"][-1] == {"step": at, "heads": {WS: B}, "verdict": None}            # bước soát vào log
+    assert out["rounds_used"] == (2 if at == "review-2" else 0)
+    # đóng chặt: một dòng VERDICT trước hay SAU đoạn xung đột không thắng nó, không bao giờ approved
+    for text in ("VERDICT: APPROVE\n\n" + conflict(before=""), conflict(before="") + "\n\nVERDICT: APPROVE",
+                 "I do not count it as unmet.\n\n" + conflict(before="") + "\n\nMore notes.\n\nVERDICT: APPROVE"):
+        out, _ = run(wf, monkeypatch, reviews, inputs=HOST, gate=gate_ok(), executor={at: text})
+        assert (out["status"], out["conflict"]) == ("escalated:policy_conflict", CONFLICT_TEXT), text
+    # không có dấu: luật thường, theo dòng VERDICT
+    hedge = "Criterion 2 needs a GitHub comment, which the delivery rules forbid.\n\nVERDICT: APPROVE"
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE"] * 3, inputs=HOST, gate=gate_ok(), executor={at: hedge})
+    assert out["status"] == "approved" and "conflict" not in out
 
 
 def test_last_marker_wins(wf, monkeypatch):
-    for text, status in (("Plan.\n\nNEEDS_INPUT: Giữ tên cũ?\n" + PC + ": " + CONFLICT_TEXT, "escalated:policy_conflict"),
+    for text, status in (("Plan.\n\nNEEDS_INPUT: Giữ tên cũ?\n" + PC + ": " + CONFLICT_TEXT, "escalated:needs_input"),
                          ("Plan.\n\n" + PC + ": " + CONFLICT_TEXT + "\nNEEDS_INPUT: Giữ tên cũ?", "escalated:needs_input"),
                          ("Plan.\n\nNEEDS_INPUT: Giữ tên cũ?\n\n" + conflict(before=""), "escalated:policy_conflict"),
                          (conflict() + "\n\nNEEDS_INPUT: Giữ tên cũ?", "escalated:needs_input")):
@@ -1416,10 +1436,17 @@ def test_reviewer_is_told_the_delivery_level(wf, monkeypatch):
     assert all(c["prompt"].endswith(wf.ASK_RULE + wf.CONFLICT_RULE) for c in execs) and len(execs) == 3
     assert not [c for c in calls if f"{PC}:" in c["prompt"]]
     for s in ("Delivery level: branch", "do not push", "comment", "pull request", "release", "cluster", "cloud",
-              "instead of the VERDICT line", "the words POLICY underscore CONFLICT followed by a colon"):
+              "instead of the VERDICT line", "the words POLICY underscore CONFLICT followed by a colon",
+              "never APPROVE because of it", "replaces the VERDICT line your profile asks for"):
         assert s in wf.REVIEW_POLICY, s
-    for s in ("the words POLICY underscore CONFLICT followed by a colon", "do not ask for permission"):
+    assert "unmet" not in wf.REVIEW_POLICY
+    for s in ("the words POLICY underscore CONFLICT followed by a colon", "do not ask for permission",
+              "commit any work in progress"):
         assert s in wf.CONFLICT_RULE, s
+    assert "the rest of the work" not in wf.CONFLICT_RULE      # bước propose không được sửa tệp
+    # box dùng chung profile người soát: dòng VERDICT bắt buộc không có ngoại lệ nào ở đó (ngoại lệ ở REVIEW_POLICY)
+    assert ("- Your reply MUST end with exactly one line of the form `VERDICT: APPROVE` or `VERDICT: REQUEST_CHANGES`. "
+            "Use APPROVE only") in (SCRIPT.parents[1] / "profiles" / "codex_reviewer.md").read_text()
     profiles = SCRIPT.parents[1] / "profiles"
     for name in ("claude_host_executor.md", "codex_reviewer.md", "claude_executor.md"):
         assert f"{PC}:" not in (profiles / name).read_text()
@@ -1427,3 +1454,25 @@ def test_reviewer_is_told_the_delivery_level(wf, monkeypatch):
     # box không đổi ở Task này: không lời giao nào của box nhắc mức giao hay dấu xung đột
     _, calls = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"])
     assert not [c for c in calls if wf.CONFLICT_RULE in c["prompt"] or wf.REVIEW_POLICY in c["prompt"]]
+
+
+@pytest.mark.parametrize("text", [
+    f"**{PC}**: x", f"`{PC}`: x", f"{PC} : x", f"1. {PC}: x", f"**{PC}:** x", f"● {PC}: x", f"> {PC}: x",
+    f"\x1b[1m{PC}:\x1b[0m x"])
+def test_common_marker_spellings_are_read(wf, text):
+    assert wf.marker_paragraph("Summary.\n\n" + text, wf.CONFLICT) == "x"
+
+
+@pytest.mark.parametrize("text", ["POLICY CONFLICT: x", f"see {PC}: x", f"{PC}x: y", f"{PC}"])
+def test_lookalikes_are_not_the_marker(wf, text):
+    assert wf.marker_paragraph("Summary.\n\n" + text, wf.CONFLICT) is None
+
+
+def test_a_wrapped_mention_is_not_a_marker(wf, monkeypatch):
+    wrapped = f"All criteria are met and there was no\n{PC}: none of the criteria needs a forbidden action.\nVERDICT: APPROVE"
+    assert wf.any_marker(wrapped, wf.CONFLICT) is None and wf.marker_paragraph(wrapped, wf.CONFLICT) is None
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", wrapped], inputs=HOST, gate=gate_ok())
+    assert out["status"] == "approved"
+    asked = f"Plan.\n\nNEEDS_INPUT: Should I keep the old name, given that the reviewer may\n{PC}: flag it later?"
+    out, _ = run(wf, monkeypatch, [], inputs=HOST, gate=gate_ok(), executor={"propose": asked})
+    assert out["status"] == "escalated:needs_input" and out["question"].endswith(f"{PC}: flag it later?")

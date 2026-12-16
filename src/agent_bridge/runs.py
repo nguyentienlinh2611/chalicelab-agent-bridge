@@ -266,9 +266,13 @@ def book_of(root: Path, workspace: str) -> list[dict]:
     return sorted(out, key=lambda d: (d["submitted_at"], d["run_id"]))
 
 
+CHAIN_CLOSERS = ("approved", "escalated:policy_conflict")   # trạng thái đóng câu hỏi đang mở của chuỗi
+
+
 def open_question(entries: list[dict], result_of: Callable[[str], dict | None]) -> dict | None:
     """Câu hỏi đang mở của chuỗi mà run nộp gần nhất thuộc về. Đi qua các run của chuỗi theo thứ tự nộp:
-    `escalated:needs_input` kèm câu hỏi là chuỗi không rỗng thì mở (hoặc thay) câu hỏi; `approved` thì đóng; mọi
+    `escalated:needs_input` kèm câu hỏi là chuỗi không rỗng thì mở (hoặc thay) câu hỏi; `approved` hay
+    `escalated:policy_conflict` (việc phải viết lại thành run mới, spec 17.1) thì đóng; mọi
     trạng thái khác (hết hạn bước, lượt nối tiếp bị giết, không có kết quả) giữ nguyên. Tệp kết quả do hộp ghi: kiểu
     sai thì không phải câu hỏi."""
     return _chain_question(entries, entries[-1]["chain"], result_of) if entries else None
@@ -291,7 +295,7 @@ def _chain_question(entries: list[dict], chain: str, result_of: Callable[[str], 
         q = res.get("question") if isinstance(res, dict) else None
         if status == "escalated:needs_input" and isinstance(q, str) and normalise(q[:20_000]).strip():
             found = {"run_id": e["run_id"], "question": q, "asked_at_step": res.get("asked_at_step")}
-        elif status == "approved":
+        elif status in CHAIN_CLOSERS:
             found = None
     return found
 
