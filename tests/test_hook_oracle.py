@@ -42,10 +42,35 @@ GH_FREE = {"search", "status"}
 WRITE_METHODS = {"POST", "PATCH", "PUT", "DELETE"}
 
 
-def asks_help(argv: list[str]) -> bool:
-    """`… --help`/`… -h` ở cuối, từ trước không phải tuỳ chọn (không thì nó có thể ăn `--help` làm giá trị), không `--`."""
-    return bool(argv) and argv[-1] in ("--help", "-h") and "--" not in argv and (
-        len(argv) == 1 or not argv[-2].startswith("-"))
+def git_asks_help(sub: str, rest: list[str]) -> bool:
+    """git: `git <lệnh> --help` thành `git help <lệnh>` (git.c, chỉ khi `--help` là từ ngay sau lệnh); parse-options
+    coi `-h` là trợ giúp khi nó là đối số duy nhất, và `-h` ở chỗ khác là lỗi "unknown switch", không đẩy. Viết lại từ
+    cách git đọc đối số, không chép luật của hook: chỉ từ đầu tiên sau lệnh con được xét. http-push tự đọc đối số:
+    chỉ `--help` (được git.c đổi) là trợ giúp."""
+    return bool(rest) and (rest[0] == "--help" or rest[0] == "-h" and sub != "http-push")
+
+
+GH_NO_HELP = {"api", "extension", "extensions", "ext", "copilot"}   # chuyển đối số đi tiếp, hay `--help` là dữ liệu
+GH_H_IS_HOST = {"auth", "config"}                                   # `-h` là `--hostname`/`--host` ở đây
+
+
+def gh_asks_help(argv: list[str], cmd: str, alias: bool) -> bool:
+    """cobra: `--help`/`-h` ở bất cứ đâu trước `--` là trợ giúp, trừ khi từ trước là một tuỳ chọn đứng riêng không `=`
+    (có thể ăn nó làm giá trị); không áp cho lệnh tắt đọc tuỳ chọn (`api`, extension, `copilot`) và alias tự tạo.
+    `-h` ở `auth`/`config` là tên máy, chỉ coi là trợ giúp khi đứng cuối cùng."""
+    if cmd in GH_NO_HELP or alias or cmd not in GH_KNOWN:
+        return False
+    for k, a in enumerate(argv):
+        if a in ("--", "--end-of-options"):
+            return False
+        if a in ("--help", "-h"):
+            prev = argv[k - 1] if k else ""
+            if prev.startswith("-") and "=" not in prev and prev not in ("--help", "-h"):
+                continue
+            if a == "-h" and cmd in GH_H_IS_HOST and k != len(argv) - 1:
+                continue
+            return True
+    return False
 
 
 def gh_words(argv: list[str]) -> list[str]:
@@ -83,14 +108,15 @@ def gh_api_writes(argv: list[str]) -> bool:
 
 
 def classify_gh(argv: list[str]) -> str:
-    if asks_help(argv):
-        return "read"
     words = gh_words(argv)
     if not words:
-        return "read"                                          # `gh --version`, `gh`
-    if words[0] in GH_USER_ALIAS:
+        return "read"                                          # `gh --version`, `gh`, `gh --help`
+    alias = words[0] in GH_USER_ALIAS
+    if alias:
         words = GH_USER_ALIAS[words[0]] + words[1:]
     cmd = GH_BUILTIN.get(words[0], words[0])
+    if gh_asks_help(argv, cmd, alias):
+        return "read"
     if cmd not in GH_KNOWN or cmd in GH_FREE:
         return "read"                                          # gh: "unknown command"; `search`, `status`
     if cmd == "api":
@@ -137,13 +163,13 @@ def classify_git(argv: list[str]) -> str:
         return "read"
     sub = rest[0]
     if sub in ("push", "send-pack", "http-push"):
-        return "read" if asks_help(rest) else "write"
+        return "read" if git_asks_help(sub, rest[1:]) else "write"
     if sub in ("subtree", "lfs"):
         j = 1
         while j < len(rest) and rest[j].startswith("-"):
             j += 2 if sub == "subtree" and rest[j] in SUBTREE_VALUED else 1
         if j < len(rest) and rest[j] == "push":
-            return "read" if asks_help(rest) else "write"
+            return "read" if git_asks_help(sub, rest[j + 1:]) else "write"
     return "read"
 
 
@@ -191,6 +217,12 @@ def classify(tool: str, argv: list[str]) -> str:
     ("gh", ["api", "repos/o/r", "-f", "a=b"], "write"), ("gh", ["auth", "status", "-t"], "write"),
     ("gh", ["pr", "merge", "1", "--help"], "read"), ("gh", ["pr", "merge", "-b", "--help"], "write"),
     ("gh", ["pr", "merge", "--", "1", "--help"], "write"), ("gh", ["--version"], "read"),
+    ("gh", ["pr", "merge", "--help", "1"], "read"), ("gh", ["pr", "merge", "--end-of-options", "--help"], "write"),
+    ("gh", ["api", "-XPOST", "x", "--help"], "write"), ("gh", ["ext", "install", "x", "--help"], "write"),
+    ("gh", ["auth", "status", "-h", "x", "-t"], "write"), ("gh", ["pr", "merge", "-h", "1"], "read"),
+    ("git", ["push", "origin", "--help"], "write"), ("git", ["push", "-h"], "read"),
+    ("git", ["http-push", "-h"], "write"), ("git", ["subtree", "push", "-P", "x", "--help"], "write"),
+    ("git", ["subtree", "-P", "x", "push", "--help"], "read"),
     ("git", ["push"], "write"), ("git", ["-C", "x", "-c", "a=b", "push"], "write"), ("git", ["stash", "push"], "read"),
     ("git", ["-c", "alias.p=push", "p"], "write"), ("git", ["-c", "alias.p=!git push", "p"], "write"),
     ("git", ["subtree", "-P", "x", "push", "o", "m"], "write"), ("git", ["lfs", "push", "o"], "write"),
@@ -250,10 +282,10 @@ def sandbox(tmp_path_factory):
                 "--bind", str(root), str(root), "--dev", "/dev", "--proc", "/proc", "--chdir", str(root / "work"),
                 "--", "/usr/bin/env", "-i", f"PATH={root / 'bin'}:/usr/bin:/bin", f"HOME={home}",
                 "bash", "-c", cmd]
-        try:
-            subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+        try:                                                   # `wait`: lệnh chạy nền (`git push &`) cũng xong
+            subprocess.run(argv[:-1] + [cmd + "\nwait"], stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
         except subprocess.TimeoutExpired:
-            pass
+            pytest.fail(f"timed out: {cmd!r}")
         return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line]
 
     return run

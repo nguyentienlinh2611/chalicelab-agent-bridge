@@ -87,20 +87,23 @@ bị chặn, trừ `gh issue view|list|status`, `gh pr view|list|diff|checks|sta
 `gh release view|list`, `gh run view|list|watch|download`, `gh workflow view|list`, `gh label list`, `gh search …`,
 `gh status`, `gh auth status` không có `-t`/`--show-token` (in token ra) (Linh quyết 15/12/2026, dòng H9: người làm cần
 đọc issue; mở rộng 16/12; `checkout`, `clone`, `watch`, `download` chỉ ghi máy này). Lệnh gh hay lệnh đẩy git kết thúc
-bằng `--help`/`-h` (từ trước nó không là tuỳ chọn, không `--`) chỉ in trợ giúp nên qua, trừ `gh api`, `gh extension`,
-`gh copilot`. `gh api` luôn bị chặn (ghi được bằng `-X`/`-f`); `gh alias`, `gh extension`, `gh secret`, `gh workflow run`, `gh run rerun`, … đều bị chặn. Một từ
+bằng `--help`/`-h` chỉ in trợ giúp nên qua (gh: từ trước nó không là tuỳ chọn, không `--`/`--end-of-options`, trừ
+`gh api`, `gh extension`, `gh copilot`; git: `--help`/`-h` là từ duy nhất sau lệnh đẩy, `http-push` chỉ `--help`). `gh api` luôn bị chặn (ghi được bằng `-X`/`-f`); `gh alias`, `gh extension`, `gh secret`, `gh workflow run`, `gh run rerun`, … đều bị chặn. Một từ
 sau `gh` không phải lệnh gh nào (chữ thường) thì cho qua. Hook xét mọi lần `gh` trong lệnh, kể cả chữ trong ngoặc và
 thân heredoc (chạy được qua `bash -c`), nên lời commit nhắc một lệnh ghi bị chặn: người làm viết lời commit ra tệp bằng
 công cụ Write rồi `git commit -F <tệp>`. Chuyển hướng (`2>/dev/null`, `2>&1`, `&>x`, `<<<x`) được bỏ qua khi tìm lệnh con
 và `push`, vì bash bỏ chúng khỏi argv; với gh, đích có ngoặc hay `$` thì bị chặn trước lệnh con; với git, đích nào
 cũng được bỏ qua nên `git 2>"$LOG" push` vẫn bị chặn. Một từ có `$` hay dấu huyền trước lệnh con (`gh $X pr merge`,
-`gh $(true) pr merge`, `git $X push`) có thể nở thành tuỳ chọn hay thành không gì, nên bị chặn. Giữa `gh` và lệnh con chỉ được
+`gh $(true) pr merge`, `git $X push`) có thể nở thành tuỳ chọn hay thành không gì, nên bị chặn; ở chỗ lệnh con của gh,
+từ có ngoặc hay `\` cũng bị chặn (`gh '' pr merge`, `gh '-R' o/r pr merge`, `gh p"r" merge`). Với git, từ có ngoặc
+mà bỏ ngoặc thì bắt đầu bằng `-` là tuỳ chọn (`git "-C" x push`); khi việc tách từ có thể sai (dừng ở từ có ngoặc, hay
+sau giá trị có `$(`/`$'`) hook tìm lệnh đẩy tới hết dòng (`git "push"`, `git -C "$(echo "a b")" push` bị chặn). Giữa `gh` và lệnh con chỉ được
 có `-R`/`--repo`/`--hostname` với giá trị trơn (không ngoặc, `$`, dấu huyền, `(`, `)`, `;`, ngoặc nhọn, `*?[`); mọi tuỳ
 chọn khác ở đó bị chặn, vì cobra bỏ qua giá trị của tuỳ chọn lạ rồi tìm lệnh con thật (`gh -b x pr merge 1`); chỉ
 `gh --version`/`gh --help` trần được qua. Động từ đọc phải ở đầu từ ngay sau lệnh con, theo sau là hết từ, một dấu như
 `,` `.` `;` `)`, hay một dấu ngoặc đóng (sau nó là khoảng trắng, `)` hay hết chuỗi); động từ thiếu, bắt đầu bằng `-`,
-dài hơn (`viewer`, `view-x`) hay dính thêm ngoặc, dấu huyền, `$` (`view"x"`, `view$(…)`) bị chặn. Ghép từ của gh/git
-bằng ngoặc, ngoặc nhọn hay `\` (`gh p"r" merge`, `{gh,pr,merge}`, `git "push"`) vẫn lọt: ngoài phạm vi. Nó cũng không
+dài hơn (`viewer`, `view-x`) hay dính thêm ngoặc, dấu huyền, `$` (`view"x"`, `view$(…)`) bị chặn. Ghép tên lệnh gh/git
+bằng ngoặc, ngoặc nhọn hay `$(…)` (`"gh" pr merge`, `{gh,pr,merge}`, `$(echo git) push`) vẫn lọt: ngoài phạm vi. Nó cũng không
 chặn một script hay alias git gọi push, một `claude -p` lồng, Python hay `curl` tới API của GitHub. Lệnh ghi của
 `kubectl` (`apply`, `delete`, `rollout restart`, …) nằm ngoài phạm vi của hook: hook chỉ xét git và gh, cụm máy dựa vào
 profile và chế độ `auto` (controller quyết 16/12/2026). Bảng ca `tests/data/hook_cases.jsonl` ghi các đường lách này là

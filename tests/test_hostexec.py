@@ -669,9 +669,9 @@ def test_hook_allows_listed_reads_and_unknown_words(cmd):
     ("gh {pr,merge} 1", "`gh {pr,merge}`"), ("gh -R {o/r,pr} merge 1", "`gh -R` before the subcommand"),
     ("gh p[r] merge 1", "`gh p[r]`"), ("gh pr* merge 1", "`gh pr*`"),
     # Diệt các đột biến còn sống ở vòng 4.
-    ("gh -R $R pr view 1", "`gh -R` before the subcommand"), ('gh pr"" view 1', "`gh pr`"),
-    ('gh x"gh pr merge 1"', "`gh pr merge`"),
-    ('gh search"x"gh pr merge 1', "`gh pr merge`"), ('gh pr 2>"$x" view 1', "`gh pr 2`"),
+    ("gh -R $R pr view 1", "`gh -R` before the subcommand"), ('gh pr"" view 1', '`gh pr""`'),
+    ('gh x"gh pr merge 1"', '`gh x"gh`'), ('gh x/gh pr merge 1', "`gh pr merge`"),
+    ('gh search"x"gh pr merge 1', '`gh search"x"gh`'), ('gh search/gh pr merge 1', "`gh pr merge`"), ('gh pr 2>"$x" view 1', "`gh pr 2`"),
     ('gh pr >"$x" view 1', "`gh pr`"),
     # `--version`/`--help` chỉ qua khi không còn gì sau.
     ("gh --version pr merge 1", "`gh --version` before the subcommand"),

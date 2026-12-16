@@ -50,7 +50,7 @@ MUTANTS = [
      "        j = word.start(1) + len(sub)"),
     ("bare-flag-path-blocks", "                pos = word.start(1) + 2\n                continue",
      "                return \"`gh --version`\""),
-    ("attr-source-not-valued", "exec-path|attr-source|shallow-file", "exec-path|shallow-file"),
+    ("attr-source-not-valued", '"--attr-source", "--shallow', '"--shallow'),
     ("secret-is-free", 'GH_FREE = {"search", "status"}', 'GH_FREE = {"search", "status", "secret"}'),
     ("double-quote-rule-loosened", r'''|\"(?![\s)]|$)|''', r'''|\"(?!x)|'''),
     ("free-resumes-at-word-end", "            pos = word.start(1) + len(sub)\n            continue",
@@ -68,28 +68,45 @@ MUTANTS = [
     ("alias-cs-dropped", 'ALIASES = {"cs": "codespace", ', "ALIASES = {"),
     ("aliases-not-known", '"ruleset search secret ssh-key status variable").split() + list(ALIASES)',
      '"ruleset search secret ssh-key status variable").split()'),
-    ("dyn-word-allowed", '"$" in shown.group(1) or "`" in shown.group(1) or GLUED_PAREN.match(shown.group(1))',
-     'GLUED_PAREN.match(shown.group(1))'),
-    ("dyn-backtick-allowed", '"$" in shown.group(1) or "`" in shown.group(1) or', '"$" in shown.group(1) or'),
+    ("dyn-word-allowed", r"""QUOTED = re.compile(r"[$`""", r"""QUOTED = re.compile(r"[`"""),
+    ("dyn-backtick-allowed", r"""QUOTED = re.compile(r"[$`""", r"""QUOTED = re.compile(r"[$"""),
+    ("quoted-sub-allowed", r"""QUOTED = re.compile(r"[$`'\"\\]")""", r"""QUOTED = re.compile(r"[$`\\]")"""),
+    ("backslash-sub-allowed", r"""QUOTED = re.compile(r"[$`'\"\\]")""", r"""QUOTED = re.compile(r"[$`'\"]")"""),
+    ("trailing-quote-not-stripped", """QUOTED.search(shown.group(1)[:-1] if shown.group(1)[-1] in "'\\"" else shown.group(1))""",
+     "QUOTED.search(shown.group(1))"),
     ("show-token-unchecked", "            if flag := SHOW_TOKEN.search(command, pos, clean):",
      "            if flag := None:"),
-    ("show-token-segment-cached-forever", "            clean = end.start() if end else len(command)",
+    ("show-token-segment-cached-forever", "            clean = _cmd_end(command, pos)",
      "            clean = len(command)"),
-    ("shallow-file-not-valued", "attr-source|shallow-file", "attr-source"),
-    ("super-prefix-not-valued", r'''r"|super-prefix))(?=\s)''', r'''r"|x-never))(?=\s)'''),
+    ("shallow-file-not-valued", '"--shallow-file", "--super', '"--super'),
+    ("super-prefix-not-valued", ', "--super-prefix"}', "}"),
     ("backslash-piece-dropped", r"""`[^`]*`|\\.|[^\s'"`\\])""", r"""`[^`]*`|[^\s'"`\\])"""),
     ("git-redir-plain-target-only", r'''<<-?|<>|[<>])\s*" + _GWORD + ")")''', r'''<<-?|<>|[<>])\s*" + _PLAIN + "+)")'''),
-    ("git-dyn-word-not-skipped", "and (\"$\" in m.group(1) or \"`\" in m.group(1)):", "and False:"),
+    ("git-dyn-word-not-skipped", 'if "$" in m.group(1) or "`" in m.group(1):', "if False:"),
     ("git-scan-unmemoised", '        while ("git", i) not in seen:\n            seen.add(("git", i))',
      "        for _ in iter(int, 1):"),
-    ("help-tail-ignores-double-dash", 'and "--" not in words and (', "and ("),
+    ("help-tail-ignores-double-dash", 'and "--" not in words and "--end', 'and "--end'),
+    ("help-tail-ignores-end-of-options", 'and "--end-of-options" not in words and (', "and ("),
     ("help-tail-ignores-flag-before", "len(words) == 1 or not words[-2].startswith(\"-\"))", "True)"),
     ("help-tail-accepts-hash", r'''[ \t]+[\w./:@%+,=-]+)*+''', r'''[ \t]+[\w./:@%+,=#-]+)*+'''),
     ("help-tail-not-last-word", 'words[-1] in ("--help", "-h")', 'any(w in ("--help", "-h") for w in words)'),
     ("help-allowed-for-api", 'HELP_NEVER = {"api", "extension", "extensions", "ext", "copilot"}',
      'HELP_NEVER = {"extension", "extensions", "ext", "copilot"}'),
-    ("git-help-tail-ignored", "                if (end := _help_tail(command, i)) is not None:",
-     "                if (end := None) is not None:"),
+    ("git-help-tail-ignored", 'if (end := _help_tail(command, i, ("--help",) if name == "http-push" else ("--help", "-h")))',
+     "if (end := None)"),
+    ("git-help-tail-loose", "    if only:\n        return", "    if False:\n        return"),
+    ("http-push-h-allowed", '("--help",) if name == "http-push" else ("--help", "-h")', '("--help", "-h")'),
+    ("git-quoted-option-ignored", '        if bare.startswith("-"):', "        if False:"),
+    ("git-quoted-valued-no-value", "and (v := GIT_DYN.match(command, m.end())):\n                return v.end()",
+     "and False:\n                return 0"),
+    ("murky-fallback-off", "if push := MURKY_PUSH.search(command, i, searched):", "if push := None:"),
+    ("murky-ansi-c-off", """MURKY = re.compile(r"\\$[(']")""", """MURKY = re.compile(r"\\$[(]")"""),
+    ("murky-subst-off", """MURKY = re.compile(r"\\$[(']")""", """MURKY = re.compile(r"\\$[']")"""),
+    ("stop-quote-off", "or STOP_QUOTE.match(command, i))", "or False)"),
+    ("bare-flag-amp-redirect", "[\\n;|)]|&(?!>))", "[\\n;&|)])"),
+    ("auth-boundary-redirect-ignored", '(command[i] in ";&|)" and not B_REDIR.match(command, i))', 'command[i] in ";&|)"'),
+    ("auth-boundary-to-eol", "        if m := B_REDIR.match(command, i) or B_WORD.match(command, i):", "        if m := None:"),
+    ("auth-boundary-dq-dropped", """_BWORD = r\"\"\"(?:'[^']*'|"(?:[^"\\\\]|\\\\.)*+"|""", """_BWORD = r\"\"\"(?:'[^']*'|"""),
     ("pr-checkout-not-read", '"status", "checkout"}', '"status"}'),
 ]
 
@@ -109,10 +126,7 @@ def run(name: str, old: str | None, new: str | None) -> tuple[str, bool, str]:
         build(dest)
         hook = dest / HOOK
         if old is not None:
-            text = hook.read_text(encoding="utf-8")
-            if text.count(old) != 1:
-                raise SystemExit(f"{name}: chuỗi cũ có {text.count(old)} lần trong {HOOK}, phải đúng một lần")
-            hook.write_text(text.replace(old, new), encoding="utf-8")
+            hook.write_text(hook.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
         p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider",
                             "tests/test_hostexec.py", "-k", "hook", "tests/test_hook_oracle.py"],
@@ -126,7 +140,19 @@ def main() -> int:
     ap.add_argument("-j", type=int, default=3)
     ap.add_argument("names", nargs="*")
     args = ap.parse_args()
+    unknown = set(args.names) - {m[0] for m in MUTANTS}
+    if unknown:
+        print(f"không có bản đột biến tên: {sorted(unknown)}")
+        return 2
     chosen = [m for m in MUTANTS if not args.names or m[0] in args.names]
+    if not chosen:
+        print("không chọn được bản đột biến nào")
+        return 2
+    head = subprocess.run(["git", "-C", str(REPO), "show", f"HEAD:{HOOK}"], capture_output=True, text=True, check=True)
+    bad = [f"{n}: {head.stdout.count(old)} lần" for n, old, _ in chosen if head.stdout.count(old) != 1]
+    if bad:                                                   # kiểm hết trước khi chạy pytest nào
+        print("chuỗi cũ phải có đúng một lần trong hook ở HEAD:", *bad, sep="\n  ")
+        return 2
     name, alive, last = run("(không đột biến)", None, None)
     print(f"bản sao HEAD chưa đột biến: {last}")
     if not alive:
