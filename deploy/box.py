@@ -22,7 +22,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 STATE = Path(os.environ.get("BRIDGE_STATE", "~/.local/share/chalicelab-agent-bridge")).expanduser()
 CLAUDE = Path("~/.local/bin/claude").expanduser().resolve()
-CODEX_DIR = Path("~/.local/bin/codex").expanduser().resolve().parent.parent  # .../<release>/{bin,codex-resources,codex-path}
+# ponytail: Codex của hộp là bản GHIM trong STATE, không theo bản tự cập nhật của máy: 0.177.4 làm CAO 2.6.0 không nhận
+# ra lượt đã xong và sandbox của nó không chạy trong hộp. Trần: đổi bản Codex = đổi hằng này sau khi chạy lại nghiệm thu
+# một run có người soát.
+CODEX_RELEASE = "0.155.1-x86_64-unknown-linux-musl"
+CODEX_DIR = STATE / "codex" / CODEX_RELEASE  # {bin,codex-resources,codex-path}
 TMUX = Path("~/.local/opt/tmux-3.6a").expanduser()
 VENV = STATE / "venv"
 _py = VENV / "bin" / "python"  # symlink tới CPython do uv quản lý, đi qua một thư mục bí danh
@@ -172,6 +176,10 @@ def exec_mount():
 
 
 def bwrap(proxy_sock):
+    if not (CODEX_DIR / "bin" / "codex").exists():
+        sys.exit(f"thiếu bản Codex đã ghim {CODEX_RELEASE} trong {CODEX_DIR}. Chép nó vào (không tự chép, không tự tải): "
+                 f"mkdir -p {STATE}/codex && cp -a ~/.codex/packages/standalone/releases/{CODEX_RELEASE} {STATE}/codex/\n"
+                 "Bản này được ghim vì CAO 2.6.0 chỉ được kiểm với nó.")
     ro = lambda src, dst=None: ["--ro-bind", str(src), str(dst or src)]
     a = ["bwrap", "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try",
          "--unshare-net", "--die-with-parent", "--new-session",

@@ -252,8 +252,12 @@ def test_agents_cannot_reach_the_exec_gate():
     assert REVIEWER in (BOX.parent / "box/shims/codex").read_text()
 
 
-def load_box(state: Path, monkeypatch):
+def load_box(state: Path, monkeypatch, pinned_codex=True):
     """Một bản `deploy/box.py` mới, đọc STATE tạm (STATE và venv tính lúc import). Không mở bwrap."""
+    if pinned_codex:
+        pin = state / "codex" / "0.155.1-x86_64-unknown-linux-musl" / "bin"
+        pin.mkdir(parents=True)
+        (pin / "codex").write_text("")
     (state / "venv" / "bin").mkdir(parents=True)
     (state / "venv" / "bin" / "python").symlink_to(sys.executable)
     (state / "workspaces" / "poc1").mkdir(parents=True)
@@ -453,3 +457,18 @@ def test_box_git_never_discovers_a_bare_repo(tmp_path):
     norm = tmp_path / "norm"
     subprocess.run(["/usr/bin/git", "init", "-q", str(norm)], env=env, check=True)
     assert subprocess.run([str(wrapper), "status"], cwd=norm, env=env, capture_output=True).returncode == 0
+
+
+def test_box_codex_is_pinned_in_state(tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    boxmod = load_box(state, monkeypatch)
+    assert boxmod.CODEX_DIR == state / "codex" / boxmod.CODEX_RELEASE
+    argv = boxmod.bwrap(tmp_path / "p.sock")
+    assert ("--ro-bind", str(boxmod.CODEX_DIR), "/opt/codex") in mounts(argv)
+
+
+def test_box_refuses_without_pinned_codex(tmp_path, monkeypatch):
+    boxmod = load_box(tmp_path / "state", monkeypatch, pinned_codex=False)
+    with pytest.raises(SystemExit) as e:
+        boxmod.bwrap(tmp_path / "p.sock")
+    assert boxmod.CODEX_RELEASE in str(e.value) and "cp -a" in str(e.value)

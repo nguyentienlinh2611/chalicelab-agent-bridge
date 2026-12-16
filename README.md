@@ -431,6 +431,8 @@ and the per-step timeout.
 
 ```bash
 sh deploy/setup.sh            # tmux and CAO into your user directory, sandbox config, the two agent profiles
+# the box's Codex is pinned to 0.155.1 (CAO 2.6.0 was only tested with it); copy it once:
+# mkdir -p ~/.local/share/chalicelab-agent-bridge/codex && cp -a ~/.codex/packages/standalone/releases/0.155.1-x86_64-unknown-linux-musl ~/.local/share/chalicelab-agent-bridge/codex/
 python3 deploy/box.py up      # run cao-server in the sandbox (foreground); stop: python3 deploy/box.py down
 uv run pytest -q              # 1 skipped while the gateway runs; the boundary tests run against the real sandbox
 ```

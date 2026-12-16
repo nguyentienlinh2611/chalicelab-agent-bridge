@@ -141,7 +141,7 @@ tmux và git worktree không phải ranh giới. Ba lớp, đều đã đo (lớ
 Hai điều đo được trái với dự tính:
 - Sandbox mặc định của Codex dùng bubblewrap và **không lồng được** trong hộp ("bwrap: No permissions to
   create a new namespace"). Phải bật `features.use_legacy_landlock = true`. Codex báo cờ này "deprecated
-  and will be removed soon": giữ nguyên Codex 0.155.1 cho tới khi có phương án khác (mục 6).
+  and will be removed soon": giữ nguyên Codex 0.155.1 cho tới khi có phương án khác (mục 6). Hộp mount bản đã ghim `STATE/codex/0.155.1-x86_64-unknown-linux-musl` (`CODEX_RELEASE` trong `deploy/box.py`), không phải `~/.local/bin/codex`: 0.177.4 làm CAO 2.6.0 không nhận ra lượt đã xong. Chép: `cp -a ~/.codex/packages/standalone/releases/0.155.1-x86_64-unknown-linux-musl ~/.local/share/chalicelab-agent-bridge/codex/`.
 - Sandbox của Codex cần quyền đọc thư mục gốc `/`, nên lớp Landlock của reviewer cho đọc cả hộp. Reviewer
   đọc được (không ghi được) token Claude và sổ CAO.
 

@@ -27,6 +27,7 @@ mức `branch` (mục "Chế độ `host`" dưới đây). Đã có kiểm thử
 
 ```bash
 sh deploy/setup.sh                 # tmux + CAO vào thư mục người dùng, cấu hình hộp, cài hai profile
+# Codex của hộp là bản ghim 0.155.1, chép một lần: mkdir -p ~/.local/share/chalicelab-agent-bridge/codex && cp -a ~/.codex/packages/standalone/releases/0.155.1-x86_64-unknown-linux-musl ~/.local/share/chalicelab-agent-bridge/codex/
 python3 deploy/box.py up           # chạy cao-server trong hộp (tiền cảnh); tắt: python3 deploy/box.py down
 cd src
 python3 -m agent_bridge.cao GET /health
