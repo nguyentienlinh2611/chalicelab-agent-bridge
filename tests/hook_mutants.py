@@ -225,10 +225,6 @@ MUTANTS = [
      '        elif False:'),
     ('ansi-hex-dropped', 'ANSI_NUM = {"x": (',
      'ANSI_NUM = {"X": ('),
-    ('locale-dollar-kept', '        elif c == "$" and text[i + 1:i + 2] == \'"\':',
-     '        elif False:'),
-    ('forms-budget-single', '    forms = (2 if',
-     '    forms = 1 or (2 if'),
     ('docstring-escape', "tên dính `\\\\` (`$'git\\\\tpush'`)",
      "tên dính `\\` (`$'git\\tpush'`)"),
     # Vòng sửa 5: dòng nối mập mờ, `$'…'` trên chữ thô, phép thay lệnh trong tên, lối thoát ngoặc kép, phép tính
@@ -279,6 +275,8 @@ MUTANTS = [
      '        if False:'),
     ('hash-p-allowed', '        if word[:1] == "-" and word[1:2] != "-" and "p" in word and scan.under(k, "hash"):',
      '        if False:'),
+    ('raw-decode-keeps-locale', 'text).replace(\'$"\', \'"\')',
+     'text)'),
 ]
 
 

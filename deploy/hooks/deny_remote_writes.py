@@ -58,7 +58,7 @@ bị chặn (xem dưới).
   (`\\$` → `$`); `$'…'` còn được giải trên chữ thô bất kể ngoặc (vòng sửa 5). Bash nối `\\` + xuống dòng từng chỗ
   một, nên chữ có `\\` + xuống dòng cùng `#`, `'` hay `\\\\` + xuống dòng mà có thể có tên gh/git thì bị chặn luôn.
 - Từ có khoảng trắng hay `;&|()` (chữ trong ngoặc, `bash -c '…'`, `"$(…)"`, thân heredoc) được đọc lại như một lệnh,
-  sâu tối đa 4 tầng, tổng số chữ đọc không quá 4 lần lệnh nhập (nhân số cách đọc), không quá 1000 từ khác nhau; vượt thì chặn. Chữ trong
+  sâu tối đa 4 tầng, tổng số chữ đọc không quá 4 lần lệnh nhập, không quá 1000 từ khác nhau; vượt thì chặn. Chữ trong
   ngoặc là đối số thường vẫn được đọc lại, vì nhiều lệnh chạy đối số qua shell (`git rebase -x '…'`, `core.editor`):
   lời commit nhắc một lệnh ghi (`-m "fix gh run parsing"`) cũng bị chặn. Chỉ ngoặc lẻ trong chữ đó (`doesn't`) được bỏ
   rồi đọc lại; ở tầng có trình thông dịch, và khi có `$'`, shlex không tách được thì chặn.
@@ -647,8 +647,8 @@ def _ansi(body: str) -> str:
 
 
 def _decode(text: str) -> str:
-    """`text` với mỗi `$'…'` ngoài ngoặc thay bằng chữ bash giải ra (đặt trong ngoặc đơn) và `$"…"` thành `"…"`:
-    `$'\\x67it' push` → `'git' push`, `g$''it` → `g''it`."""
+    """`text` với mỗi `$'…'` ngoài ngoặc thay bằng chữ bash giải ra (đặt trong ngoặc đơn): `$'\\x67it' push` →
+    `'git' push`, `g$''it` → `g''it`. `$"…"` thành `"…"` ở `_decode_raw`."""
     out, i, q, n = [], 0, "", len(text)
     while i < n:
         c = text[i]
@@ -673,9 +673,6 @@ def _decode(text: str) -> str:
                 break
             out.append("'" + _ansi(text[i + 2:j]).replace("'", "'\\''") + "'")
             i = j + 1
-            continue
-        elif c == "$" and text[i + 1:i + 2] == '"':
-            i += 1                                            # `$"…"` (dịch theo locale) là `"…"`
             continue
         elif c in "'\"":
             q = c
@@ -887,12 +884,10 @@ def _unmatched(text: str) -> int | None:
 
 def denied(command: str) -> str:
     """Điều bị cấm đầu tiên tìm thấy, đã có dấu huyền để in (`` `git push` ``, `` `gh api` ``, `` `gh issue comment` ``,
-    `` `gh -b` before the subcommand ``, `` `gh issue` `` khi thiếu động từ, …), hoặc "" khi không có. Mỗi cách đọc
-    (`_forms`: nối và không nối `\\` + xuống dòng, giải `$'…'`) có phần ngân sách của nó."""
+    `` `gh -b` before the subcommand ``, `` `gh issue` `` khi thiếu động từ, …), hoặc "" khi không có."""
     if len(command) > MAX_TEXT and _may_name(command):
         return f"a `gh`/`git` command too long to check (over {MAX_TEXT} characters)"
-    forms = (2 if "\\\n" in command else 1) * (2 if "$'" in command or '$"' in command else 1)
-    return _scan(command, 0, Budget(forms * len(command)), strict=False)
+    return _scan(command, 0, Budget(len(command)), strict=False)   # mọi cách đọc chung một ngân sách: vượt thì chặn
 
 
 def main() -> int:
