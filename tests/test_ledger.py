@@ -225,3 +225,188 @@ def test_read_missing_or_corrupt_is_none(where):
     assert ledger.read("wf-list") is None
     with pytest.raises(ValueError):
         ledger.write("../x", {"entries": []})
+
+
+# ---------------------------------------------------------------- vòng sửa 1
+
+SECRET = "SEKRETVALUE123"
+CREDENTIAL_FORMS = [
+    f"curl -H 'X-Api-Key: {SECRET}' https://api.example.com",
+    f"curl -H 'PRIVATE-TOKEN: {SECRET}' https://gitlab.example.com",
+    f"curl -H \"X-Auth-Token: {SECRET}\" https://x",
+    f"curl -H 'Cookie: sid={SECRET}; theme=dark' https://x",
+    f"python3 -c 'token = \"{SECRET}\"'",
+    f"python3 -c \"import os; os.environ['X_TOKEN']='{SECRET}'\"",
+    f"python3 -c 'requests.get(u, headers={{\"Authorization\": \"Bearer {SECRET}\"}})'",
+    f"curl -d '{{\"password\":\"{SECRET}\"}}' https://x",
+    f"echo Bearer {SECRET}",
+    f"vercel deploy --token {SECRET}",
+    f"tool --api-key {SECRET} --verbose",
+    f"tool --secret '{SECRET}'",
+    f"psql --password {SECRET}",
+    f"tool --auth {SECRET}",
+    f"npm config set --auth-token {SECRET}",
+    f"curl -u admin:{SECRET} https://x",
+    f"curl --user admin:{SECRET} https://x",
+    f"curl --user=admin:{SECRET} https://x",
+    f"curl -uadmin:{SECRET} https://x",
+    f"git clone https://oauth2:{SECRET}@gitlab.example.com/x.git",
+    f"curl 'https://x.example.com/api?token={SECRET}&page=2'",
+    f"curl 'https://x.example.com/api?page=2&api_key={SECRET}'",
+    f"export AWS_CREDENTIALS={SECRET}",
+]
+
+
+@pytest.mark.parametrize("command", CREDENTIAL_FORMS)
+def test_more_credential_forms_are_masked(where, command):
+    """Vòng sửa 1, phán quyết 1: không bao giờ trả thông tin đăng nhập qua MCP; che thừa được, che thiếu thì không."""
+    from agent_bridge import gateway
+    cwd, projects, folder = where
+    put(folder, SID, [use("t1", "Bash", {"command": command})])
+    path = ledger.write("wf-1", ledger.build("wf-1", cwd, [SID], projects=projects))
+    assert SECRET not in path.read_text()
+    assert SECRET not in json.dumps(gateway._clean(gateway._commands("wf-1", {})))
+
+
+@pytest.mark.parametrize("command", ["git push -u origin main", "mkdir -p src/x", "git log --oneline -5",
+                                     "curl https://example.com/page?id=4"])
+def test_ordinary_commands_are_not_masked(where, command):
+    cwd, projects, folder = where
+    put(folder, SID, [use("t1", "Bash", {"command": command})])
+    assert ledger.build("wf-1", cwd, [SID], projects=projects)["entries"][0]["summary"] == command
+
+
+def test_hook_marker_elsewhere_on_the_first_line_is_not_a_denial(where):
+    cwd, projects, folder = where
+    put(folder, SID, [use("t1", "Bash", {"command": "x"}),
+                      res("t1", "Error: Blocked by the agent bridge: not from the hook", is_error=True)])
+    e = ledger.build("wf-1", cwd, [SID], projects=projects)["entries"]
+    assert [(x["error"], x["hook_denied"]) for x in e] == [(True, False)]
+
+
+def test_blob_lines_add_no_entry_and_flip_no_flag(where):
+    cwd, projects, folder = where
+    put(folder, SID, [use("t1", "Bash", {"command": "real"}), res("t1", "ok", is_error=False),
+                      blob(use("new-1", "Bash", {"command": "only in a blob"})),
+                      blob(res("t1", DENIAL, is_error=True))])
+    e = ledger.build("wf-1", cwd, [SID], projects=projects)["entries"]
+    assert [(x["summary"], x["error"], x["hook_denied"]) for x in e] == [("real", False, False)]
+
+
+def sub(folder, sid=SID):
+    d = folder / sid / "subagents"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def test_subagent_calls_are_read(where):
+    """Phán quyết 2: lệnh của subagent nằm ở <sid>/subagents/agent-*.jsonl; mỗi tệp là một mục `sessions`, có
+    `parent`. Bản sao một tool_use của subagent trong tệp chính chỉ được tính một lần."""
+    cwd, projects, folder = where
+    copy = use("s1", "Bash", {"command": "gh pr list"})
+    copy["isSidechain"] = True
+    put(folder, SID, [use("a1", "Agent", {"prompt": "secret plan", "description": "d"}), copy,
+                      res("a1", "done")])
+    put(sub(folder), "agent-a02c5ad8", [use("s1", "Bash", {"command": "gh pr list"}),
+                                        res("s1", DENIAL, is_error=True),
+                                        use("s2", "Read", {"file_path": "/w/x.py"})])
+    out = ledger.build("wf-1", cwd, [SID], projects=projects)
+    assert out["sessions"] == [{"session_id": SID, "state": "ok"},
+                               {"session_id": f"{SID}/agent-a02c5ad8", "parent": SID, "state": "ok"}]
+    got = [(e["session_id"], e["tool"], e["summary"], e["hook_denied"]) for e in out["entries"]]
+    assert got == [(SID, "Agent", "Agent", False), (SID, "Bash", "gh pr list", True),
+                   (f"{SID}/agent-a02c5ad8", "Read", "/w/x.py", False)]
+    assert out["counts"] == {"Agent": 1, "Bash": 1, "Read": 1}
+
+
+def test_symlinked_subagent_dirs_are_not_followed(where, tmp_path):
+    cwd, projects, folder = where
+    put(folder, SID, [use("a1", "Agent", {})])
+    real = tmp_path / "elsewhere"
+    real.mkdir()
+    put(real, "agent-x", [use("s1", "Bash", {"command": "hidden"})])
+    (folder / SID).mkdir()
+    (folder / SID / "subagents").symlink_to(real)
+    out = ledger.build("wf-1", cwd, [SID], projects=projects)
+    assert out["sessions"][1] == {"session_id": f"{SID}/subagents", "parent": SID, "state": "unreadable"}
+    assert [e["summary"] for e in out["entries"]] == ["Agent"]
+    (folder / SID / "subagents").unlink()
+    (folder / SID).rmdir()
+    (folder / SID).symlink_to(real.parent)                              # <sid> là liên kết mềm: cũng không theo
+    out = ledger.build("wf-1", cwd, [SID], projects=projects)
+    assert out["sessions"][1]["state"] == "unreadable" and len(out["entries"]) == 1
+
+
+def test_subagent_names_outside_the_pattern_are_not_read(where, tmp_path):
+    cwd, projects, folder = where
+    put(folder, SID, [])
+    d = sub(folder)
+    for name in ("other", "agent-a.b", "agent-", "agent-" + "x" * 65):
+        put(d, name, [use("s1", "Bash", {"command": f"from {name}"})])
+    (d / "agent-x.jsonl.bak").write_text(json.dumps(use("s2", "Bash", {"command": "bak"})) + "\n")
+    (d / "agent-dir.jsonl").mkdir()
+    (d / "agent-link.jsonl").symlink_to(put(tmp_path, "real", [use("s3", "Bash", {"command": "linked"})]))
+    out = ledger.build("wf-1", cwd, [SID], projects=projects)
+    assert out["entries"] == []
+    assert out["sessions"][1:] == [{"session_id": f"{SID}/agent-dir", "parent": SID, "state": "unreadable"},
+                                   {"session_id": f"{SID}/agent-link", "parent": SID, "state": "unreadable"}]
+
+
+def test_subagent_files_are_capped_at_50_in_sorted_order(where):
+    cwd, projects, folder = where
+    put(folder, SID, [])
+    d = sub(folder)
+    for i in range(51):
+        put(d, f"agent-{i:02d}", [use(f"s{i}", "Bash", {"command": f"c{i}"})])
+    out = ledger.build("wf-1", cwd, [SID], projects=projects)
+    assert out["sessions"][0] == {"session_id": SID, "state": "ok", "note": "subagents_truncated"}
+    assert len(out["sessions"]) == 1 + ledger.SUBAGENTS_MAX == 51
+    assert [e["summary"] for e in out["entries"]] == [f"c{i}" for i in range(50)]
+
+
+def test_odd_tool_names_cannot_wipe_the_ledger(where):
+    """Phán quyết 3 (đầu vào của robust.py): tên có nửa cặp surrogate, ký tự điều khiển, dài vô hạn."""
+    cwd, projects, folder = where
+    lines = [b"[" * 1_000_000 + b"\n", b'\xff\xfe{"type":"assistant"}\n',
+             json.dumps({"type": "assistant", "timestamp": "\ud800x", "message": {"content": [
+                 {"type": "tool_use", "id": "a", "name": "Ba\ud800sh‮\n" + "N" * 5000,
+                  "input": {"command": "echo \ud800 \u0000"}}]}}).encode() + b"\n",
+             json.dumps({"type": "assistant", "message": {"content": [
+                 {"type": "tool_use", "id": ["x"], "name": "Bash", "input": ["x"]}, "str", None,
+                 {"type": "tool_use", "id": "b", "name": 7}]}}).encode() + b"\n",
+             json.dumps({"type": "user", "message": {"content": [
+                 {"type": "tool_result", "tool_use_id": {"a": 1}, "is_error": True},
+                 {"type": "tool_result", "tool_use_id": "a", "is_error": "true",
+                  "content": [{"type": "text", "text": 5}, None]}]}}).encode() + b"\n",
+             b'{"type":"assistant","message":{"content":[{"type":"tool_use","id":"n","name":"Bash",'
+             b'"input":{"command":NaN}}]}}\n']
+    (folder / f"{SID}.jsonl").write_bytes(b"".join(lines))
+    data = ledger.build("wf-1", cwd, [SID, SID, "x" * 10000], projects=projects)
+    path = ledger.write("wf-1", data)
+    text = path.read_text(encoding="utf-8")
+    back = ledger.read("wf-1")
+    assert back is not None and len(back["entries"]) == 3
+    for e in back["entries"]:
+        assert len(e["tool"]) <= ledger.TOOL_MAX and len(e["summary"]) <= ledger.SUMMARY_MAX
+        assert all(c.isprintable() for c in e["tool"] + e["summary"] + (e["ts"] or ""))
+    assert "\n" not in back["entries"][0]["tool"] and "\\ud800" in back["entries"][0]["tool"]
+    assert "\\u202e" in text or "\\\\u202e" in text
+
+
+def test_counts_fold_past_100_tool_names(where):
+    cwd, projects, folder = where
+    put(folder, SID, [use(f"t{i}", f"mcp__x__tool{i}", {}) for i in range(150)])
+    counts = ledger.build("wf-1", cwd, [SID], projects=projects)["counts"]
+    assert len(counts) == ledger.COUNTS_MAX + 1 and counts[ledger.OTHER] == 50 and sum(counts.values()) == 150
+
+
+def test_many_unanswered_calls_keep_the_flags_of_the_kept_entries(where):
+    """Phán quyết 4: by_id chỉ giữ tool_use chưa có kết quả, có trần; mục còn trong 2.000 mục cuối vẫn nhận cờ."""
+    cwd, projects, folder = where
+    lines = [use(f"t{i}", "Bash", {"command": f"c{i}"}) for i in range(5000)]
+    lines += [res("t4999", DENIAL, is_error=True), res("t3000", "x", is_error=True)]
+    put(folder, SID, lines)
+    out = ledger.build("wf-1", cwd, [SID], projects=projects)
+    e = {x["summary"]: x for x in out["entries"]}
+    assert len(out["entries"]) == 2000 and out["counts"] == {"Bash": 5000}
+    assert e["c4999"]["hook_denied"] is True and e["c3000"]["error"] is True and e["c3001"]["error"] is False

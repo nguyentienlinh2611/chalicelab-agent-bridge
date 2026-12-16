@@ -316,11 +316,12 @@ def _session_ids(run_id: str) -> list[str]:
     return out
 
 
-def _sessions(run_id: str) -> list[str]:
-    """Bản ghi phiên của các việc `claude` của run. Chỉ trả đường dẫn có thật, viết dạng
-    `~/.claude/projects/*/<id>.jsonl` (không lộ tên người dùng, kể cả trong tên thư mục dự án)."""
+def _sessions(run_id: str, ids: list[str] | None = None) -> list[str]:
+    """Bản ghi phiên của các việc `claude` của run (`ids`: `_session_ids(run_id)` đã đọc, để sổ cổng chỉ đọc một
+    lần lúc chốt). Chỉ trả đường dẫn có thật, viết dạng `~/.claude/projects/*/<id>.jsonl` (không lộ tên người dùng,
+    kể cả trong tên thư mục dự án)."""
     projects = Path.home() / ".claude" / "projects"
-    return [f"~/.claude/projects/*/{sid}.jsonl" for sid in _session_ids(run_id)
+    return [f"~/.claude/projects/*/{sid}.jsonl" for sid in (_session_ids(run_id) if ids is None else ids)
             if any(p.is_file() for p in projects.glob(f"*/{sid}.jsonl"))][:_LIST_MAX]
 
 
@@ -647,6 +648,7 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
         github_seen = _github_seen(host, primary, remote_ok, until,
                                    min(GITHUB_BUDGET, FINALIZE_BUDGET - (time.monotonic() - t_start)), env)
         before_c, after_c = host.get("containers_before"), rundir.containers()
+        session_ids = _session_ids(run_id)
         final = {
             "repos": repos,
             "remote_branch": remote_branch,
@@ -662,8 +664,8 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
                                                    rundir.git_global_keys(primary, env)),
             "memory_changed": _memory_changed(host),
             "memory_note": MEMORY_NOTE,
-            "sessions": _sessions(run_id),
-            "ledger_error": _ledger(run_id, host, _session_ids(run_id)),
+            "sessions": _sessions(run_id, ids=session_ids),
+            "ledger_error": _ledger(run_id, host, session_ids),
             "kept_worktrees": bool(reason),
             "kept_reason": reason,
             "warnings": ([PUSH_WARNING] if pushed else []) + ([] if remote_ok else [REMOTE_SKIPPED]),

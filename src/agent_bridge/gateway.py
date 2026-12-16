@@ -133,9 +133,12 @@ BOOK_UNREADABLE_NOTE = ("the server's run book entry for this run cannot be read
 HOST_EVIDENCE_NOTE = ("the executor of a host workspace runs on the host with the user's account; there is no network "
                       "log for it. commands is self-reported: the executor's own session transcript, which it can "
                       "alter, so it is not independent evidence; github_writes_seen is what the server observed on its "
-                      "own")
-# Sổ lệnh (Task 15): 500 mục cuối ra MCP; khi không có sổ, commands_source nói vì sao trong một câu
+                      "own. Calls made inside the executor's subagents are included when their transcript files exist, "
+                      "and are still self-reported")
+# Sổ lệnh (Task 15): 500 mục cuối ra MCP, mỗi summary tối đa SUMMARY_CUT ký tự (tệp giữ 2.000); khi không có sổ,
+# commands_source nói vì sao trong một câu
 COMMANDS_MAX = 500
+SUMMARY_CUT = 300
 LEDGER_MISSING = "no command ledger for this run"
 LEDGER_PENDING = "no command ledger for this run yet: the server writes it when it closes the run"
 LEDGER_FAILED = "no command ledger for this run: the server could not build it ({error})"
@@ -1952,20 +1955,30 @@ def _commands(run_id: str, final: object) -> dict:
     data = ledger.read(run_id)
     if data is not None:
         number: dict[str, int] = {}
-        sessions = []
+        rows = []                       # một mục cho mỗi mã phiên (lần đầu), số thứ tự theo thứ tự trong sổ
         for x in data["sessions"]:
             if isinstance(x, dict) and isinstance(x.get("session_id"), str) and x["session_id"] not in number:
                 number[x["session_id"]] = len(number) + 1
-                sessions.append({"session": number[x["session_id"]], "state": _str(x.get("state"), 20)})
-        commands = [{"ts": _str(e.get("ts"), ledger.NAME_MAX),
-                     "session": number.get(e.get("session_id")) if isinstance(e.get("session_id"), str) else None,
-                     "tool": _str(e.get("tool"), ledger.NAME_MAX), "summary": _str(e.get("summary"), ledger.SUMMARY_MAX),
-                     "error": e.get("error") is True, "hook_denied": e.get("hook_denied") is True}
-                    for e in data["entries"][-COMMANDS_MAX:] if isinstance(e, dict)]
-        counts = {_str(k, ledger.NAME_MAX): v for k, v in list(data["counts"].items())[:ledger.COUNTS_MAX + 1]
+                rows.append(x)
+
+        def num(v: object) -> int | None:
+            return number.get(v) if isinstance(v, str) else None
+        sessions = [{"session": number[x["session_id"]], "parent": num(x.get("parent")),
+                     "state": _str(x.get("state"), 20), "note": _str(x.get("note"), 40)} for x in rows]
+        commands, cut = [], False
+        for e in data["entries"][-COMMANDS_MAX:]:
+            if not isinstance(e, dict):
+                continue
+            summary = _str(e.get("summary"), ledger.SUMMARY_MAX)
+            if summary is not None and len(summary) > SUMMARY_CUT:
+                summary, cut = summary[:SUMMARY_CUT], True
+            commands.append({"ts": _str(e.get("ts"), ledger.NAME_MAX), "session": num(e.get("session_id")),
+                             "tool": _str(e.get("tool"), ledger.TOOL_MAX), "summary": summary,
+                             "error": e.get("error") is True, "hook_denied": e.get("hook_denied") is True})
+        counts = {_str(k, ledger.TOOL_MAX): v for k, v in list(data["counts"].items())[:ledger.COUNTS_MAX + 1]
                   if isinstance(v, int) and not isinstance(v, bool)}
         return {"commands": commands, "commands_counts": counts, "commands_sessions": sessions,
-                "commands_source": ledger.SOURCE}
+                "commands_source": ledger.SOURCE, **({"commands_summary_cut": SUMMARY_CUT} if cut else {})}
     if not isinstance(final, dict):
         reason = LEDGER_PENDING
     elif os.path.lexists(ledger.path(run_id)):
@@ -1987,9 +2000,12 @@ def get_execution_evidence(*, run_id: str) -> dict:
     the user's account on the primary repository while the run was open, read at close with GET calls only; checked
     false means it could not be read and complete false that a list was cut, never that nothing was written;
     issue_updated items are not writes), commands (the last 500 tool calls of the executor: command, file path or URL,
-    with error and hook_denied flags; self-reported, read from the executor's own session transcript, which it could
-    alter, with secrets masked), commands_counts (calls per tool), commands_sessions, commands_source (the label, or
-    why there is no ledger), and no network log."""
+    each cut to 300 characters (commands_summary_cut says when one was), with error and hook_denied flags;
+    self-reported, read from the executor's own session transcript, which it could alter, with secrets masked; calls
+    made inside the executor's subagents are included when their transcript files exist, and are still self-reported),
+    commands_counts (calls per tool), commands_sessions (each transcript file read: its number, the number of its
+    parent session for a subagent, its state), commands_source (the label, or why there is no ledger), and no network
+    log."""
     r, res = _run(run_id), _result_file(run_id) or {}
     host, entry = _book_entry(run_id, r)
     if host:

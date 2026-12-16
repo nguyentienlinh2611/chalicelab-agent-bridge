@@ -3033,7 +3033,7 @@ def test_evidence_carries_self_reported_commands(host_state):
     assert ev["commands_counts"] == {"Bash": 701}
     assert ev["commands"][-1] == {"ts": "2026-12-16T07:20:00.000Z", "session": 1, "tool": "Bash",
                                   "summary": "echo [REDACTED]", "error": False, "hook_denied": False}
-    assert ev["commands_sessions"] == [{"session": 1, "state": "ok"}]
+    assert ev["commands_sessions"] == [{"session": 1, "parent": None, "state": "ok", "note": None}]
     assert "0f1e2d3c" not in json.dumps(ev)                                 # như gate_log: mã phiên không ra MCP
     assert ev["commands_source"] == ledger.SOURCE and "trust me" not in json.dumps(ev)
     assert "self-reported" in ev["note"] and "github_writes_seen" in ev["note"]
@@ -3062,6 +3062,56 @@ def test_evidence_without_ledger_says_so(host_state):
     _set_final(run.id, ledger_error=None)
     ev = gateway.get_execution_evidence(run_id=run.id)
     assert ev["commands"] is None and ev["commands_source"] == gateway.LEDGER_UNREADABLE
+
+
+def test_evidence_passes_flags_sessions_and_cuts_summaries(host_state):
+    """Vòng sửa 1: cờ error/hook_denied của mục còn trong 500 mục cuối ra đúng; phiên subagent mang `parent` (số
+    thứ tự, không mã phiên) và `note`; summary cắt còn 300 ký tự, có `commands_summary_cut`."""
+    from agent_bridge import ledger
+    hs = host_state
+    run = started_host_run(hs)
+    cao_state(hs, run.id, "completed")
+    _set_final(run.id, ledger_error=None)
+    sid = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+    entries = [_ledger_entry(1, "short") for _ in range(600)]
+    entries[-3] = {**entries[-3], "error": True, "hook_denied": True, "summary": "gh pr create"}
+    entries[-2] = {**entries[-2], "session_id": f"{sid}/agent-abc", "summary": "z" * 2000}
+    ledger.write(run.id, {"entries": entries, "counts": {"Bash": 600},
+                          "sessions": [{"session_id": sid, "state": "ok", "note": "subagents_truncated"},
+                                       {"session_id": f"{sid}/agent-abc", "parent": sid, "state": "truncated"}]})
+    ev = gateway.get_execution_evidence(run_id=run.id)
+    assert [(c["summary"], c["error"], c["hook_denied"]) for c in ev["commands"] if c["error"]] == \
+        [("gh pr create", True, True)]
+    assert ev["commands"][-2]["session"] == 2 and ev["commands"][-2]["summary"] == "z" * 300
+    assert ev["commands_summary_cut"] == gateway.SUMMARY_CUT == 300
+    assert ev["commands_sessions"] == [{"session": 1, "parent": None, "state": "ok", "note": "subagents_truncated"},
+                                       {"session": 2, "parent": 1, "state": "truncated", "note": None}]
+    assert sid not in json.dumps(ev) and "subagent" in ev["note"]
+    ledger.write(run.id, {"entries": entries[:5], "counts": {}, "sessions": []})
+    assert "commands_summary_cut" not in gateway.get_execution_evidence(run_id=run.id)
+
+
+def test_evidence_masks_credentials_end_to_end(host_state):
+    """Phán quyết 1: các dạng thông tin đăng nhập đi từ bản ghi phiên tới get_execution_evidence đều đã bị che."""
+    from agent_bridge import ledger
+    from test_ledger import CREDENTIAL_FORMS, SECRET
+    hs = host_state
+    run = started_host_run(hs)
+    cao_state(hs, run.id, "completed")
+    _set_final(run.id, ledger_error=None)
+    sid = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+    cwd = Path(os.environ["HOME"]) / "runs" / run.id / WS
+    projects = Path(os.environ["HOME"]) / ".claude" / "projects"
+    folder = projects / ledger.project_name(cwd)
+    folder.mkdir(parents=True)
+    with open(folder / f"{sid}.jsonl", "w") as f:
+        for i, c in enumerate(CREDENTIAL_FORMS):
+            f.write(json.dumps({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": f"t{i}", "name": "Bash", "input": {"command": c}}]}}) + "\n")
+    path = ledger.write(run.id, ledger.build(run.id, cwd, [sid]))
+    ev = gateway.get_execution_evidence(run_id=run.id)
+    assert len(ev["commands"]) == len(CREDENTIAL_FORMS)
+    assert SECRET not in path.read_text() and SECRET not in json.dumps(ev)
 
 
 def test_a_run_closed_without_a_result_shows_the_servers_github_check(host_state):

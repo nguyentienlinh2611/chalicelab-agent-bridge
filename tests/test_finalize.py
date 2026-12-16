@@ -499,6 +499,42 @@ def test_ledger_error_does_not_stop_finalize(env, monkeypatch):
     assert ledger.read("wf-1") is None
 
 
+def test_an_interrupted_first_close_is_overwritten_by_the_second(env, monkeypatch):
+    """Phán quyết 7: finalize giữ hợp đồng "chốt một lần". Lần chốt đầu chết sau ledger.write, trước khi lưu
+    `final`: lần sau dựng lại sổ và đè cùng tệp. Đã lưu `final` thì không dựng lại."""
+    from agent_bridge import ledger
+    r = env.start("wf-1")
+    _transcript(env, r, LEDGER_SID, "first")
+    real = runs.book_update
+    calls = []
+
+    def dies_once(book, run_id, **kw):
+        if "final" in kw and not calls:
+            calls.append(1)
+            raise RuntimeError("killed")
+        return real(book, run_id, **kw)
+    monkeypatch.setattr(runs, "book_update", dies_once)
+    with pytest.raises(RuntimeError):
+        fin(env, "wf-1")
+    assert [e["summary"] for e in ledger.read("wf-1")["entries"]] == ["first"]
+    assert runs.book_read(env.book, "wf-1")["host"].get("final") is None
+    _transcript(env, r, LEDGER_SID, "second")
+    f = fin(env, "wf-1", now=T + 20)
+    assert f["ledger_error"] is None and [e["summary"] for e in ledger.read("wf-1")["entries"]] == ["second"]
+    _transcript(env, r, LEDGER_SID, "third")
+    assert fin(env, "wf-1", now=T + 30) == f                                 # đã chốt: không dựng lại
+    assert [e["summary"] for e in ledger.read("wf-1")["entries"]] == ["second"]
+
+
+def test_the_gate_log_is_read_once(env, monkeypatch):
+    env.start("wf-1")
+    reads = []
+    real = finalize._session_ids
+    monkeypatch.setattr(finalize, "_session_ids", lambda run_id: reads.append(run_id) or real(run_id))
+    fin(env, "wf-1")
+    assert reads == ["wf-1"]
+
+
 # ---------------------------------------------------------------- khoá chuỗi
 
 def test_chain_lock_is_exclusive_times_out_and_refuses_odd_names(env):

@@ -1070,7 +1070,8 @@ def test_finish_reply_to_the_box_is_the_reduced_table(gate, monkeypatch):
     ra hộp (rồi vào ~/results và tới người soát Codex). Sổ vẫn giữ bảng đủ cho `finish` ở máy."""
     memory = ["/home/linh/.claude/projects/-x/memory/private-plans.md"]
     monkeypatch.setattr(finalize, "_memory_changed", lambda host: memory)
-    monkeypatch.setattr(finalize, "_sessions", lambda run_id: ["/home/linh/.claude/projects/-x/" + SID + ".jsonl"])
+    monkeypatch.setattr(finalize, "_sessions",
+                        lambda run_id, ids=None: ["/home/linh/.claude/projects/-x/" + SID + ".jsonl"])
 
     def changes(host, config):
         config[REPO] = ["url.https://bob:hunter2@git.example/.insteadof"]
