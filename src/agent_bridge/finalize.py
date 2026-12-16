@@ -29,6 +29,10 @@ cho `checked: false` kèm tên lớp lỗi; trang đầy cho `complete: false`; 
 được cấu hình `gh` (~/.config/gh) nên cố ý giấu thì giấu được. Chỉ repo `primary`, chỉ `GET`, không bao giờ in stderr
 của `gh`; GitHub chỉ dùng phần còn lại của FINALIZE_BUDGET giây (hạn finish của hộp).
 
+Sổ lệnh (Task 15, `ledger`): lúc chốt, các lần gọi công cụ trong bản ghi phiên của từng `session_id` của run (sổ cổng)
+được rút ra, che bí mật và ghi đè `STATE/run/commands/<run_id>.json`. Đó là lời người làm tự ghi (nó sửa được bản ghi
+phiên), không phải bằng chứng độc lập. Lỗi ở bước này chỉ thành `ledger_error` (tên lớp lỗi), không dừng việc chốt.
+
 Lệnh tới origin chạy chương trình do cấu hình git chọn, mà người làm ghi được cả cấu hình của repo (thư mục .git chung
 với worktree) lẫn cấu hình git chung của Linh. Nên:
 - mọi lệnh tới origin ghim `--upload-pack=git-upload-pack`, `core.sshCommand=/usr/bin/ssh`,
@@ -76,7 +80,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 
-from agent_bridge import cao, rundir, runs
+from agent_bridge import cao, ledger, rundir, runs
 
 CHAIN_LOCKS = cao.STATE / "run" / "hostexec"    # khoá theo chuỗi; cổng (Task 6) dùng đúng thư mục này
 GATE_LOG = cao.STATE / "run" / "hostexec.log"    # sổ của cổng: một dòng JSON mỗi việc (Task 6 `log_job`)
@@ -286,10 +290,9 @@ def _memory_changed(host: dict) -> list[str]:
     return _names(sorted(set(found)))
 
 
-def _sessions(run_id: str) -> list[str]:
-    """Bản ghi phiên của các việc `claude` của run, lấy từ sổ cổng. Dòng không đọc được và `session_id` không phải mã
-    trơn đều bị bỏ, nên một dòng giả không thành đường dẫn. Chỉ trả đường dẫn có thật, viết dạng
-    `~/.claude/projects/*/<id>.jsonl` (không lộ tên người dùng, kể cả trong tên thư mục dự án)."""
+def _session_ids(run_id: str) -> list[str]:
+    """`session_id` của các việc `claude` của run trong sổ cổng, theo thứ tự, không trùng. Dòng không đọc được và
+    `session_id` không phải mã trơn đều bị bỏ, nên một dòng giả không thành đường dẫn."""
     try:
         fd = os.open(GATE_LOG, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError:
@@ -299,7 +302,6 @@ def _sessions(run_id: str) -> list[str]:
             raw = f.read(LOG_MAX) if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else b""
     except OSError:
         return []
-    projects = Path.home() / ".claude" / "projects"
     out: list[str] = []
     for line in raw.splitlines():
         try:
@@ -309,12 +311,27 @@ def _sessions(run_id: str) -> list[str]:
         if not isinstance(d, dict) or d.get("job") != "claude" or d.get("run_id") != run_id:
             continue
         sid = d.get("session_id")
-        if not isinstance(sid, str) or not _SESSION.fullmatch(sid):
-            continue
-        shown = f"~/.claude/projects/*/{sid}.jsonl"
-        if shown not in out and any(p.is_file() for p in projects.glob(f"*/{sid}.jsonl")):
-            out.append(shown)
-    return out[:_LIST_MAX]
+        if isinstance(sid, str) and _SESSION.fullmatch(sid) and sid not in out:
+            out.append(sid)
+    return out
+
+
+def _sessions(run_id: str) -> list[str]:
+    """Bản ghi phiên của các việc `claude` của run. Chỉ trả đường dẫn có thật, viết dạng
+    `~/.claude/projects/*/<id>.jsonl` (không lộ tên người dùng, kể cả trong tên thư mục dự án)."""
+    projects = Path.home() / ".claude" / "projects"
+    return [f"~/.claude/projects/*/{sid}.jsonl" for sid in _session_ids(run_id)
+            if any(p.is_file() for p in projects.glob(f"*/{sid}.jsonl"))][:_LIST_MAX]
+
+
+def _ledger(run_id: str, host: dict, ids: list[str]) -> str | None:
+    """Sổ lệnh (Task 15): rút từ bản ghi phiên của thư mục làm việc của người làm (run_dir/primary) và ghi đè
+    `ledger.COMMANDS/<run_id>.json`. Trả None, hay tên lớp lỗi: lỗi ở đây không bao giờ dừng việc chốt."""
+    try:
+        ledger.write(run_id, ledger.build(run_id, Path(host["run_dir"]) / host["primary"], ids))
+    except Exception as e:      # noqa: BLE001 — sổ lệnh chỉ để tham khảo; bảng chốt phải được ghi
+        return type(e).__name__
+    return None
 
 
 # ---------------------------------------------------------------- GitHub: thấy, không chặn (Task 13)
@@ -646,6 +663,7 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
             "memory_changed": _memory_changed(host),
             "memory_note": MEMORY_NOTE,
             "sessions": _sessions(run_id),
+            "ledger_error": _ledger(run_id, host, _session_ids(run_id)),
             "kept_worktrees": bool(reason),
             "kept_reason": reason,
             "warnings": ([PUSH_WARNING] if pushed else []) + ([] if remote_ok else [REMOTE_SKIPPED]),
@@ -666,7 +684,8 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
 # Trường của bảng tối thiểu: mỗi cái có cỡ chặn bởi cấu hình hay hằng (tên repo, tên phần, lý do giữ), không bởi người
 # làm.
 _SMALL = ("remote_branch", "remote_refs_changed", "source_changed", "source_changed_parts", "memory_note",
-          "kept_worktrees", "kept_reason", "github_writes_seen")     # github: ≤ 50 mục, mỗi chuỗi có trần
+          "kept_worktrees", "kept_reason", "github_writes_seen",     # github: ≤ 50 mục, mỗi chuỗi có trần
+          "ledger_error")
 
 
 def needs_ack(entry: dict) -> bool:

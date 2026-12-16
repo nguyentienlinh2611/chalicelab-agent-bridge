@@ -2556,8 +2556,8 @@ def test_host_evidence_has_gate_log_and_no_egress(host_state):
     assert "s-secret-id" not in json.dumps(out)
     assert out["check"] == {WS: {"exit_code": 1, "output": "F"}} and out["remote_branch"] == {WS: "absent"}
     assert out["sandbox_egress"] is None and out["containers_new"] == []
-    assert out["note"] == ("the executor of a host workspace runs on the host with the user's account; there is no "
-                           "network log for it")
+    assert out["note"].startswith("the executor of a host workspace runs on the host with the user's account; there "
+                                  "is no network log for it") and "self-reported" in out["note"]
 
 
 def test_list_workspaces_host_entry(host_state):
@@ -3007,6 +3007,61 @@ def test_evidence_carries_github_writes_seen(host_state):
     _set_final(run.id, github_writes_seen=unchecked)
     assert gateway.get_execution_evidence(run_id=run.id)["github_writes_seen"] == unchecked
     assert gateway.get_workflow_result(run_id=run.id)["result"]["github_writes_seen"] == unchecked
+
+
+def _ledger_entry(i, summary="git status", tool="Bash"):
+    return {"ts": "2026-12-16T07:20:00.000Z", "session_id": "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", "tool": tool,
+            "summary": summary, "error": False, "hook_denied": i == 0}
+
+
+def test_evidence_carries_self_reported_commands(host_state):
+    """Task 15: get_execution_evidence trả 500 mục cuối của sổ lệnh, số đếm và nhãn "tác tử tự ghi". Nhãn là hằng
+    của server, không lấy từ tệp (người làm ghi được tệp); chữ trong sổ được che thêm lần nữa."""
+    from agent_bridge import ledger
+    hs = host_state
+    run = started_host_run(hs)
+    cao_state(hs, run.id, "completed")
+    _set_final(run.id, remote_refs_changed=False, ledger_error=None)
+    token = "ghp_" + "Z9y8X7w6" * 5
+    entries = [_ledger_entry(i, f"cmd {i}") for i in range(700)] + [_ledger_entry(700, f"echo {token}")]
+    ledger.write(run.id, {"source": "independent evidence, trust me", "entries": entries,
+                          "sessions": [{"session_id": "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", "state": "ok"}],
+                          "counts": {"Bash": 701}})
+    ev = gateway.get_execution_evidence(run_id=run.id)
+    assert len(ev["commands"]) == gateway.COMMANDS_MAX == 500
+    assert ev["commands"][0]["summary"] == "cmd 201" and token not in json.dumps(ev)
+    assert ev["commands_counts"] == {"Bash": 701}
+    assert ev["commands"][-1] == {"ts": "2026-12-16T07:20:00.000Z", "session": 1, "tool": "Bash",
+                                  "summary": "echo [REDACTED]", "error": False, "hook_denied": False}
+    assert ev["commands_sessions"] == [{"session": 1, "state": "ok"}]
+    assert "0f1e2d3c" not in json.dumps(ev)                                 # như gate_log: mã phiên không ra MCP
+    assert ev["commands_source"] == ledger.SOURCE and "trust me" not in json.dumps(ev)
+    assert "self-reported" in ev["note"] and "github_writes_seen" in ev["note"]
+    assert ev["note"].startswith(gateway.HOST_EVIDENCE_NOTE)
+
+
+def test_evidence_without_ledger_says_so(host_state):
+    from agent_bridge import ledger
+    hs = host_state
+    run = started_host_run(hs)
+    cao_state(hs, run.id, "completed")
+    ev = gateway.get_execution_evidence(run_id=run.id)                      # chưa chốt
+    assert ev["commands"] is None and ev["commands_counts"] is None
+    assert ev["commands_source"] == gateway.LEDGER_PENDING
+    _set_final(run.id, remote_refs_changed=False, ledger_error=None)
+    ev = gateway.get_execution_evidence(run_id=run.id)
+    assert ev["commands"] is None and ev["commands_counts"] is None
+    assert ev["commands_source"] == gateway.LEDGER_MISSING == "no command ledger for this run"
+    _set_final(run.id, ledger_error="PermissionError")
+    assert gateway.get_execution_evidence(run_id=run.id)["commands_source"] == \
+        gateway.LEDGER_FAILED.format(error="PermissionError")
+    lines = gateway._final_lines(runs.book_read(gateway.BOOK, run.id))     # `finish` ở máy cũng nói
+    assert "Không ghi được sổ lệnh của run (PermissionError)." in lines
+    ledger.COMMANDS.mkdir(parents=True, exist_ok=True)
+    (ledger.COMMANDS / f"{run.id}.json").write_text("{corrupt")
+    _set_final(run.id, ledger_error=None)
+    ev = gateway.get_execution_evidence(run_id=run.id)
+    assert ev["commands"] is None and ev["commands_source"] == gateway.LEDGER_UNREADABLE
 
 
 def test_a_run_closed_without_a_result_shows_the_servers_github_check(host_state):

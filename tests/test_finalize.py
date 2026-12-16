@@ -454,6 +454,51 @@ def test_sessions_empty_without_a_log(env):
     assert fin(env, "wf-1")["sessions"] == []
 
 
+LEDGER_SID = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+
+
+def _transcript(env, r, sid, command):
+    folder = env.home / ".claude" / "projects" / slug(r.wt)
+    folder.mkdir(parents=True, exist_ok=True)
+    lines = [{"type": "assistant", "timestamp": "2026-12-16T07:20:00.000Z", "sessionId": sid,
+              "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Bash",
+                                                            "input": {"command": command}}]}},
+             {"type": "user", "message": {"role": "user", "content": [
+                 {"type": "tool_result", "tool_use_id": "t1", "is_error": False, "content": "ok"}]}}]
+    (folder / f"{sid}.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+    env.state.joinpath("run").mkdir(parents=True, exist_ok=True)
+    finalize.GATE_LOG.write_text(json.dumps({"job": "claude", "run_id": "wf-1", "session_id": sid}) + "\n"
+                                 + json.dumps({"job": "claude", "run_id": "wf-2", "session_id": "x" * 36}) + "\n")
+
+
+def test_finalize_writes_the_command_ledger(env):
+    """Task 15: lúc chốt, sổ lệnh rút từ bản ghi phiên của đúng thư mục làm việc của run (run_dir/primary), đã che."""
+    from agent_bridge import ledger
+    r = env.start("wf-1")
+    _transcript(env, r, LEDGER_SID, "MY_API_KEY=abc123plain git status")
+    f = fin(env, "wf-1")
+    assert f["ledger_error"] is None
+    data = ledger.read("wf-1")
+    assert data["sessions"] == [{"session_id": LEDGER_SID, "state": "ok"}]
+    assert [e["summary"] for e in data["entries"]] == ["MY_API_KEY=*** git status"]
+    assert "abc123plain" not in (ledger.COMMANDS / "wf-1.json").read_text()
+    assert str(ledger.COMMANDS).startswith(str(env.tmp))                    # conftest: không bao giờ STATE thật
+
+
+def test_ledger_error_does_not_stop_finalize(env, monkeypatch):
+    from agent_bridge import ledger
+    r = env.start("wf-1")
+    _transcript(env, r, LEDGER_SID, "git status")
+
+    def boom(*a, **k):
+        raise PermissionError("no")
+    monkeypatch.setattr(ledger, "write", boom)
+    f = fin(env, "wf-1")
+    assert f["ledger_error"] == "PermissionError"
+    assert f["repos"]["source"]["removed"] is True and runs.book_read(env.book, "wf-1")["host"]["final"] == f
+    assert ledger.read("wf-1") is None
+
+
 # ---------------------------------------------------------------- khoá chuỗi
 
 def test_chain_lock_is_exclusive_times_out_and_refuses_odd_names(env):

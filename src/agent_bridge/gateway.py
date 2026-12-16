@@ -42,7 +42,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from agent_bridge import cao, finalize, options, rundir, runs, telegram
+from agent_bridge import cao, finalize, ledger, options, rundir, runs, telegram
 from agent_bridge.redact import redact
 
 STATE = cao.STATE
@@ -131,7 +131,15 @@ HOST_UNCONFIRMED_NOTE = ("the server could not confirm the final state of this r
 BOOK_UNREADABLE_NOTE = ("the server's run book entry for this run cannot be read, so what the run changed is unknown; "
                         "treat the result as unverified and tell the user to look at the server")
 HOST_EVIDENCE_NOTE = ("the executor of a host workspace runs on the host with the user's account; there is no network "
-                      "log for it")
+                      "log for it. commands is self-reported: the executor's own session transcript, which it can "
+                      "alter, so it is not independent evidence; github_writes_seen is what the server observed on its "
+                      "own")
+# Sổ lệnh (Task 15): 500 mục cuối ra MCP; khi không có sổ, commands_source nói vì sao trong một câu
+COMMANDS_MAX = 500
+LEDGER_MISSING = "no command ledger for this run"
+LEDGER_PENDING = "no command ledger for this run yet: the server writes it when it closes the run"
+LEDGER_FAILED = "no command ledger for this run: the server could not build it ({error})"
+LEDGER_UNREADABLE = "the command ledger of this run could not be read"
 BOOK_UNREADABLE = ("the run book on the server has an entry that cannot be read (run {run_id}), so the server cannot tell "
                    "what that run changed and refuses new host runs. The user runs python -m agent_bridge.gateway "
                    "finish {run_id} at the machine to see what to do")
@@ -1932,6 +1940,43 @@ def read_workspace_file(*, workspace: str, repo: str = "", ref: str = "", path: 
     return {"workspace": workspace, "path": path, **_page(text, offset)}
 
 
+def _str(v: object, limit: int) -> str | None:
+    return runs.plain_line(v)[:limit] if isinstance(v, str) else None
+
+
+def _commands(run_id: str, final: object) -> dict:
+    """Sổ lệnh của run (Task 15) cho get_execution_evidence. Nhãn là hằng của server, không bao giờ lấy từ tệp: người
+    làm ghi được tệp, nên chỉ các trường đã biết, đúng kiểu, có trần mới ra. Như `gate_log`, mã phiên không ra MCP:
+    mỗi phiên là một số thứ tự (`session`, từ 1, theo `commands_sessions`). Chữ trong sổ đã che lúc ghi và được
+    `_clean` che thêm lần nữa."""
+    data = ledger.read(run_id)
+    if data is not None:
+        number: dict[str, int] = {}
+        sessions = []
+        for x in data["sessions"]:
+            if isinstance(x, dict) and isinstance(x.get("session_id"), str) and x["session_id"] not in number:
+                number[x["session_id"]] = len(number) + 1
+                sessions.append({"session": number[x["session_id"]], "state": _str(x.get("state"), 20)})
+        commands = [{"ts": _str(e.get("ts"), ledger.NAME_MAX),
+                     "session": number.get(e.get("session_id")) if isinstance(e.get("session_id"), str) else None,
+                     "tool": _str(e.get("tool"), ledger.NAME_MAX), "summary": _str(e.get("summary"), ledger.SUMMARY_MAX),
+                     "error": e.get("error") is True, "hook_denied": e.get("hook_denied") is True}
+                    for e in data["entries"][-COMMANDS_MAX:] if isinstance(e, dict)]
+        counts = {_str(k, ledger.NAME_MAX): v for k, v in list(data["counts"].items())[:ledger.COUNTS_MAX + 1]
+                  if isinstance(v, int) and not isinstance(v, bool)}
+        return {"commands": commands, "commands_counts": counts, "commands_sessions": sessions,
+                "commands_source": ledger.SOURCE}
+    if not isinstance(final, dict):
+        reason = LEDGER_PENDING
+    elif os.path.lexists(ledger.path(run_id)):
+        reason = LEDGER_UNREADABLE
+    elif isinstance(final.get("ledger_error"), str) and final["ledger_error"]:
+        reason = LEDGER_FAILED.format(error=runs.plain_line(final["ledger_error"])[:100])
+    else:
+        reason = LEDGER_MISSING
+    return {"commands": None, "commands_counts": None, "commands_sessions": None, "commands_source": reason}
+
+
 @tool(read_only=True, title="Execution evidence")
 def get_execution_evidence(*, run_id: str) -> dict:
     """Evidence that does not depend on what the agents say: the check command's exit code and output as run
@@ -1941,13 +1986,17 @@ def get_execution_evidence(*, run_id: str) -> dict:
     remote_branch (whether the run's branch exists on origin), containers_new, github_writes_seen (GitHub activity of
     the user's account on the primary repository while the run was open, read at close with GET calls only; checked
     false means it could not be read and complete false that a list was cut, never that nothing was written;
-    issue_updated items are not writes), and no network log."""
+    issue_updated items are not writes), commands (the last 500 tool calls of the executor: command, file path or URL,
+    with error and hook_denied flags; self-reported, read from the executor's own session transcript, which it could
+    alter, with secrets masked), commands_counts (calls per tool), commands_sessions, commands_source (the label, or
+    why there is no ledger), and no network log."""
     r, res = _run(run_id), _result_file(run_id) or {}
     host, entry = _book_entry(run_id, r)
     if host:
         repos = res.get("repos") if isinstance(res.get("repos"), dict) else {}
         h = entry.get("host") if entry is not None else None
-        f = (h.get("final") if isinstance(h, dict) else None) or {}   # I2: từ bảng chốt, không từ tệp của hộp
+        final = h.get("final") if isinstance(h, dict) else None
+        f = final if isinstance(final, dict) else {}                # I2: từ bảng chốt, không từ tệp của hộp
         return _clean({
             "run_id": run_id, "state": r.get("state"), "started_at": r.get("started_at"),
             "finished_at": r.get("finished_at"), "status": res.get("status"),
@@ -1957,7 +2006,7 @@ def get_execution_evidence(*, run_id: str) -> dict:
             "gate_log": _gate_log(run_id),
             "steps": [{"step": s.get("id"), "state": s.get("state"), "attempts": s.get("attempts")}
                       for s in sorted(r.get("steps") or [], key=_step_order)],
-            "sandbox_egress": None, "note": HOST_EVIDENCE_NOTE})
+            "sandbox_egress": None, "note": HOST_EVIDENCE_NOTE, **_commands(run_id, final)})
     egress: dict[str, int] | None = {}
     note = "egress counts cover every sandboxed process in that time window, not only this run"
 
@@ -2104,6 +2153,8 @@ def _final_lines(e: dict) -> list[str]:
         out.append("Tệp ghi nhớ đổi trong lúc run (có thể gồm thay đổi của phiên khác của anh): "
                    + ", ".join(_line(x) for x in f["memory_changed"]))
     out += [f"Bản ghi phiên: {x}" for x in f.get("sessions") or []]
+    if isinstance(f.get("ledger_error"), str) and f["ledger_error"]:
+        out.append(f"Không ghi được sổ lệnh của run ({_line(f['ledger_error'])}).")
     return out
 
 

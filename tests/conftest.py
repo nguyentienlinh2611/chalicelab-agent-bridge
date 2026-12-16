@@ -32,3 +32,10 @@ def _never_call_the_real_gh(tmp_path, monkeypatch):
     """Không test nào gọi `gh` thật (mạng, tài khoản của Linh): finalize.GH trỏ tới tệp không có, nên lời gọi GitHub
     lúc chốt thành `checked: false`. Test GitHub tự đặt một `gh` giả."""
     monkeypatch.setattr(finalize, "GH", str(tmp_path / "no-gh" / "gh"))
+
+
+@pytest.fixture(autouse=True)
+def _never_write_the_real_ledger(tmp_path, monkeypatch):
+    """Sổ lệnh (Task 15) nằm dưới STATE thật: mọi test ghi và đọc nó dưới tmp_path."""
+    from agent_bridge import ledger
+    monkeypatch.setattr(ledger, "COMMANDS", tmp_path / "no-real-state" / "commands")
