@@ -2,7 +2,7 @@
 máy đã ghi danh sẽ gửi tin thật mỗi lần test lập kế hoạch. Test cần ghi danh tự đặt CONF của mình."""
 import pytest
 
-from agent_bridge import cao, gateway, hostexec, telegram
+from agent_bridge import cao, finalize, gateway, hostexec, telegram
 
 
 @pytest.fixture(autouse=True)
@@ -25,3 +25,10 @@ def _never_reach_the_real_bridge(tmp_path, monkeypatch):
     monkeypatch.setattr(cao, "SOCK", tmp_path / "no-cao" / "cao.sock")
     for name in ("BOOK", "PENDING", "RESULTS", "AUDIT"):
         monkeypatch.setattr(gateway, name, tmp_path / "no-real-state" / name.lower())
+
+
+@pytest.fixture(autouse=True)
+def _never_call_the_real_gh(tmp_path, monkeypatch):
+    """Không test nào gọi `gh` thật (mạng, tài khoản của Linh): finalize.GH trỏ tới tệp không có, nên lời gọi GitHub
+    lúc chốt thành `checked: false`. Test GitHub tự đặt một `gh` giả."""
+    monkeypatch.setattr(finalize, "GH", str(tmp_path / "no-gh" / "gh"))

@@ -697,3 +697,31 @@ def test_shown_key_keeps_only_the_hash_tail_of_a_shortened_name():
     """N7: `#` trong tiểu mục không được coi là đuôi băm (không thì phần sau `#` lọt ra ChatGPT)."""
     assert rundir.shown_key(b"url.https://h.example/#tok3n.insteadof") == "url.*.insteadof"
     assert rundir.shown_key("branch.*.x#0123456789ab") == "branch.*.x#0123456789ab"
+
+
+@pytest.mark.parametrize("url, expected", [
+    ("https://github.com/o/n.git", ("o", "n")),
+    ("https://github.com/o/n", ("o", "n")),
+    ("git@github.com:my-org/my.repo.git", ("my-org", "my.repo")),
+    ("https://x@github.com/o/n", None),                  # userinfo
+    ("https://x:tok@github.com/o/n.git", None),
+    ("https://gitlab.com/o/n", None),
+    ("https://github.com:8443/o/n", None),               # cổng lạ
+    ("ssh://git@github.com/o/n.git", None),
+    ("ext::sh -c touch% /tmp/pwned", None),
+    ("https://github.com/o/n/", None),
+    ("https://github.com/o/n/extra", None),
+    ("https://github.com/../n", None),                   # tên toàn dấu chấm
+    ("https://github.com/o/.git", None),
+    ("https://github.com.evil.example/o/n", None),
+])
+def test_origin_github_parses_only_plain_github_urls(origin_and_source, url, expected):
+    o = origin_and_source
+    git(o.source, "remote", "set-url", "origin", url)
+    assert rundir.origin_github(o.source) == expected
+
+
+def test_origin_github_without_an_origin_is_none(origin_and_source):
+    o = origin_and_source
+    git(o.source, "remote", "remove", "origin")
+    assert rundir.origin_github(o.source) is None

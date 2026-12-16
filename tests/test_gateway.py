@@ -2977,6 +2977,69 @@ def test_host_result_notes_and_evidence_come_from_the_closing_table(host_state):
     assert "status_note" in out and "push_note" not in out and "warning" not in out
 
 
+_SEEN = {"checked": True, "reason": "", "login": "linh", "truncated": False, "note": finalize.GITHUB_NOTE,
+         "items": [{"kind": "issue_comment", "number": 4, "url": "https://github.com/o/n/issues/4#issuecomment-1",
+                    "at": "2026-12-16T01:00:00Z"},
+                   {"kind": "PushEvent", "number": None, "url": None, "at": "2026-12-16T01:00:05Z"}]}
+
+
+def test_evidence_carries_github_writes_seen(host_state):
+    """Task 13: github_writes_seen của bảng chốt ra cả get_execution_evidence lẫn get_workflow_result (kết quả của hộp
+    không đè được nó), kể cả khi run kết thúc mà kịch bản không gọi finish."""
+    hs = host_state
+    run = started_host_run(hs)
+    cao_state(hs, run.id, "completed")
+    _set_final(run.id, remote_refs_changed=False, github_writes_seen=_SEEN)
+    out = gateway.get_workflow_result(run_id=run.id)                            # chưa có tệp kết quả
+    assert out["closed_by_server"]["github_writes_seen"] == _SEEN
+    forged = {"checked": True, "items": [], "reason": "", "login": "x", "note": "nothing"}
+    result(run.id, status="approved", mode="host", remote_refs_changed=False, github_writes_seen=forged)
+    assert gateway.get_workflow_result(run_id=run.id)["result"]["github_writes_seen"] == _SEEN
+    assert gateway.get_execution_evidence(run_id=run.id)["github_writes_seen"] == _SEEN
+    unchecked = {"checked": False, "reason": "GhFailed", "login": "", "items": [], "truncated": False,
+                 "note": finalize.GITHUB_NOTE}
+    _set_final(run.id, github_writes_seen=unchecked)
+    assert gateway.get_execution_evidence(run_id=run.id)["github_writes_seen"] == unchecked
+    assert gateway.get_workflow_result(run_id=run.id)["result"]["github_writes_seen"] == unchecked
+
+
+def test_github_write_warning_goes_to_telegram_once(host_state):
+    hs = host_state
+    run = started_host_run(hs)
+    cao_state(hs, run.id, "completed")
+    result(run.id, status="approved", mode="host", remote_refs_changed=False)
+    _set_final(run.id, remote_refs_changed=False,
+               github_writes_seen={**_SEEN, "items": [], "checked": False, "reason": "GhFailed"})
+    gateway.get_workflow_result(run_id=run.id)
+    assert hs.warnings == []                                    # không kiểm được: không có gì để nhắc
+    _set_final(run.id, github_writes_seen={**_SEEN, "items": []})
+    gateway.get_workflow_result(run_id=run.id)
+    assert hs.warnings == []
+    _set_final(run.id, github_writes_seen=_SEEN)
+    gateway.get_workflow_result(run_id=run.id)
+    gateway.get_workflow_result(run_id=run.id)
+    assert len(hs.warnings) == 1
+    text = hs.warnings[0]
+    assert f"Run {run.id}: thấy 2 lần ghi GitHub bằng tài khoản của bạn trong lúc run chạy" in text
+    assert "issue_comment #4" in text and "PushEvent" in text
+    assert "github.com" not in text                             # chỉ loại và số, không URL hay nội dung
+    assert runs.book_read(gateway.BOOK, run.id)["host"]["github_warned_at"] is not None
+
+
+def test_finish_prints_github_writes_or_says_it_could_not_check(host_state, capsys):
+    hs = host_state
+    run = started_host_run(hs)
+    cao_state(hs, run.id, "completed")
+    _set_final(run.id, github_writes_seen=_SEEN)
+    assert gateway._human(["finish", run.id]) == 0
+    out = capsys.readouterr().out
+    assert "thấy 2 lần ghi" in out and "issue_comment #4" in out
+    _set_final(run.id, github_writes_seen={**_SEEN, "checked": False, "reason": "GhTimeout", "items": []})
+    assert gateway._human(["finish", run.id]) == 0
+    out = capsys.readouterr().out
+    assert "Không kiểm được lần ghi GitHub (GhTimeout)" in out and "không thấy" not in out
+
+
 def test_host_result_fields_come_from_the_closing_table(host_state):
     """Mục 9: bảng đầu nhánh, push, repo thật đổi và giữ worktree trong kết quả là của bảng chốt trong sổ, đè lên các
     trường cùng tên mà kịch bản hộp ghi; bảng chốt không đọc được bảng đầu nhánh thì các ô đó là None, không phải chữ

@@ -703,6 +703,29 @@ def remote_branch(source: Path, branch: str, env: Mapping | None = None) -> Lite
     return "present" if any(line.split(b"\t")[-1] == ref for line in p.stdout.splitlines()) else "absent"
 
 
+_GH_PART = r"[A-Za-z0-9._-]{1,100}"
+_GITHUB_URL = re.compile(rf"(?:https://github\.com/|git@github\.com:)({_GH_PART})/({_GH_PART})")
+
+
+def origin_github(source: Path, env: Mapping | None = None) -> tuple[str, str] | None:
+    """(chủ, tên) của repo GitHub mà `origin` trỏ tới, theo `git remote get-url origin` (không gọi mạng). Chỉ nhận
+    `https://github.com/<chủ>/<tên>[.git]` và `git@github.com:<chủ>/<tên>[.git]`; mọi dạng khác (có userinfo, cổng,
+    `ssh://`, `ext::`, host khác, dấu `/` cuối, tên toàn dấu chấm) là None. Kết quả chỉ để dựng path cho `gh api`."""
+    p = _git(source, "remote", "get-url", "origin", env=env)
+    if not _ok(p):
+        return None
+    lines = p.stdout.decode(errors="replace").splitlines()
+    m = _GITHUB_URL.fullmatch(lines[0]) if len(lines) == 1 else None
+    if m is None:
+        return None
+    owner, name = m.group(1), m.group(2)
+    if name.endswith(".git"):
+        name = name[:-4]
+    if not name or any(set(x) <= {"."} for x in (owner, name)):
+        return None
+    return owner, name
+
+
 def remote_refs(source: Path, *, timeout: int = 20, env: Mapping | None = None) -> str | None:
     """sha256 (64 hex, chữ thường) của mọi dòng `git ls-remote origin`, đã sắp xếp. Đổi khi bất kỳ ref nào trên origin
     đổi; không phụ thuộc thứ tự git in. Hỏng hay quá hạn thì None."""

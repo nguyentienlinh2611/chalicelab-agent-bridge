@@ -1127,6 +1127,34 @@ def _warn_push(run_id: str, approved: bool) -> None:
     _telegram(lambda: telegram.notify_text(text), "telegram:push_warning", {"run_id": run_id})
 
 
+def _warn_github(run_id: str) -> None:
+    """Một tin Telegram (không nút) cho mỗi run mà bảng chốt thấy lần ghi GitHub bằng tài khoản của Linh trong lúc run
+    mở (`github_writes_seen.items` khác rỗng). Chỉ loại và số, không nội dung hay URL. Dấu `github_warned_at` giữ cho
+    tin chỉ gửi một lần, như `_warn_push`."""
+    with runs.lock(BOOK):
+        e = runs.book_read(BOOK, run_id)
+        if e is None or e.get("mode") != "host" or e["host"].get("github_warned_at") is not None:
+            return
+        seen = (e["host"].get("final") or {}).get("github_writes_seen")
+        items = seen.get("items") if isinstance(seen, dict) and seen.get("checked") is True else None
+        if not isinstance(items, list) or not items:
+            return
+        try:
+            runs.book_update(BOOK, run_id, github_warned_at=_now())
+        except (OSError, ValueError):
+            return
+    lines = []
+    for i in items[:finalize.GITHUB_ITEMS_MAX]:
+        kind = i.get("kind") if isinstance(i, dict) and isinstance(i.get("kind"), str) else "?"
+        num = i.get("number") if isinstance(i, dict) and type(i.get("number")) is int else None
+        lines.append(f"- {runs.plain_line(kind)[:60]}" + (f" #{num}" if num is not None else ""))
+    more = "+" if seen.get("truncated") is True else ""
+    text = (f"Run {run_id}: thấy {len(items)}{more} lần ghi GitHub bằng tài khoản của bạn trong lúc run chạy (gồm cả "
+            "việc bạn tự làm trong khoảng đó).\n" + "\n".join(lines)
+            + f"\nXem bảng: python -m agent_bridge.gateway finish {run_id}")
+    _telegram(lambda: telegram.notify_text(text), "telegram:github_warning", {"run_id": run_id})
+
+
 def _ack_gate(workspace: str) -> None:
     """Run `host` kế tiếp của workspace bị từ chối khi một run trước đã chốt có điều Linh phải xem mà Linh chưa chạy
     `finish` (finalize.needs_ack): cấu hình cài vào trong run N không thành nền được chấp nhận của run N+1. Một tệp sổ
@@ -1138,6 +1166,7 @@ def _ack_gate(workspace: str) -> None:
         if finalize.needs_ack(e):
             if (e["host"].get("final") or {}).get("remote_refs_changed") is True:
                 _warn_push(e["run_id"], approved=False)
+            _warn_github(e["run_id"])
             raise Refused(ACK_NEEDED.format(run_id=e["run_id"]))
 
 
@@ -1500,6 +1529,7 @@ def get_workflow_result(*, run_id: str) -> dict:
         if final is not None:   # run kết thúc mà kịch bản không gọi finish (R12)
             out["closed_by_server"] = _host_final(final)
             out["data_note"] = DATA_NOTE
+            _warn_github(run_id)
         if host and entry is None:
             out["status_note"] = BOOK_UNREADABLE_NOTE
         return {**out, **_not_closed(run_id, r, entry)}
@@ -1539,6 +1569,8 @@ def get_workflow_result(*, run_id: str) -> dict:
             _warn_push(run_id, approved=res.get("status") == "approved")
         elif f.get("remote_refs_changed") is not False:
             extra["push_note"] = PUSH_UNKNOWN_NOTE
+        if f:
+            _warn_github(run_id)
     if "timed_out_step" in shown:
         step = shown["timed_out_step"]
         shown["timed_out_step"] = step if isinstance(step, str) and STEP.fullmatch(step) else ""
@@ -1553,7 +1585,8 @@ def _book_over_box(shown: dict, f: dict, approved: dict) -> dict:
     """Kết quả của hộp với các trường của bảng chốt `f` (đã rút gọn) đặt đè. Hàng repo theo các repo đã duyệt; bảng
     chốt không có bảng đầu nhánh (`repos` None) thì các ô đó là None (không biết), không phải chữ của hộp."""
     out = {**shown, **{k: f.get(k) for k in ("remote_refs_changed", "source_changed", "kept_worktrees", "kept_reason",
-                                             "remote_branch", "containers_new", "memory_changed", "warnings")}}
+                                             "remote_branch", "containers_new", "memory_changed", "warnings",
+                                             "github_writes_seen")}}
     rows = f.get("repos") if isinstance(f.get("repos"), dict) else None
     box = shown.get("repos") if isinstance(shown.get("repos"), dict) else {}
     out["repos"] = {}
@@ -1852,7 +1885,9 @@ def get_execution_evidence(*, run_id: str) -> dict:
     by the workflow itself, each reviewer verdict with the commit it was given for, whether the work tree was
     clean, and which network destinations the sandbox allowed or refused during the run. On a "host" workspace:
     gate_log (each job the server ran for the run: job, step, exit code, seconds), the check of each repo,
-    remote_branch (whether the run's branch exists on origin), containers_new, and no network log."""
+    remote_branch (whether the run's branch exists on origin), containers_new, github_writes_seen (GitHub activity of
+    the user's account on the primary repository while the run was open, read at close with GET calls only; checked
+    false means it could not be read, never that nothing was written), and no network log."""
     r, res = _run(run_id), _result_file(run_id) or {}
     host, entry = _book_entry(run_id, r)
     if host:
@@ -1864,7 +1899,8 @@ def get_execution_evidence(*, run_id: str) -> dict:
             "finished_at": r.get("finished_at"), "status": res.get("status"),
             "check": {n: v.get("check") for n, v in repos.items() if isinstance(v, dict)},
             "verdicts": res.get("log"), "remote_branch": f.get("remote_branch"),
-            "containers_new": f.get("containers_new"), "gate_log": _gate_log(run_id),
+            "containers_new": f.get("containers_new"), "github_writes_seen": f.get("github_writes_seen"),
+            "gate_log": _gate_log(run_id),
             "steps": [{"step": s.get("id"), "state": s.get("state"), "attempts": s.get("attempts")}
                       for s in sorted(r.get("steps") or [], key=_step_order)],
             "sandbox_egress": None, "note": HOST_EVIDENCE_NOTE})
@@ -1987,6 +2023,18 @@ def _final_lines(e: dict) -> list[str]:
     if finalize.REMOTE_SKIPPED in (f.get("warnings") or []):
         out.append("Không liên hệ origin: cấu hình git của repo hay cấu hình git chung đã đổi trong lúc run (hoặc không "
                    "so được, hoặc phiên người làm có thể còn chạy). Không biết có gì bị push hay không; kiểm remote.")
+    g = f.get("github_writes_seen")
+    if isinstance(g, dict) and g.get("checked") is True:
+        items = [i for i in g.get("items") or [] if isinstance(i, dict)]
+        out.append(f"GitHub ({_line(str(g.get('login')))}): " + (
+            f"thấy {len(items)}{'+' if g.get('truncated') else ''} lần ghi bằng tài khoản của bạn trong lúc run (gồm cả "
+            "việc bạn tự làm):" if items else "không thấy lần ghi nào bằng tài khoản của bạn trong lúc run."))
+        out += [f"  {_line(str(i.get('kind')))}" + (f" #{i['number']}" if type(i.get("number")) is int else "")
+                + f" lúc {_line(str(i.get('at')))}" + (f" {_line(i['url'])}" if isinstance(i.get("url"), str) else "")
+                for i in items]
+    elif isinstance(g, dict):
+        out.append(f"Không kiểm được lần ghi GitHub ({_line(str(g.get('reason')))}): không biết run có ghi gì lên "
+                   "GitHub bằng tài khoản của bạn hay không.")
     if f.get("memory_changed"):
         out.append("Tệp ghi nhớ đổi trong lúc run (có thể gồm thay đổi của phiên khác của anh): "
                    + ", ".join(_line(x) for x in f["memory_changed"]))

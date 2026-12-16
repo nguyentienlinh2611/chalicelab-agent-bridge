@@ -1235,3 +1235,180 @@ def test_a_changed_global_key_alone_needs_ack():
     entry = {"host": {"finalized_at": T, "final": final}}
     assert finalize.needs_ack(entry)
     assert not finalize.needs_ack({"host": {"finalized_at": T, "final": {**final, "global_config_changed": []}}})
+
+
+# ---------------------------------------------------------------- GitHub: thấy lần ghi lúc chốt (Task 13)
+
+def _iso(epoch):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
+
+
+def fake_gh(tmp, *, user=None, comments=(), issues=(), events=(), fail=(), sleep=0.0, raw=None):
+    """`gh` giả: ghi argv vào argv.log, đọc fixture theo path cuối argv. `fail`: các khoá (user, comments, issues,
+    events) trả mã 1 kèm stderr có chữ bí mật; `raw`: {khoá: chữ} thay JSON."""
+    d = tmp / "fake-gh"
+    d.mkdir()
+    data = {"user": {"login": "linh"} if user is None else user, "comments": list(comments), "issues": list(issues),
+            "events": list(events)}
+    for k, v in data.items():
+        (d / f"{k}.json").write_text((raw or {}).get(k, json.dumps(v)))
+    script = d / "gh"
+    script.write_text(f"""#!{sys.executable}
+import json, os, sys, time
+d = {str(d)!r}
+with open(os.path.join(d, "argv.log"), "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+path = sys.argv[-1]
+key = ("user" if path == "user" else "comments" if "/issues/comments?" in path else "issues" if "/issues?" in path
+       else "events")
+time.sleep({sleep})
+if key in {list(fail)!r}:
+    sys.stdout.write('{{"message": "Not Found"}}')
+    sys.stderr.write("gh: Not Found (HTTP 404) ghp_SECRETSTDERR")
+    sys.exit(1)
+sys.stdout.write(open(os.path.join(d, key + ".json")).read())
+""")
+    script.chmod(0o755)
+    return SimpleNamespace(path=str(script), log=d / "argv.log")
+
+
+def _comment(login, at, n=7, updated=None):
+    return {"user": {"login": login}, "created_at": _iso(at), "updated_at": _iso(updated or at),
+            "issue_url": f"https://api.github.com/repos/o/n/issues/{n}",
+            "html_url": f"https://github.com/o/n/issues/{n}#issuecomment-1", "body": "BODY-NEVER-STORED"}
+
+
+def test_github_writes_lists_own_comment_in_window(tmp_path):
+    gh = fake_gh(tmp_path, comments=[_comment("linh", T + 10, n=7), _comment("someone", T + 20, n=8),
+                                     _comment("linh", T - 1000, n=9)])
+    out = finalize.github_writes("o", "n", T, T + 100, gh=gh.path)
+    assert out["checked"] is True and out["reason"] == "" and out["login"] == "linh"
+    assert out["note"] == finalize.GITHUB_NOTE
+    assert out["items"] == [{"kind": "issue_comment", "number": 7, "url": "https://github.com/o/n/issues/7#issuecomment-1",
+                             "at": _iso(T + 10)}]
+    assert "BODY-NEVER-STORED" not in json.dumps(out)
+
+
+def test_github_writes_reads_issues_updates_and_events(tmp_path):
+    issues = [{"user": {"login": "linh"}, "number": 3, "created_at": _iso(T + 5), "updated_at": _iso(T + 5),
+               "html_url": "https://github.com/o/n/pull/3", "pull_request": {}},
+              {"user": {"login": "linh"}, "number": 2, "created_at": _iso(T - 9999), "updated_at": _iso(T + 6),
+               "html_url": "https://github.com/o/n/issues/2"},
+              {"user": {"login": "linh"}, "number": 1, "created_at": _iso(T - 9999), "updated_at": _iso(T - 9999)}]
+    events = [{"type": "PushEvent", "actor": {"login": "linh"}, "created_at": _iso(T + 7), "payload": {}},
+              {"type": "IssueCommentEvent", "actor": {"login": "linh"}, "created_at": _iso(T + 8), "payload": {}},
+              {"type": "PullRequestEvent", "actor": {"login": "linh"}, "created_at": _iso(T + 5),
+               "payload": {"action": "opened", "number": 3}},
+              {"type": "ReleaseEvent", "actor": {"login": "linh"}, "created_at": _iso(T + 9),
+               "payload": {"release": {"html_url": "https://github.com/o/n/releases/tag/v1"}}},
+              {"type": "PushEvent", "actor": {"login": "other"}, "created_at": _iso(T + 9), "payload": {}},
+              {"type": "Bad\nEvent", "actor": {"login": "linh"}, "created_at": _iso(T + 9), "payload": {}}]
+    out = finalize.github_writes("o", "n", T, T + 100, gh=fake_gh(tmp_path, issues=issues, events=events).path)
+    assert [(i["kind"], i["number"]) for i in out["items"]] == [
+        ("pull_request", 3), ("updated", 2), ("PushEvent", None), ("ReleaseEvent", None)]
+    assert out["items"][-1]["url"] == "https://github.com/o/n/releases/tag/v1"
+
+
+def test_github_writes_caps_the_list(tmp_path):
+    many = [_comment("linh", T + i % 50, n=i + 1) for i in range(80)]
+    out = finalize.github_writes("o", "n", T, T + 100, gh=fake_gh(tmp_path, comments=many).path)
+    assert len(out["items"]) == finalize.GITHUB_ITEMS_MAX and out["truncated"] is True
+
+
+def _unchecked(out, reason):
+    assert out["checked"] is False and out["items"] == [] and out["reason"] == reason and out["login"] == ""
+    assert "SECRETSTDERR" not in json.dumps(out) and "Not Found" not in json.dumps(out)
+
+
+@pytest.mark.parametrize("fail", ["user", "comments", "events"])     # chưa đăng nhập; 404 của repo riêng
+def test_github_writes_unchecked_on_gh_failure(tmp_path, fail):
+    _unchecked(finalize.github_writes("o", "n", T, T + 100, gh=fake_gh(tmp_path, fail=[fail]).path), "GhFailed")
+
+
+def test_github_writes_unchecked_on_timeout(tmp_path):
+    t0 = time.monotonic()
+    out = finalize.github_writes("o", "n", T, T + 100, gh=fake_gh(tmp_path, sleep=5).path, timeout=0.5)
+    _unchecked(out, "GhTimeout")
+    assert time.monotonic() - t0 < 3
+
+
+def test_github_writes_stay_within_the_whole_budget(tmp_path):
+    """Mỗi lời gọi dưới `timeout` mà cả bốn quá `budget`: dừng ở hạn tổng, không chờ 4 × timeout."""
+    t0 = time.monotonic()
+    out = finalize.github_writes("o", "n", T, T + 100, gh=fake_gh(tmp_path, sleep=0.6).path, timeout=1, budget=1.5)
+    _unchecked(out, "GhTimeout")
+    assert time.monotonic() - t0 < 2.5
+
+
+@pytest.mark.parametrize("raw", [{"user": "{not json"}, {"comments": '{"a": 1}'}, {"user": '{"login": "a b"}'},
+                                 {"events": "\xff\xfe"}])
+def test_github_writes_unchecked_on_bad_json(tmp_path, raw):
+    _unchecked(finalize.github_writes("o", "n", T, T + 100, gh=fake_gh(tmp_path, raw=raw).path), "BadAnswer")
+
+
+def test_github_writes_unchecked_without_gh(tmp_path):
+    _unchecked(finalize.github_writes("o", "n", T, T + 100, gh=str(tmp_path / "none")), "GhNotRunnable")
+
+
+@pytest.mark.parametrize("owner, name", [("..", "n"), ("o", "a/b"), ("o", "n?x=1"), ("", "n")])
+def test_github_writes_refuses_odd_repo_names_without_calling_gh(tmp_path, owner, name):
+    gh = fake_gh(tmp_path)
+    assert finalize.github_writes(owner, name, T, T + 100, gh=gh.path)["reason"] == "not_github"
+    assert not gh.log.exists()
+
+
+def test_github_writes_never_sends_a_write_method(tmp_path, monkeypatch):
+    monkeypatch.setenv("GH_HOST", "evil.example")
+    monkeypatch.setenv("GH_REPO", "evil/repo")
+    gh = fake_gh(tmp_path, comments=[_comment("linh", T + 10)])
+    assert finalize.github_writes("o", "n", T, T + 100, gh=gh.path)["checked"] is True
+    calls = [json.loads(x) for x in gh.log.read_text().splitlines()]
+    assert len(calls) == 4
+    for argv in calls:
+        assert argv[:3] == ["api", "-X", "GET"] and argv.count("-X") == 1
+        assert not {"-f", "-F", "--field", "--raw-field", "--input", "--method"} & set(argv)
+        assert "--hostname" in argv and argv[argv.index("--hostname") + 1] == "github.com"
+    assert [a[-1].split("?")[0] for a in calls] == ["user", "repos/o/n/issues/comments", "repos/o/n/issues",
+                                                     "repos/o/n/events"]
+    assert f"since={_iso(T - 60)}" in calls[1][-1]
+
+
+def test_finalize_records_github_writes_seen(env, monkeypatch):
+    gh = fake_gh(env.tmp, comments=[_comment("linh", T + 5, n=4)])
+    monkeypatch.setattr(finalize, "GH", gh.path)
+    monkeypatch.setattr(rundir, "origin_github", lambda source, env=None: ("o", "n"))
+    env.start("wf-1")
+    f = fin(env, "wf-1")
+    seen = f["github_writes_seen"]
+    assert seen["checked"] is True and [(i["kind"], i["number"]) for i in seen["items"]] == [("issue_comment", 4)]
+    assert runs.book_read(env.book, "wf-1")["host"]["final"]["github_writes_seen"] == seen
+    assert f["warnings"] == []                          # chỉ báo: không thành cảnh báo, không đổi luật `needs_ack`
+
+
+def test_finalize_of_a_non_github_origin_calls_no_gh(env, monkeypatch):
+    gh = fake_gh(env.tmp)
+    monkeypatch.setattr(finalize, "GH", gh.path)
+    env.start("wf-1")                                   # origin là repo bare cục bộ
+    seen = fin(env, "wf-1")["github_writes_seen"]
+    assert seen["checked"] is False and seen["reason"] == "not_github" and not gh.log.exists()
+
+
+def test_finalize_skips_github_when_remote_unsafe(env, monkeypatch):
+    gh = fake_gh(env.tmp)
+    monkeypatch.setattr(finalize, "GH", gh.path)
+    monkeypatch.setattr(rundir, "origin_github", lambda source, env=None: ("o", "n"))
+    env.start("wf-1")
+    with open(env.home / ".gitconfig", "a") as f:       # cấu hình git chung đổi trong lúc run: không gọi origin
+        f.write("[alias]\n\tx = status\n")
+    seen = fin(env, "wf-1")["github_writes_seen"]
+    assert seen["checked"] is False and seen["reason"] == "remote_unsafe" and seen["items"] == []
+    assert not gh.log.exists()
+
+
+def test_a_github_failure_still_finalizes(env, monkeypatch):
+    monkeypatch.setattr(finalize, "GH", fake_gh(env.tmp, fail=["user"]).path)
+    monkeypatch.setattr(rundir, "origin_github", lambda source, env=None: ("o", "n"))
+    r = env.start("wf-1")
+    f = fin(env, "wf-1")
+    assert f["github_writes_seen"]["reason"] == "GhFailed" and f["repos"]["source"]["removed"] is True
+    assert not r.wt.exists()
