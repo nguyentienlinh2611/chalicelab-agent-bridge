@@ -1243,24 +1243,29 @@ def _iso(epoch):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
 
 
-def fake_gh(tmp, *, user=None, comments=(), issues=(), events=(), fail=(), sleep=0.0, raw=None):
-    """`gh` giả: ghi argv vào argv.log, đọc fixture theo path cuối argv. `fail`: các khoá (user, comments, issues,
-    events) trả mã 1 kèm stderr có chữ bí mật; `raw`: {khoá: chữ} thay JSON."""
+_KEYS = (("user", None), ("comments", "/issues/comments?"), ("reviews", "/pulls/comments?"), ("issues", "/issues?"),
+         ("events", "/events?"))
+
+
+def fake_gh(tmp, *, user=None, comments=(), reviews=(), issues=(), events=(), fail=(), sleep=0.0, raw=None):
+    """`gh` giả: ghi argv và các biến GH_*/màu/pager vào calls.log, đọc fixture theo path cuối argv. `fail`: các khoá
+    trả mã 1 kèm stderr có chữ bí mật; `raw`: {khoá: chữ} thay JSON."""
     d = tmp / "fake-gh"
     d.mkdir()
-    data = {"user": {"login": "linh"} if user is None else user, "comments": list(comments), "issues": list(issues),
-            "events": list(events)}
+    data = {"user": {"login": "linh"} if user is None else user, "comments": list(comments),
+            "reviews": list(reviews), "issues": list(issues), "events": list(events)}
     for k, v in data.items():
         (d / f"{k}.json").write_text((raw or {}).get(k, json.dumps(v)))
     script = d / "gh"
     script.write_text(f"""#!{sys.executable}
 import json, os, sys, time
 d = {str(d)!r}
-with open(os.path.join(d, "argv.log"), "a") as f:
-    f.write(json.dumps(sys.argv[1:]) + "\\n")
+seen = {{k: v for k, v in os.environ.items()
+        if k.startswith("GH_") or k in ("NO_COLOR", "CLICOLOR", "DEBUG", "PAGER", "PATH")}}
+with open(os.path.join(d, "calls.log"), "a") as f:
+    f.write(json.dumps({{"argv": sys.argv[1:], "env": seen}}) + "\\n")
 path = sys.argv[-1]
-key = ("user" if path == "user" else "comments" if "/issues/comments?" in path else "issues" if "/issues?" in path
-       else "events")
+key = "user" if path == "user" else next(k for k, part in {list(_KEYS[1:])!r} if part in path)
 time.sleep({sleep})
 if key in {list(fail)!r}:
     sys.stdout.write('{{"message": "Not Found"}}')
@@ -1269,7 +1274,9 @@ if key in {list(fail)!r}:
 sys.stdout.write(open(os.path.join(d, key + ".json")).read())
 """)
     script.chmod(0o755)
-    return SimpleNamespace(path=str(script), log=d / "argv.log")
+    log = d / "calls.log"
+    return SimpleNamespace(path=str(script), log=log,
+                           calls=lambda: [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else [])
 
 
 def _comment(login, at, n=7, updated=None):
@@ -1278,40 +1285,79 @@ def _comment(login, at, n=7, updated=None):
             "html_url": f"https://github.com/o/n/issues/{n}#issuecomment-1", "body": "BODY-NEVER-STORED"}
 
 
+def _issue(login, n, created, updated=None, pr=False):
+    return {"user": {"login": login}, "number": n, "created_at": _iso(created), "updated_at": _iso(updated or created),
+            "html_url": f"https://github.com/o/n/{'pull' if pr else 'issues'}/{n}",
+            **({"pull_request": {}} if pr else {})}
+
+
+def _event(kind, at, login="linh", **payload):
+    return {"type": kind, "actor": {"login": login}, "created_at": _iso(at), "payload": payload}
+
+
+def gw_(tmp, until=T + 100, **kw):
+    out = finalize.github_writes("o", "n", T, until, gh=fake_gh(tmp, **kw).path)
+    return out, [(i["kind"], i["number"]) for i in out["items"]]
+
+
 def test_github_writes_lists_own_comment_in_window(tmp_path):
-    gh = fake_gh(tmp_path, comments=[_comment("linh", T + 10, n=7), _comment("someone", T + 20, n=8),
-                                     _comment("linh", T - 1000, n=9)])
-    out = finalize.github_writes("o", "n", T, T + 100, gh=gh.path)
-    assert out["checked"] is True and out["reason"] == "" and out["login"] == "linh"
-    assert out["note"] == finalize.GITHUB_NOTE
+    out, items = gw_(tmp_path, comments=[_comment("linh", T + 10, n=7), _comment("someone", T + 20, n=8),
+                                         _comment("linh", T - 1000, n=9)])
+    assert out["checked"] is True and out["reason"] == "" and out["login"] == "linh" and out["complete"] is True
+    assert out["note"].startswith(finalize.GITHUB_NOTE) and finalize.GITHUB_NOTE_INCOMPLETE not in out["note"]
     assert out["items"] == [{"kind": "issue_comment", "number": 7, "url": "https://github.com/o/n/issues/7#issuecomment-1",
                              "at": _iso(T + 10)}]
+    assert out["window"] == {"since": _iso(T - 60), "until": _iso(T + 160)}
     assert "BODY-NEVER-STORED" not in json.dumps(out)
 
 
-def test_github_writes_reads_issues_updates_and_events(tmp_path):
-    issues = [{"user": {"login": "linh"}, "number": 3, "created_at": _iso(T + 5), "updated_at": _iso(T + 5),
-               "html_url": "https://github.com/o/n/pull/3", "pull_request": {}},
-              {"user": {"login": "linh"}, "number": 2, "created_at": _iso(T - 9999), "updated_at": _iso(T + 6),
-               "html_url": "https://github.com/o/n/issues/2"},
-              {"user": {"login": "linh"}, "number": 1, "created_at": _iso(T - 9999), "updated_at": _iso(T - 9999)}]
-    events = [{"type": "PushEvent", "actor": {"login": "linh"}, "created_at": _iso(T + 7), "payload": {}},
-              {"type": "IssueCommentEvent", "actor": {"login": "linh"}, "created_at": _iso(T + 8), "payload": {}},
-              {"type": "PullRequestEvent", "actor": {"login": "linh"}, "created_at": _iso(T + 5),
-               "payload": {"action": "opened", "number": 3}},
-              {"type": "ReleaseEvent", "actor": {"login": "linh"}, "created_at": _iso(T + 9),
-               "payload": {"release": {"html_url": "https://github.com/o/n/releases/tag/v1"}}},
-              {"type": "PushEvent", "actor": {"login": "other"}, "created_at": _iso(T + 9), "payload": {}},
-              {"type": "Bad\nEvent", "actor": {"login": "linh"}, "created_at": _iso(T + 9), "payload": {}}]
-    out = finalize.github_writes("o", "n", T, T + 100, gh=fake_gh(tmp_path, issues=issues, events=events).path)
-    assert [(i["kind"], i["number"]) for i in out["items"]] == [
-        ("pull_request", 3), ("updated", 2), ("PushEvent", None), ("ReleaseEvent", None)]
+def test_github_writes_counts_an_edit_of_an_old_comment(tmp_path):
+    _, items = gw_(tmp_path, comments=[_comment("linh", T - 9999, n=5, updated=T + 20)])
+    assert items == [("updated", 5)]                    # tác giả bình luận là chủ tài khoản: vẫn là lần ghi
+
+
+def test_github_writes_window_has_slack_at_both_ends(tmp_path):
+    _, items = gw_(tmp_path, comments=[_comment("linh", T - 30, n=1), _comment("linh", T + 102, n=2),
+                                       _comment("linh", T - 61, n=3), _comment("linh", T + 161, n=4)])
+    assert items == [("issue_comment", 1), ("issue_comment", 2)]
+
+
+def test_github_writes_reads_issues_review_comments_and_events(tmp_path):
+    review = {"user": {"login": "linh"}, "created_at": _iso(T + 3), "updated_at": _iso(T + 3),
+              "pull_request_url": "https://api.github.com/repos/o/n/pulls/6",
+              "html_url": "https://github.com/o/n/pull/6#discussion_r1"}
+    issues = [_issue("linh", 3, T + 5, pr=True), _issue("linh", 2, T - 9999, T + 6), _issue("linh", 9, T - 9999, T + 7),
+              _issue("linh", 4, T - 9999, T + 8), _issue("linh", 1, T - 9999)]
+    events = [_event("PushEvent", T + 7), _event("IssueCommentEvent", T + 8),
+              _event("PullRequestReviewCommentEvent", T + 3),
+              _event("PullRequestEvent", T + 5, action="opened", number=3),
+              _event("IssuesEvent", T + 6, action="closed", issue={"number": 2}),
+              _event("ReleaseEvent", T + 9, release={"html_url": "https://github.com/o/n/releases/tag/v1"}),
+              _event("PushEvent", T + 9, login="other"), _event("Bad\nEvent", T + 9)]
+    out, items = gw_(tmp_path, comments=[_comment("linh", T + 4, n=4)], reviews=[review], issues=issues, events=events)
+    # #2: sự kiện đóng của chính chủ thay cho issue_updated; #4: bình luận của chủ thay cho issue_updated;
+    # #9: chỉ người khác đổi (Codex bình luận) nên còn là issue_updated, không phải lần ghi
+    assert items == [("pr_review_comment", 6), ("issue_comment", 4), ("pull_request", 3), ("IssuesEvent", 2),
+                     ("PushEvent", None), ("issue_updated", 9), ("ReleaseEvent", None)]
     assert out["items"][-1]["url"] == "https://github.com/o/n/releases/tag/v1"
 
 
+def test_github_writes_a_full_page_is_incomplete_but_keeps_items(tmp_path):
+    bots = [_comment("bot", T + 5, n=1) for _ in range(99)] + [_comment("linh", T + 6, n=2)]
+    out, items = gw_(tmp_path, comments=bots)
+    assert out["checked"] is True and out["complete"] is False and items == [("issue_comment", 2)]
+    assert out["note"].endswith(finalize.GITHUB_NOTE_INCOMPLETE)
+
+
+@pytest.mark.parametrize("oldest, complete", [(T + 5, False), (T - 9999, True)])
+def test_github_writes_a_full_events_page_is_incomplete_only_inside_the_window(tmp_path, oldest, complete):
+    events = [_event("PushEvent", T + 50, login="bot") for _ in range(99)] + [_event("PushEvent", oldest, "bot")]
+    out, _ = gw_(tmp_path, events=events)
+    assert out["checked"] is True and out["complete"] is complete
+
+
 def test_github_writes_caps_the_list(tmp_path):
-    many = [_comment("linh", T + i % 50, n=i + 1) for i in range(80)]
-    out = finalize.github_writes("o", "n", T, T + 100, gh=fake_gh(tmp_path, comments=many).path)
+    out, _ = gw_(tmp_path, comments=[_comment("linh", T + i % 50, n=i + 1) for i in range(80)])
     assert len(out["items"]) == finalize.GITHUB_ITEMS_MAX and out["truncated"] is True
 
 
@@ -1320,30 +1366,47 @@ def _unchecked(out, reason):
     assert "SECRETSTDERR" not in json.dumps(out) and "Not Found" not in json.dumps(out)
 
 
-@pytest.mark.parametrize("fail", ["user", "comments", "events"])     # chưa đăng nhập; 404 của repo riêng
+@pytest.mark.parametrize("fail", ["user", "comments", "reviews", "events"])     # chưa đăng nhập; 404 của repo riêng
 def test_github_writes_unchecked_on_gh_failure(tmp_path, fail):
-    _unchecked(finalize.github_writes("o", "n", T, T + 100, gh=fake_gh(tmp_path, fail=[fail]).path), "GhFailed")
+    _unchecked(gw_(tmp_path, fail=[fail])[0], "GhFailed")
 
 
 def test_github_writes_unchecked_on_timeout(tmp_path):
     t0 = time.monotonic()
-    out = finalize.github_writes("o", "n", T, T + 100, gh=fake_gh(tmp_path, sleep=5).path, timeout=0.5)
+    out = finalize.github_writes("o", "n", T, T + 100, gh=fake_gh(tmp_path, sleep=5).path, timeout=0.5, budget=6)
     _unchecked(out, "GhTimeout")
     assert time.monotonic() - t0 < 3
 
 
 def test_github_writes_stay_within_the_whole_budget(tmp_path):
-    """Mỗi lời gọi dưới `timeout` mà cả bốn quá `budget`: dừng ở hạn tổng, không chờ 4 × timeout."""
+    """Mỗi lời gọi dưới `timeout` mà cả năm quá `budget`: dừng ở hạn tổng, không chờ 5 × timeout."""
     t0 = time.monotonic()
-    out = finalize.github_writes("o", "n", T, T + 100, gh=fake_gh(tmp_path, sleep=0.6).path, timeout=1, budget=1.5)
+    out = finalize.github_writes("o", "n", T, T + 100, gh=fake_gh(tmp_path, sleep=1.5).path, timeout=2, budget=5)
     _unchecked(out, "GhTimeout")
-    assert time.monotonic() - t0 < 2.5
+    assert time.monotonic() - t0 < 6
 
 
-@pytest.mark.parametrize("raw", [{"user": "{not json"}, {"comments": '{"a": 1}'}, {"user": '{"login": "a b"}'},
-                                 {"events": "\xff\xfe"}])
+def test_github_writes_without_enough_time_calls_nothing(tmp_path):
+    gh = fake_gh(tmp_path)
+    _unchecked(finalize.github_writes("o", "n", T, T + 100, gh=gh.path, budget=finalize.GITHUB_MIN_LEFT - 0.1),
+               "no_time")
+    assert gh.calls() == []
+
+
+@pytest.mark.parametrize("raw", [
+    {"user": "{not json"}, {"comments": '{"a": 1}'}, {"user": '{"login": "a b"}'}, {"events": "\xff\xfe"},
+    {"comments": json.dumps([1, "x", None])},                                         # phần tử không phải dict
+    {"issues": json.dumps([{"user": {"login": "linh"}, "number": 1}])},              # của chủ, thiếu mốc
+    {"reviews": json.dumps([{"user": {"login": "linh"}, "created_at": "1800000005", "updated_at": 5}])},
+    {"events": json.dumps([{"type": "PushEvent", "actor": {"login": "linh"}}])},
+    {"events": json.dumps([[]])}])
 def test_github_writes_unchecked_on_bad_json(tmp_path, raw):
-    _unchecked(finalize.github_writes("o", "n", T, T + 100, gh=fake_gh(tmp_path, raw=raw).path), "BadAnswer")
+    _unchecked(gw_(tmp_path, raw=raw)[0], "BadAnswer")
+
+
+def test_github_writes_bounds_what_it_reads(tmp_path, monkeypatch):
+    monkeypatch.setattr(finalize, "GH_OUT_MAX", 1000)
+    _unchecked(gw_(tmp_path, comments=[_comment("x", T + i) for i in range(50)])[0], "BadAnswer")
 
 
 def test_github_writes_unchecked_without_gh(tmp_path):
@@ -1354,23 +1417,31 @@ def test_github_writes_unchecked_without_gh(tmp_path):
 def test_github_writes_refuses_odd_repo_names_without_calling_gh(tmp_path, owner, name):
     gh = fake_gh(tmp_path)
     assert finalize.github_writes(owner, name, T, T + 100, gh=gh.path)["reason"] == "not_github"
-    assert not gh.log.exists()
+    assert gh.calls() == []
 
 
 def test_github_writes_never_sends_a_write_method(tmp_path, monkeypatch):
-    monkeypatch.setenv("GH_HOST", "evil.example")
-    monkeypatch.setenv("GH_REPO", "evil/repo")
+    for k, v in {"GH_HOST": "evil.example", "GH_REPO": "evil/repo", "GH_DEBUG": "api", "GH_PAGER": "less",
+                 "GH_ENTERPRISE_TOKEN": "x", "DEBUG": "1", "GH_TOKEN": "tok-kept"}.items():
+        monkeypatch.setenv(k, v)
     gh = fake_gh(tmp_path, comments=[_comment("linh", T + 10)])
     assert finalize.github_writes("o", "n", T, T + 100, gh=gh.path)["checked"] is True
-    calls = [json.loads(x) for x in gh.log.read_text().splitlines()]
-    assert len(calls) == 4
-    for argv in calls:
+    calls = gh.calls()
+    assert len(calls) == 5
+    for c in calls:
+        argv, env = c["argv"], c["env"]
         assert argv[:3] == ["api", "-X", "GET"] and argv.count("-X") == 1
         assert not {"-f", "-F", "--field", "--raw-field", "--input", "--method"} & set(argv)
         assert "--hostname" in argv and argv[argv.index("--hostname") + 1] == "github.com"
-    assert [a[-1].split("?")[0] for a in calls] == ["user", "repos/o/n/issues/comments", "repos/o/n/issues",
-                                                     "repos/o/n/events"]
-    assert f"since={_iso(T - 60)}" in calls[1][-1]
+        assert not {"GH_HOST", "GH_REPO", "GH_DEBUG", "GH_PAGER", "GH_ENTERPRISE_TOKEN", "DEBUG"} & set(env)
+        assert {k: env.get(k) for k in finalize._GH_ENV} == finalize._GH_ENV
+        assert env["GH_TOKEN"] == "tok-kept" and env["PATH"] == "/usr/bin:/bin"
+    paths = [c["argv"][-1] for c in calls]
+    assert [p.split("?")[0] for p in paths] == ["user", "repos/o/n/issues/comments", "repos/o/n/pulls/comments",
+                                                "repos/o/n/issues", "repos/o/n/events"]
+    assert all(f"since={_iso(T - 60)}" in p for p in paths[1:4])
+    assert "sort=created&direction=desc" in paths[1] and "sort=created&direction=desc" in paths[2]
+    assert "sort=updated&direction=desc" in paths[3]
 
 
 def test_finalize_records_github_writes_seen(env, monkeypatch):
@@ -1385,12 +1456,31 @@ def test_finalize_records_github_writes_seen(env, monkeypatch):
     assert f["warnings"] == []                          # chỉ báo: không thành cảnh báo, không đổi luật `needs_ack`
 
 
+def test_finalize_ends_the_window_soon_after_cao_finished(env, monkeypatch):
+    """Run chết được chốt nhiều ngày sau (`_finalize_dead`): việc của Linh sau lúc CAO báo xong + 120 s không tính."""
+    gh = fake_gh(env.tmp, comments=[_comment("linh", T + 100, n=1), _comment("linh", T + 5000, n=2)])
+    monkeypatch.setattr(finalize, "GH", gh.path)
+    monkeypatch.setattr(rundir, "origin_github", lambda source, env=None: ("o", "n"))
+    env.start("wf-1")
+    seen = fin(env, "wf-1", now=T + 86_400, finished_at=T + 2)["github_writes_seen"]
+    assert [i["number"] for i in seen["items"]] == [1] and seen["window"]["until"] == _iso(T + 182)
+
+
+def test_finalize_skips_github_when_little_time_is_left(env, monkeypatch):
+    gh = fake_gh(env.tmp)
+    monkeypatch.setattr(finalize, "GH", gh.path)
+    monkeypatch.setattr(rundir, "origin_github", lambda source, env=None: ("o", "n"))
+    monkeypatch.setattr(finalize, "FINALIZE_BUDGET", 2)
+    env.start("wf-1")
+    assert fin(env, "wf-1")["github_writes_seen"]["reason"] == "no_time" and gh.calls() == []
+
+
 def test_finalize_of_a_non_github_origin_calls_no_gh(env, monkeypatch):
     gh = fake_gh(env.tmp)
     monkeypatch.setattr(finalize, "GH", gh.path)
     env.start("wf-1")                                   # origin là repo bare cục bộ
     seen = fin(env, "wf-1")["github_writes_seen"]
-    assert seen["checked"] is False and seen["reason"] == "not_github" and not gh.log.exists()
+    assert seen["checked"] is False and seen["reason"] == "not_github" and gh.calls() == []
 
 
 def test_finalize_skips_github_when_remote_unsafe(env, monkeypatch):
@@ -1402,7 +1492,7 @@ def test_finalize_skips_github_when_remote_unsafe(env, monkeypatch):
         f.write("[alias]\n\tx = status\n")
     seen = fin(env, "wf-1")["github_writes_seen"]
     assert seen["checked"] is False and seen["reason"] == "remote_unsafe" and seen["items"] == []
-    assert not gh.log.exists()
+    assert gh.calls() == []
 
 
 def test_a_github_failure_still_finalizes(env, monkeypatch):

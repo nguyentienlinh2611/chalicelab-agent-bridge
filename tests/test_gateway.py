@@ -2977,56 +2977,126 @@ def test_host_result_notes_and_evidence_come_from_the_closing_table(host_state):
     assert "status_note" in out and "push_note" not in out and "warning" not in out
 
 
-_SEEN = {"checked": True, "reason": "", "login": "linh", "truncated": False, "note": finalize.GITHUB_NOTE,
+_SEEN = {"checked": True, "reason": "", "login": "linh", "truncated": False, "complete": True,
+         "window": {"since": "2026-12-16T00:59:00Z", "until": "2026-12-16T01:02:00Z"}, "note": finalize.GITHUB_NOTE,
          "items": [{"kind": "issue_comment", "number": 4, "url": "https://github.com/o/n/issues/4#issuecomment-1",
                     "at": "2026-12-16T01:00:00Z"},
-                   {"kind": "PushEvent", "number": None, "url": None, "at": "2026-12-16T01:00:05Z"}]}
+                   {"kind": "PushEvent", "number": None, "url": None, "at": "2026-12-16T01:00:05Z"},
+                   {"kind": "issue_updated", "number": 9, "url": "https://github.com/o/n/pull/9",
+                    "at": "2026-12-16T01:00:07Z"}]}
 
 
 def test_evidence_carries_github_writes_seen(host_state):
-    """Task 13: github_writes_seen của bảng chốt ra cả get_execution_evidence lẫn get_workflow_result (kết quả của hộp
-    không đè được nó), kể cả khi run kết thúc mà kịch bản không gọi finish."""
+    """Task 13: github_writes_seen của bảng chốt ra cả get_execution_evidence lẫn get_workflow_result, kể cả khi run
+    kết thúc mà kịch bản không gọi finish; trường cùng tên trong tệp kết quả của hộp không bao giờ ra ngoài."""
     hs = host_state
     run = started_host_run(hs)
     cao_state(hs, run.id, "completed")
-    _set_final(run.id, remote_refs_changed=False, github_writes_seen=_SEEN)
-    out = gateway.get_workflow_result(run_id=run.id)                            # chưa có tệp kết quả
-    assert out["closed_by_server"]["github_writes_seen"] == _SEEN
-    forged = {"checked": True, "items": [], "reason": "", "login": "x", "note": "nothing"}
+    forged = {"checked": True, "items": [], "reason": "", "login": "linh", "note": "nothing written"}
     result(run.id, status="approved", mode="host", remote_refs_changed=False, github_writes_seen=forged)
-    assert gateway.get_workflow_result(run_id=run.id)["result"]["github_writes_seen"] == _SEEN
+    out = gateway.get_workflow_result(run_id=run.id)                        # chưa chốt: hộp đã ghi, server chưa xem
+    assert out["result"]["github_writes_seen"] is None and out["github_note"] == gateway.GITHUB_PENDING_NOTE
+    assert "nothing written" not in json.dumps(out) and "github_writes_seen" in out["data_note"]
+    assert gateway.get_execution_evidence(run_id=run.id)["github_writes_seen"] is None
+    _set_final(run.id, remote_refs_changed=False, github_writes_seen=_SEEN)
+    out = gateway.get_workflow_result(run_id=run.id)
+    assert out["result"]["github_writes_seen"] == _SEEN and "github_note" not in out
     assert gateway.get_execution_evidence(run_id=run.id)["github_writes_seen"] == _SEEN
     unchecked = {"checked": False, "reason": "GhFailed", "login": "", "items": [], "truncated": False,
-                 "note": finalize.GITHUB_NOTE}
+                 "complete": False, "window": None, "note": finalize.GITHUB_NOTE}
     _set_final(run.id, github_writes_seen=unchecked)
     assert gateway.get_execution_evidence(run_id=run.id)["github_writes_seen"] == unchecked
     assert gateway.get_workflow_result(run_id=run.id)["result"]["github_writes_seen"] == unchecked
 
 
-def test_github_write_warning_goes_to_telegram_once(host_state):
+def test_a_run_closed_without_a_result_shows_the_servers_github_check(host_state):
+    hs = host_state
+    run = started_host_run(hs)
+    cao_state(hs, run.id, "completed")
+    _set_final(run.id, remote_refs_changed=False, github_writes_seen=_SEEN)
+    out = gateway.get_workflow_result(run_id=run.id)                        # không có tệp kết quả
+    assert out["closed_by_server"]["github_writes_seen"] == _SEEN
+
+
+_UPDATED_ONLY = {**_SEEN, "items": [_SEEN["items"][2]]}
+
+
+@pytest.mark.parametrize("seen, expect", [
+    ({**_SEEN, "checked": False, "reason": "not_github", "items": []}, None),
+    ({**_SEEN, "checked": False, "reason": "remote_unsafe", "items": []}, None),
+    ({**_SEEN, "items": []}, None),
+    (_UPDATED_ONLY, None),                      # chỉ người khác (có thể) đổi issue/PR của Linh: không nhắc
+    ({**_SEEN, "checked": False, "reason": "GhFailed", "items": []}, "không kiểm được lần ghi GitHub (GhFailed)"),
+    ({**_SEEN, "checked": False, "reason": "no_time", "items": []}, "không kiểm được lần ghi GitHub (no_time)"),
+    ({**_SEEN, "items": [], "complete": False}, "thấy 0 lần ghi GitHub"),
+    (_SEEN, "thấy 2 lần ghi GitHub bằng tài khoản của bạn trong lúc run chạy"),
+])
+def test_github_write_warning_goes_to_telegram_once(host_state, seen, expect):
     hs = host_state
     run = started_host_run(hs)
     cao_state(hs, run.id, "completed")
     result(run.id, status="approved", mode="host", remote_refs_changed=False)
-    _set_final(run.id, remote_refs_changed=False,
-               github_writes_seen={**_SEEN, "items": [], "checked": False, "reason": "GhFailed"})
-    gateway.get_workflow_result(run_id=run.id)
-    assert hs.warnings == []                                    # không kiểm được: không có gì để nhắc
-    _set_final(run.id, github_writes_seen={**_SEEN, "items": []})
-    gateway.get_workflow_result(run_id=run.id)
-    assert hs.warnings == []
-    _set_final(run.id, github_writes_seen=_SEEN)
+    _set_final(run.id, remote_refs_changed=False, github_writes_seen=seen)
     gateway.get_workflow_result(run_id=run.id)
     gateway.get_workflow_result(run_id=run.id)
-    assert len(hs.warnings) == 1
-    text = hs.warnings[0]
-    assert f"Run {run.id}: thấy 2 lần ghi GitHub bằng tài khoản của bạn trong lúc run chạy" in text
-    assert "issue_comment #4" in text and "PushEvent" in text
-    assert "github.com" not in text                             # chỉ loại và số, không URL hay nội dung
+    if expect is None:
+        assert hs.warnings == []
+        return
+    assert len(hs.warnings) == 1 and f"Run {run.id}: {expect}" in hs.warnings[0]
+    assert "github.com" not in hs.warnings[0]                   # chỉ loại và số, không URL hay nội dung
     assert runs.book_read(gateway.BOOK, run.id)["host"]["github_warned_at"] is not None
+    if seen is _SEEN:
+        text = hs.warnings[0]
+        assert "- issue_comment #4" in text and "- PushEvent" in text
+        head, _, tail = text.partition("có thể bởi người khác")
+        assert "issue_updated #9" not in head and "issue_updated #9" in tail
+    if seen.get("complete") is False:
+        assert "chưa đủ" in hs.warnings[0]
 
 
-def test_finish_prints_github_writes_or_says_it_could_not_check(host_state, capsys):
+def _github_seen_is(monkeypatch, seen):
+    monkeypatch.setattr(finalize, "_github_seen", lambda *a, **k: seen)
+    monkeypatch.setattr(finalize, "_remote_safe", lambda *a, **k: True)
+
+
+def test_github_warning_is_sent_when_a_dead_run_is_closed(host_state, monkeypatch):
+    """Run chết, server chốt nó ở lần start_workflow sau (`_finalize_dead`), không ai đọc kết quả: vẫn nhắc."""
+    hs = host_state
+    run = started_host_run(hs)
+    _github_seen_is(monkeypatch, _SEEN)
+    cao_state(hs, run.id, "failed")
+    hs.clock.now += 10
+    hstart()
+    e = runs.book_read(gateway.BOOK, run.id)
+    assert e["host"]["final"]["github_writes_seen"] == _SEEN and not finalize.needs_ack(e)
+    assert len(hs.warnings) == 1 and "thấy 2 lần ghi GitHub" in hs.warnings[0]
+
+
+def test_github_warning_is_sent_when_a_run_is_cancelled(host_state, monkeypatch):
+    hs = host_state
+    run = started_host_run(hs)
+    _github_seen_is(monkeypatch, {**_SEEN, "checked": False, "reason": "GhTimeout", "items": []})
+    assert gateway.cancel_workflow(run_id=run.id)["finalized"] is True
+    assert len(hs.warnings) == 1 and "không kiểm được lần ghi GitHub (GhTimeout)" in hs.warnings[0]
+
+
+def test_the_cao_finish_time_bounds_the_github_window(host_state, monkeypatch):
+    hs = host_state
+    run = started_host_run(hs)
+    got = {}
+    real = finalize.finalize
+    monkeypatch.setattr(finalize, "finalize", lambda *a, **k: got.update(k) or real(*a, **k))
+    for r in hs.c.runs:
+        if r["run_id"] == run.id:
+            r.update(state="failed", finished_at="2026-12-16T01:00:00+00:00")
+    hs.clock.now += 10
+    hstart()
+    assert got["finished_at"] == 1797382800.0
+    assert gateway._finished_epoch({"finished_at": "2026-12-16T01:00:00"}) is None          # không múi giờ
+    assert gateway._finished_epoch({"finished_at": 5}) is None and gateway._finished_epoch(None) is None
+
+
+def test_finish_prints_github_writes_or_says_it_could_not_check(host_state, monkeypatch, capsys):
     hs = host_state
     run = started_host_run(hs)
     cao_state(hs, run.id, "completed")
@@ -3034,6 +3104,13 @@ def test_finish_prints_github_writes_or_says_it_could_not_check(host_state, caps
     assert gateway._human(["finish", run.id]) == 0
     out = capsys.readouterr().out
     assert "thấy 2 lần ghi" in out and "issue_comment #4" in out
+    head, _, tail = out.partition("Issue/PR của bạn có cập nhật trong lúc run (có thể bởi người khác)")
+    assert "issue_updated #9" not in head and "issue_updated #9" in tail
+    assert len(hs.warnings) == 1                                # finish ở máy cũng nhắc (một lần)
+    _set_final(run.id, github_writes_seen={**_SEEN, "items": [], "complete": False})
+    assert gateway._human(["finish", run.id]) == 0
+    out = capsys.readouterr().out
+    assert "thấy 0 lần ghi" in out and "chưa đủ" in out and "không thấy" not in out
     _set_final(run.id, github_writes_seen={**_SEEN, "checked": False, "reason": "GhTimeout", "items": []})
     assert gateway._human(["finish", run.id]) == 0
     out = capsys.readouterr().out

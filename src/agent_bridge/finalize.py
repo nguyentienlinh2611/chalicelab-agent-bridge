@@ -19,12 +19,15 @@ Phát hiện push (`remote_refs_changed`) so sha256 của `git ls-remote origin`
 Chỉ đo repo `primary` (gateway lưu một `remote_refs_before`).
 
 Ghi qua `gh` hay API của GitHub (PR, issue, bình luận, release) nay được THẤY lúc chốt, vẫn không bị CHẶN
-(`github_writes_seen`, `github_writes`): khi được gọi origin và `origin` của repo `primary` là github.com, ba lời gọi
-`gh api -X GET` (user, bình luận, issue/PR) cộng Events API liệt kê hoạt động của tài khoản đang đăng nhập `gh` trong
-khoảng run mở. Cùng giới hạn của `source_changed`: chỉ báo; việc của chính Linh trong khoảng đó cũng hiện (`note`);
-một lời gọi hỏng (chưa đăng nhập, không mạng, 404, quá hạn, JSON hỏng) cho `checked: false` kèm tên lớp lỗi, không bao
-giờ là "không thấy ghi"; người làm ghi được cấu hình `gh` (~/.config/gh) nên cố ý giấu thì giấu được. Chỉ repo
-`primary`, chỉ `GET`, không bao giờ in stderr của `gh`.
+(`github_writes_seen`, `github_writes`): khi được gọi origin và `origin` của repo `primary` là github.com, các lời gọi
+`gh api -X GET` (user, bình luận issue/PR, bình luận review, issue/PR, Events API) liệt kê hoạt động của tài khoản
+đang đăng nhập `gh` trong khoảng run mở (tới min(lúc chốt, lúc CAO báo xong + 120 s), thêm 60 s mỗi đầu). Cùng giới
+hạn của `source_changed`: chỉ báo, không thành cảnh báo hay `needs_ack`; việc của chính Linh trong khoảng đó cũng hiện
+(`note`); issue/PR của Linh mà người khác đổi chỉ là `issue_updated`, không phải lần ghi. Không bao giờ đọc thành
+"không thấy ghi" khi chưa đọc đủ: lời gọi hỏng (chưa đăng nhập, không mạng, 404, quá hạn, JSON hay phần tử sai dạng)
+cho `checked: false` kèm tên lớp lỗi; trang đầy cho `complete: false`; Events API có thể trễ (`note`). Người làm ghi
+được cấu hình `gh` (~/.config/gh) nên cố ý giấu thì giấu được. Chỉ repo `primary`, chỉ `GET`, không bao giờ in stderr
+của `gh`; GitHub chỉ dùng phần còn lại của FINALIZE_BUDGET giây (hạn finish của hộp).
 
 Lệnh tới origin chạy chương trình do cấu hình git chọn, mà người làm ghi được cả cấu hình của repo (thư mục .git chung
 với worktree) lẫn cấu hình git chung của Linh. Nên:
@@ -64,8 +67,10 @@ import fcntl
 import json
 import os
 import re
+import selectors
 import shutil
 import stat
+import subprocess
 import time
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
@@ -103,11 +108,26 @@ _SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,127}")
 # GitHub (Task 13, spec 17.2): chỉ đọc. GH là tệp cố định, không tìm theo PATH (PATH của Linh mở đầu bằng ~/.local/bin).
 GH = "/usr/bin/gh"
 GITHUB_TIMEOUT = 10     # giây mỗi lời gọi
-GITHUB_BUDGET = 15      # giây cho cả bốn lời gọi: chốt run (finish của hộp hạn 60 giây) không chờ GitHub quá lâu
+GITHUB_BUDGET = 15      # giây tối đa cho mọi lời gọi GitHub của một lần chốt
+# finish của hộp có hạn socket 60 giây (options.GATE_JOB_SECONDS): GitHub chỉ dùng phần còn lại của chừng này giây kể
+# từ lúc finalize bắt đầu (khoá chuỗi, ls-remote, remote_branch đã tiêu trước), và bỏ hẳn (`no_time`) khi còn dưới
+# GITHUB_MIN_LEFT giây
+FINALIZE_BUDGET = 50
+GITHUB_MIN_LEFT = 5
 GITHUB_ITEMS_MAX = 50
-GITHUB_SLACK = 60       # giây trước lúc run bắt đầu vẫn tính (đồng hồ GitHub lệch, sổ ghi submitted_at)
+GITHUB_PAGE = 100       # per_page; một trang đầy là danh sách có thể chưa đủ (`complete: false`)
+GITHUB_SLACK = 60       # giây ở hai đầu khoảng (đồng hồ GitHub lệch, sổ ghi submitted_at)
+GITHUB_AFTER_FINISH = 120   # giây sau lúc CAO báo run xong vẫn tính (kịch bản gọi finish sau bước cuối)
+GH_OUT_MAX = 16 << 20   # byte đọc tối đa từ một lời gọi `gh`
 GITHUB_NOTE = ("GitHub activity by the bridge owner's account during the run; the operator's own actions in that "
                "window appear here too")
+GITHUB_NOTE_MORE = ("issue_updated items are the owner's issues or pull requests that changed during the run, possibly "
+                    "by someone else, and are not writes; events (pushes, releases, reviews, closing other people's "
+                    "issues) can reach GitHub's Events API minutes to hours late, so an empty list does not prove "
+                    "that nothing was written")
+GITHUB_NOTE_INCOMPLETE = ("incomplete: a list filled its 100-entry page, so older activity in the window was not "
+                          "read; more writes may exist")
+GITHUB_FAILURES_SILENT = ("", "not_github", "remote_unsafe")   # lý do không phải lỗi: không nhắc qua Telegram
 _GH_PART = re.compile(r"[A-Za-z0-9._-]{1,100}")
 _GH_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 _GH_EVENT = re.compile(r"[A-Za-z]{1,40}Event")
@@ -301,7 +321,7 @@ def _sessions(run_id: str) -> list[str]:
 
 class GitHubCheckError(Exception):
     """Một lời gọi GitHub không cho câu trả lời dùng được. `reason` của kết quả là tên lớp con, không bao giờ là chữ
-    của `gh` (stderr bị bỏ ngay ở `rundir._run`)."""
+    của `gh` (stderr đi thẳng vào /dev/null)."""
 
 
 class GhNotRunnable(GitHubCheckError):
@@ -316,12 +336,17 @@ class GhTimeout(GitHubCheckError):
     pass
 
 
-class BadAnswer(GitHubCheckError):      # JSON hỏng hay sai dạng
+class BadAnswer(GitHubCheckError):      # JSON hỏng hay sai dạng, phần tử lạ, đầu ra quá GH_OUT_MAX
     pass
 
 
+def _github_note(complete: bool) -> str:
+    return "; ".join([GITHUB_NOTE, GITHUB_NOTE_MORE] + ([] if complete else [GITHUB_NOTE_INCOMPLETE]))
+
+
 def _github_unchecked(reason: str) -> dict:
-    return {"checked": False, "reason": reason, "login": "", "items": [], "truncated": False, "note": GITHUB_NOTE}
+    return {"checked": False, "reason": reason, "login": "", "items": [], "truncated": False, "complete": False,
+            "window": None, "note": _github_note(True)}
 
 
 def _gh_env(env: Mapping | None) -> dict:
@@ -330,19 +355,53 @@ def _gh_env(env: Mapping | None) -> dict:
     return out
 
 
+def _gh_run(argv: list[str], timeout: float, env: dict) -> tuple[int, bytes]:
+    """(mã thoát, stdout) của một lời gọi, đọc tối đa GH_OUT_MAX byte, trong `timeout` giây; stdin /dev/null, stderr
+    /dev/null, nhóm tiến trình riêng, bị giết cả nhóm khi quá hạn hay quá cỡ."""
+    try:
+        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             env=env, start_new_session=True)
+    except OSError:
+        raise GhNotRunnable() from None
+    end, buf = time.monotonic() + timeout, bytearray()
+    sel = selectors.DefaultSelector()
+    sel.register(p.stdout, selectors.EVENT_READ)
+    try:
+        while True:
+            left = end - time.monotonic()
+            if left <= 0:
+                raise GhTimeout()
+            if not sel.select(left):
+                continue
+            chunk = os.read(p.stdout.fileno(), 1 << 16)
+            if not chunk:
+                break
+            buf += chunk
+            if len(buf) > GH_OUT_MAX:
+                raise BadAnswer()
+        try:
+            code = p.wait(timeout=max(0.0, end - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            raise GhTimeout() from None
+        return code, bytes(buf)
+    finally:
+        sel.close()
+        p.stdout.close()
+        if p.poll() is None:
+            rundir._kill(p)
+            p.wait()
+
+
 def _gh_get(path: str, gh: str, timeout: float, deadline: float, env: dict):
     """JSON của `gh api -X GET <path>` trên github.com. Không bao giờ gửi trường (-f/-F/--input)."""
     left = min(timeout, deadline - time.monotonic())
     if left <= 0:
         raise GhTimeout()
-    t0 = time.monotonic()
-    p = rundir._run([gh, "api", "-X", "GET", "--hostname", "github.com", path], timeout=left, env=env)
-    if p is None:       # _run trả None khi quá hạn (sau đủ `left` giây) hay khi không chạy được (ngay lập tức)
-        raise GhTimeout() if time.monotonic() - t0 >= left else GhNotRunnable()
-    if p.returncode != 0:
+    code, out = _gh_run([gh, "api", "-X", "GET", "--hostname", "github.com", path], left, env)
+    if code != 0:
         raise GhFailed()
     try:
-        return json.loads(p.stdout)
+        return json.loads(out)
     except (ValueError, RecursionError):
         raise BadAnswer() from None
 
@@ -361,8 +420,15 @@ def _when(v: object) -> float | None:
     return d.timestamp() if d.tzinfo is not None else None
 
 
-def _login_of(d: object, key: str) -> str | None:
-    who = d.get(key) if isinstance(d, dict) else None
+def _must_when(v: object) -> float:
+    t = _when(v)
+    if t is None:
+        raise BadAnswer()
+    return t
+
+
+def _login_of(d: dict, key: str) -> str | None:
+    who = d.get(key)
     login = who.get("login") if isinstance(who, dict) else None
     return login if isinstance(login, str) else None
 
@@ -375,44 +441,59 @@ def _url(v: object) -> str | None:
     return v if isinstance(v, str) and _GH_URL.fullmatch(v) else None
 
 
-def _span(d: dict, lo: float, hi: float, kind: str) -> tuple[str, float] | None:
-    """(kind, lúc) khi `created_at` trong khoảng; ("updated", lúc) khi chỉ `updated_at` trong khoảng; ngoài thì None."""
-    created, updated = _when(d.get("created_at")), _when(d.get("updated_at"))
-    if created is not None and lo <= created <= hi:
+def _elements(answer: object) -> list[dict]:
+    """Một danh sách mà mọi phần tử là dict; khác thì BadAnswer (dữ liệu lạ không bị bỏ qua trong im lặng)."""
+    if not isinstance(answer, list) or not all(isinstance(x, dict) for x in answer):
+        raise BadAnswer()
+    return answer
+
+
+def _span(d: dict, lo: float, hi: float, kind: str, updated_kind: str) -> tuple[str, float] | None:
+    """(kind, lúc) khi `created_at` trong khoảng; (updated_kind, lúc) khi chỉ `updated_at` trong khoảng; ngoài thì
+    None. Phần tử của chủ tài khoản phải có đủ hai mốc đọc được."""
+    created, updated = _must_when(d.get("created_at")), _must_when(d.get("updated_at"))
+    if lo <= created <= hi:
         return kind, created
-    if updated is not None and lo <= updated <= hi:
-        return "updated", updated
+    if lo <= updated <= hi:
+        return updated_kind, updated
     return None
 
 
 _ISSUE_NO = re.compile(r"https://api\.github\.com/repos/[^/]+/[^/]+/issues/([0-9]{1,9})")
-# Sự kiện đã có ở hai lời gọi trước (bình luận, issue/PR mới): bỏ để một lần ghi không thành hai
-_EVENT_COVERED = {"IssueCommentEvent"}
+_PULL_NO = re.compile(r"https://api\.github\.com/repos/[^/]+/[^/]+/pulls/([0-9]{1,9})")
+# Sự kiện đã có ở lời gọi khác (bình luận issue/PR, bình luận review, issue/PR mới): bỏ để một lần ghi không thành hai
+_EVENT_COVERED = {"IssueCommentEvent", "PullRequestReviewCommentEvent"}
 _EVENT_OPENED = {"IssuesEvent", "PullRequestEvent"}
+ISSUE_UPDATED = "issue_updated"     # issue/PR của chủ tài khoản đổi trong khoảng; ai đổi thì không biết: không phải ghi
 
 
-def _github_items(login: str, comments: list, issues: list, events: list, lo: float, hi: float) -> list[tuple]:
+def _no(url: object, pattern: re.Pattern) -> int | None:
+    m = pattern.fullmatch(url) if isinstance(url, str) else None
+    return int(m.group(1)) if m else None
+
+
+def _github_items(login: str, comments: list, reviews: list, issues: list, events: list, lo: float,
+                  hi: float) -> list[tuple]:
+    """(lúc, kind, số, url) của mọi mục trong khoảng. `issue_updated` của một số đã có lần ghi khác (bình luận, sự
+    kiện đóng/mở lại/sửa/gộp) bị bỏ: chính lần ghi đó làm issue đổi."""
     out: list[tuple] = []
     for c in comments:
-        if not isinstance(c, dict) or _login_of(c, "user") != login:
-            continue
-        got = _span(c, lo, hi, "issue_comment")
-        if got:
-            m = _ISSUE_NO.fullmatch(c.get("issue_url")) if isinstance(c.get("issue_url"), str) else None
-            out.append((got[1], got[0], int(m.group(1)) if m else None, _url(c.get("html_url"))))
+        if _login_of(c, "user") == login and (got := _span(c, lo, hi, "issue_comment", "updated")):
+            out.append((got[1], got[0], _no(c.get("issue_url"), _ISSUE_NO), _url(c.get("html_url"))))
+    for c in reviews:
+        if _login_of(c, "user") == login and (got := _span(c, lo, hi, "pr_review_comment", "updated")):
+            out.append((got[1], got[0], _no(c.get("pull_request_url"), _PULL_NO), _url(c.get("html_url"))))
     for i in issues:
-        if not isinstance(i, dict) or _login_of(i, "user") != login:
-            continue
-        got = _span(i, lo, hi, "pull_request" if isinstance(i.get("pull_request"), dict) else "issue")
-        if got:
+        kind = "pull_request" if isinstance(i.get("pull_request"), dict) else "issue"
+        if _login_of(i, "user") == login and (got := _span(i, lo, hi, kind, ISSUE_UPDATED)):
             out.append((got[1], got[0], _number(i.get("number")), _url(i.get("html_url"))))
     for e in events:
-        if not isinstance(e, dict) or _login_of(e, "actor") != login:
+        if _login_of(e, "actor") != login:
             continue
-        kind, at = e.get("type"), _when(e.get("created_at"))
+        kind, at = e.get("type"), _must_when(e.get("created_at"))
         payload = e.get("payload") if isinstance(e.get("payload"), dict) else {}
         if (not isinstance(kind, str) or not _GH_EVENT.fullmatch(kind) or kind in _EVENT_COVERED
-                or (kind in _EVENT_OPENED and payload.get("action") == "opened") or at is None or not lo <= at <= hi):
+                or (kind in _EVENT_OPENED and payload.get("action") == "opened") or not lo <= at <= hi):
             continue
         parts = [payload.get(k) for k in ("comment", "review", "issue", "pull_request", "release")]
         parts = [p for p in parts if isinstance(p, dict)]
@@ -420,44 +501,54 @@ def _github_items(login: str, comments: list, issues: list, events: list, lo: fl
             (_number(p.get("number")) for p in parts if _number(p.get("number"))), None)
         url = next((_url(p.get("html_url")) for p in parts if _url(p.get("html_url"))), None)
         out.append((at, kind, number, url))
-    return out
+    written = {n for _, kind, n, _ in out if kind != ISSUE_UPDATED and n is not None}
+    return [t for t in out if not (t[1] == ISSUE_UPDATED and t[2] in written)]
 
 
 def github_writes(owner: str, name: str, since_epoch: float, until_epoch: float, *, gh: str | None = None,
                   timeout: float = GITHUB_TIMEOUT, budget: float = GITHUB_BUDGET, env: Mapping | None = None) -> dict:
-    """Hoạt động trên repo GitHub `owner/name` của tài khoản đang đăng nhập `gh`, trong [since − 60 s, until]: bình
-    luận trên issue/PR, issue/PR tạo (hay chỉ sửa: kind `updated`), và sự kiện của Events API (push, tạo nhánh,
-    release, review…; API này có thể trễ vài phút). Chỉ `gh api -X GET`, mỗi lời gọi tối đa `timeout` giây, cả bốn
-    tối đa `budget` giây. Bất kỳ lời gọi nào hỏng thì `checked: false`, `reason` là tên lớp lỗi, `items` rỗng: không
-    bao giờ đọc thành "không thấy ghi"."""
+    """Hoạt động trên repo GitHub `owner/name` của tài khoản đang đăng nhập `gh`, trong [since − 60 s, until + 60 s]:
+    bình luận trên issue/PR và bình luận review (tạo, hay chỉ sửa: kind `updated`), issue/PR tạo (`issue`,
+    `pull_request`), issue/PR của chủ tài khoản đổi mà không rõ ai đổi (`issue_updated`, không phải lần ghi), và sự
+    kiện của Events API (push, tạo nhánh, release, review…; API này có thể trễ). Các danh sách xin mới nhất trước; một
+    trang đầy (100) cho `complete: false`, giữ các mục đã đọc. Chỉ `gh api -X GET`, mỗi lời gọi tối đa `timeout` giây,
+    cả năm tối đa `budget` giây (dưới GITHUB_MIN_LEFT thì không gọi: `no_time`). Lời gọi nào hỏng, hay một phần tử sai
+    dạng, thì `checked: false`, `reason` là tên lớp lỗi, `items` rỗng: không bao giờ đọc thành "không thấy ghi"."""
     gh = GH if gh is None else gh
     if not (isinstance(owner, str) and isinstance(name, str) and _GH_PART.fullmatch(owner)
             and _GH_PART.fullmatch(name) and not set(owner) <= {"."} and not set(name) <= {"."}):
         return _github_unchecked("not_github")
+    if budget < GITHUB_MIN_LEFT:
+        return _github_unchecked("no_time")
     try:
-        lo, hi = float(since_epoch) - GITHUB_SLACK, float(until_epoch)
+        lo, hi = float(since_epoch) - GITHUB_SLACK, float(until_epoch) + GITHUB_SLACK
         deadline, genv = time.monotonic() + budget, _gh_env(env)
         user = _gh_get("user", gh, timeout, deadline, genv)
         login = user.get("login") if isinstance(user, dict) else None
         if not isinstance(login, str) or not _GH_LOGIN.fullmatch(login):
             raise BadAnswer()
-        repo, since = f"repos/{owner}/{name}", _iso(lo)
-        answers = [_gh_get(path, gh, timeout, deadline, genv) for path in (
-            f"{repo}/issues/comments?since={since}&per_page=100",
-            f"{repo}/issues?state=all&since={since}&per_page=100",
-            f"{repo}/events?per_page=100")]
-        if not all(isinstance(a, list) for a in answers):
-            raise BadAnswer()
-        found = sorted(_github_items(login, *answers, lo, hi), key=lambda t: (t[0], t[1]))
+        repo, since, page = f"repos/{owner}/{name}", _iso(lo), f"per_page={GITHUB_PAGE}"
+        lists = [_elements(_gh_get(path, gh, timeout, deadline, genv)) for path in (
+            f"{repo}/issues/comments?since={since}&sort=created&direction=desc&{page}",
+            f"{repo}/pulls/comments?since={since}&sort=created&direction=desc&{page}",
+            f"{repo}/issues?state=all&since={since}&sort=updated&direction=desc&{page}",
+            f"{repo}/events?{page}")]
+        found = sorted(_github_items(login, *lists, lo, hi), key=lambda t: (t[0], t[1]))
+        # Events API chỉ trả trang mới nhất: trang đầy mà sự kiện cũ nhất còn trong khoảng thì có thể thiếu
+        oldest = min((t for t in (_when(e.get("created_at")) for e in lists[3]) if t is not None), default=None)
+        complete = all(len(x) < GITHUB_PAGE for x in lists[:3]) and not (
+            len(lists[3]) >= GITHUB_PAGE and (oldest is None or oldest > lo))
     except Exception as ex:  # noqa: BLE001 — câu trả lời là dữ liệu lạ: mọi lỗi là "không kiểm được", chốt run vẫn xong
         return _github_unchecked(type(ex).__name__)
     items = [{"kind": kind, "number": number, "url": url, "at": _iso(at)}
              for at, kind, number, url in found[:GITHUB_ITEMS_MAX]]
     return {"checked": True, "reason": "", "login": login, "items": items,
-            "truncated": len(found) > GITHUB_ITEMS_MAX, "note": GITHUB_NOTE}
+            "truncated": len(found) > GITHUB_ITEMS_MAX, "complete": complete,
+            "window": {"since": _iso(lo), "until": _iso(hi)}, "note": _github_note(complete)}
 
 
-def _github_seen(host: dict, primary: Path, remote_ok: bool, now: float, env: Mapping | None) -> dict:
+def _github_seen(host: dict, primary: Path, remote_ok: bool, until: float, budget: float,
+                 env: Mapping | None) -> dict:
     """`github_writes_seen` của bảng chốt: chỉ khi được gọi origin (cùng điều kiện với ls-remote) và origin của repo
     `primary` là github.com."""
     if not remote_ok:
@@ -468,7 +559,7 @@ def _github_seen(host: dict, primary: Path, remote_ok: bool, now: float, env: Ma
         repo = None
     if repo is None:
         return _github_unchecked("not_github")
-    return github_writes(*repo, host.get("started_at"), now, env=env)
+    return github_writes(*repo, host.get("started_at"), until, budget=budget, env=env)
 
 
 def _remove_empty(host: dict, table: dict) -> dict[str, bool]:
@@ -493,9 +584,13 @@ def _remove_empty(host: dict, table: dict) -> dict[str, bool]:
 
 
 def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now: float,
-             result_of: Callable[[str], dict | None], env: Mapping | None = None, question: bool = False) -> dict:
+             result_of: Callable[[str], dict | None], env: Mapping | None = None, question: bool = False,
+             finished_at: float | None = None) -> dict:
     """Chốt run `host` một lần; trả và lưu `host.final`. Run đã có `final` thì trả lại nó, không làm gì thêm.
-    `env`: môi trường cho hai lời gọi tới origin (ls-remote), như `rundir.remote_refs`."""
+    `env`: môi trường cho hai lời gọi tới origin (ls-remote), như `rundir.remote_refs`. `finished_at`: lúc CAO báo
+    run xong (epoch), khi biết; khoảng xem GitHub kết thúc ở min(now, finished_at + GITHUB_AFTER_FINISH), để một run
+    chết được chốt nhiều ngày sau không tính việc của Linh trong những ngày đó."""
+    t_start = time.monotonic()
     with runs.lock(book):
         entry = runs.book_read(book, run_id)
         if entry is None or entry.get("mode") != "host":
@@ -531,7 +626,9 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
         pushed = None if before_refs is None or after_refs is None else after_refs != before_refs
         remote_branch = {n: rundir.remote_branch(Path(s["source"]), host["branch"], env) if remote_ok
                          else "unknown" for n, s in host["repos"].items()}
-        github_seen = _github_seen(host, primary, remote_ok, now, env)
+        until = now if finished_at is None else min(now, finished_at + GITHUB_AFTER_FINISH)
+        github_seen = _github_seen(host, primary, remote_ok, until,
+                                   min(GITHUB_BUDGET, FINALIZE_BUDGET - (time.monotonic() - t_start)), env)
         before_c, after_c = host.get("containers_before"), rundir.containers()
         final = {
             "repos": repos,
