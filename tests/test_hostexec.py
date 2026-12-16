@@ -541,7 +541,7 @@ def test_hook_still_blocks_glued_or_longer_verbs(cmd, what):
     ("gh -R o/r -b x pr merge 1", "`gh -b` before the subcommand"),
     ('gh -R"o/r" pr view 1', "`gh -R` before the subcommand"), ("gh -R=o/r pr view 1", "`gh -R` before the subcommand"),
     ("gh --repo o/r$(x) pr view 1", "`gh --repo` before the subcommand"),
-    ("gh -R o/r", "`gh -R` before the subcommand"), ("gh --version", "`gh --version` before the subcommand"),
+    ("gh -R o/r", "`gh -R` before the subcommand"),   # `gh --version` trần được cho qua ở vòng 5
     # Động từ đọc theo sau là ngoặc, dấu huyền, `$` hay `\\` không còn là động từ đọc.
     ("gh issue view'x' 1", "`gh issue view'x'`"), ('gh pr view"" 1', '`gh pr view""`'),
     ("gh pr view$(gh pr merge 1)", "`gh pr view$`"), ('gh issue view"x"gh pr close 1', '`gh issue view"x"gh`'),
@@ -567,6 +567,131 @@ def test_hook_allows_exact_repo_and_host_selectors(cmd):
 def test_hook_reason_says_quoted_text_is_scanned():
     p = hook('git commit -m "then gh pr merge 2"')
     assert p.returncode == 2 and "git commit -F" in p.stderr and "heredoc" in p.stderr
+
+
+# Soát vòng 4 (task-11b-fix2-review-r4.json). Lời chặn bắt đầu bằng đúng chuỗi này, nên `what` phải là đúng thứ bị nêu.
+def assert_blocked_as(cmd, what):
+    p = hook(cmd)
+    assert p.returncode == 2 and f"Blocked by the agent bridge: {what} is not allowed" in p.stderr, (cmd, p.stderr)
+
+
+# Lời commit kết thúc bằng một lệnh đọc ngay trước dấu ngoặc đóng: ngoặc theo sau là khoảng trắng, `)` hay hết chuỗi.
+@pytest.mark.parametrize("cmd", [
+    'git commit -m "read with gh issue view"', "git commit -m 'checked gh pr list'",
+    'git commit -m "read via gh pr view, gh pr list"', 'git commit -m "x" -m "gh pr view"',
+    'git commit -m "gh pr view\'s output"', 'echo "(gh issue list")', "echo 'gh run list'; true",
+])
+def test_hook_allows_read_verb_before_a_closing_quote(cmd):
+    p = hook(cmd)
+    assert p.returncode == 0 and p.stderr == "", (cmd, p.stderr)
+
+
+@pytest.mark.parametrize("cmd, what", [
+    ("gh issue view'x' 1", "`gh issue view'x'`"), ('gh pr view"" 1', '`gh pr view""`'),
+    ('gh issue view"x"gh pr close 1', '`gh issue view"x"gh`'), ("gh pr view$(gh pr merge 1)", "`gh pr view$`"),
+    ('git commit -m "read gh pr view" && gh pr merge 1', "`gh pr merge`"),
+])
+def test_hook_still_blocks_a_quote_glued_to_more_text(cmd, what):
+    assert_blocked_as(cmd, what)
+
+
+# Bash bỏ chuyển hướng khỏi argv dù nó đứng ở đâu: `gh 2>&1 pr merge 1` chạy `gh pr merge 1`.
+@pytest.mark.parametrize("cmd, what", [
+    ("gh 2>/dev/null pr merge 1", "`gh pr merge`"), ("gh 2>&1 pr merge 1", "`gh pr merge`"),
+    ("gh>/dev/null pr merge 1", "`gh pr merge`"), ("gh &>/dev/null pr merge 1", "`gh pr merge`"),
+    ("gh<<<x pr merge 1", "`gh pr merge`"), ("gh 0<x issue close 3", "`gh issue close`"),
+    ("gh -R o/r 2>&1 pr comment 1 -b x", "`gh pr comment`"), ("gh 1>&2 api -X DELETE repos/o/r", "`gh api`"),
+    ("gh >> log pr merge 1", "`gh pr merge`"), ("gh 2>|x pr merge 1", "`gh pr merge`"),
+    ("gh >&/dev/null pr merge 1", "`gh pr merge`"), ("gh 3<&- pr merge 1", "`gh pr merge`"),
+    ("gh pr 2>/dev/null merge 1", "`gh pr merge`"), ("gh pr>x merge 1", "`gh pr merge`"),
+    ("git 2>/dev/null push", "`git push`"), ("git<x push", "`git push`"),
+    ("GIT_DIR=.git git 2>/dev/null push -f", "`git push`"), ("git -C /x 2>&1 push", "`git push`"),
+    # Đích chuyển hướng có ngoặc hay `$`: hook không đọc được, nên chặn trước lệnh con.
+    ('gh 2>"$LOG" pr merge 1', "`gh 2>` before the subcommand"),
+    ('gh 2> "a b" pr merge 1', "`gh 2>` before the subcommand"),
+    ("gh >$OUT pr view 1", "`gh >` before the subcommand"),
+])
+def test_hook_sees_through_redirections(cmd, what):
+    assert_blocked_as(cmd, what)
+
+
+@pytest.mark.parametrize("cmd", [
+    "gh pr view 1 2>/dev/null", "gh 2>/dev/null pr view 1", "gh -R o/r 2>&1 issue list", "gh issue list >out.txt",
+    "gh pr 2>&1 view 1", "echo gh >> notes.txt", "git push-docs 2>/dev/null", "git 2>/dev/null status",
+])
+def test_hook_allows_reads_with_redirections(cmd):
+    p = hook(cmd)
+    assert p.returncode == 0 and p.stderr == "", (cmd, p.stderr)
+
+
+# Controller 16/12: gh là danh sách cho phép. Mọi lệnh gh đã biết chỉ qua khi theo sau là một động từ đọc trong danh sách.
+@pytest.mark.parametrize("cmd, what", [
+    ("gh run rerun 1", "`gh run rerun`"), ("gh run cancel 1", "`gh run cancel`"),
+    ("gh workflow run deploy.yml", "`gh workflow run`"), ("gh secret set FOO -b x", "`gh secret set`"),
+    ("gh variable set X -b y", "`gh variable set`"), ("gh label create x", "`gh label create`"),
+    ("gh gist create f", "`gh gist create`"), ("gh discussion create --title x --body y", "`gh discussion create`"),
+    ("gh discussion comment 1 --body y", "`gh discussion comment`"), ('gh agent-task create "do x"', "`gh agent-task create`"),
+    ("gh cache delete --all", "`gh cache delete`"), ("gh project item-add 1 --owner o --url u", "`gh project item-add`"),
+    ("gh ssh-key add k.pub", "`gh ssh-key add`"), ("gh alias set m 'pr merge'", "`gh alias set`"),
+    ("gh extension install x/y", "`gh extension install`"), ("gh co 1", "`gh co 1`"), ("gh browse", "`gh browse`"),
+    ("gh auth token", "`gh auth token`"), ("gh auth login", "`gh auth login`"), ("gh config set k v", "`gh config set`"),
+    ("gh codespace ssh", "`gh codespace ssh`"), ("gh gpg-key add k", "`gh gpg-key add`"),
+    ("gh ruleset view 1", "`gh ruleset view`"), ("gh org list", "`gh org list`"), ("gh run", "`gh run`"),
+    ("gh repo create x", "`gh repo create`"), ("gh label clone o/r", "`gh label clone`"),
+    ("git send-pack origin main", "`git send-pack`"), ("git subtree push --prefix=x origin main", "`git subtree push`"),
+    ("git subtree -P x push origin main", "`git subtree push`"), ("git lfs push origin main", "`git lfs push`"),
+    ("git http-push x", "`git http-push`"), ("git -C /x send-pack o m", "`git send-pack`"),
+])
+def test_hook_blocks_every_known_gh_command_except_reads_and_other_git_pushes(cmd, what):
+    assert_blocked_as(cmd, what)
+
+
+@pytest.mark.parametrize("cmd", [
+    "gh run view 1 --log", "gh run list", "gh workflow list", "gh workflow view deploy.yml", "gh label list",
+    "gh search issues foo --repo o/r", "gh search", "gh status", "gh status --org o", "gh repo list", "gh auth status",
+    "gh release list", "gh fix the hook", 'git commit -m "gh fix"', "gh --version", "gh --help", "gh --version; ls",
+    'git commit -m "allow gh --version"', "git subtree split -P x", "git lfs pull", "git stash push",
+])
+def test_hook_allows_listed_reads_and_unknown_words(cmd):
+    p = hook(cmd)
+    assert p.returncode == 0 and p.stderr == "", (cmd, p.stderr)
+
+
+@pytest.mark.parametrize("cmd, what", [
+    # Giá trị của tuỳ chọn git có thể nằm trong ngoặc; `--attr-source` nhận giá trị ở từ sau.
+    ("git -C 'a b' push", "`git push`"), ("git -c 'core.sshCommand=ssh -i k' push", "`git push`"),
+    ("git -c core.sshCommand='ssh -i k' push", "`git push`"), ('git --git-dir="a b" push', "`git push`"),
+    ("git --attr-source HEAD push", "`git push`"), ('git -C "a b" -c x=y subtree push -P p o m', "`git subtree push`"),
+    # Mở ngoặc nhọn và ký tự khớp tên tệp trước lệnh con: bash dựng ra lệnh con khác.
+    ("gh {pr,merge} 1", "`gh {pr,merge}`"), ("gh -R {o/r,pr} merge 1", "`gh -R` before the subcommand"),
+    ("gh p[r] merge 1", "`gh p[r]`"), ("gh pr* merge 1", "`gh pr*`"),
+    # Diệt các đột biến còn sống ở vòng 4.
+    ("gh -R $R pr view 1", "`gh -R` before the subcommand"), ('gh pr"" view 1', "`gh pr`"),
+    ('gh x"gh pr merge 1"', "`gh pr merge`"),
+    ('gh search"x"gh pr merge 1', "`gh pr merge`"), ('gh pr 2>"$x" view 1', "`gh pr 2`"),
+    ('gh pr >"$x" view 1', "`gh pr`"),
+    # `--version`/`--help` chỉ qua khi không còn gì sau.
+    ("gh --version pr merge 1", "`gh --version` before the subcommand"),
+    ("gh --help pr", "`gh --help` before the subcommand"),
+])
+def test_hook_blocks_quoted_git_values_braces_and_round4_mutants(cmd, what):
+    assert_blocked_as(cmd, what)
+
+
+def test_hook_reason_says_how_to_rephrase():
+    p = hook("gh -R o/r pr view 1 --json x; gh -R \"$R\" pr view 1")
+    assert p.returncode == 2
+    assert 'gh pr view 1 --repo "$R"' in p.stderr and "Write tool" in p.stderr and "git commit -F" in p.stderr
+    assert "does not make the denied command itself allowed" in p.stderr
+
+
+def test_hook_stays_linear_on_large_adversarial_input():
+    t = time.monotonic()
+    for cmd in ("git " + "-c 'x' " * 40000 + "y", "git " + "2>x " * 50000 + "y", "gh " + "2>x " * 50000 + "y",
+                "gh " + "-R x 2>&1 " * 30000 + "pr view 1", "git " + "-C 'a" * 50000,
+                "gh pr view'' " * 30000, "gh x " * 60000 + "gh pr merge 1", "git " + "-c a='b " * 40000 + "push"):
+        assert hook(cmd).returncode in (0, 2)
+    assert time.monotonic() - t < 3
 
 
 def test_hook_patterns_do_not_backtrack_exponentially():

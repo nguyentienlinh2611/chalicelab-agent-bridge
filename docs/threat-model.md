@@ -80,16 +80,23 @@ lúc chốt không thấy được; ref do người khác đẩy lên origin tro
 
 Hai lớp chặn push trong phiên người làm **lách được**: hook PreToolUse `deploy/hooks/deny_remote_writes.py` và
 `remote.origin.pushurl` trỏ vào đường dẫn không có (đặt qua `GIT_CONFIG_*` trong môi trường của phiên). Hook chỉ gắn
-với công cụ `Bash` (matcher trong `hostexec.SETTINGS_JSON`) và chỉ khớp lệnh gõ thẳng: `git push`, mọi `gh api` (ghi
-được bằng `-X`/`-f`), và mọi `gh pr`, `gh issue`, `gh release`, `gh repo` trừ các động từ chỉ đọc `gh issue
-view|list|status`, `gh pr view|list|diff|checks|status`, `gh repo view`, `gh release view|list` (Linh quyết 15/12/2026,
-dòng H9: người làm cần đọc issue). Nó xét mọi lần `gh` trong lệnh, kể cả chữ trong ngoặc và thân heredoc (chạy được qua
-`bash -c`). Giữa `gh` và lệnh con chỉ được có `-R`/`--repo`/`--hostname` với giá trị trơn (không ngoặc, `$`, dấu huyền,
-`(`, `)`, `;`); mọi tuỳ chọn khác ở đó bị chặn, vì cobra bỏ qua giá trị của tuỳ chọn lạ rồi tìm lệnh con thật
-(`gh -b x pr merge 1`). Động từ đọc phải ở đầu từ ngay sau lệnh con, theo sau là hết từ hay một dấu như `,` `.` `;` `)`;
-động từ thiếu, bắt đầu bằng `-`, dài hơn (`viewer`, `view-x`) hay theo sau là ngoặc, dấu huyền, `$` (`view"x"`,
-`view$(…)`) bị chặn. Nó không chặn `gh project`, `gh workflow`, `gh gist`, `gh label`, `gh secret`,
-`gh run`, một script hay alias gọi push, một `claude -p` lồng, Python hay `curl` tới API của GitHub.
+với công cụ `Bash` (matcher trong `hostexec.SETTINGS_JSON`) và chỉ khớp lệnh gõ thẳng: `git push`, `git send-pack`,
+`git http-push`, `git subtree push`, `git lfs push`, và với `gh` là **danh sách cho phép**: mọi lệnh gốc gh đã biết (danh
+sách của gh 2.107) bị chặn, trừ `gh issue view|list|status`, `gh pr view|list|diff|checks|status`, `gh repo view|list`,
+`gh release view|list`, `gh run view|list`, `gh workflow view|list`, `gh label list`, `gh search …`, `gh status`,
+`gh auth status` (Linh quyết 15/12/2026, dòng H9: người làm cần đọc issue; mở rộng 16/12). `gh api` luôn bị chặn (ghi
+được bằng `-X`/`-f`); `gh alias`, `gh extension`, `gh secret`, `gh workflow run`, `gh run rerun`, … đều bị chặn. Một từ
+sau `gh` không phải lệnh gh nào (chữ thường) thì cho qua. Hook xét mọi lần `gh` trong lệnh, kể cả chữ trong ngoặc và
+thân heredoc (chạy được qua `bash -c`), nên lời commit nhắc một lệnh ghi bị chặn: người làm viết lời commit ra tệp bằng
+công cụ Write rồi `git commit -F <tệp>`. Chuyển hướng (`2>/dev/null`, `2>&1`, `&>x`, `<<<x`) được bỏ qua khi tìm lệnh con
+và `push`, vì bash bỏ chúng khỏi argv; đích có ngoặc hay `$` thì bị chặn trước lệnh con. Giữa `gh` và lệnh con chỉ được
+có `-R`/`--repo`/`--hostname` với giá trị trơn (không ngoặc, `$`, dấu huyền, `(`, `)`, `;`, ngoặc nhọn, `*?[`); mọi tuỳ
+chọn khác ở đó bị chặn, vì cobra bỏ qua giá trị của tuỳ chọn lạ rồi tìm lệnh con thật (`gh -b x pr merge 1`); chỉ
+`gh --version`/`gh --help` trần được qua. Động từ đọc phải ở đầu từ ngay sau lệnh con, theo sau là hết từ, một dấu như
+`,` `.` `;` `)`, hay một dấu ngoặc đóng (sau nó là khoảng trắng, `)` hay hết chuỗi); động từ thiếu, bắt đầu bằng `-`,
+dài hơn (`viewer`, `view-x`) hay dính thêm ngoặc, dấu huyền, `$` (`view"x"`, `view$(…)`) bị chặn. Ghép từ của gh/git
+bằng ngoặc, ngoặc nhọn hay `\` (`gh p"r" merge`, `{gh,pr,merge}`, `git "push"`) vẫn lọt: ngoài phạm vi. Nó cũng không
+chặn một script hay alias git gọi push, một `claude -p` lồng, Python hay `curl` tới API của GitHub.
 
 ### Những gì có thật, và giới hạn của chúng
 
