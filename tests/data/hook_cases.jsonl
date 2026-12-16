@@ -616,3 +616,4 @@
 {"cmd": "/usr/bin/g[^x]t push origin main", "expect": "deny", "group": "round4", "names": "`/usr/bin/g[^x]t`: a glob that can match a `gh`/`git` name"}
 {"cmd": "git commit -m $'fix: git log and git status' \\\n  -m \"$(echo 'git status')\"", "expect": "allow", "group": "round4"}
 {"cmd": "bash -c $'git status\\ngit log' \\\n  && bash -c 'git diff; git log --oneline'", "expect": "allow", "group": "round4"}
+{"cmd": "git -C \"$PWD\"(x) push origin main", "expect": "deny", "group": "round4", "names": "`git -C \"$PWD\"`"}

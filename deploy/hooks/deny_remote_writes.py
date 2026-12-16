@@ -215,10 +215,6 @@ class Tok:
         return self._murky
 
     @property
-    def unbalanced(self) -> bool:
-        return ("$" in self.text or "`" in self.text) and _unbalanced(self.core)
-
-    @property
     def redirect(self) -> bool:
         return self.punct and ("<" in self.text or ">" in self.text) and (set(self.text) <= set("<>&") or
                                                                           self.text in (">|", "<(", ">("))
@@ -249,13 +245,6 @@ def _murky(raw: str) -> str:
             kind = "dollar"
         i += 1
     return kind
-
-
-def _unbalanced(raw: str) -> bool:
-    """Phần nguồn có `$(` hay dấu huyền lẻ mà shlex có thể đã tách sai (ngoặc lồng trong `"$(…)"`)."""
-    if "$" not in raw and "`" not in raw:
-        return False
-    return raw.count("$(") > raw.count(")") or raw.count("`") % 2 == 1
 
 
 def _lexer(text: str) -> shlex.shlex:

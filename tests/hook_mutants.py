@@ -47,8 +47,6 @@ MUTANTS = [
      '            elif c in "$`":\n                pass\n        elif'),
     ('bare-dollar-clean', '        elif c in "$`":\n            kind = "dollar"\n        i += 1',
      '        elif c in "$`":\n            pass\n        i += 1'),
-    ('unbalanced-never', '    return raw.count("$(") > raw.count(")") or raw.count("`") % 2 == 1\n',
-     '    return False\n'),
     ('step-cap-lifted', 'MAX_STEPS = 64 ',
      'MAX_STEPS = 10**9 '),
     ('depth-cap-lifted', 'MAX_DEPTH = 4\n',
