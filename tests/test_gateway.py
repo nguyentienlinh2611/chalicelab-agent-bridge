@@ -27,6 +27,7 @@ TOOLS = {"list_workspaces": True, "ask_agent": False, "start_workflow": False, "
          "cancel_workflow": False, "get_git_diff": True, "read_workspace_file": True,
          "get_execution_evidence": True}  # tên → chỉ đọc?
 PLAN_ID = "plan-v2:" + "ab" * 32
+HOOK_SRC = Path(__file__).resolve().parents[1] / "deploy" / "hooks" / "deny_remote_writes.py"
 
 
 def git(repo, *args):
@@ -640,7 +641,7 @@ def test_approve_arguments_show_what_will_run(state, clock):
         "objective": "x", "criteria": "y", "max_rounds": 2, "executor_model": "fable", "executor_effort": "",
         "reviewer_model": "", "reviewer_effort": "", "step_timeout_seconds": 600, "worst_case_minutes": 68,
         "continue_run": "", "question": "", "answer": "", "abandons": "",
-        "mode": "box", "deliver": "", "repos": []}
+        "mode": "box", "deliver": "", "repos": [], "plan_hint": []}
     assert waiting(out["plan_ref"])["show"] == out["plan"]
     assert out["options"]["executor_model"] == "fable"
 
@@ -1917,6 +1918,9 @@ def host_state(state, clock, tmp_path, monkeypatch):
     monkeypatch.setattr(finalize, "CHAIN_LOCKS", state.root / "run" / "hostexec")
     monkeypatch.setattr(finalize, "GATE_LOG", state.root / "run" / "hostexec.log")
     monkeypatch.setattr(rundir, "containers", lambda: ["c-a"])
+    # gợi ý lúc lập kế hoạch (Task 12) nạp hook đã cài; test dùng bản trong repo, không bao giờ bản của máy thật
+    from agent_bridge import hostexec
+    monkeypatch.setattr(hostexec, "HOOK", HOOK_SRC)
     origin = tmp_path / "origin.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
     seed = tmp_path / "seed"
@@ -2570,10 +2574,10 @@ def test_list_workspaces_host_entry(host_state):
         hstart()
 
 
-def test_plan_has_twenty_keys_in_both_modes(host_state):
+def test_plan_has_the_same_keys_in_both_modes(host_state):
     box = start()["plan"]
     host = hstart()["plan"]
-    assert len(box) == len(host) == 20 and set(box) == set(host)
+    assert len(box) == len(host) == 21 and set(box) == set(host)          # 21: plan_hint (Task 12)
     assert {"mode", "deliver", "repos"} <= set(box) and box["mode"] == "box"
 
 
@@ -3410,3 +3414,88 @@ def test_a_global_config_key_subsection_never_reaches_a_tool_result(host_state):
 def test_start_workflow_says_where_the_default_rounds_come_from():          # mục 26
     doc = " ".join(gateway.start_workflow.__doc__.split())
     assert "0 = the workspace's default: 3 in box mode, the configured value in host mode" in doc and "0 = 3" not in doc
+
+
+# ---------------------------------------------------------------- Task 12: xung đột với luật (spec 17.1)
+
+def test_policy_conflict_reaches_the_caller_with_fixed_note(state):
+    state.fake.reply = lambda m, p, kw: {"run_id": "r1", "state": "completed", "steps": []}
+    result("r1", status="escalated:policy_conflict", conflict_at_step="review-2", conflict_by="reviewer",
+           conflict="Criterion 2   needs gh issue comment; token sk-ant-" + "a" * 30)
+    for out in (gateway.get_workflow_status(run_id="r1"), gateway.get_workflow_result(run_id="r1")):
+        assert out["policy_conflict"] == {"text": "Criterion 2 needs gh issue comment; token [REDACTED]",
+                                          "at_step": "review-2", "by": "reviewer", "note": gateway.POLICY_NOTE}
+        assert "needs_input" not in out
+    res = gateway.get_workflow_result(run_id="r1")["result"]
+    assert not {"conflict", "conflict_at_step", "conflict_by"} & set(res) and res["status"] == "escalated:policy_conflict"
+    for s in ("delivery rules", "objective or the criteria", "new run", "continuation cannot change the criteria"):
+        assert s in gateway.POLICY_NOTE, s
+    result("r1", status="escalated:policy_conflict", conflict="x" * 5000 + "\x1b\u202e", conflict_at_step="../../x",
+           conflict_by="operator")                                    # chữ và nhãn từ hộp: không tin
+    block = gateway.get_workflow_result(run_id="r1")["policy_conflict"]
+    assert (block["at_step"], block["by"]) == ("", "") and len(block["text"]) <= 1007 and "\x1b" not in block["text"]
+    result("r1", status="escalated:policy_conflict", conflict=["x"], conflict_by="executor", conflict_at_step="propose")
+    assert gateway.get_workflow_status(run_id="r1")["policy_conflict"]["text"] == ""   # sai kiểu: vẫn báo, không chữ
+    for fields in ({"status": "approved", "conflict": "x"}, {"status": "escalated:needs_input", "question": "q?",
+                                                             "conflict": "x"}):
+        result("r1", **fields)
+        assert "policy_conflict" not in gateway.get_workflow_status(run_id="r1")
+        assert "policy_conflict" not in gateway.get_workflow_result(run_id="r1")
+
+
+def test_policy_conflict_cannot_be_continued(state, clock):
+    c = plans(state)
+    rid = started(state, c, objective="x", criteria="comment on issue 1")
+    result(rid, status="escalated:policy_conflict", conflict="needs a comment", conflict_at_step="propose",
+           conflict_by="executor")
+    with pytest.raises(gateway.Refused, match=re.escape(gateway.POLICY_NOTE)):
+        gateway.start_workflow(workspace="demo", continue_run=rid, answer="go ahead")
+
+
+def test_host_policy_conflict_cannot_be_continued(host_state):
+    hs = host_state
+    run = started_host_run(hs)
+    result(run.id, status="escalated:policy_conflict", conflict="needs a comment", conflict_at_step="review-1",
+           conflict_by="reviewer")
+    cao_state(hs, run.id, "completed")
+    finalize.finalize(gateway.BOOK, run.id, now=hs.clock.now, result_of=gateway._result_file)
+    with pytest.raises(gateway.Refused, match=re.escape(gateway.POLICY_NOTE)):
+        hstart(continue_run=run.id, answer="go ahead")
+
+
+def test_plan_hint_names_a_forbidden_command(host_state, monkeypatch):
+    r = hstart(criteria="1. Tests pass.\ncomment the result with gh issue comment 543")
+    want = ["criterion 2 names a command this workspace forbids: `gh issue comment`"]
+    assert r["plan_hint"] == want and r["plan"]["plan_hint"] == want
+    r = hstart(objective="push it: git push origin x", criteria="y")
+    assert r["plan_hint"] == ["objective line 1 names a command this workspace forbids: `git push`"]
+    r = hstart(criteria="read issue 543 with gh issue view")
+    assert r["plan_hint"] == [] and r["plan"]["plan_hint"] == []
+    r = hstart(criteria="\n".join(f"gh issue comment {n}" for n in range(15)))
+    assert len(r["plan_hint"]) == gateway.HINT_MAX + 1 and r["plan_hint"][-1] == "and 5 more"
+    from agent_bridge import hostexec
+    monkeypatch.setattr(hostexec, "HOOK", hs_missing := HOOK_SRC.parent / "missing.py")
+    assert not hs_missing.exists()
+    assert hstart(criteria="gh issue comment 9")["plan_hint"] == [gateway.HINT_UNCHECKED]   # không nói "không có gì"
+    # chỉ là gợi ý: lời giao gửi đi không đổi, không có trong input của run
+    assert all("plan_hint" not in json.dumps(a["inputs"]) for a in host_state.attempts)
+
+
+def test_plan_hint_is_empty_on_box(state):
+    plans(state)
+    r = gateway.start_workflow(workspace="demo", objective="x", criteria="comment the result with gh issue comment 543")
+    assert r["status"] == "approval_required" and r["plan_hint"] == [] and r["plan"]["plan_hint"] == []
+
+
+def test_plan_hint_reaches_telegram_plan_text(host_state):
+    hstart(criteria="comment the result with gh issue comment 543")
+    text = host_state.telegram[-1]
+    assert "criterion 1 names a command this workspace forbids: `gh issue comment`" in text
+    assert text.index("Tiêu chí nghiệm thu:") < text.index("criterion 1 names")
+    hstart(criteria="read issue 543 with gh issue view")
+    assert "names a command" not in host_state.telegram[-1] and "Gợi ý" not in host_state.telegram[-1]
+    old = {"workspace": "w", "mode": "box", "head": "h", "uncommitted_files": 0, "executor_model": "",
+           "executor_effort": "", "reviewer_model": "", "reviewer_effort": "", "max_rounds": 1,
+           "step_timeout_seconds": 1, "worst_case_minutes": 1, "continue_run": "", "abandons": "", "objective": "o",
+           "criteria": "c"}                                            # tệp chờ duyệt cũ, chưa có plan_hint
+    assert "Gợi ý" not in telegram.plan_text("ref", old)

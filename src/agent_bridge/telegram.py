@@ -116,6 +116,10 @@ def plan_text(ref: str, show: dict) -> str:
     if s["abandons"]:
         lines += ["", f"Run mới này bỏ dở câu hỏi đang mở của run {s['abandons']}."]
     lines += ["", "Mục tiêu:", s["objective"], "", "Tiêu chí nghiệm thu:", s["criteria"]]
+    hint = s.get("plan_hint")       # tệp chờ duyệt cũ không có khoá này
+    if isinstance(hint, list) and hint:   # spec 17.1: chỉ là gợi ý, không chặn
+        lines += ["", "Gợi ý (không chặn): người làm không được chạy lệnh dưới đây, run có thể dừng với "
+                  "policy_conflict; cân nhắc viết lại tiêu chí:", *(runs.plain_line(str(h)) for h in hint)]
     return runs.plain("\n".join(lines))
 
 

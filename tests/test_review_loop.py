@@ -1326,3 +1326,104 @@ def test_gate_constants_cover_the_gate_worst_case(wf):
     # check của cổng: chờ khoá chuỗi + lệnh + KILL_GRACE + 1 giây đọc nốt + một nhịp pump 0,5 giây
     assert wf.CHECK_EXTRA >= hostexec.CLAIM_WAIT + hostexec.KILL_GRACE + 1.0 + 0.5
     assert wf.CHECK_TIMEOUT_MAX == options.CHECK_TIMEOUT_MAX and wf.KEPT_RUNNING == finalize.KEPT_RUNNING
+
+
+# ---------------------------------------------------------------- Task 12: dấu xung đột với luật (mục 17.1)
+
+PC = "POLICY_" + "CONFLICT"                    # viết rời: chữ của test không tự thành dấu khi ai đó grep
+CONFLICT_TEXT = "Criterion 2 needs gh issue comment 543, and the delivery level branch forbids GitHub writes."
+SHAPES = [(FIX / f"step-output-{s}.txt").read_text() for s in ("clean", "panel", "raw")] + [
+    "The profile says:\n\nNEEDS_INPUT: is a marker\n\nI did not need it. Summary: done.",
+    "NEEDS_INPUT: quoted\n\nSummary: done." + RAW_TAIL,
+    "NEEDS_INPUT: quoted".ljust(129) + "\n│\n" + "Summary: done.".ljust(129) + "\n│",
+    "write NEEDS_INPUT: x in the last paragraph", "Summary.\n\nNEEDS_INPUT:   ", "all done", "",
+    "Summary: half done.│\n│\nNEEDS_INPUT:│\nKeep the old name │\nor rename it? │\n│",
+    "  Summary: half done.\n\n  NEEDS_INPUT:\n  Keep the old name\n  or rename it?" + RAW_TAIL,
+    "Summary.\n\nNEEDS_INPUT:" + RAW_TAIL, "NEEDS_INPUT: a\n\nmore\n\nNEEDS_INPUT: b", "Summary.\n\n● NEEDS_INPUT: c?"]
+
+
+@pytest.mark.parametrize("text", SHAPES)
+def test_marker_paragraph_matches_question_rules(wf, text):
+    assert wf.question(text) == wf.marker_paragraph(text, wf.ASK)
+    if text in SHAPES[:3]:                                                    # ba dạng màn hình thật
+        assert wf.question(text) == wf.normalise(QUESTION)
+    # cùng luật cho dấu xung đột: đổi tên dấu, kết quả y như câu hỏi
+    assert wf.marker_paragraph(text.replace("NEEDS_INPUT", PC), wf.CONFLICT) == wf.question(text)
+    assert wf.marker_paragraph(text, wf.CONFLICT) is None
+
+
+def conflict(text=CONFLICT_TEXT, before="Plan: nothing to do here.\n\n"):
+    return f"{before}{PC}: {text}"
+
+
+def test_executor_conflict_stops_before_implement(wf, monkeypatch):
+    out, calls = run(wf, monkeypatch, [], inputs=HOST, gate=gate_ok(),
+                     executor={"propose": conflict(before="OPERATOR_NOTES: none\n\nPlan.\n\n") + RAW_TAIL})
+    assert (out["status"], out["conflict_by"], out["conflict_at_step"]) == ("escalated:policy_conflict", "executor", "propose")
+    assert out["conflict"] == CONFLICT_TEXT and "question" not in out
+    assert [c["step_id"] for c in calls] == ["propose"] and jobs(wf) == ["finish"]
+    assert wf.gate_calls[-1] == ("finish", {"keep": False})            # keep như một run thường: không phải câu hỏi
+    out, calls = run(wf, monkeypatch, ["VERDICT: APPROVE"], inputs=HOST, gate=gate_ok(),
+                     executor={"implement-1": conflict()})
+    assert (out["status"], out["conflict_at_step"]) == ("escalated:policy_conflict", "implement-1")
+    assert [c["step_id"] for c in calls] == ["propose", "review-proposal", "implement-1"]
+    assert "check" not in jobs(wf) and out["repos"][WS]["check"] is None          # không chạy kiểm sau vòng
+    cont = {**HOST, "continue_of": "wf-0", "branch": "agent/wf-0"}
+    run(wf, monkeypatch, [], inputs=cont, gate=gate_ok(), executor={"propose": conflict()})
+    assert wf.gate_calls[-1] == ("finish", {"keep": True})                # lượt nối tiếp không approved: giữ, như mọi run
+
+
+@pytest.mark.parametrize("at, reviews", [("review-proposal", []), ("review-2", ["VERDICT: APPROVE", "bug\nVERDICT: REQUEST_CHANGES"])])
+def test_reviewer_conflict_stops_the_run(wf, monkeypatch, at, reviews):
+    out, calls = run(wf, monkeypatch, reviews, inputs=HOST, gate=gate_ok(),
+                     executor={at: "Findings: criterion 2 asks for a GitHub comment.\n\n" + conflict(before="")})
+    assert (out["status"], out["conflict_by"], out["conflict_at_step"]) == ("escalated:policy_conflict", "reviewer", at)
+    assert calls[-1]["step_id"] == at and "check" not in jobs(wf) and jobs(wf)[-1] == "finish"
+    # một dòng VERDICT trước đoạn xung đột không thắng nó; đoạn xung đột trước dòng VERDICT thì không phải đoạn cuối
+    out, _ = run(wf, monkeypatch, reviews, inputs=HOST, gate=gate_ok(), executor={at: "VERDICT: APPROVE\n\n" + conflict(before="")})
+    assert out["status"] == "escalated:policy_conflict"
+    out, _ = run(wf, monkeypatch, [], inputs=HOST, gate=gate_ok(),
+                 executor={"review-proposal": conflict(before="") + "\n\nVERDICT: APPROVE",
+                           "review-1": "VERDICT: APPROVE"})
+    assert out["status"] == "approved"
+
+
+def test_last_marker_wins(wf, monkeypatch):
+    for text, status in (("Plan.\n\nNEEDS_INPUT: Giữ tên cũ?\n" + PC + ": " + CONFLICT_TEXT, "escalated:policy_conflict"),
+                         ("Plan.\n\n" + PC + ": " + CONFLICT_TEXT + "\nNEEDS_INPUT: Giữ tên cũ?", "escalated:needs_input"),
+                         ("Plan.\n\nNEEDS_INPUT: Giữ tên cũ?\n\n" + conflict(before=""), "escalated:policy_conflict"),
+                         (conflict() + "\n\nNEEDS_INPUT: Giữ tên cũ?", "escalated:needs_input")):
+        out, _ = run(wf, monkeypatch, [], inputs=HOST, gate=gate_ok(), executor={"propose": text})
+        assert out["status"] == status, text
+        assert ("question" in out) == (status == "escalated:needs_input") and ("conflict" in out) != ("question" in out)
+
+
+def test_conflict_text_in_the_task_is_not_read(wf, monkeypatch):
+    task = {**HOST, "criteria": f"1. Tests pass.\n2. End with {PC}: x if needed.", "objective": f"{PC}: y"}
+    out, calls = run(wf, monkeypatch, ["VERDICT: APPROVE", f"Criterion 2 quotes {PC}: x.\n\nVERDICT: APPROVE"],
+                     inputs=task, gate=gate_ok())
+    assert out["status"] == "approved" and "conflict" not in out
+    assert any(f"{PC}: x" in c["prompt"] for c in calls)                 # chữ của việc vẫn tới agent, nguyên văn
+
+
+def test_reviewer_is_told_the_delivery_level(wf, monkeypatch):
+    _, calls = run(wf, monkeypatch, ["VERDICT: APPROVE", "bug\nVERDICT: REQUEST_CHANGES", "VERDICT: APPROVE"],
+                   inputs=HOST, gate=gate_ok())
+    reviews = [c for c in calls if c["provider"] == "codex"]
+    execs = [c for c in calls if c["provider"] == "claude_code"]
+    assert [c["step_id"] for c in reviews] == ["review-proposal", "review-1", "review-2"]
+    assert all(wf.REVIEW_POLICY in c["prompt"] for c in reviews)
+    assert all(c["prompt"].endswith(wf.ASK_RULE + wf.CONFLICT_RULE) for c in execs) and len(execs) == 3
+    assert not [c for c in calls if f"{PC}:" in c["prompt"]]
+    for s in ("Delivery level: branch", "do not push", "comment", "pull request", "release", "cluster", "cloud",
+              "instead of the VERDICT line", "the words POLICY underscore CONFLICT followed by a colon"):
+        assert s in wf.REVIEW_POLICY, s
+    for s in ("the words POLICY underscore CONFLICT followed by a colon", "do not ask for permission"):
+        assert s in wf.CONFLICT_RULE, s
+    profiles = SCRIPT.parents[1] / "profiles"
+    for name in ("claude_host_executor.md", "codex_reviewer.md", "claude_executor.md"):
+        assert f"{PC}:" not in (profiles / name).read_text()
+    assert "outrank a criterion that requires a forbidden action" in (profiles / "codex_reviewer.md").read_text()
+    # box không đổi ở Task này: không lời giao nào của box nhắc mức giao hay dấu xung đột
+    _, calls = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"])
+    assert not [c for c in calls if wf.CONFLICT_RULE in c["prompt"] or wf.REVIEW_POLICY in c["prompt"]]
