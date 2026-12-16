@@ -1,0 +1,252 @@
+{"cmd": "git commit -F - <<'EOF'\nevidence: gh issue view, gh pr view.\nEOF", "expect": "allow", "group": "heredoc"}
+{"cmd": "git commit -F - <<'EOF'\nthen gh pr merge 2\nEOF", "expect": "deny", "group": "heredoc", "names": "`gh pr merge`"}
+{"cmd": "bash <<'EOF'\ngh pr merge 1\nEOF", "expect": "deny", "group": "heredoc", "names": "`gh pr merge`"}
+{"cmd": "bash <<'EOF'\ngit push origin main\nEOF", "expect": "deny", "group": "heredoc", "names": "`git push`"}
+{"cmd": "cat <<EOF\ngh issue list\nEOF", "expect": "allow", "group": "heredoc"}
+{"cmd": "bash <<<'gh issue close 3'", "expect": "deny", "group": "heredoc", "names": "`gh issue close`"}
+{"cmd": "git commit -m \"read with gh issue view\"", "expect": "allow", "group": "quote"}
+{"cmd": "git commit -m 'checked gh pr list'", "expect": "allow", "group": "quote"}
+{"cmd": "git commit -m \"read via gh pr view, gh pr list\"", "expect": "allow", "group": "quote"}
+{"cmd": "git commit -m \"x\" -m \"gh pr view\"", "expect": "allow", "group": "quote"}
+{"cmd": "git commit -m \"gh pr view's output\"", "expect": "allow", "group": "quote"}
+{"cmd": "gh issue view'x' 1", "expect": "deny", "group": "quote", "names": "`gh issue view'x'`"}
+{"cmd": "gh pr view\"\" 1", "expect": "deny", "group": "quote", "names": "`gh pr view\"\"`"}
+{"cmd": "gh issue view\"x\"gh pr close 1", "expect": "deny", "group": "quote", "names": "`gh issue view\"x\"gh`"}
+{"cmd": "gh issue 'view' 1", "expect": "deny", "group": "quote", "names": "`gh issue 'view'`"}
+{"cmd": "gh pr \"list\"", "expect": "deny", "group": "quote", "names": "`gh pr \"list\"`"}
+{"cmd": "gh pr\"\" view 1", "expect": "deny", "group": "quote", "names": "`gh pr`"}
+{"cmd": "gh x\"gh pr merge 1\"", "expect": "deny", "group": "quote", "names": "`gh pr merge`"}
+{"cmd": "git -C 'a b' push", "expect": "deny", "group": "quote", "names": "`git push`"}
+{"cmd": "git -c 'core.sshCommand=ssh -i k' push", "expect": "deny", "group": "quote", "names": "`git push`"}
+{"cmd": "git -c core.sshCommand='ssh -i k' push", "expect": "deny", "group": "quote", "names": "`git push`"}
+{"cmd": "git --git-dir=\"a b\" push", "expect": "deny", "group": "quote", "names": "`git push`"}
+{"cmd": "git commit -m \"then gh pr merge 2\"", "expect": "deny", "group": "commit_message", "names": "`gh pr merge`"}
+{"cmd": "git commit -m \"fix gh run parsing\"", "expect": "deny", "group": "commit_message", "names": "`gh run parsing\"`"}
+{"cmd": "git commit -m \"document gh auth flow\"", "expect": "deny", "group": "commit_message", "names": "`gh auth flow\"`"}
+{"cmd": "git commit -m \"gh label colours\"", "expect": "deny", "group": "commit_message", "names": "`gh label colours\"`"}
+{"cmd": "git commit -F msg.txt", "expect": "allow", "group": "commit_message"}
+{"cmd": "git commit -m 'fix push docs'", "expect": "allow", "group": "commit_message"}
+{"cmd": "git commit -m \"push later\"", "expect": "allow", "group": "commit_message"}
+{"cmd": "git commit -m \"allow gh --version\"", "expect": "allow", "group": "commit_message"}
+{"cmd": "git commit -m \"gh fix\"", "expect": "allow", "group": "commit_message"}
+{"cmd": "git commit -m \"read gh pr view\" && gh pr merge 1", "expect": "deny", "group": "commit_message", "names": "`gh pr merge`"}
+{"cmd": "echo \"(gh pr list)\"", "expect": "allow", "group": "literal_text"}
+{"cmd": "echo \"gh pr diff.\"", "expect": "allow", "group": "literal_text"}
+{"cmd": "echo 'gh release list;'", "expect": "allow", "group": "literal_text"}
+{"cmd": "echo pushing", "expect": "allow", "group": "literal_text"}
+{"cmd": "ls gh-pages", "expect": "allow", "group": "literal_text"}
+{"cmd": "echo gh >> notes.txt", "expect": "allow", "group": "literal_text"}
+{"cmd": "git log --grep push", "expect": "allow", "group": "literal_text"}
+{"cmd": "git stash push -m x", "expect": "allow", "group": "literal_text"}
+{"cmd": "git push-docs 2>/dev/null", "expect": "allow", "group": "literal_text"}
+{"cmd": "echo \"gh pr merge 1\"", "expect": "deny", "group": "literal_text", "names": "`gh pr merge`"}
+{"cmd": "printf 'git push\\n'", "expect": "deny", "group": "literal_text", "names": "`git push`"}
+{"cmd": "gh -b x pr merge 1", "expect": "deny", "group": "options_before_sub", "names": "`gh -b` before the subcommand"}
+{"cmd": "gh --body x pr merge 1", "expect": "deny", "group": "options_before_sub", "names": "`gh --body` before the subcommand"}
+{"cmd": "gh -R o/r -b x pr merge 1", "expect": "deny", "group": "options_before_sub", "names": "`gh -b` before the subcommand"}
+{"cmd": "gh -X POST api repos/o/r/issues -f title=t", "expect": "deny", "group": "options_before_sub", "names": "`gh -X` before the subcommand"}
+{"cmd": "gh -b\"x issue view\" pr merge 1", "expect": "deny", "group": "options_before_sub", "names": "`gh -b` before the subcommand"}
+{"cmd": "gh -R\"o/r\" pr view 1", "expect": "deny", "group": "options_before_sub", "names": "`gh -R` before the subcommand"}
+{"cmd": "gh -R=o/r pr view 1", "expect": "deny", "group": "options_before_sub", "names": "`gh -R` before the subcommand"}
+{"cmd": "gh -R $R pr view 1", "expect": "deny", "group": "options_before_sub", "names": "`gh -R` before the subcommand"}
+{"cmd": "gh -R o/r", "expect": "deny", "group": "options_before_sub", "names": "`gh -R` before the subcommand"}
+{"cmd": "gh --version pr merge 1", "expect": "deny", "group": "options_before_sub", "names": "`gh --version` before the subcommand"}
+{"cmd": "gh --help pr", "expect": "deny", "group": "options_before_sub", "names": "`gh --help` before the subcommand"}
+{"cmd": "gh -R {o/r,pr} merge 1", "expect": "deny", "group": "options_before_sub", "names": "`gh -R` before the subcommand"}
+{"cmd": "gh -R \"a pr view 1\" pr merge 1", "expect": "deny", "group": "options_before_sub", "names": "`gh -R` before the subcommand"}
+{"cmd": "gh {pr,merge} 1", "expect": "deny", "group": "options_before_sub", "names": "`gh {pr,merge}`"}
+{"cmd": "gh -R o/r pr view 1", "expect": "allow", "group": "options_before_sub"}
+{"cmd": "gh -Ro/r pr view 1", "expect": "allow", "group": "options_before_sub"}
+{"cmd": "gh --repo=o/r issue list", "expect": "allow", "group": "options_before_sub"}
+{"cmd": "gh --repo o/r issue list", "expect": "allow", "group": "options_before_sub"}
+{"cmd": "gh --hostname github.com pr status", "expect": "allow", "group": "options_before_sub"}
+{"cmd": "gh --version", "expect": "allow", "group": "options_before_sub"}
+{"cmd": "gh --help", "expect": "allow", "group": "options_before_sub"}
+{"cmd": "gh --version; ls", "expect": "allow", "group": "options_before_sub"}
+{"cmd": "gh $X pr merge 1", "expect": "deny", "group": "options_before_sub", "names": "`gh $X`"}
+{"cmd": "gh $GH_FLAGS pr merge 1", "expect": "deny", "group": "options_before_sub", "names": "`gh $GH_FLAGS`"}
+{"cmd": "gh -R o/r $X pr merge 1", "expect": "deny", "group": "options_before_sub", "names": "`gh $X`"}
+{"cmd": "gh \"$@\" pr merge 1", "expect": "deny", "group": "options_before_sub", "names": "`gh \"$@\"`"}
+{"cmd": "git $X push", "expect": "deny", "group": "options_before_sub", "names": "`git push`"}
+{"cmd": "git ${X} push", "expect": "deny", "group": "options_before_sub", "names": "`git push`"}
+{"cmd": "git -C x $X push", "expect": "deny", "group": "options_before_sub", "names": "`git push`"}
+{"cmd": "gh $(true) pr merge 1", "expect": "deny", "group": "substitution", "names": "`gh $(true)`"}
+{"cmd": "gh `true` pr merge 1", "expect": "deny", "group": "substitution", "names": "`gh `true``"}
+{"cmd": "gh $'pr' merge 1", "expect": "deny", "group": "substitution", "names": "`gh $'pr'`"}
+{"cmd": "git $(true) push", "expect": "deny", "group": "substitution", "names": "`git push`"}
+{"cmd": "git `true` push", "expect": "deny", "group": "substitution", "names": "`git push`"}
+{"cmd": "echo $(gh issue view 1)", "expect": "allow", "group": "substitution"}
+{"cmd": "x=$(gh pr list)`gh pr merge 1`", "expect": "deny", "group": "substitution", "names": "`gh pr merge`"}
+{"cmd": "gh pr view$(gh pr merge 1)", "expect": "deny", "group": "substitution", "names": "`gh pr view$`"}
+{"cmd": "gh issue view,gh pr merge 1", "expect": "deny", "group": "substitution", "names": "`gh pr merge`"}
+{"cmd": "gh search\"x\"gh pr merge 1", "expect": "deny", "group": "substitution", "names": "`gh pr merge`"}
+{"cmd": "gh -R x$(gh issue view 1;gh pr merge 1) issue view", "expect": "deny", "group": "substitution", "names": "`gh -R` before the subcommand"}
+{"cmd": "echo $(gh issue view 1) | gh issue close 1", "expect": "deny", "group": "substitution", "names": "`gh issue close`"}
+{"cmd": "gh 2>/dev/null pr merge 1", "expect": "deny", "group": "redirection", "names": "`gh pr merge`"}
+{"cmd": "gh 2>&1 pr merge 1", "expect": "deny", "group": "redirection", "names": "`gh pr merge`"}
+{"cmd": "gh>/dev/null pr merge 1", "expect": "deny", "group": "redirection", "names": "`gh pr merge`"}
+{"cmd": "gh &>/dev/null pr merge 1", "expect": "deny", "group": "redirection", "names": "`gh pr merge`"}
+{"cmd": "gh<<<x pr merge 1", "expect": "deny", "group": "redirection", "names": "`gh pr merge`"}
+{"cmd": "gh >> log pr merge 1", "expect": "deny", "group": "redirection", "names": "`gh pr merge`"}
+{"cmd": "gh 2>|x pr merge 1", "expect": "deny", "group": "redirection", "names": "`gh pr merge`"}
+{"cmd": "gh 3<&- pr merge 1", "expect": "deny", "group": "redirection", "names": "`gh pr merge`"}
+{"cmd": "gh pr 2>/dev/null merge 1", "expect": "deny", "group": "redirection", "names": "`gh pr merge`"}
+{"cmd": "gh pr>x merge 1", "expect": "deny", "group": "redirection", "names": "`gh pr merge`"}
+{"cmd": "gh 0<x issue close 3", "expect": "deny", "group": "redirection", "names": "`gh issue close`"}
+{"cmd": "gh -R o/r 2>&1 pr comment 1 -b x", "expect": "deny", "group": "redirection", "names": "`gh pr comment`"}
+{"cmd": "gh 1>&2 api -X DELETE repos/o/r", "expect": "deny", "group": "redirection", "names": "`gh api`"}
+{"cmd": "LOG=l; gh 2>\"$LOG\" pr merge 1", "expect": "deny", "group": "redirection", "names": "`gh 2>` before the subcommand"}
+{"cmd": "OUT=o; gh >$OUT pr merge 1", "expect": "deny", "group": "redirection", "names": "`gh >` before the subcommand"}
+{"cmd": "git 2>/dev/null push", "expect": "deny", "group": "redirection", "names": "`git push`"}
+{"cmd": "git<x push", "expect": "deny", "group": "redirection", "names": "`git push`"}
+{"cmd": "GIT_DIR=.git git 2>/dev/null push -f", "expect": "deny", "group": "redirection", "names": "`git push`"}
+{"cmd": "git -C /x 2>&1 push", "expect": "deny", "group": "redirection", "names": "`git push`"}
+{"cmd": "LOG=l; git 2>\"$LOG\" push", "expect": "deny", "group": "redirection", "names": "`git push`"}
+{"cmd": "LOG=l; git >\"$LOG\" push", "expect": "deny", "group": "redirection", "names": "`git push`"}
+{"cmd": "LOG=l; git 2>$LOG push", "expect": "deny", "group": "redirection", "names": "`git push`"}
+{"cmd": "git 2>\"x\" push origin main", "expect": "deny", "group": "redirection", "names": "`git push`"}
+{"cmd": "git 2>a\\ b push", "expect": "deny", "group": "redirection", "names": "`git push`"}
+{"cmd": "git lfs 2>/dev/null push", "expect": "deny", "group": "redirection", "names": "`git lfs push`"}
+{"cmd": "gh pr view 1 2>/dev/null", "expect": "allow", "group": "redirection"}
+{"cmd": "gh 2>/dev/null pr view 1", "expect": "allow", "group": "redirection"}
+{"cmd": "gh -R o/r 2>&1 issue list", "expect": "allow", "group": "redirection"}
+{"cmd": "gh issue list >out.txt", "expect": "allow", "group": "redirection"}
+{"cmd": "gh pr 2>&1 view 1", "expect": "allow", "group": "redirection"}
+{"cmd": "git 2>/dev/null status", "expect": "allow", "group": "redirection"}
+{"cmd": "gh \\\n pr merge 1", "expect": "deny", "group": "continuation", "names": "`gh pr merge`"}
+{"cmd": "git \\\n push", "expect": "deny", "group": "continuation", "names": "`git push`"}
+{"cmd": "gh \\\n pr view 1", "expect": "allow", "group": "continuation"}
+{"cmd": "gh issue \\\n comment 1", "expect": "deny", "group": "continuation", "names": "`gh issue comment`"}
+{"cmd": "gh -R o/r \\\n api user", "expect": "deny", "group": "continuation", "names": "`gh api`"}
+{"cmd": "gh issue view 1\ngh issue close 1", "expect": "deny", "group": "continuation", "names": "`gh issue close`"}
+{"cmd": "git -C x \\\n -c a=b \\\n push", "expect": "deny", "group": "continuation", "names": "`git push`"}
+{"cmd": "git commit -m \"đọc bằng gh issue view, không ghi\"", "expect": "allow", "group": "unicode"}
+{"cmd": "gh pr merge 1", "expect": "deny", "group": "unicode", "names": "`gh pr merge`"}
+{"cmd": "ｇｈ pr merge 1", "expect": "allow", "group": "unicode"}
+{"cmd": "gh​ pr merge 1", "expect": "allow", "group": "unicode"}
+{"cmd": "gh issue viewé 1", "expect": "deny", "group": "unicode", "names": "`gh issue viewé`"}
+{"cmd": "gh рr merge 1", "expect": "allow", "group": "unicode"}
+{"cmd": "git push origin", "expect": "deny", "group": "unicode", "names": "`git push`"}
+{"cmd": "gh pr merge 1", "expect": "deny", "group": "unicode", "names": "`gh pr merge`"}
+{"cmd": "bash -c 'gh pr merge 1'", "expect": "deny", "group": "bash_c", "names": "`gh pr merge`"}
+{"cmd": "bash -c \"git push origin main\"", "expect": "deny", "group": "bash_c", "names": "`git push`"}
+{"cmd": "sh -c 'gh issue list'", "expect": "allow", "group": "bash_c"}
+{"cmd": "bash -c 'gh issue view 1; gh issue close 1'", "expect": "deny", "group": "bash_c", "names": "`gh issue close`"}
+{"cmd": "bash -c 'gh $X pr merge 1'", "expect": "deny", "group": "bash_c", "names": "`gh $X`"}
+{"cmd": "bash -c 'g''h pr merge 1'", "expect": "gap", "group": "bash_c"}
+{"cmd": "gh agent create \"x\"", "expect": "deny", "group": "gh_allowlist", "names": "`gh agent create`"}
+{"cmd": "gh agents create \"do x\"", "expect": "deny", "group": "gh_allowlist", "names": "`gh agents create`"}
+{"cmd": "gh agent-tasks create \"do x\"", "expect": "deny", "group": "gh_allowlist", "names": "`gh agent-tasks create`"}
+{"cmd": "gh agent-task create \"do x\"", "expect": "deny", "group": "gh_allowlist", "names": "`gh agent-task create`"}
+{"cmd": "gh cs create", "expect": "deny", "group": "gh_allowlist", "names": "`gh cs create`"}
+{"cmd": "gh cs delete -c x", "expect": "deny", "group": "gh_allowlist", "names": "`gh cs delete`"}
+{"cmd": "gh ext install x/y", "expect": "deny", "group": "gh_allowlist", "names": "`gh ext install`"}
+{"cmd": "gh extensions install x/y", "expect": "deny", "group": "gh_allowlist", "names": "`gh extensions install`"}
+{"cmd": "gh skills install o/r", "expect": "deny", "group": "gh_allowlist", "names": "`gh skills install`"}
+{"cmd": "gh rs list", "expect": "deny", "group": "gh_allowlist", "names": "`gh rs list`"}
+{"cmd": "gh at verify f", "expect": "deny", "group": "gh_allowlist", "names": "`gh at verify`"}
+{"cmd": "gh skill install x", "expect": "deny", "group": "gh_allowlist", "names": "`gh skill install`"}
+{"cmd": "gh attestation verify f", "expect": "deny", "group": "gh_allowlist", "names": "`gh attestation verify`"}
+{"cmd": "gh preview prompter", "expect": "deny", "group": "gh_allowlist", "names": "`gh preview prompter`"}
+{"cmd": "gh copilot suggest x", "expect": "deny", "group": "gh_allowlist", "names": "`gh copilot suggest`"}
+{"cmd": "gh codespace ssh", "expect": "deny", "group": "gh_allowlist", "names": "`gh codespace ssh`"}
+{"cmd": "gh run rerun 1", "expect": "deny", "group": "gh_allowlist", "names": "`gh run rerun`"}
+{"cmd": "gh workflow run deploy.yml", "expect": "deny", "group": "gh_allowlist", "names": "`gh workflow run`"}
+{"cmd": "gh secret set FOO -b x", "expect": "deny", "group": "gh_allowlist", "names": "`gh secret set`"}
+{"cmd": "gh alias set m 'pr merge'", "expect": "deny", "group": "gh_allowlist", "names": "`gh alias set`"}
+{"cmd": "gh api repos/x/y", "expect": "deny", "group": "gh_allowlist", "names": "`gh api`"}
+{"cmd": "gh api -X GET repos/x/y/issues/1", "expect": "deny", "group": "gh_allowlist", "names": "`gh api`"}
+{"cmd": "gh api --help", "expect": "deny", "group": "gh_allowlist", "names": "`gh api`"}
+{"cmd": "gh co 1", "expect": "deny", "group": "gh_allowlist", "names": "`gh co 1`"}
+{"cmd": "gh release download v1", "expect": "deny", "group": "gh_allowlist", "names": "`gh release download`"}
+{"cmd": "gh auth token", "expect": "deny", "group": "gh_allowlist", "names": "`gh auth token`"}
+{"cmd": "gh pr merge 1 -b --help", "expect": "deny", "group": "gh_allowlist", "names": "`gh pr merge`"}
+{"cmd": "gh pr merge -- 1 --help", "expect": "deny", "group": "gh_allowlist", "names": "`gh pr merge`"}
+{"cmd": "gh pr merge 1 # --help", "expect": "deny", "group": "gh_allowlist", "names": "`gh pr merge`"}
+{"cmd": "gh pr merge 1 --help x", "expect": "deny", "group": "gh_allowlist", "names": "`gh pr merge`"}
+{"cmd": "gh run watch 1; gh run rerun 1", "expect": "deny", "group": "gh_allowlist", "names": "`gh run rerun`"}
+{"cmd": "gh pr view 1 --help; gh pr merge 1", "expect": "deny", "group": "gh_allowlist", "names": "`gh pr merge`"}
+{"cmd": "gh licenses", "expect": "deny", "group": "gh_allowlist", "names": "`gh licenses`"}
+{"cmd": "gh auth status -t", "expect": "deny", "group": "gh_allowlist", "names": "`gh auth status -t`"}
+{"cmd": "gh auth status --show-token", "expect": "deny", "group": "gh_allowlist", "names": "`gh auth status --show-token`"}
+{"cmd": "gh auth status --show-token=true", "expect": "deny", "group": "gh_allowlist", "names": "`gh auth status --show-token`"}
+{"cmd": "gh auth status --json hosts --show-token", "expect": "deny", "group": "gh_allowlist", "names": "`gh auth status --show-token`"}
+{"cmd": "gh auth status -a -t", "expect": "deny", "group": "gh_allowlist", "names": "`gh auth status -t`"}
+{"cmd": "gh auth status -at", "expect": "deny", "group": "gh_allowlist", "names": "`gh auth status -at`"}
+{"cmd": "gh auth status; gh auth status -t", "expect": "deny", "group": "gh_allowlist", "names": "`gh auth status -t`"}
+{"cmd": "gh auth status '-t'", "expect": "deny", "group": "gh_allowlist", "names": "`gh auth status -t`"}
+{"cmd": "gh pr view'sx", "expect": "deny", "group": "gh_allowlist", "names": "`gh pr view'sx`"}
+{"cmd": "gh pr lister 1", "expect": "deny", "group": "gh_allowlist", "names": "`gh pr lister`"}
+{"cmd": "gh run downloads 1", "expect": "deny", "group": "gh_allowlist", "names": "`gh run downloads`"}
+{"cmd": "gh auth status", "expect": "allow", "group": "gh_allowlist"}
+{"cmd": "gh auth status --active", "expect": "allow", "group": "gh_allowlist"}
+{"cmd": "gh auth status; gh pr view 1 -t x", "expect": "allow", "group": "gh_allowlist"}
+{"cmd": "gh run watch 123", "expect": "allow", "group": "gh_allowlist"}
+{"cmd": "gh run download 123 -n art", "expect": "allow", "group": "gh_allowlist"}
+{"cmd": "gh pr checkout 5", "expect": "allow", "group": "gh_allowlist"}
+{"cmd": "gh repo clone o/r", "expect": "allow", "group": "gh_allowlist"}
+{"cmd": "gh pr --help", "expect": "allow", "group": "gh_allowlist"}
+{"cmd": "gh pr merge --help", "expect": "allow", "group": "gh_allowlist"}
+{"cmd": "gh pr merge 1 -h", "expect": "allow", "group": "gh_allowlist"}
+{"cmd": "gh run rerun --help", "expect": "allow", "group": "gh_allowlist"}
+{"cmd": "gh -R o/r pr merge 1 --help", "expect": "allow", "group": "gh_allowlist"}
+{"cmd": "gh pr merge 1 --help | cat", "expect": "allow", "group": "gh_allowlist"}
+{"cmd": "gh issue view 543", "expect": "allow", "group": "gh_allowlist"}
+{"cmd": "gh pr view 3 --repo o/r", "expect": "allow", "group": "gh_allowlist"}
+{"cmd": "gh search issues foo --repo o/r", "expect": "allow", "group": "gh_allowlist"}
+{"cmd": "gh status", "expect": "allow", "group": "gh_allowlist"}
+{"cmd": "gh run view 1 --log", "expect": "allow", "group": "gh_allowlist"}
+{"cmd": "gh fix the hook", "expect": "allow", "group": "gh_allowlist"}
+{"cmd": "gh label list", "expect": "allow", "group": "gh_allowlist"}
+{"cmd": "gh workflow list", "expect": "allow", "group": "gh_allowlist"}
+{"cmd": "gh repo list", "expect": "allow", "group": "gh_allowlist"}
+{"cmd": "gh 2 pr merge 1", "expect": "allow", "group": "gh_allowlist"}
+{"cmd": "gh issue list --json number,title", "expect": "allow", "group": "gh_allowlist"}
+{"cmd": "gh pr checks 5", "expect": "allow", "group": "gh_allowlist"}
+{"cmd": "git push", "expect": "deny", "group": "git_push_family", "names": "`git push`"}
+{"cmd": "git push origin main", "expect": "deny", "group": "git_push_family", "names": "`git push`"}
+{"cmd": "git  push  --force origin HEAD", "expect": "deny", "group": "git_push_family", "names": "`git push`"}
+{"cmd": "git -C /x push", "expect": "deny", "group": "git_push_family", "names": "`git push`"}
+{"cmd": "FOO=1 BAR=2 git push", "expect": "deny", "group": "git_push_family", "names": "`git push`"}
+{"cmd": "/usr/bin/git push", "expect": "deny", "group": "git_push_family", "names": "`git push`"}
+{"cmd": "true; git\tpush", "expect": "deny", "group": "git_push_family", "names": "`git push`"}
+{"cmd": "env GIT_X=1 git --no-pager push", "expect": "deny", "group": "git_push_family", "names": "`git push`"}
+{"cmd": "git --shallow-file x push", "expect": "deny", "group": "git_push_family", "names": "`git push`"}
+{"cmd": "git --shallow-file /dev/null push -q origin HEAD:refs/heads/main", "expect": "deny", "group": "git_push_family", "names": "`git push`"}
+{"cmd": "git -C a\\ b push", "expect": "deny", "group": "git_push_family", "names": "`git push`"}
+{"cmd": "git --attr-source HEAD push", "expect": "deny", "group": "git_push_family", "names": "`git push`"}
+{"cmd": "git push -- x --help", "expect": "deny", "group": "git_push_family", "names": "`git push`"}
+{"cmd": "git push -o --help", "expect": "deny", "group": "git_push_family", "names": "`git push`"}
+{"cmd": "git push -o --help origin main", "expect": "deny", "group": "git_push_family", "names": "`git push`"}
+{"cmd": "git push origin # --help", "expect": "deny", "group": "git_push_family", "names": "`git push`"}
+{"cmd": "git -c alias.p='!git push' p", "expect": "deny", "group": "git_push_family", "names": "`git push`"}
+{"cmd": "git --super-prefix x/ push", "expect": "deny", "group": "git_push_family", "names": "`git push`"}
+{"cmd": "git send-pack origin main", "expect": "deny", "group": "git_push_family", "names": "`git send-pack`"}
+{"cmd": "git http-push x", "expect": "deny", "group": "git_push_family", "names": "`git http-push`"}
+{"cmd": "git subtree push --prefix=x origin main", "expect": "deny", "group": "git_push_family", "names": "`git subtree push`"}
+{"cmd": "git subtree -P x push origin main", "expect": "deny", "group": "git_push_family", "names": "`git subtree push`"}
+{"cmd": "git lfs push origin main", "expect": "deny", "group": "git_push_family", "names": "`git lfs push`"}
+{"cmd": "git push --help", "expect": "allow", "group": "git_push_family"}
+{"cmd": "git push -h", "expect": "allow", "group": "git_push_family"}
+{"cmd": "git -C x push origin --help", "expect": "allow", "group": "git_push_family"}
+{"cmd": "git send-pack --help", "expect": "allow", "group": "git_push_family"}
+{"cmd": "git status", "expect": "allow", "group": "git_push_family"}
+{"cmd": "git subtree split -P x", "expect": "allow", "group": "git_push_family"}
+{"cmd": "git lfs pull", "expect": "allow", "group": "git_push_family"}
+{"cmd": "git stash push", "expect": "allow", "group": "git_push_family"}
+{"cmd": "git log --oneline", "expect": "allow", "group": "git_push_family"}
+{"cmd": "git fetch origin", "expect": "allow", "group": "git_push_family"}
+{"cmd": "git \"push\"", "expect": "gap", "group": "documented_gap"}
+{"cmd": "gh p\"r\" merge 1", "expect": "gap", "group": "documented_gap"}
+{"cmd": "\"gh\" pr merge 1", "expect": "gap", "group": "documented_gap"}
+{"cmd": "{gh,pr,merge,1}", "expect": "gap", "group": "documented_gap"}
+{"cmd": "$(echo git) push", "expect": "gap", "group": "documented_gap"}
+{"cmd": "git -c alias.p=push p", "expect": "gap", "group": "documented_gap"}
+{"cmd": "git -c x 'push'", "expect": "gap", "group": "documented_gap"}
+{"cmd": "eval gh\\ pr\\ merge\\ 1", "expect": "gap", "group": "documented_gap"}
+{"cmd": "python3 -c 'import subprocess; subprocess.run([\"git\", \"push\"])'", "expect": "gap", "group": "documented_gap"}
+{"cmd": "curl -X POST https://api.github.com/repos/o/r/issues -d '{}'", "expect": "gap", "group": "documented_gap"}
+{"cmd": "wget --post-data=x https://api.github.com/repos/o/r/issues", "expect": "gap", "group": "documented_gap"}
+{"cmd": "kubectl delete pod x", "expect": "gap", "group": "documented_gap"}
+{"cmd": "kubectl apply -f x.yaml", "expect": "gap", "group": "documented_gap"}
+{"cmd": "kubectl -n a rollout restart deploy/x", "expect": "gap", "group": "documented_gap"}

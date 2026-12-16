@@ -283,10 +283,9 @@ không merge). Đọc `docs/threat-model.md`, mục "Chế độ `host`: KHÔNG 
   mới) **chỉ để tham khảo, bắt nhầm lẫn của người làm, không bắt được người làm cố ý giấu**: nó chạy bằng uid của
   Linh, viết lại được sổ run, cấu hình git của Linh (của repo và chung), các tệp trong `~/.claude`, và đọc được môi
   trường của mọi tiến trình cùng uid. Ghi qua `gh` hay API của GitHub không thấy. Hook chặn push (chỉ công cụ `Bash`,
-  chỉ lệnh gõ thẳng: `git push`, mọi `gh api`, và mọi `gh pr`, `gh issue`, `gh release`, `gh repo` trừ các động từ chỉ
-  đọc `gh issue view|list|status`, `gh pr view|list|diff|checks|status`, `gh repo view`, `gh release view|list`) và
-  `pushurl` chết chỉ là lớp tiện lợi, không phải ranh giới, đều lách được
-  (`gh project`, `gh workflow`, `gh secret`, script, alias, `claude -p` lồng).
+  chỉ lệnh gõ thẳng: họ `git push`, mọi `gh api`, và mọi lệnh gh đã biết trừ một danh sách động từ chỉ đọc như
+  `gh issue view`, `gh pr diff`; danh sách đủ ở `docs/threat-model.md`; không xét `kubectl`) và `pushurl` chết chỉ là
+  lớp tiện lợi, không phải ranh giới, đều lách được (ghép từ bằng ngoặc, script, alias git, `claude -p` lồng, `curl`).
 
 Những điều cần biết khi vận hành:
 

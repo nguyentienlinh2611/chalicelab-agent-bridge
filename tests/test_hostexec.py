@@ -1,9 +1,12 @@
 """Cổng chạy lệnh (hostexec): bốn việc chỉ cho run `host` đã duyệt còn hạn. Cổng chạy trong một luồng trên
 `socket.socketpair()`; STATE, HOME, repo và sổ đều là thư mục tạm. Không test nào mở systemd, CAO hay claude thật."""
 import fcntl
+import importlib.util
 import json
 import os
+import re
 import select
+import shutil
 import signal
 import socket
 import struct
@@ -457,11 +460,11 @@ def test_hook_allows_read_only_gh(cmd):
 @pytest.mark.parametrize("sub, verb", [
     ("issue", v) for v in ("create", "comment", "close", "edit", "reopen", "delete", "develop", "lock", "pin",
                            "transfer", "unpin", "unlock")] + [
-    ("pr", v) for v in ("create", "comment", "close", "edit", "merge", "checkout", "review", "ready", "reopen",
+    ("pr", v) for v in ("create", "comment", "close", "edit", "merge", "review", "ready", "reopen",
                         "lock", "unlock", "update-branch", "revert")] + [
     ("release", v) for v in ("create", "delete", "edit", "upload", "download", "delete-asset")] + [
-    ("repo", v) for v in ("create", "clone", "fork", "sync", "set-default", "archive", "rename", "delete", "edit",
-                          "unarchive", "deploy-key")])
+    ("repo", v) for v in ("create", "fork", "sync", "set-default", "archive", "rename", "delete", "edit",
+                          "unarchive", "deploy-key")])   # `pr checkout`, `repo clone`: chỉ ghi máy này (controller 16/12)
 def test_hook_denies_gh_write_verbs_and_names_them(sub, verb):
     for cmd in (f"gh {sub} {verb} 1", f"gh -R o/r {sub} {verb} 1", f"GH_TOKEN=x gh {sub} {verb}"):
         p = hook(cmd)
@@ -471,7 +474,7 @@ def test_hook_denies_gh_write_verbs_and_names_them(sub, verb):
 @pytest.mark.parametrize("cmd, what", [
     ("gh api repos/x/y", "gh api"), ("gh api -X GET repos/x/y/issues/1", "gh api"), ("gh -R o/r api user", "gh api"),
     ("gh issue --repo o/r view 1", "gh issue"), ("gh pr -R o/r list", "gh pr"), ("gh issue", "gh issue"),
-    ("gh repo", "gh repo"), ("gh pr --help", "gh pr"),
+    ("gh repo", "gh repo"), ("gh pr --help x", "gh pr"),
     ("gh issue view 1 && gh issue comment 1 -b x", "gh issue comment"),
     ("gh pr list; gh pr merge 2", "gh pr merge"),
     ("echo $(gh issue view 1) | gh issue close 1", "gh issue close"),
@@ -694,6 +697,50 @@ def test_hook_stays_linear_on_large_adversarial_input():
     assert time.monotonic() - t < 3
 
 
+# Soát vòng 5: `git -C git -C git …` từng mất 18,8 giây ở 112 KB vì mỗi `git` trong giá trị quét lại phần còn lại.
+def test_hook_git_scan_is_linear():
+    t = time.monotonic()
+    for cmd in ("git " + "-C git " * 16000 + "x", "git " + "-C git " * 160000 + "x", "git -c '" * 120000,
+                "git push " * 100000 + "--help", "gh pr merge 1 " * 70000 + "--help", "gh auth status " * 65000,
+                "git $(" * 150000, "git " + "$X " * 250000 + "y", "git subtree " + "-P git -C git " * 60000 + "x",
+                "git lfs " * 120000, 'git -c "\\' * 150000):
+        assert hook(cmd).returncode in (0, 2)
+    assert time.monotonic() - t < 4
+
+
+# Alias dựng sẵn của gh 2.107, đọc từ dòng ALIASES của `gh <lệnh> --help` ngày 16/12/2026. Lệnh gốc nào cũng đã bị chặn
+# (trừ động từ đọc), nên alias của nó cũng phải bị chặn.
+GH_BUILTIN_ALIASES = {"codespace": ["cs"], "skill": ["skills"], "agent-task": ["agent-tasks", "agent", "agents"],
+                      "attestation": ["at"], "extension": ["extensions", "ext"], "ruleset": ["rs"]}
+
+
+@pytest.mark.parametrize("alias", [a for aliases in GH_BUILTIN_ALIASES.values() for a in aliases])
+def test_hook_blocks_gh_builtin_aliases(alias):
+    assert_blocked_as(f"gh {alias} create x", f"`gh {alias} create`")
+    assert_blocked_as(f"gh -R o/r {alias} delete 1", f"`gh {alias} delete`")
+
+
+def test_gh_aliases_match_installed_gh(tmp_path):
+    """Chỉ chạy `gh <lệnh> --help` (không mạng, HOME tạm) khi máy có gh 2.107, để danh sách trên không cũ đi."""
+    gh = shutil.which("gh")
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "GH_NO_UPDATE_NOTIFIER": "1", "GH_PROMPT_DISABLED": "1"}
+    if gh is None or "2.107." not in subprocess.run([gh, "--version"], capture_output=True, text=True, env=env,
+                                                     timeout=10).stdout:
+        pytest.skip("không có gh 2.107")
+    spec = importlib.util.spec_from_file_location("deny_remote_writes", HOOK)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    seen = {}
+    for cmd in sorted(set(mod.KNOWN) - set(mod.ALIASES) - {"copilot"}):     # copilot có thể tải thêm phần mềm
+        out = subprocess.run([gh, cmd, "--help"], capture_output=True, text=True, env=env, timeout=10).stdout
+        block = re.search(r"^ALIASES\n((?:  .*\n)+)", out, re.M)
+        names = re.findall(r"gh ([\w-]+)(?:,|$)", block.group(1), re.M) if block else []
+        if names and cmd != "co":                                          # `co` là alias của `pr checkout`
+            seen[cmd] = names
+    assert seen == GH_BUILTIN_ALIASES
+    assert {a: c for c, aliases in GH_BUILTIN_ALIASES.items() for a in aliases} == mod.ALIASES
+
+
 def test_hook_patterns_do_not_backtrack_exponentially():
     t = time.monotonic()
     assert hook("git " + "-C " * 200 + "x").returncode == 0 and hook("gh " + "-R " * 200 + "x").returncode == 2
@@ -702,6 +749,30 @@ def test_hook_patterns_do_not_backtrack_exponentially():
     assert hook("gh " + "-R x " * 200 + "issue comment 1").returncode == 2
     assert hook("gh issue view 1; " * 300 + "gh pr merge 1").returncode == 2
     assert time.monotonic() - t < 5
+
+
+# Bảng ca (Task 14, spec mục 17.3): `deny` phải bị chặn và lời chặn nêu `names`; `allow` và `gap` phải qua. `gap` là
+# đường lách đã ghi trong tài liệu: lệnh có ghi, hook cho qua. `tests/test_hook_oracle.py` chạy cùng bảng trong bwrap.
+HOOK_CASES = [json.loads(line) for line in
+              (Path(__file__).parent / "data" / "hook_cases.jsonl").read_text(encoding="utf-8").splitlines() if line]
+
+
+@pytest.mark.parametrize("case", HOOK_CASES, ids=[f"{c['group']}-{i}" for i, c in enumerate(HOOK_CASES)])
+def test_hook_case_table(case):
+    p = hook(case["cmd"])
+    if case["expect"] == "deny":
+        assert p.returncode == 2 and case["names"] in p.stderr, (case, p.stderr)
+    else:
+        assert p.returncode == 0 and p.stderr == "", (case, p.stderr)
+
+
+def test_hook_case_table_has_every_group():
+    groups = {c["group"] for c in HOOK_CASES}
+    assert groups == {"heredoc", "quote", "commit_message", "literal_text", "options_before_sub", "redirection",
+                      "substitution", "continuation", "unicode", "bash_c", "gh_allowlist", "git_push_family",
+                      "documented_gap"}
+    assert len(HOOK_CASES) >= 80 and all(c["expect"] in ("deny", "allow", "gap") for c in HOOK_CASES)
+    assert all(("names" in c) == (c["expect"] == "deny") for c in HOOK_CASES)
 
 
 def test_hook_ignores_other_tools_and_denies_unreadable_input():

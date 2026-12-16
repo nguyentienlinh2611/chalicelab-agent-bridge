@@ -278,11 +278,10 @@ containers. **These checks catch executor mistakes; they are not proof against a
 what it did.** It runs as the owner, so it can rewrite the run book (where every "before" value is kept), the owner's
 git config (repository and global) and the files under `~/.claude`, and read the environment of every process of the
 same user. Writes through `gh` or the GitHub API (PRs, issues, comments) are not seen at all. The two push blockers in
-the executor's session (a `PreToolUse` hook on the Bash tool that matches typed `git push`, every `gh api`, and every
-`gh pr`, `gh issue`, `gh release`, `gh repo` except the read-only `gh issue view|list|status`,
-`gh pr view|list|diff|checks|status`, `gh repo view` and `gh release view|list`, and a dead `pushurl`) are a
-convenience, not a boundary, and easy to get around: `gh project`, `gh workflow`, `gh secret`, a script, an
-alias or a nested `claude -p` pass them.
+the executor's session (a `PreToolUse` hook on the Bash tool that matches the typed `git push` family, every `gh api`,
+and every known gh command except a list of read-only verbs such as `gh issue view` and `gh pr diff`, listed in
+`docs/threat-model.md`; it does not look at `kubectl`; and a dead `pushurl`) are a convenience, not a boundary, and
+easy to get around: quote splicing, a script, a git alias, `curl` or a nested `claude -p` pass them.
 
 Other behaviour to know:
 

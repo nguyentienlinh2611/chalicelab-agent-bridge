@@ -82,21 +82,30 @@ Hai lớp chặn push trong phiên người làm **lách được**: hook PreToo
 `remote.origin.pushurl` trỏ vào đường dẫn không có (đặt qua `GIT_CONFIG_*` trong môi trường của phiên). Hook chỉ gắn
 với công cụ `Bash` (matcher trong `hostexec.SETTINGS_JSON`) và chỉ khớp lệnh gõ thẳng: `git push`, `git send-pack`,
 `git http-push`, `git subtree push`, `git lfs push`, và với `gh` là **danh sách cho phép**: mọi lệnh gốc gh đã biết (danh
-sách của gh 2.107) bị chặn, trừ `gh issue view|list|status`, `gh pr view|list|diff|checks|status`, `gh repo view|list`,
-`gh release view|list`, `gh run view|list`, `gh workflow view|list`, `gh label list`, `gh search …`, `gh status`,
-`gh auth status` (Linh quyết 15/12/2026, dòng H9: người làm cần đọc issue; mở rộng 16/12). `gh api` luôn bị chặn (ghi
-được bằng `-X`/`-f`); `gh alias`, `gh extension`, `gh secret`, `gh workflow run`, `gh run rerun`, … đều bị chặn. Một từ
+sách của gh 2.107, kể cả alias dựng sẵn `cs`, `ext`, `extensions`, `agent`, `agents`, `agent-tasks`, `skills`, `rs`, `at`)
+bị chặn, trừ `gh issue view|list|status`, `gh pr view|list|diff|checks|status|checkout`, `gh repo view|list|clone`,
+`gh release view|list`, `gh run view|list|watch|download`, `gh workflow view|list`, `gh label list`, `gh search …`,
+`gh status`, `gh auth status` không có `-t`/`--show-token` (in token ra) (Linh quyết 15/12/2026, dòng H9: người làm cần
+đọc issue; mở rộng 16/12; `checkout`, `clone`, `watch`, `download` chỉ ghi máy này). Lệnh gh hay lệnh đẩy git kết thúc
+bằng `--help`/`-h` (từ trước nó không là tuỳ chọn, không `--`) chỉ in trợ giúp nên qua, trừ `gh api`, `gh extension`,
+`gh copilot`. `gh api` luôn bị chặn (ghi được bằng `-X`/`-f`); `gh alias`, `gh extension`, `gh secret`, `gh workflow run`, `gh run rerun`, … đều bị chặn. Một từ
 sau `gh` không phải lệnh gh nào (chữ thường) thì cho qua. Hook xét mọi lần `gh` trong lệnh, kể cả chữ trong ngoặc và
 thân heredoc (chạy được qua `bash -c`), nên lời commit nhắc một lệnh ghi bị chặn: người làm viết lời commit ra tệp bằng
 công cụ Write rồi `git commit -F <tệp>`. Chuyển hướng (`2>/dev/null`, `2>&1`, `&>x`, `<<<x`) được bỏ qua khi tìm lệnh con
-và `push`, vì bash bỏ chúng khỏi argv; đích có ngoặc hay `$` thì bị chặn trước lệnh con. Giữa `gh` và lệnh con chỉ được
+và `push`, vì bash bỏ chúng khỏi argv; với gh, đích có ngoặc hay `$` thì bị chặn trước lệnh con; với git, đích nào
+cũng được bỏ qua nên `git 2>"$LOG" push` vẫn bị chặn. Một từ có `$` hay dấu huyền trước lệnh con (`gh $X pr merge`,
+`gh $(true) pr merge`, `git $X push`) có thể nở thành tuỳ chọn hay thành không gì, nên bị chặn. Giữa `gh` và lệnh con chỉ được
 có `-R`/`--repo`/`--hostname` với giá trị trơn (không ngoặc, `$`, dấu huyền, `(`, `)`, `;`, ngoặc nhọn, `*?[`); mọi tuỳ
 chọn khác ở đó bị chặn, vì cobra bỏ qua giá trị của tuỳ chọn lạ rồi tìm lệnh con thật (`gh -b x pr merge 1`); chỉ
 `gh --version`/`gh --help` trần được qua. Động từ đọc phải ở đầu từ ngay sau lệnh con, theo sau là hết từ, một dấu như
 `,` `.` `;` `)`, hay một dấu ngoặc đóng (sau nó là khoảng trắng, `)` hay hết chuỗi); động từ thiếu, bắt đầu bằng `-`,
 dài hơn (`viewer`, `view-x`) hay dính thêm ngoặc, dấu huyền, `$` (`view"x"`, `view$(…)`) bị chặn. Ghép từ của gh/git
 bằng ngoặc, ngoặc nhọn hay `\` (`gh p"r" merge`, `{gh,pr,merge}`, `git "push"`) vẫn lọt: ngoài phạm vi. Nó cũng không
-chặn một script hay alias git gọi push, một `claude -p` lồng, Python hay `curl` tới API của GitHub.
+chặn một script hay alias git gọi push, một `claude -p` lồng, Python hay `curl` tới API của GitHub. Lệnh ghi của
+`kubectl` (`apply`, `delete`, `rollout restart`, …) nằm ngoài phạm vi của hook: hook chỉ xét git và gh, cụm máy dựa vào
+profile và chế độ `auto` (controller quyết 16/12/2026). Bảng ca `tests/data/hook_cases.jsonl` ghi các đường lách này là
+dòng `gap`; `tests/test_hook_oracle.py` chạy từng dòng thật trong bwrap không mạng với gh/git/kubectl/curl giả để chắc
+rằng dòng `allow` không ghi và dòng `gap` vẫn ghi; `tests/hook_mutants.py` (chạy tay) đột biến hook và đòi mọi bản chết.
 
 ### Những gì có thật, và giới hạn của chúng
 
