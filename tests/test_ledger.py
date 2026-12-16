@@ -410,3 +410,265 @@ def test_many_unanswered_calls_keep_the_flags_of_the_kept_entries(where):
     e = {x["summary"]: x for x in out["entries"]}
     assert len(out["entries"]) == 2000 and out["counts"] == {"Bash": 5000}
     assert e["c4999"]["hook_denied"] is True and e["c3000"]["error"] is True and e["c3001"]["error"] is False
+
+
+# ---------------------------------------------------------------- vòng sửa 2
+
+S20 = "Q7rT9vX2kLmN4pZwA1b2"          # 20 ký tự, có chữ và số: luật chung phải che dù không luật có tên nào khớp
+S = S20
+J = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36P"
+# 87 dạng do người soát đối kháng viết (t15r2adv/w/mask2.py), chép nguyên
+GENERIC_FORMS = [
+ f"git clone https://x-access-token:{S}@github.com/o/r.git",
+ f"gh auth login --with-token <<< {S}",
+ f"gh auth login --with-token <<< '{S}'",
+ f"echo {S} | gh auth login --with-token",
+ f"docker login -p {S} ghcr.io",
+ f"docker login ghcr.io -u me --password {S}",
+ f"docker login ghcr.io -u me --password-stdin <<< {S}",
+ f"npm config set //registry.npmjs.org/:_authToken {S}",
+ f"npm config set //registry.npmjs.org/:_authToken={S}",
+ f"pip install --index-url https://u:{S}@pypi.example/simple pkg",
+ f"export GITHUB_TOKEN={S}",
+ f"PGPASSWORD={S} psql -h h -U u db",
+ f"mysql -uroot -p{S} db",
+ f"mysql -u root -p{S}",
+ f"mysql --password={S}",
+ f"curl --oauth2-bearer {S} https://x",
+ f"aws configure set aws_secret_access_key {S}",
+ f"kubectl --token {S} get pods",
+ f"kubectl --token={S} get pods",
+ f"""python -c "import requests;requests.get(u,headers={{'Authorization':'Bearer {S}'}})" """,
+ f"""python3 -c 'import urllib.request as r;q=r.Request(u);q.add_header("Authorization","token {S}")'""",
+ f"""node -e "fetch(u,{{headers:{{Authorization:'Bearer {S}'}}}})" """,
+ f"""node -e "fetch(u,{{headers:{{'Authorization':`token {S}`}}}})" """,
+ f"""python -c "h={{'Authorization': 'Basic ' + '{S}'}}" """,
+ f"""curl -H "Authorization: Basic {S}" x""",
+ f"""curl -H 'Authorization: token {S}' https://api.github.com""",
+ f"echo {J}",
+ f"curl -H 'Authorization: {J}' x",
+ f"cat > key.pem <<'EOF'\n-----BEGIN RSA PRIVATE KEY-----\nMIIEow{S}AAAA\nAbCd{S}\n-----END RSA PRIVATE KEY-----\nEOF",
+ f"cat > id <<EOF\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl{S}\nEOF",
+ f"printf '%s' '{S}' > ~/.git-credentials",
+ f"echo 'https://u:{S}@github.com' > ~/.git-credentials",
+ f"git config --global credential.helper store && echo {S}",
+ f"gh secret set X --body {S}",
+ f"gh secret set X -b{S}",
+ f"gh secret set X -b {S}",
+ f"redis-cli -a {S} ping",
+ f"sshpass -p {S} ssh h",
+ f"htpasswd -b f user {S}",
+ f"openssl enc -k {S}",
+ f"openssl enc -pass pass:{S}",
+ f"psql 'postgresql://u:{S}@h/db'",
+ f"psql \"host=h password={S}\"",
+ f"curl -H 'X-Vault-Token: {S}' x",
+ f"vault login {S}",
+ f"VAULT_TOKEN={S} vault read x",
+ f"export AWS_SECRET_ACCESS_KEY={S}",
+ f"aws configure set aws_session_token {S}",
+ f"az login -p {S}",
+ f"heroku config:set API_KEY={S}",
+ f"kubectl create secret generic s --from-literal=password={S}",
+ f"kubectl create secret generic s --from-literal=DB_PASS={S}",
+ f"kubectl create secret generic s --from-literal=pw={S}",
+ f"helm install x --set db.password={S}",
+ f"helm install x --set auth.rootPassword={S}",
+ f"curl -d 'client_secret={S}&grant_type=x' x",
+ f"curl -d 'password={S}' x",
+ f"curl --data-urlencode 'password={S}' x",
+ f"echo \"{{\\\"password\\\": \\\"{S}\\\"}}\"",
+ f"curl -H \"Authorization: Bearer $(echo {S})\" x",
+ f"curl -H 'authorization:bearer {S}' x",
+ f"git -c http.extraHeader=\"Authorization: Basic {S}\" clone x",
+ f"wget --header='Authorization: Bearer {S}' x",
+ f"wget --password={S} x",
+ f"wget --http-password {S} x",
+ f"ftp://u:{S}@h",
+ f"rclone config create r s3 secret_access_key {S}",
+ f"docker run -e POSTGRES_PASSWORD={S} pg",
+ f"docker run --env TOKEN={S} pg",
+ f"ssh-keygen -N {S}",
+ f"export PASS={S}",
+ f"export PW={S}",
+ f"export DB_PWD={S}",
+ f"export API_SECRET_KEY={S}",
+ f"export ACCESS_KEY_ID={S}",
+ f"twine upload -u __token__ -p {S} dist/*",
+ f"twine upload -p {S}",
+ f"poetry config pypi-token.pypi {S}",
+ f"cargo login {S}",
+ f"npm login --auth-type=legacy; npm config set _auth {S}",
+ f"yarn config set npmAuthToken {S}",
+ f"git push https://{S}@github.com/o/r",
+ f"git remote set-url origin https://{S}@github.com/o/r",
+ f"curl https://api.x.com/v1?access_token={S}",
+ f"curl 'https://x/?apikey={S}'",
+ f"curl 'https://x/?key={S}'",
+ f"curl -H 'Authorization: Token token=\"{S}\"' x",
+]
+
+
+@pytest.mark.parametrize("command", GENERIC_FORMS)
+def test_a_20_char_secret_is_masked_in_every_form(where, command):
+    """Phán quyết 1 vòng 2: luật chung (dãy ≥ 20 ký tự có cả chữ và số) che bí mật trong cả 87 dạng, trên đĩa và
+    ra MCP."""
+    from agent_bridge import gateway
+    cwd, projects, folder = where
+    assert len(GENERIC_FORMS) == 87
+    put(folder, SID, [use("t1", "Bash", {"command": command})])
+    path = ledger.write("wf-1", ledger.build("wf-1", cwd, [SID], projects=projects))
+    shown = json.dumps(gateway._clean(gateway._commands("wf-1", {})))
+    for text in (path.read_text(), shown):
+        assert S20 not in text and J[:30] not in text
+
+
+@pytest.mark.parametrize("command", [
+    "git status", "git log --oneline -5", "pytest tests/test_ledger.py -q",
+    "ls /home/linhnt2611/Documents/chalicelab-agent-bridge-wt-stage2/src",
+    "cat .superpowers/sdd/2026-12-16-agent-bridge-stage2-policy-audit/task-15-brief.md",
+    "git checkout feat/stage2-host-branch"])
+def test_paths_and_ordinary_commands_survive_the_generic_rule(where, command):
+    cwd, projects, folder = where
+    put(folder, SID, [use("t1", "Bash", {"command": command})])
+    assert ledger.build("wf-1", cwd, [SID], projects=projects)["entries"][0]["summary"] == command
+
+
+def test_a_git_sha_is_masked_by_design(where):
+    """Che thừa có chủ ý: SHA git 40 ký tự hex trông như một khoá; phía an toàn được chọn (phán quyết 1)."""
+    cwd, projects, folder = where
+    sha = "3f2a9c1e7b8d4f60a1b2c3d4e5f60718293a4b5c"
+    put(folder, SID, [use("t1", "Bash", {"command": f"git show {sha}"})])
+    assert ledger.build("wf-1", cwd, [SID], projects=projects)["entries"][0]["summary"] == "git show ***"
+
+
+@pytest.mark.parametrize("command,kept", [
+    ("gh auth login --with-token <<< abcSECRETxyz", "<<<"),                # (a) không che toán tử shell
+    ("docker login --password-stdin < pw.txt", "< pw.txt"),
+    ("tool --token | cat", "| cat"),
+])
+def test_long_flag_never_takes_a_shell_operator(where, command, kept):
+    cwd, projects, folder = where
+    put(folder, SID, [use("t1", "Bash", {"command": command})])
+    assert kept in ledger.build("wf-1", cwd, [SID], projects=projects)["entries"][0]["summary"]
+
+
+@pytest.mark.parametrize("command,masked", [
+    ("""curl -d '{"password":"SEKRETVALUE123"}' x""", """curl -d '{"password":***}' x"""),
+    ('node -e "fetch(u,{headers:{Authorization:\'Bearer SEKRETVALUE123\'}})"',
+     'node -e "fetch(u,{headers:{Authorization:***}})"'),
+    ("""curl -H 'Authorization: Token token="SEKRETVALUE123"' x""", """curl -H 'Authorization: ***' x"""),
+])
+def test_one_masking_pass_keeps_the_closing_quotes(command, masked):
+    """Vòng sửa 2: một lượt theo thứ tự đã che đủ; lượt thứ hai từng coi `***'` là giá trị mới và ăn dấu đóng."""
+    assert ledger.mask_assignments(command) == masked
+
+@pytest.mark.parametrize("command,secret", [
+    ("curl -H 'Authorization: Token token=\"shortTok1\"' x", "shortTok1"),          # (b)
+    ("curl -H \"Authorization: Bearer 'shortTok2'\" x", "shortTok2"),                # (b)
+    ('curl -d "{\\"password\\":\\"shortTok3\\"}" https://x', "shortTok3"),    # (c)
+    ("export DB_PASS=shortTok4", "shortTok4"),                                         # pass, không chỉ passw
+    ("twine upload -u __token__ -p shortTok5 dist/*", "shortTok5"),                    # đoạn bắt đầu bằng twine
+    ("cd x && sudo docker login -p shortTok6 ghcr.io", "shortTok6"),
+    ("sshpass -p shortTok7 ssh h", "shortTok7"),
+    ("redis-cli -a shortTok8 ping", "shortTok8"),
+    ("gh secret set X --body shortTok9", "shortTok9"),
+    ("gh secret set X -b shortTokA", "shortTokA"),
+    ("aws configure set aws_secret_access_key shortTokB", "shortTokB"),
+    ("aws configure set aws_session_token shortTokC", "shortTokC"),
+    ("az login -u me -p shortTokD", "shortTokD"),
+    ("npm config set //registry.npmjs.org/:_authToken shortTokE", "shortTokE"),
+    ("yarn config set npmAuthToken shortTokF", "shortTokF"),
+    ("poetry config pypi-token.pypi shortTokG", "shortTokG"),
+    ("rclone config create r s3 secret_access_key shortTokH", "shortTokH"),
+])
+def test_short_secrets_in_named_forms(where, command, secret):
+    """Bí mật ngắn hơn 20 ký tự: chỉ các luật có tên che được; mỗi lỗi (a)–(c) và mỗi dạng mới của phán quyết 1."""
+    cwd, projects, folder = where
+    put(folder, SID, [use("t1", "Bash", {"command": command})])
+    assert secret not in ledger.build("wf-1", cwd, [SID], projects=projects)["entries"][0]["summary"]
+
+
+@pytest.mark.parametrize("command", ["mkdir -p a/b && ssh -p 22 h", "cp -a x y; gh secret list",
+                                     "git push -u origin main", "docker ps -a"])
+def test_segment_rules_leave_other_commands_alone(where, command):
+    cwd, projects, folder = where
+    put(folder, SID, [use("t1", "Bash", {"command": command})])
+    assert ledger.build("wf-1", cwd, [SID], projects=projects)["entries"][0]["summary"] == command
+
+
+def test_masking_stays_linear_on_hostile_text():
+    import time
+    for text in ["docker login " * 3000, "sshpass " + "x " * 20000, "-p " * 20000, "config set " * 3000,
+                 "config " + "tokentoken" * 3200, "a" * 19 + " " + ("Q7rT9vX2kLmN4pZw/" * 2000),
+                 "x" * 40000, "\\\"" * 13000]:
+        t = time.monotonic()
+        ledger._clean_summary(text)
+        assert time.monotonic() - t < 1.0, text[:30]
+
+
+def test_a_partial_token_at_the_input_cut_never_leaks():
+    """Phán quyết 3 (cách tái hiện của người soát): khi chữ dài hơn INPUT_MAX, từ dở ở chỗ cắt bị bỏ trước khi che."""
+    cmd = "auth: " + "a" * 31973 + "\necho ghp_" + "Q" * 36 + " done"
+    out = ledger._clean_summary(ledger._raw_summary("Bash", {"command": cmd}))
+    assert "QQQ" not in out and "ghp_" not in out
+
+
+def test_budget_by_bytes_skips_later_files(where):
+    cwd, projects, folder = where
+    put(folder, SID, [use(f"a{i}", "Bash", {"command": f"a{i}"}) for i in range(50)])
+    size = (folder / f"{SID}.jsonl").stat().st_size
+    d = sub(folder)
+    put(d, "agent-1", [use(f"b{i}", "Bash", {"command": f"b{i}"}) for i in range(50)])
+    put(d, "agent-2", [use(f"c{i}", "Bash", {"command": f"c{i}"}) for i in range(50)])
+    put(folder, SID2, [use("z", "Bash", {"command": "z"})])
+    out = ledger.build("wf-1", cwd, [SID, SID2], projects=projects, total_bytes=size + size // 2)
+    assert out["budget"] == "bytes"
+    assert [(s["session_id"], s["state"]) for s in out["sessions"]] == [
+        (SID, "ok"), (f"{SID}/agent-1", "truncated"), (f"{SID}/agent-2", "skipped"), (SID2, "skipped")]
+    got = [e["summary"] for e in out["entries"]]
+    assert got[:50] == [f"a{i}" for i in range(50)] and 0 < len(got) - 50 < 50 and "z" not in got
+
+
+def test_a_deadline_in_the_past_reads_nothing(where):
+    import time
+    cwd, projects, folder = where
+    put(folder, SID, [use("a", "Bash", {"command": "a"})])
+    put(sub(folder), "agent-1", [use("b", "Bash", {"command": "b"})])
+    out = ledger.build("wf-1", cwd, [SID, SID2], projects=projects, deadline=time.monotonic() - 1)
+    assert out["budget"] == "time" and out["entries"] == []
+    assert {s["state"] for s in out["sessions"]} == {"skipped"}
+    full = ledger.build("wf-1", cwd, [SID], projects=projects)
+    assert full["budget"] is None and len(full["entries"]) == 2
+
+
+def test_the_deadline_is_checked_while_parsing(where, monkeypatch):
+    import time
+    cwd, projects, folder = where
+    put(folder, SID, [{"type": "user"}] * 5000 + [use("late", "Bash", {"command": "late"})])
+    clock = iter(range(10**6))
+    monkeypatch.setattr(ledger.time, "monotonic", lambda: next(clock))
+    out = ledger.build("wf-1", cwd, [SID], projects=projects, deadline=3)
+    assert out["budget"] == "time" and out["sessions"][0]["state"] == "truncated" and out["entries"] == []
+
+
+def test_short_cached_names_are_capped_too(where):
+    cwd, projects, folder = where
+    name = "mcp__" + "n" * 75
+    put(folder, SID, [use("t1", name, {})])
+    e = ledger.build("wf-1", cwd, [SID], projects=projects)["entries"][0]
+    assert len(name) == 80 and e["tool"] == name[:ledger.TOOL_MAX] and e["summary"] == name[:ledger.TOOL_MAX]
+
+
+def test_timestamps_are_cleaned(where):
+    cwd, projects, folder = where
+    put(folder, SID, [use("t1", "Bash", {"command": "x"}, ts="2026-12-16T07:20:00Z\x01\nfake")])
+    ledger.write("wf-1", ledger.build("wf-1", cwd, [SID], projects=projects))
+    ts = ledger.read("wf-1")["entries"][0]["ts"]
+    assert "\x01" not in ts and "\n" not in ts and ts.startswith("2026-12-16T07:20:00Z")
+
+
+def test_write_survives_a_lone_surrogate_given_directly(where):
+    ledger.write("wf-1", {"entries": [{"summary": "a\ud800b"}], "counts": {"x\udfff": 1}, "sessions": []})
+    back = ledger.read("wf-1")
+    assert back["entries"][0]["summary"] == "a?b" and back["counts"] == {"x?": 1}

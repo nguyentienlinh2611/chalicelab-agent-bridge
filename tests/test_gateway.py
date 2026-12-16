@@ -3086,9 +3086,12 @@ def test_evidence_passes_flags_sessions_and_cuts_summaries(host_state):
     assert ev["commands_summary_cut"] == gateway.SUMMARY_CUT == 300
     assert ev["commands_sessions"] == [{"session": 1, "parent": None, "state": "ok", "note": "subagents_truncated"},
                                        {"session": 2, "parent": 1, "state": "truncated", "note": None}]
-    assert sid not in json.dumps(ev) and "subagent" in ev["note"]
-    ledger.write(run.id, {"entries": entries[:5], "counts": {}, "sessions": []})
-    assert "commands_summary_cut" not in gateway.get_execution_evidence(run_id=run.id)
+    assert sid not in json.dumps(ev) and "subagent" in ev["note"] and ev["commands_budget"] is None
+    ledger.write(run.id, {"entries": entries[:5], "counts": {}, "sessions": [], "budget": "time"})
+    ev = gateway.get_execution_evidence(run_id=run.id)
+    assert "commands_summary_cut" not in ev and ev["commands_budget"] == "time"
+    ledger.write(run.id, {"entries": [], "counts": {}, "sessions": [], "budget": "forged words"})
+    assert gateway.get_execution_evidence(run_id=run.id)["commands_budget"] is None
 
 
 def test_evidence_masks_credentials_end_to_end(host_state):

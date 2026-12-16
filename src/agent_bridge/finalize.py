@@ -117,6 +117,7 @@ GITHUB_BUDGET = 15      # giây tối đa cho mọi lời gọi GitHub của m�
 # từ lúc finalize bắt đầu (khoá chuỗi, ls-remote, remote_branch đã tiêu trước), và bỏ hẳn (`no_time`) khi còn dưới
 # GITHUB_MIN_LEFT giây
 FINALIZE_BUDGET = 50
+LEDGER_MARGIN = 5       # giây chừa sau sổ lệnh (Task 15) để còn ghi bảng chốt trong FINALIZE_BUDGET
 GITHUB_MIN_LEFT = 5
 GITHUB_ITEMS_MAX = 50
 GITHUB_PAGE = 100       # per_page; một trang đầy là danh sách có thể chưa đủ (`complete: false`)
@@ -325,11 +326,12 @@ def _sessions(run_id: str, ids: list[str] | None = None) -> list[str]:
             if any(p.is_file() for p in projects.glob(f"*/{sid}.jsonl"))][:_LIST_MAX]
 
 
-def _ledger(run_id: str, host: dict, ids: list[str]) -> str | None:
+def _ledger(run_id: str, host: dict, ids: list[str], deadline: float) -> str | None:
     """Sổ lệnh (Task 15): rút từ bản ghi phiên của thư mục làm việc của người làm (run_dir/primary) và ghi đè
-    `ledger.COMMANDS/<run_id>.json`. Trả None, hay tên lớp lỗi: lỗi ở đây không bao giờ dừng việc chốt."""
+    `ledger.COMMANDS/<run_id>.json`, dừng đọc ở `deadline` (time.monotonic). Trả None, hay tên lớp lỗi: lỗi ở đây
+    không bao giờ dừng việc chốt."""
     try:
-        ledger.write(run_id, ledger.build(run_id, Path(host["run_dir"]) / host["primary"], ids))
+        ledger.write(run_id, ledger.build(run_id, Path(host["run_dir"]) / host["primary"], ids, deadline=deadline))
     except Exception as e:      # noqa: BLE001 — sổ lệnh chỉ để tham khảo; bảng chốt phải được ghi
         return type(e).__name__
     return None
@@ -665,7 +667,7 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
             "memory_changed": _memory_changed(host),
             "memory_note": MEMORY_NOTE,
             "sessions": _sessions(run_id, ids=session_ids),
-            "ledger_error": _ledger(run_id, host, session_ids),
+            "ledger_error": _ledger(run_id, host, session_ids, t_start + FINALIZE_BUDGET - LEDGER_MARGIN),
             "kept_worktrees": bool(reason),
             "kept_reason": reason,
             "warnings": ([PUSH_WARNING] if pushed else []) + ([] if remote_ok else [REMOTE_SKIPPED]),

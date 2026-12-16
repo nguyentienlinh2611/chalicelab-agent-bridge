@@ -526,6 +526,25 @@ def test_an_interrupted_first_close_is_overwritten_by_the_second(env, monkeypatc
     assert [e["summary"] for e in ledger.read("wf-1")["entries"]] == ["second"]
 
 
+def test_finalize_gives_the_ledger_a_deadline_inside_its_budget(env, monkeypatch):
+    """Vòng sửa 2: sổ lệnh dừng đọc trước FINALIZE_BUDGET (hạn finish của hộp), chừa LEDGER_MARGIN giây."""
+    import time as _time
+    from agent_bridge import ledger
+    env.start("wf-1")
+    seen = {}
+    real = ledger.build
+
+    def spy(*a, **k):
+        seen.update(k)
+        return real(*a, **k)
+    monkeypatch.setattr(ledger, "build", spy)
+    room = finalize.FINALIZE_BUDGET - finalize.LEDGER_MARGIN
+    t0 = _time.monotonic()
+    fin(env, "wf-1")
+    t1 = _time.monotonic()
+    assert t0 + room <= seen["deadline"] <= t1 + room             # tính từ lúc finalize bắt đầu, không phải sau
+
+
 def test_the_gate_log_is_read_once(env, monkeypatch):
     env.start("wf-1")
     reads = []
