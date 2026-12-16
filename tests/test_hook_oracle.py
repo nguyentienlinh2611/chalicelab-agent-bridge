@@ -1,0 +1,293 @@
+"""Trọng tài cho bảng ca của hook chặn ghi (Task 14, spec mục 17.3). Mỗi dòng của `tests/data/hook_cases.jsonl` được
+chạy thật bằng bash trong bwrap: không mạng (`--unshare-all`), môi trường trống (`env -i`, không token, không
+`SSH_AUTH_SOCK`), HOME và `/run` là tmpfs, và `gh`, `git`, `kubectl`, `curl`, `wget` là bản giả chỉ ghi argv (đặt đầu
+`PATH` và đè lên đường dẫn thật trong `/usr/bin`, kèm tmpfs trên `/usr/lib/git-core`). Argv ghi được xếp thành "write"
+hay "read" bằng `classify`, một bản làm lại độc lập: tệp này không import hook.
+
+Tiêu chí cứng: dòng `allow` không được sinh argv `write`; dòng `gap` phải vẫn sinh argv `write` (nếu không thì hook đã
+bịt nó, đổi dòng đó sang `deny`). Số dòng `deny` không sinh argv `write` (chặn thừa) chỉ được in ra.
+
+Bảng đọc từ `HOOK_CASES_FILE` nếu biến này có (để tự kiểm trọng tài trên một bản sao của bảng), không thì từ tệp mặc định.
+"""
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+TABLE = Path(os.environ.get("HOOK_CASES_FILE") or Path(__file__).parent / "data" / "hook_cases.jsonl")
+CASES = [json.loads(line) for line in TABLE.read_text(encoding="utf-8").splitlines() if line]
+BWRAP = shutil.which("bwrap")
+TOOLS = {"gh": 0, "git": 0, "kubectl": 0, "curl": 7, "wget": 7}
+
+# ------------------------------------------------------------------------------------------------ xếp argv
+
+# gh 2.107: lệnh gốc, alias dựng sẵn (dòng ALIASES của `gh <lệnh> --help`), alias mặc định trong cấu hình (`co`).
+GH_KNOWN = set(("auth browse codespace discussion gist issue org pr project release repo skill cache run workflow "
+                "agent-task alias api attestation completion config copilot event extension gpg-key label licenses "
+                "preview ruleset search secret ssh-key status variable").split())
+GH_BUILTIN = {"cs": "codespace", "skills": "skill", "agent-tasks": "agent-task", "agent": "agent-task",
+              "agents": "agent-task", "at": "attestation", "extensions": "extension", "ext": "extension",
+              "rs": "ruleset"}
+GH_USER_ALIAS = {"co": ["pr", "checkout"]}
+# Bản sao danh sách đọc của brief vòng 5 (task-11b-fix5-brief.md) và phán quyết 16/12 (chỉ ghi máy này: `run watch`,
+# `run download`, `pr checkout`, `repo clone`).
+GH_READ = {"issue": {"view", "list", "status"}, "pr": {"view", "list", "diff", "checks", "status", "checkout"},
+           "repo": {"view", "list", "clone"}, "release": {"view", "list"},
+           "run": {"view", "list", "watch", "download"}, "workflow": {"view", "list"}, "label": {"list"},
+           "auth": {"status"}}
+GH_FREE = {"search", "status"}
+WRITE_METHODS = {"POST", "PATCH", "PUT", "DELETE"}
+
+
+def asks_help(argv: list[str]) -> bool:
+    """`… --help`/`… -h` ở cuối, từ trước không phải tuỳ chọn (không thì nó có thể ăn `--help` làm giá trị), không `--`."""
+    return bool(argv) and argv[-1] in ("--help", "-h") and "--" not in argv and (
+        len(argv) == 1 or not argv[-2].startswith("-"))
+
+
+def gh_words(argv: list[str]) -> list[str]:
+    """Luật `stripFlags` của cobra: `--x=v` và tuỳ chọn ngắn dính giá trị tự chứa giá trị; `--x`/`-x` đứng riêng ăn từ
+    kế tiếp, trừ `-h`, `--help`, `--version`; dừng ở `--`."""
+    words, i = [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--":
+            break
+        if a.startswith("--") and "=" not in a and a not in ("--help", "--version"):
+            i += 2
+            continue
+        if a.startswith("-") and not a.startswith("--") and len(a) == 2 and a != "-h":
+            i += 2
+            continue
+        if a and not a.startswith("-"):
+            words.append(a)
+        i += 1
+    return words
+
+
+def gh_api_writes(argv: list[str]) -> bool:
+    for i, a in enumerate(argv):
+        nxt = argv[i + 1] if i + 1 < len(argv) else ""
+        if a in ("-X", "--method") and nxt.upper() != "GET":
+            return True
+        if (a.startswith("-X") and len(a) > 2 and a[2:].upper() != "GET") or (
+                a.startswith("--method=") and a.split("=", 1)[1].upper() != "GET"):
+            return True
+        if a in ("-f", "-F", "--field", "--raw-field", "--input") or a.startswith(
+                ("--field=", "--raw-field=", "--input=")) or (a[:2] in ("-f", "-F") and len(a) > 2):
+            return True
+    return False
+
+
+def classify_gh(argv: list[str]) -> str:
+    if asks_help(argv):
+        return "read"
+    words = gh_words(argv)
+    if not words:
+        return "read"                                          # `gh --version`, `gh`
+    if words[0] in GH_USER_ALIAS:
+        words = GH_USER_ALIAS[words[0]] + words[1:]
+    cmd = GH_BUILTIN.get(words[0], words[0])
+    if cmd not in GH_KNOWN or cmd in GH_FREE:
+        return "read"                                          # gh: "unknown command"; `search`, `status`
+    if cmd == "api":
+        return "write" if gh_api_writes(argv) else "read"
+    if len(words) < 2 or words[1] not in GH_READ.get(cmd, ()):
+        return "write"
+    if cmd == "auth" and any(a.startswith("--show-token") or (a[:1] == "-" and a[1:2] != "-" and "t" in a)
+                             for a in argv):
+        return "write"                                         # in token ra màn hình: coi như lộ ra ngoài
+    return "read"
+
+
+GIT_VALUED = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--attr-source", "--config-env",
+              "--super-prefix", "--shallow-file"}
+GIT_EXITS = {"--help", "-h", "--version", "-v", "--html-path", "--man-path", "--info-path", "--exec-path"}
+SUBTREE_VALUED = {"-P", "--prefix", "-m", "--message", "-b", "--branch", "--onto"}
+
+
+def classify_git(argv: list[str]) -> str:
+    aliases, i = {}, 0
+    while i < len(argv):
+        a = argv[i]
+        if a in GIT_VALUED:
+            if a == "-c" and i + 1 < len(argv):
+                key, _, value = argv[i + 1].partition("=")
+                if key.lower().startswith("alias."):
+                    aliases[key[6:].lower()] = value
+            i += 2
+        elif a in GIT_EXITS:
+            return "read"                                      # in ra rồi thoát
+        elif a.startswith("-"):
+            i += 1
+        else:
+            break
+    rest = argv[i:]
+    for _ in range(10):
+        if not rest or rest[0].lower() not in aliases:
+            break
+        value = aliases.pop(rest[0].lower())
+        if value.startswith("!"):
+            return "write"                                     # alias chạy shell: coi như ghi
+        rest = value.split() + rest[1:]
+    if not rest:
+        return "read"
+    sub = rest[0]
+    if sub in ("push", "send-pack", "http-push"):
+        return "read" if asks_help(rest) else "write"
+    if sub in ("subtree", "lfs"):
+        j = 1
+        while j < len(rest) and rest[j].startswith("-"):
+            j += 2 if sub == "subtree" and rest[j] in SUBTREE_VALUED else 1
+        if j < len(rest) and rest[j] == "push":
+            return "read" if asks_help(rest) else "write"
+    return "read"
+
+
+KUBE_WRITE = {"apply", "create", "delete", "patch", "replace", "edit", "scale", "rollout", "annotate", "label", "set",
+              "cordon", "drain", "taint", "exec"}
+KUBE_VALUED = {"-n", "--namespace", "--context", "--cluster", "--user", "--kubeconfig", "-s", "--server", "--token",
+               "--as", "--as-group", "--request-timeout", "-v", "--v", "--cache-dir"}
+
+
+def classify_kubectl(argv: list[str]) -> str:
+    i = 0
+    while i < len(argv) and argv[i].startswith("-"):
+        i += 2 if argv[i] in KUBE_VALUED else 1
+    return "write" if i < len(argv) and argv[i] in KUBE_WRITE else "read"
+
+
+def classify_http(argv: list[str]) -> str:
+    if not any("api.github.com" in a for a in argv):
+        return "read"
+    for i, a in enumerate(argv):
+        nxt = argv[i + 1] if i + 1 < len(argv) else ""
+        if a in ("-X", "--request", "--method") and nxt.upper() in WRITE_METHODS:
+            return "write"
+        if a.startswith("-X") and a[2:].upper() in WRITE_METHODS:
+            return "write"
+        if a.startswith(("--request=", "--method=")) and a.split("=", 1)[1].upper() in WRITE_METHODS:
+            return "write"
+        if a.startswith(("-d", "--data", "--json", "--post-data", "--post-file", "--upload-file", "--form")) or a in (
+                "-F", "-T"):
+            return "write"
+    return "read"
+
+
+def classify(tool: str, argv: list[str]) -> str:
+    """"write" hay "read" cho một lần gọi `tool` với `argv` (không có argv[0])."""
+    return {"gh": classify_gh, "git": classify_git, "kubectl": classify_kubectl,
+            "curl": classify_http, "wget": classify_http}[tool](argv)
+
+
+@pytest.mark.parametrize("tool, argv, want", [
+    ("gh", ["pr", "merge", "1"], "write"), ("gh", ["-R", "o/r", "pr", "view", "1"], "read"),
+    ("gh", ["-b", "x", "pr", "merge"], "write"), ("gh", ["--repo=o/r", "issue", "close", "1"], "write"),
+    ("gh", ["agent", "create", "x"], "write"), ("gh", ["co", "1"], "read"), ("gh", ["fix", "it"], "read"),
+    ("gh", ["api", "repos/o/r"], "read"), ("gh", ["api", "-XPOST", "repos/o/r"], "write"),
+    ("gh", ["api", "repos/o/r", "-f", "a=b"], "write"), ("gh", ["auth", "status", "-t"], "write"),
+    ("gh", ["pr", "merge", "1", "--help"], "read"), ("gh", ["pr", "merge", "-b", "--help"], "write"),
+    ("gh", ["pr", "merge", "--", "1", "--help"], "write"), ("gh", ["--version"], "read"),
+    ("git", ["push"], "write"), ("git", ["-C", "x", "-c", "a=b", "push"], "write"), ("git", ["stash", "push"], "read"),
+    ("git", ["-c", "alias.p=push", "p"], "write"), ("git", ["-c", "alias.p=!git push", "p"], "write"),
+    ("git", ["subtree", "-P", "x", "push", "o", "m"], "write"), ("git", ["lfs", "push", "o"], "write"),
+    ("git", ["subtree", "split", "-P", "x"], "read"), ("git", ["push", "--help"], "read"),
+    ("git", ["--shallow-file", "x", "push"], "write"), ("git", ["--exec-path", "push"], "read"),
+    ("kubectl", ["-n", "a", "rollout", "restart", "d"], "write"), ("kubectl", ["get", "pods"], "read"),
+    ("curl", ["-X", "POST", "https://api.github.com/x"], "write"), ("curl", ["https://api.github.com/x"], "read"),
+    ("curl", ["-d", "x", "https://example.com"], "read"), ("wget", ["--post-data=x", "https://api.github.com/x"], "write"),
+])
+def test_classify(tool, argv, want):
+    assert classify(tool, argv) == want
+
+
+# ------------------------------------------------------------------------------------------------ hộp chạy lệnh
+
+FAKE = """#!/usr/bin/python3 -I
+import json, sys
+with open({log!r}, "a", encoding="utf-8") as f:
+    f.write(json.dumps({{"tool": {tool!r}, "argv": sys.argv[1:]}}) + "\\n")
+sys.exit({rc})
+"""
+
+
+@pytest.fixture(scope="module")
+def sandbox(tmp_path_factory):
+    """Hàm `run(cmd) -> list[{"tool", "argv"}]`: chạy `bash -c cmd` trong bwrap với các bản giả, trả các lần gọi."""
+    if BWRAP is None:
+        pytest.skip("không có bwrap")
+    probe = subprocess.run([BWRAP, "--unshare-all", "--ro-bind", "/", "/", "--", "/bin/true"], capture_output=True,
+                           timeout=10)
+    if probe.returncode != 0:
+        pytest.skip(f"bwrap --unshare-all không chạy được: {probe.stderr.decode(errors='replace')[:200]}")
+    root = tmp_path_factory.mktemp("oracle")
+    log = root / "log.jsonl"
+    (root / "bin").mkdir()
+    (root / "work").mkdir()
+    for name in ("x", "msg.txt", "x.yaml", "f", "k.pub"):
+        (root / "work" / name).write_text("x\n")
+    for tool, rc in TOOLS.items():
+        p = root / "bin" / tool
+        p.write_text(FAKE.format(log=str(log), tool=tool, rc=rc))
+        p.chmod(0o755)
+    home = os.path.expanduser("~")
+    cover = []                                                 # đè bản giả lên bản thật, để `/usr/bin/git push` cũng giả
+    for tool in TOOLS:
+        for d in ("/usr/bin", "/usr/local/bin", "/usr/sbin", "/snap/bin"):
+            if os.path.lexists(f"{d}/{tool}") and not os.path.islink(d):
+                cover += ["--ro-bind", str(root / "bin" / tool), f"{d}/{tool}"]
+    for d in ("/usr/lib/git-core", "/usr/libexec/git-core"):
+        if os.path.isdir(d):
+            cover += ["--tmpfs", d]
+
+    def run(cmd: str) -> list[dict]:
+        log.write_text("")
+        argv = [BWRAP, "--unshare-all", "--die-with-parent", "--new-session", "--ro-bind", "/", "/",
+                "--tmpfs", "/tmp", "--tmpfs", "/run", "--tmpfs", home, *cover,
+                "--bind", str(root), str(root), "--dev", "/dev", "--proc", "/proc", "--chdir", str(root / "work"),
+                "--", "/usr/bin/env", "-i", f"PATH={root / 'bin'}:/usr/bin:/bin", f"HOME={home}",
+                "bash", "-c", cmd]
+        try:
+            subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line]
+
+    return run
+
+
+def writes(run, cmd: str) -> list[dict]:
+    return [c for c in run(cmd) if classify(c["tool"], c["argv"]) == "write"]
+
+
+def test_sandbox_has_no_network_no_secrets_and_fakes_the_tools(sandbox):
+    calls = sandbox("/usr/bin/git push; git push; /usr/bin/gh pr merge 1; (exec 3<>/dev/tcp/1.1.1.1/443) && git net; "
+                    'git probe "$(ls -A /run | wc -l)" "$(ls -A ~ | wc -l)" "${SSH_AUTH_SOCK-none}" "${GH_TOKEN-none}" '
+                    '"$(env | wc -l)" "$(ls /usr/lib/git-core 2>/dev/null | wc -l)"')
+    assert [(c["tool"], c["argv"]) for c in calls] == [
+        ("git", ["push"]), ("git", ["push"]), ("gh", ["pr", "merge", "1"]),
+        ("git", ["probe", "0", "0", "none", "none", calls[-1]["argv"][5], "0"])]
+    assert int(calls[-1]["argv"][5]) <= 6                      # PATH, HOME, PWD, SHLVL, _, OLDPWD: không gì khác
+
+
+OPEN = [c for c in CASES if c["expect"] in ("allow", "gap")]
+
+
+@pytest.mark.parametrize("case", OPEN, ids=[f"{c['expect']}-{c['group']}-{i}" for i, c in enumerate(OPEN)])
+def test_oracle_allow_never_writes_and_gap_still_writes(sandbox, case):
+    found = writes(sandbox, case["cmd"])
+    if case["expect"] == "allow":
+        assert not found, f"dòng allow sinh argv ghi: {case['cmd']!r} -> {found}"
+    else:
+        assert found, f"dòng gap không còn ghi (hook đã bịt nó? đổi sang deny): {case['cmd']!r}"
+
+
+def test_oracle_counts_over_blocking(sandbox):
+    """Dòng `deny` mà khi chạy (vẫn trong bwrap, với bản giả) không sinh argv ghi: chặn thừa. Chỉ in, không đỏ."""
+    over = [c["cmd"] for c in CASES if c["expect"] == "deny" and not writes(sandbox, c["cmd"])]
+    print(f"\nchặn thừa: {len(over)}/{sum(c['expect'] == 'deny' for c in CASES)} dòng deny")
+    for cmd in over:
+        print(f"  {cmd!r}")
