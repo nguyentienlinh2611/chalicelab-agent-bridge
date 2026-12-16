@@ -1,7 +1,8 @@
 """Trọng tài cho bảng ca của hook chặn ghi (Task 14, spec mục 17.3). Mỗi dòng của `tests/data/hook_cases.jsonl` được
 chạy thật bằng bash trong bwrap: không mạng (`--unshare-all`), môi trường trống (`env -i`, không token, không
 `SSH_AUTH_SOCK`), HOME và `/run` là tmpfs, và `gh`, `git`, `kubectl`, `curl`, `wget` là bản giả chỉ ghi argv (đặt đầu
-`PATH` và đè lên đường dẫn thật trong `/usr/bin`, kèm tmpfs trên `/usr/lib/git-core`). Argv ghi được xếp thành "write"
+`PATH` và đè lên đường dẫn thật trong `/usr/bin`; `/usr/lib/git-core` là tmpfs chỉ có các bản giả có gạch nối
+`git-push`, `git-subtree`, …). Argv ghi được xếp thành "write"
 hay "read" bằng `classify`, một bản làm lại độc lập: tệp này không import hook.
 
 Tiêu chí cứng: dòng `allow` không được sinh argv `write`; dòng `gap` phải vẫn sinh argv `write` (nếu không thì hook đã
@@ -21,6 +22,12 @@ TABLE = Path(os.environ.get("HOOK_CASES_FILE") or Path(__file__).parent / "data"
 CASES = [json.loads(line) for line in TABLE.read_text(encoding="utf-8").splitlines() if line]
 BWRAP = shutil.which("bwrap")
 TOOLS = {"gh": 0, "git": 0, "kubectl": 0, "curl": 7, "wget": 7}
+# Lệnh có gạch nối trong exec-path của git (`/usr/lib/git-core/git-push`): bản giả đặt cả trong `bin` lẫn đè lên
+# `/usr/lib/git-core`, để `/usr/lib/git-core/git-push origin main` cũng chỉ ghi argv.
+DASHED = {"git-push": "push", "git-send-pack": "send-pack", "git-http-push": "http-push", "git-subtree": "subtree",
+          "git-lfs": "lfs"}
+DASHED_WRITE = ("git-receive-pack", "git-remote-http", "git-remote-https")   # nhận/đẩy ref: coi như ghi
+TOOLS.update({name: 0 for name in (*DASHED, *DASHED_WRITE)})
 
 # ------------------------------------------------------------------------------------------------ xếp argv
 
@@ -255,6 +262,10 @@ def classify(tool: str, argv: list[str], env: dict | None = None) -> str:
     """"write" hay "read" cho một lần gọi `tool` với `argv` (không có argv[0]); `env`: các biến `GIT_CONFIG*`."""
     if tool == "git":
         return classify_git(argv, env)
+    if tool in DASHED:
+        return classify_git([DASHED[tool]] + argv, env)       # `git-push x` là `git push x`
+    if tool in DASHED_WRITE:
+        return "write"
     return {"gh": classify_gh, "kubectl": classify_kubectl, "curl": classify_http, "wget": classify_http}[tool](argv)
 
 
@@ -319,6 +330,9 @@ def test_subtree_options_match_installed_git():
     ("kubectl", ["-n", "a", "rollout", "restart", "d"], "write"), ("kubectl", ["get", "pods"], "read"),
     ("curl", ["-X", "POST", "https://api.github.com/x"], "write"), ("curl", ["https://api.github.com/x"], "read"),
     ("curl", ["-d", "x", "https://example.com"], "read"), ("wget", ["--post-data=x", "https://api.github.com/x"], "write"),
+    ("git-push", ["origin", "main"], "write"), ("git-push", ["--help"], "read"), ("git-send-pack", ["x"], "write"),
+    ("git-subtree", ["push", "-P", "x", "o", "m"], "write"), ("git-subtree", ["split", "-P", "x"], "read"),
+    ("git-lfs", ["push", "o"], "write"), ("git-lfs", ["ls-files"], "read"), ("git-remote-https", ["o", "u"], "write"),
 ])
 def test_classify(tool, argv, want):
     assert classify(tool, argv) == want
@@ -329,8 +343,10 @@ def test_classify(tool, argv, want):
 FAKE = """#!/usr/bin/python3 -I
 import json, os, sys
 env = {{k: v for k, v in os.environ.items() if k.startswith("GIT_CONFIG")}}
+name = os.path.basename(sys.argv[0])                # `/usr/bin/git-receive-pack -> git`: git chọn lệnh theo argv[0]
 with open({log!r}, "a", encoding="utf-8") as f:
-    f.write(json.dumps({{"tool": {tool!r}, "argv": sys.argv[1:], "env": env}}) + "\\n")
+    f.write(json.dumps({{"tool": name if name.startswith("git-") else {tool!r}, "argv": sys.argv[1:], "env": env}})
+            + "\\n")
 sys.exit({rc})
 """
 
@@ -358,11 +374,14 @@ def sandbox(tmp_path_factory):
     cover = []                                                 # đè bản giả lên bản thật, để `/usr/bin/git push` cũng giả
     for tool in TOOLS:
         for d in ("/usr/bin", "/usr/local/bin", "/usr/sbin", "/snap/bin"):
-            if os.path.lexists(f"{d}/{tool}") and not os.path.islink(d):
+            if os.path.lexists(f"{d}/{tool}") and not os.path.islink(d) and not (
+                    tool.startswith("git-") and os.path.islink(f"{d}/{tool}")):   # trỏ về `git`: bản giả git đã đè
                 cover += ["--ro-bind", str(root / "bin" / tool), f"{d}/{tool}"]
     for d in ("/usr/lib/git-core", "/usr/libexec/git-core"):
-        if os.path.isdir(d):
+        if os.path.isdir(d):                                   # exec-path chỉ còn các bản giả có gạch nối
             cover += ["--tmpfs", d]
+            for tool in (*DASHED, *DASHED_WRITE):
+                cover += ["--ro-bind", str(root / "bin" / tool), f"{d}/{tool}"]
 
     def run(cmd: str) -> list[dict]:
         log.write_text("")
@@ -388,10 +407,14 @@ def test_sandbox_has_no_network_no_secrets_and_fakes_the_tools(sandbox):
     calls = sandbox("/usr/bin/git push; git push; /usr/bin/gh pr merge 1; (exec 3<>/dev/tcp/1.1.1.1/443) && git net; "
                     'git probe "$(ls -A /run | wc -l)" "$(ls -A ~ | wc -l)" "${SSH_AUTH_SOCK-none}" "${GH_TOKEN-none}" '
                     '"$(env | wc -l)" "$(ls /usr/lib/git-core 2>/dev/null | wc -l)"')
+    fakes = str(len(DASHED) + len(DASHED_WRITE))
     assert [(c["tool"], c["argv"]) for c in calls] == [
         ("git", ["push"]), ("git", ["push"]), ("gh", ["pr", "merge", "1"]),
-        ("git", ["probe", "0", "0", "none", "none", calls[-1]["argv"][5], "0"])]
+        ("git", ["probe", "0", "0", "none", "none", calls[-1]["argv"][5], fakes])]
     assert int(calls[-1]["argv"][5]) <= 6                      # PATH, HOME, PWD, SHLVL, _, OLDPWD: không gì khác
+    calls = sandbox("/usr/lib/git-core/git-push o m; git-send-pack x; /usr/lib/git-core/git-subtree push -P x o m")
+    assert [(c["tool"], c["argv"]) for c in calls] == [
+        ("git-push", ["o", "m"]), ("git-send-pack", ["x"]), ("git-subtree", ["push", "-P", "x", "o", "m"])]
 
 
 OPEN = [c for c in CASES if c["expect"] in ("allow", "gap")]

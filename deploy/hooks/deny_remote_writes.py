@@ -30,8 +30,11 @@ bị chặn (xem dưới).
 - git: một từ kết thúc bằng `git` mở một lần xét. Đầu lệnh (từ sau `git` tới lệnh con, và vùng tuỳ chọn của `git
   subtree`/`git lfs`) chặn mặc định (controller quyết, vòng sửa 3): chuyển hướng, từ đục (`$X`, `$@`, `$"…"`, `$'…'`,
   `$(…)`, `$_`, dấu huyền, `<(…)`, ngoặc nhọn, `*?[`, `push$X`), từ shlex có thể tách sai, và `-c help.autocorrect…`
-  đều bị chặn. Riêng giá trị của tuỳ chọn có giá trị chỉ đường dẫn (`-C`, `--git-dir`, `--work-tree`, `-P`, …; không
-  phải `-c`/`--config-env`) được đục khi nó là một từ trọn (`"$PWD"`, `$DIR`, `"$(git rev-parse --show-toplevel)"`).
+  đều bị chặn. Riêng giá trị của tuỳ
+  chọn có giá trị chỉ đường dẫn (`-C`, `--git-dir`, `--work-tree`, `-P`, …; không phải `-c`/`--config-env`) được đục
+  khi cả giá trị nằm trong một cặp ngoặc kép và là đúng một phép nở không có ngoặc bên trong (vòng sửa 4: `"$PWD"`,
+  `"${DIR}"`, `"$(git rev-parse --show-toplevel)"`); `$DIR` không ngoặc (bash tách từ), `"$@"`, `"$*"`, `"${a[@]}"`,
+  `"${!x}"`, `"$(dirname "$0")"`, `"$PWD/.git"` thì không.
   Lệnh con `push`, `send-pack`, `http-push`, `subtree … push`, `lfs … push` bị chặn, trừ khi từ duy nhất sau nó là
   `--help`/`-h` (`http-push`: chỉ `--help`), vì git.c chỉ đổi `git <lệnh> --help` thành `git help <lệnh>` khi `--help`
   đứng ngay sau lệnh, và parse-options chỉ coi `-h` là trợ giúp khi nó đứng một mình. Tuỳ chọn có giá trị của
@@ -39,14 +42,23 @@ bị chặn (xem dưới).
   `--message`, kể cả viết tắt và chùm `-qP`).
 - Mọi từ đều được xét, kể cả từ nằm trong `$(…)`, dấu huyền, `<(…)` hay giá trị mà lần xét một lệnh đã đi qua. Từ có
   tên gh/git dính ngay `$`, dấu huyền hay `(` (`git${IFS}push`, `git$(echo) push`) bị chặn; ở tầng có trình thông dịch
-  (`INTERP`: `bash`, `sh`, `eval`, `xargs`, …) tên dính `\` (`$'git\tpush'`) cũng vậy. `GIT_CONFIG_*=` bị chặn.
-  `xargs gh`/`xargs git` không có lệnh con gõ thẳng bị chặn (lệnh con đến từ đầu vào).
+  (`INTERP`: `bash`, `sh`, `eval`, `xargs`, …) tên dính `\\` (`$'git\\tpush'`) hay có ngoặc, `\\`, `$` chen giữa chữ
+  (`eval g\\\\it push`) cũng vậy. `GIT_CONFIG_*=` bị chặn. `xargs gh`/`xargs git` không có lệnh con gõ thẳng bị chặn
+  (lệnh con đến từ đầu vào). Lệnh có gạch nối của git (`git-push`, `git-send-pack`, `git-http-push`,
+  `git-receive-pack`, `git-remote-…`, kể cả `/usr/lib/git-core/git-push`) bị chặn; `git-subtree`/`git-lfs` xét như
+  `git subtree`/`git lfs`. `alias X=…` có tên gh/git và tên gh/git làm giá trị mặc định (`${x:-git}`) bị chặn. Mẫu
+  extglob ở bất cứ đâu (`@(`, `+(`, `!(`, `?(`, `*(` dính liền: `git @(push)`, `/usr/bin/@(git)`) và mẫu glob khớp được
+  tên gh/git (`/usr/bin/g[i]t`, `git-pus?`, ít nhất hai phần tử không phải `*`/`?`) bị chặn.
+- Mỗi chữ được xét theo nhiều cách đọc, chặn khi một cách bị chặn (vòng sửa 4): có `\\` + xuống dòng thì xét cả bản nối
+  (bash nối dòng) lẫn bản không nối (bash không nối sau `\\\\`, trong chú thích `#…\\`, trong ngoặc đơn); có `$'…'` hay
+  `$"…"` thì xét thêm bản đã giải (`$'\\x67it' push` là `git push`, `g$''it` là `git`); chữ trong ngoặc ở tầng có trình
+  thông dịch xét thêm bản đã giải lối thoát kiểu `printf` (`\\n`, `\\t`, `\\x67`).
 - Từ có khoảng trắng hay `;&|()` (chữ trong ngoặc, `bash -c '…'`, `"$(…)"`, thân heredoc) được đọc lại như một lệnh,
-  sâu tối đa 4 tầng, tổng số chữ đọc không quá 4 lần lệnh nhập, không quá 1000 từ khác nhau; vượt thì chặn. Chữ trong
+  sâu tối đa 4 tầng, tổng số chữ đọc không quá 4 lần lệnh nhập (nhân số cách đọc), không quá 1000 từ khác nhau; vượt thì chặn. Chữ trong
   ngoặc là đối số thường vẫn được đọc lại, vì nhiều lệnh chạy đối số qua shell (`git rebase -x '…'`, `core.editor`):
   lời commit nhắc một lệnh ghi (`-m "fix gh run parsing"`) cũng bị chặn. Chỉ ngoặc lẻ trong chữ đó (`doesn't`) được bỏ
   rồi đọc lại; ở tầng có trình thông dịch, và khi có `$'`, shlex không tách được thì chặn.
-- Lệnh nhập dài hơn 100.000 ký tự mà có tên gh/git: chặn (shlex chậm bậc hai trên một từ dài).
+- Lệnh nhập dài hơn 100.000 ký tự mà có tên gh/git (hay `$'`, `$"`): chặn (shlex chậm bậc hai trên một từ dài).
 
 Hook chỉ xét git và gh: lệnh ghi của `kubectl` nằm ngoài phạm vi (cụm máy dựa vào profile và chế độ `auto`). Mỗi lần
 `gh`/`git` xét tối đa 64 từ, lượt xét `auth status` nhớ chỗ đã xét, nên cả lượt quét gần tuyến tính. Chỉ thư viện chuẩn.
@@ -55,14 +67,14 @@ Cổng chạy lệnh đặt hook này trong `--settings` của phiên (`hostexec
 
 LỚP NÀY LÁCH ĐƯỢC, KHÔNG PHẢI RANH GIỚI. Người làm chạy bằng uid của Linh: nó viết được một script gọi `git push`, dùng
 `$(echo git) push`, một alias git, Python, hay `curl` tới API của GitHub; nó cũng sửa được tệp này. Dựng tên lệnh gh/git
-lúc chạy (`$(echo git) push`, `{gh,pr,merge}`, `gh\\ pr merge` qua `eval`, `git $X` với `X=push`) vẫn lọt: ngoài phạm
-vi. Hook chỉ chặn lệnh gõ thẳng, do nhầm. Phát hiện chắc chắn (sau khi đã xảy ra) nằm ở `finalize`
+lúc chạy (`$(echo git) push`, `{gh,pr,merge}`, `cmd=gh; $cmd pr merge 1`) vẫn lọt: ngoài phạm vi. Hook chỉ chặn lệnh gõ thẳng, do nhầm. Phát hiện chắc chắn (sau khi đã xảy ra) nằm ở `finalize`
 (`remote_refs_changed`). Lớp `remote.origin.pushurl` trong môi trường của phiên cũng lách được như vậy.
 
 Hợp đồng của Claude Code (docs code.claude.com/docs/en/hooks, đọc 15/12/2026): JSON của lời gọi công cụ đến trên
 stdin (`tool_name`, `tool_input.command`); thoát 2 là chặn, chữ trên stderr là lý do Claude thấy; thoát 0 không in gì
 là không quyết định (luồng quyền thường đi tiếp). Hook đặt `onFailure: "block"`, nên hook hỏng cũng chặn.
 """
+import fnmatch
 import io
 import json
 import re
@@ -101,9 +113,27 @@ SUBTREE_SHORT = {"P", "b", "m"}
 SUBTREE_LONG = ("prefix", "annotate", "branch", "onto", "message")
 PUSHES = ("push", "send-pack", "http-push")
 SPECIAL = re.compile(r"[$`{}*?\[]")
-# Từ cần đọc lại như một lệnh: có `gh`/`git` theo sau là khoảng trắng hay dấu rồi thêm chữ (`gh` đứng cuối thì không
-# có gì để chặn).
-NESTED_CMD = re.compile(r"(?<![\w-])g(?:h|it)[\s;&|()<>'\"\\]+[^\s;&|()<>]")
+# Từ cần đọc lại như một lệnh: có `gh`/`git` (kể cả khi ngoặc, `\` hay `$` chen vào giữa chữ: `gi\t`, `g''h`) theo sau
+# là khoảng trắng hay dấu rồi thêm chữ (`gh` đứng cuối thì không có gì để chặn).
+NESTED_CMD = re.compile(r"(?<![\w-])g['\"\\$]*(?:h|i['\"\\$]*t)[\s;&|()<>'\"\\]+[^\s;&|()<>]")
+# Ở tầng có trình thông dịch, tên gh/git có ngoặc, `\` hay `$` chen vào giữa chữ (`eval g\\it push` → từ `g\it`):
+# trình thông dịch bỏ chúng rồi chạy `git`.
+SPLICED_NAME = re.compile(r"(?<![\w-])(?:g['\"\\$]+(?:h|i['\"\\$]*t)|gi['\"\\$]+t)(?![\w-])")
+# Lệnh dựng sẵn có gạch nối của git trong exec-path (`/usr/lib/git-core/git-push`): chạy thẳng, không qua `git`.
+DASHED_PUSH = re.compile(r"(?<![\w.-])(git-(?:push|send-pack|http-push|receive-pack)|git-remote-[\w.-]+)(?![\w.-])")
+DASHED_SUB = re.compile(r"(?:^|[^\w.-])git-(subtree|lfs)\Z")
+EXTGLOB = frozenset("@+!?*")                                  # `@(…)`, `+(…)`, `!(…)`, `?(…)`, `*(…)`
+# Tên gh/git (hay lệnh có gạch nối) mà một mẫu glob ngoài ngoặc có thể khớp (`/usr/bin/g[i]t`, `git-pus?`).
+GLOB_NAMES = ("gh", "git", "git-push", "git-send-pack", "git-http-push", "git-receive-pack", "git-subtree", "git-lfs",
+              "git-remote-http", "git-remote-https")
+# Tên gh/git là giá trị mặc định của một phép nở (`${x:-git} push`, `${x+gh}`): bash thay bằng tên đó.
+PARAM_NAME = re.compile(r"[-=+?/]g(?:h|it)\}")
+# Giá trị của `alias NAME=…` có tên gh/git (`alias g=git`, `alias g='git -C .'`): `g push` sau đó là `git push`.
+ALIAS_NAME = re.compile(r"(?<![\w-])g['\"\\$]*(?:h|i['\"\\$]*t)(?![\w-])")
+# Giá trị đục được phép của tuỳ chọn git chỉ đường dẫn: cả giá trị nằm trong một cặp ngoặc kép và là đúng một phép nở
+# không tách được thành nhiều từ, không có ngoặc bên trong (`"$PWD"`, `"${DIR}"`, `"$(git rev-parse --show-toplevel)"`).
+PATH_VALUE = re.compile(r'"(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$\([^()\'"`\\$]*\)'
+                        r'|`[^\'"`\\$]*`)"\Z')
 # Tên gh/git dính ngay một phép nở (`git${IFS}push`, `git$(echo) push`): bash tách kết quả thành `git` `push`.
 GLUED_NAME = re.compile(r"(?:^|[^\w-])g(?:h|it)[$`(]")
 # Ở tầng có trình thông dịch, `\` ngay sau tên (`$'git\tpush'`, `printf 'gh\tpr' | sh`) là khoảng trắng viết thoát.
@@ -111,8 +141,12 @@ ESCAPED_NAME = re.compile(r"(?:^|[^\w-])g(?:h|it)\\")
 # Lệnh chạy chuỗi hay đầu vào như script: chữ trong ngoặc ở tầng có chúng được đọc lại nghiêm (không đọc được: chặn).
 INTERP = {"bash", "sh", "zsh", "dash", "ksh", "mksh", "fish", "busybox", "eval", "source", ".", "su", "ssh", "script",
           "flock", "watch", "trap", "alias", "env", "xargs", "parallel"}
-# Tên gh/git, kể cả khi ngoặc hay `\` chen vào (`g''h`, `gi\t`): lối tắt "không có gh/git" xét bằng nó.
-NAME_SPLICE = re.compile(r"g['\"\\]*(?:h|i['\"\\]*t)")
+# Tên gh/git, kể cả khi ngoặc, `\` hay `$` chen vào (`g''h`, `gi\t`, `g$''it`): lối tắt "không có gh/git" xét bằng nó,
+# trên chữ đã giải `$'…'` (`$'\x67it'`).
+NAME_SPLICE = re.compile(r"g['\"\\$]*(?:h|i['\"\\$]*t)")
+# Lối tắt cũng không bỏ qua chữ có glob hay extglob: `/usr/bin/g[i]t push`, `@(gi|x)t push` không có chữ `git`;
+# `"$($'\x67it' push)"`, `printf '\x67it push' | sh` chỉ có tên sau khi giải lối thoát (`_may_name`).
+MAY_NAME = re.compile(NAME_SPLICE.pattern + r"|[*?\[]|[@+!]\(")
 MAX_TEXT = 100_000   # lệnh nhập dài hơn mà có gh/git thì chặn: shlex chậm bậc hai trên một từ dài
 WS = "".join(c for c in map(chr, range(0x3001)) if c.isspace())   # bash chỉ tách ở ` \t\n`; tách thêm thì chặn thừa
 PUNCT = "();<>|&"
@@ -341,12 +375,22 @@ class Scan:
     def word(self, j: int) -> str:
         return _source([self.t[x] for x in range(j, self.word_end(j))])
 
-    def single(self, j: int) -> bool:
-        """`t[j]` là một từ trọn mà shlex không tách: không dính từ sau, không `$(`/dấu huyền lẻ, không `$'`, không
-        ngoặc nhọn, `*?[`: giá trị đục được phép của tuỳ chọn có giá trị (`"$PWD"`, `$DIR`, `"$(git rev-parse …)"`)."""
+    def single(self, j: int, src: str | None = None) -> bool:
+        """`t[j]` (hay phần giá trị `src` của nó) là giá trị đục được phép của tuỳ chọn chỉ đường dẫn (vòng sửa 4):
+        cả giá trị trong một cặp ngoặc kép, là đúng một phép nở `$NAME`, `${NAME}`, `$(…)` hay dấu huyền không có
+        ngoặc bên trong (`"$PWD"`, `"$(git rev-parse --show-toplevel)"`), không dính từ sau. Không ngoặc (`$D`: bash
+        tách từ), `"$@"`, `"${a[@]}"`, `"${!x}"` (nở ra nhiều từ), ngoặc trong `$(…)` (shlex ghép ngoặc khác bash):
+        không được."""
         t = self.t[j]
-        return not t.punct and t.murky != "glob" and not t.unbalanced and "$'" not in t.core and \
+        return not t.punct and bool(PATH_VALUE.match(t.core if src is None else src)) and \
             not (j + 1 < len(self.t) and self.t[j + 1].glued)
+
+    def extglob(self, j: int) -> bool:
+        """`t[j]` tận cùng bằng `@+!?*` và dính ngay một `(` (`@(push)`, `+(push)`, `!(split)`, `/usr/bin/@(git)`):
+        mẫu extglob, bash nở thành tên tệp."""
+        t = self.t
+        return j + 1 < len(t) and t[j].text[-1:] in EXTGLOB and not t[j].punct and t[j + 1].punct and \
+            t[j + 1].text.startswith("(") and t[j + 1].glued
 
     def selector(self, j: int) -> int | str | None:
         """Vị trí sau bộ chọn repo/host ở `j`; None khi không phải bộ chọn; tên để chặn khi có chuyển hướng xen giữa."""
@@ -471,7 +515,7 @@ class Scan:
             if w.murky:
                 attached = w.text.split("=", 1)[0]
                 if not (w.text.startswith("--") and valued(attached) == "path" and
-                        w.core.startswith(attached + "=") and self.single(j)):
+                        w.core.startswith(attached + "=") and self.single(j, w.core[len(attached) + 1:])):
                     return f"`{name} {self.word(j)}`", j      # `git $X push`, `git push$X`, `git {push,}`
             elif not w.text.startswith("-"):
                 return "", j
@@ -497,17 +541,22 @@ class Scan:
             return what, not self.end(j)
         name = t[j].text
         if name in ("subtree", "lfs"):
-            what, j = self.head(j + 1, f"git {name}", _subtree_valued if name == "subtree" else _no_value)
-            if what or self.end(j):
-                return what, True
-            if t[j].text != "push":
-                return "", True
-            name += " push"
-        elif name not in PUSHES:
+            return self.sub_push(j, f"git {name}"), True
+        if name not in PUSHES:
             return "", True
         if self.help_tail(j + 1, ("--help",) if name == "http-push" else ("--help", "-h")) is not None:
             return "", True                                   # `git push --help`: chỉ in trợ giúp
         return f"`git {name}`", True
+
+    def sub_push(self, j: int, name: str) -> str:
+        """`git subtree`/`git lfs` (hay `git-subtree`/`git-lfs`) ở `j`: vùng tuỳ chọn rồi lệnh con `push`."""
+        t = self.t
+        what, j = self.head(j + 1, name, _subtree_valued if name.endswith("subtree") else _no_value)
+        if what or self.end(j) or t[j].text != "push":
+            return what
+        if self.help_tail(j + 1, ("--help", "-h")) is not None:
+            return ""                                         # `git subtree push --help`: chỉ in trợ giúp
+        return f"`{name} push`"
 
 
 def _source(toks: list[Tok]) -> str:
@@ -545,11 +594,110 @@ class Budget:
         self.left, self.nested, self.clean = 4 * size + 64, 0, set()   # `clean`: từ đã đọc lại, không thấy gì
 
 
+ANSI_SIMPLE = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t",
+               "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
+ANSI_NUM = {"x": (re.compile(r"[0-9A-Fa-f]{1,2}"), 16), "u": (re.compile(r"[0-9A-Fa-f]{1,4}"), 16),
+            "U": (re.compile(r"[0-9A-Fa-f]{1,8}"), 16)}
+OCTAL = re.compile(r"[0-7]{1,3}")
+
+
+def _ansi(body: str) -> str:
+    """Thân của `$'…'` giải theo luật của bash: `\\xHH`, `\\NNN`, `\\uHHHH`, `\\UHHHHHHHH`, `\\cX`, `\\e`, `\\n`, …;
+    lối thoát lạ giữ nguyên."""
+    out, i, n = [], 0, len(body)
+    while i < n:
+        c = body[i]
+        if c != "\\" or i + 1 == n:
+            out.append(c)
+            i += 1
+            continue
+        e = body[i + 1]
+        if e in ANSI_SIMPLE:
+            out.append(ANSI_SIMPLE[e])
+            i += 2
+        elif e in "01234567":
+            m = OCTAL.match(body, i + 1)
+            out.append(chr(int(m.group(), 8) & 0xFF))
+            i = m.end()
+        elif e in ANSI_NUM and (m := ANSI_NUM[e][0].match(body, i + 2)) and int(m.group(), 16) <= 0x10FFFF:
+            out.append(chr(int(m.group(), 16)))
+            i = m.end()
+        elif e == "c" and i + 2 < n:
+            x = body[i + 2]
+            out.append(chr(0x7F if x == "?" else ord(x.upper()) & 0x1F))
+            i += 3
+        else:
+            out.append(c + e)
+            i += 2
+    return "".join(out)
+
+
+def _decode(text: str) -> str:
+    """`text` với mỗi `$'…'` ngoài ngoặc thay bằng chữ bash giải ra (đặt trong ngoặc đơn) và `$"…"` thành `"…"`:
+    `$'\\x67it' push` → `'git' push`, `g$''it` → `g''it`."""
+    out, i, q, n = [], 0, "", len(text)
+    while i < n:
+        c = text[i]
+        if q == "'":
+            q = "" if c == "'" else q
+        elif q == '"':
+            if c == "\\":
+                out.append(text[i:i + 2])
+                i += 2
+                continue
+            q = "" if c == '"' else q
+        elif c == "\\":
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        elif c == "$" and text[i + 1:i + 2] == "'":
+            j = i + 2
+            while j < n and text[j] != "'":
+                j += 2 if text[j] == "\\" else 1
+            if j >= n:
+                out.append(text[i:])
+                break
+            out.append("'" + _ansi(text[i + 2:j]).replace("'", "'\\''") + "'")
+            i = j + 1
+            continue
+        elif c == "$" and text[i + 1:i + 2] == '"':
+            i += 1                                            # `$"…"` (dịch theo locale) là `"…"`
+            continue
+        elif c in "'\"":
+            q = c
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _forms(text: str, escapes: bool = False) -> list[str]:
+    """Các cách đọc `text` cần xét, chặn khi một cách bị chặn: nối `\\` + xuống dòng (như bash ngoài chú thích và
+    ngoặc đơn) và không nối (bash không nối sau `\\\\`, trong chú thích `#…\\`, trong ngoặc đơn hay heredoc); rồi thêm
+    bản đã giải `$'…'`/`$"…"` của mỗi cách. `escapes`: chữ trong ngoặc ở tầng có trình thông dịch, nên thêm cả bản đã
+    giải lối thoát kiểu `printf` (`printf 'shopt -s extglob\\ngit @(push)' | sh`)."""
+    forms = [text.replace("\\\n", ""), text.replace("\\\n", "\n")] if "\\\n" in text else [text]
+    for form in forms[:]:
+        if "$'" in form or '$"' in form:
+            if (dec := _decode(form)) not in forms:
+                forms.append(dec)
+        if escapes and "\\" in form and (dec := _ansi(form)) not in forms:
+            forms.append(dec)
+    return forms
+
+
 def _scan(text: str, depth: int, budget: Budget, strict: bool = True) -> str:
+    """Điều bị cấm đầu tiên trong một cách đọc nào đó của `text` (`_forms`)."""
+    for form in _forms(text, strict and depth > 0):
+        if what := _scan_form(form, depth, budget, strict):
+            return what
+    return ""
+
+
+def _scan_form(text: str, depth: int, budget: Budget, strict: bool) -> str:
     """Điều bị cấm đầu tiên trong `text`. `strict`: `text` là script của một trình thông dịch (lệnh nhập, `bash -c`,
     chữ trong ngoặc ở tầng có `INTERP`), nên shlex không đọc được thì chặn; không `strict` (chữ trong ngoặc là đối số
     thường: lời commit, `echo "…"`) thì bỏ ngoặc lẻ rồi đọc lại."""
-    if not NAME_SPLICE.search(text):
+    if not _may_name(text):
         return ""
     budget.left -= len(text)
     if budget.left < 0 or depth > MAX_DEPTH:
@@ -571,6 +719,26 @@ def _scan(text: str, depth: int, budget: Budget, strict: bool = True) -> str:
             return f"`{word}`: a `gh`/`git` name glued to an expansion or escape"
         if word.startswith("GIT_CONFIG") and "=" in word:
             return f"`{word.split('=', 1)[0]}=` set for git"   # GIT_CONFIG_COUNT/KEY/VALUE: alias, autocorrect
+        if interp and "g" in word and SPLICED_NAME.search(word):
+            return f"`{word}`: a spliced `gh`/`git` name run by an interpreter"   # `eval g\\it push`
+        if "}" in word and PARAM_NAME.search(word):
+            return f"`{word}`: a `gh`/`git` name as a parameter default"        # `${x:-git} push`
+        if "=" in word and ALIAS_NAME.search(word, word.index("=")) and scan.under(k, "alias"):
+            return f"`alias {word}`: an alias for `gh`/`git`"                    # `alias g=git`
+        if word[-1:] in EXTGLOB and scan.extglob(k):
+            return f"`{word}(`: an extglob pattern"            # `git @(push)`, `gh @(pr) merge`, `/usr/bin/@(git)`
+        if ("*" in word or "?" in word or "[" in word) and scan.t[k].murky == "glob" and _glob_name(word):
+            return f"`{word}`: a glob that can match a `gh`/`git` name"   # `/usr/bin/g[i]t push`
+        if "git-" in word:
+            if m := DASHED_PUSH.search(word):
+                return f"`{m.group(1)}`"                       # `/usr/lib/git-core/git-push origin main`
+            if m := DASHED_SUB.search(word):
+                scan.steps = 0
+                try:
+                    if what := scan.sub_push(k, f"git-{m.group(1)}"):
+                        return what
+                except TooLong:
+                    return f"a `{word}` command with more than {MAX_STEPS} options or words to check"
         if word.endswith(("gh", "git")) and (GH_NAME.search(word) or GIT_NAME.search(word)):
             scan.steps = 0
             try:
@@ -583,7 +751,9 @@ def _scan(text: str, depth: int, budget: Budget, strict: bool = True) -> str:
                 return f"`xargs {word}` (the subcommand would come from the input)"
     if any(c in text for c in "'\"\\"):                     # chỉ từ có ngoặc hay `\` mới chứa khoảng trắng, `;&|()`
         for word in words:                                    # chữ trong ngoặc, `bash -c '…'`, `"$(…)"`
-            if word in budget.clean or not NESTED_CMD.search(word):
+            if word in budget.clean or not (NESTED_CMD.search(word) or (
+                    "$" in word and NESTED_CMD.search(_decode(word))) or (
+                    interp and "\\" in word and NESTED_CMD.search(_ansi(word)))):
                 continue
             budget.nested += 1
             if budget.nested > MAX_NESTED:
@@ -592,6 +762,20 @@ def _scan(text: str, depth: int, budget: Budget, strict: bool = True) -> str:
                 return what
             budget.clean.add(word)
     return ""
+
+
+def _may_name(text: str) -> bool:
+    """`text` có thể chứa tên gh/git: có tên (kể cả ghép), glob, extglob, hay có tên sau khi giải lối thoát kiểu
+    `printf`/`$'…'` (`printf '\\x67it push' | sh`, `$'\\x67it' push`; `$'g'it` đã khớp NAME_SPLICE)."""
+    return bool(MAY_NAME.search(text) or ("\\" in text and MAY_NAME.search(_ansi(text))))
+
+
+def _glob_name(word: str) -> bool:
+    """Phần tên tệp của `word` là mẫu glob khớp được một tên trong GLOB_NAMES, với ít nhất hai phần tử không phải
+    `*`/`?` (`g[i]t`, `?it`, `[g][i][t]`, `git-pus?`; không phải `*`, `*.py`, `g*`)."""
+    pat = re.sub(r"\[\[:\w+:\]\]", "?", word.rsplit("/", 1)[-1]).replace("[^", "[!")
+    atoms = len(re.sub(r"\[!?\]?[^\]]*\]", "x", pat).replace("*", "").replace("?", ""))
+    return atoms >= 2 and any(fnmatch.fnmatchcase(name, pat) for name in GLOB_NAMES)
 
 
 def _unmatched(text: str) -> int | None:
@@ -618,12 +802,12 @@ def _unmatched(text: str) -> int | None:
 
 def denied(command: str) -> str:
     """Điều bị cấm đầu tiên tìm thấy, đã có dấu huyền để in (`` `git push` ``, `` `gh api` ``, `` `gh issue comment` ``,
-    `` `gh -b` before the subcommand ``, `` `gh issue` `` khi thiếu động từ, …), hoặc "" khi không có. Bỏ trước các cặp
-    `\\` + xuống dòng (nối dòng của shell)."""
-    command = command.replace("\\\n", "")
-    if len(command) > MAX_TEXT and NAME_SPLICE.search(command):
+    `` `gh -b` before the subcommand ``, `` `gh issue` `` khi thiếu động từ, …), hoặc "" khi không có. Mỗi cách đọc
+    (`_forms`: nối và không nối `\\` + xuống dòng, giải `$'…'`) có phần ngân sách của nó."""
+    if len(command) > MAX_TEXT and _may_name(command):
         return f"a `gh`/`git` command too long to check (over {MAX_TEXT} characters)"
-    return _scan(command, 0, Budget(len(command)), strict=False)
+    forms = (2 if "\\\n" in command else 1) * (2 if "$'" in command or '$"' in command else 1)
+    return _scan(command, 0, Budget(forms * len(command)), strict=False)
 
 
 def main() -> int:

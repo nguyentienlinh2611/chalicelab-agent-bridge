@@ -99,12 +99,25 @@ con của gh, mọi từ đục trước lệnh con của git và trong vùng tu
 $"push"`, `git $(echo push)`, `git push$X`, `git $_`, `git {push,}`), mọi chuyển hướng trước lệnh con của git (`git
 2>/dev/null status` cũng bị chặn), chuyển hướng xen giữa `-R`/`--repo` và giá trị của nó, và `-c help.autocorrect…` đều
 bị chặn. Riêng giá trị của tuỳ chọn git chỉ đường dẫn (`-C`, `--git-dir`, `--work-tree`, `-P`, …; không phải
-`-c`/`--config-env`) được đục khi nó là một từ trọn: `git -C "$PWD" status`, `git -C "$(git rev-parse --show-toplevel)"
-status` qua; `git -C $(case …) push`, `git -C <(true) push` thì không. Mọi từ được xét như một lệnh có thể có, kể cả từ
+`-c`/`--config-env`) được đục chỉ khi cả giá trị nằm trong một cặp ngoặc kép và là đúng một phép nở không có ngoặc
+bên trong: `git -C "$PWD" status`, `git -C "$(git rev-parse --show-toplevel)" status` qua; `git -C $DIR` (không ngoặc:
+bash tách từ, `D='. push'; git -C $D origin main` là `git -C . push origin main`), `"$@"`, `"$*"`, `"${a[@]}"`,
+`"${!x}"`, `"$(dirname "$0")"` (shlex ghép ngoặc trong `$(…)` khác bash), `"$PWD/.git"`, `git -C $(case …) push`, `git
+-C <(true) push` thì không (vòng sửa 4). Mẫu extglob trong đầu lệnh (từ dính ngay `(`: `git @(push)`, `gh @(pr) merge`,
+`git subtree !(split)`) bị chặn. Mọi từ được xét như một lệnh có thể có, kể cả từ
 nằm trong `$(…)`, dấu huyền hay `<(…)` mà lần xét đầu lệnh đã đi qua (`git -C $(git push) status` bị chặn). Từ có tên
 gh/git dính ngay `$`, dấu huyền hay `(` bị chặn (`git${IFS}push`, `git$(echo) push`); ở tầng có trình thông dịch
 (`bash`, `sh`, `eval`, `xargs`, `env`, `ssh`, …) tên dính `\` cũng vậy (`bash -c $'git\tpush'`, `printf 'gh\tpr merge 1'
-| sh`). Tên ghép bằng ngoặc hay `\` (`g''h`, `gi\t`, `/usr/bin/g''it`) được tìm thấy như tên thường. `gh auth status`
+| sh`), và tên có ngoặc, `\` hay `$` chen giữa chữ cũng vậy (`eval g\\it push`, `sh -c 'g\h pr merge 1'`). Tên ghép bằng
+ngoặc hay `\` (`g''h`, `gi\t`, `/usr/bin/g''it`) được tìm thấy như tên thường; `$'…'` và `$"…"` được giải theo luật của
+bash trước khi xét (`$'\x67it' push`, `g$''it push`, `bash -c $'g\x69t push'`), và chữ trong ngoặc dưới một trình thông
+dịch được xét thêm bản đã giải lối thoát kiểu `printf`. Có `\` + xuống dòng thì hook xét cả bản nối dòng lẫn bản không
+nối, vì bash không nối trong chú thích (`true # ghi chú\` rồi `git push` ở dòng sau vẫn chạy `git push`), sau `\\` hay
+trong ngoặc đơn; chặn khi một bản bị chặn. Lệnh có gạch nối của git (`/usr/lib/git-core/git-push`, `git-send-pack`,
+`git-http-push`, `git-receive-pack`, `git-remote-…`) bị chặn, `git-subtree`/`git-lfs` xét như `git subtree`/`git lfs`.
+Mẫu glob ngoài ngoặc khớp được tên gh/git hay lệnh có gạch nối (`/usr/bin/g[i]t`, `/usr/bin/?it`, `git-pus?`; cần ít nhất
+hai phần tử không phải `*`/`?`, nên `ls *`, `g*` qua) và mọi mẫu extglob (`@(`, `+(`, `!(`, `?(`, `*(` dính liền, ví dụ
+`/usr/bin/@(git)`) bị chặn khi lệnh có thể có tên gh/git. `gh auth status`
 chặn `-t`/`--show-token` và mọi từ đục (`$'-t'`, `$@-t`, `$(…)`) tới ranh giới lệnh. Mọi từ còn chứa khoảng trắng hay
 `;&|()` sau khi bỏ ngoặc (chữ trong ngoặc, `bash -c '…'`, thân heredoc, `"$(…)"`) được đọc lại như một lệnh, sâu tối
 đa 4 lớp. Chữ đó được đọc lại kể cả khi chỉ là đối số, vì
@@ -122,7 +135,10 @@ bị chặn. Giá trị của tuỳ chọn git (`-C`, `-c`, `--git-dir`, …) v�
 `-b`/`--branch`, `--onto`, `-m`/`--message`, theo OPTS_SPEC của git 2.53, kể cả tên dài viết tắt `--ann` và chùm `-qP`;
 `-S` ăn phần còn lại của chùm) được bỏ qua khi tìm lệnh đẩy. `xargs git`/`xargs gh` không có lệnh con gõ thẳng (lệnh con
 đến từ đầu vào) và `GIT_CONFIG_*=` (alias, autocorrect qua biến môi trường) bị chặn. Dựng tên lệnh gh/git lúc chạy
-(`{gh,pr,merge}`, `$(echo git) push`, `cmd=gh; $cmd pr merge 1`) vẫn lọt: ngoài phạm vi. Nó cũng không chặn một script
+(`{gh,pr,merge}`, `$(echo git) push`, `cmd=gh; $cmd pr merge 1`) vẫn lọt: ngoài phạm vi. Alias bash và giá trị mặc
+định của phép nở cũng là dựng tên lúc chạy: hook chặn dạng gõ thẳng (`alias g=git`, `alias g='gh'`, `${x:-git} push`,
+`${x+gh}`), còn alias nạp từ tệp, `alias "$a"`, hay tên đến từ biến (`${x:-$Y}`, `g${X}it`, `g$@it` khi không có
+đối số) thì vẫn lọt. Nó cũng không chặn một script
 hay alias git gọi push (`git -c alias.p=push p`), một `claude -p` lồng, Python hay `curl` tới API của GitHub;
 `help.autocorrect` chỉ bị chặn khi đặt trên dòng lệnh hay `GIT_CONFIG_*`, không khi nằm trong tệp cấu hình git (Linh
 chưa đặt nó). Lệnh ghi của `kubectl` (`apply`, `delete`, `rollout restart`, …) nằm ngoài phạm vi của hook: hook chỉ xét

@@ -803,9 +803,25 @@ def test_hook_case_table_has_every_group():
     groups = {c["group"] for c in HOOK_CASES}
     assert groups == {"heredoc", "quote", "commit_message", "literal_text", "options_before_sub", "redirection",
                       "substitution", "continuation", "unicode", "bash_c", "gh_allowlist", "git_push_family",
-                      "documented_gap", "round2", "round3"}
+                      "documented_gap", "round2", "round3", "round4"}
     assert len(HOOK_CASES) >= 80 and all(c["expect"] in ("deny", "allow", "gap") for c in HOOK_CASES)
     assert all(("names" in c) == (c["expect"] == "deny") for c in HOOK_CASES)
+
+
+def test_hook_compiles_without_warnings_on_the_session_python():
+    """Vòng sửa 4: một lối thoát lạ trong chuỗi (`\\``) làm python 3.12+ in SyntaxWarning mỗi lần chạy hook, và sẽ
+    thành SyntaxError (với `onFailure: block`, mọi lệnh Bash bị chặn). Dịch hook bằng đúng python của phiên
+    (`/usr/bin/python3`, như `hostexec.SETTINGS_JSON`) và python của bộ test, coi cảnh báo là lỗi."""
+    code = "import pathlib, sys; compile(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'), sys.argv[1], 'exec')"
+    for py in {sys.executable, "/usr/bin/python3"}:
+        if not Path(py).exists():
+            continue
+        p = subprocess.run([py, "-W", "error", "-c", code, str(HOOK)], capture_output=True, text=True, timeout=30)
+        assert p.returncode == 0 and p.stderr == "", (py, p.stderr)
+    if Path("/usr/bin/python3").exists():
+        p = subprocess.run(["/usr/bin/python3", "-I", str(HOOK)], input=json.dumps(
+            {"tool_name": "Bash", "tool_input": {"command": "git status"}}), capture_output=True, text=True, timeout=30)
+        assert p.returncode == 0 and p.stderr == "", p.stderr
 
 
 def test_hook_ignores_other_tools_and_denies_unreadable_input():
