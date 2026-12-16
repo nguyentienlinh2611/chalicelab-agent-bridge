@@ -803,7 +803,7 @@ def test_hook_case_table_has_every_group():
     groups = {c["group"] for c in HOOK_CASES}
     assert groups == {"heredoc", "quote", "commit_message", "literal_text", "options_before_sub", "redirection",
                       "substitution", "continuation", "unicode", "bash_c", "gh_allowlist", "git_push_family",
-                      "documented_gap", "round2", "round3", "round4"}
+                      "documented_gap", "round2", "round3", "round4", "round5"}
     assert len(HOOK_CASES) >= 80 and all(c["expect"] in ("deny", "allow", "gap") for c in HOOK_CASES)
     assert all(("names" in c) == (c["expect"] == "deny") for c in HOOK_CASES)
 

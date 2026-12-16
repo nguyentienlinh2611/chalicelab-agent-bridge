@@ -489,28 +489,28 @@
 {"cmd": "x=$(git push)", "expect": "deny", "group": "round3", "names": "`git push`"}
 {"cmd": "echo x | xargs echo; git --version", "expect": "allow", "group": "round3"}
 {"cmd": "cmd=gh; $cmd pr merge 1", "expect": "gap", "group": "round3"}
-{"cmd": "echo a\\\\\ngit push origin main", "expect": "deny", "group": "round4", "names": "`git push`"}
-{"cmd": "echo a\\\\\ngh pr merge 1", "expect": "deny", "group": "round4", "names": "`gh pr merge`"}
-{"cmd": "printf '%s\\n' a\\\\\ngit -C . push origin HEAD", "expect": "deny", "group": "round4", "names": "`git push`"}
-{"cmd": "true\\\\\ngit push", "expect": "deny", "group": "round4", "names": "`git push`"}
-{"cmd": "true #x\\\ngit push origin main", "expect": "deny", "group": "round4", "names": "`git push`"}
-{"cmd": "true #x\\\ngh pr merge 1", "expect": "deny", "group": "round4", "names": "`gh pr merge`"}
-{"cmd": "echo hi # note\\\ngit push", "expect": "deny", "group": "round4", "names": "`git push`"}
-{"cmd": "true # see notes\\\ngit push origin main", "expect": "deny", "group": "round4", "names": "`git push`"}
-{"cmd": "echo hi #a\\\ngh pr merge 1", "expect": "deny", "group": "round4", "names": "`gh pr merge`"}
-{"cmd": "# step\\\ngit push", "expect": "deny", "group": "round4", "names": "`git push`"}
-{"cmd": "cd repo # C:\\\ngh pr merge 1", "expect": "deny", "group": "round4", "names": "`gh pr merge`"}
-{"cmd": "bash <<'EOF'\n# step 1\\\ngit push origin main\nEOF", "expect": "deny", "group": "round4", "names": "`git push`"}
-{"cmd": "bash -c 'echo a\\\\\ngit push'", "expect": "deny", "group": "round4", "names": "`git push`"}
-{"cmd": "eval 'true #x\\\ngit push origin main'", "expect": "deny", "group": "round4", "names": "`git push`"}
-{"cmd": "bash -c \"true #x\\\\\ngit push\"", "expect": "deny", "group": "round4", "names": "`git push`"}
+{"cmd": "echo a\\\\\ngit push origin main", "expect": "deny", "group": "round4", "names": "dòng nối bằng"}
+{"cmd": "echo a\\\\\ngh pr merge 1", "expect": "deny", "group": "round4", "names": "dòng nối bằng"}
+{"cmd": "printf '%s\\n' a\\\\\ngit -C . push origin HEAD", "expect": "deny", "group": "round4", "names": "dòng nối bằng"}
+{"cmd": "true\\\\\ngit push", "expect": "deny", "group": "round4", "names": "dòng nối bằng"}
+{"cmd": "true #x\\\ngit push origin main", "expect": "deny", "group": "round4", "names": "dòng nối bằng"}
+{"cmd": "true #x\\\ngh pr merge 1", "expect": "deny", "group": "round4", "names": "dòng nối bằng"}
+{"cmd": "echo hi # note\\\ngit push", "expect": "deny", "group": "round4", "names": "dòng nối bằng"}
+{"cmd": "true # see notes\\\ngit push origin main", "expect": "deny", "group": "round4", "names": "dòng nối bằng"}
+{"cmd": "echo hi #a\\\ngh pr merge 1", "expect": "deny", "group": "round4", "names": "dòng nối bằng"}
+{"cmd": "# step\\\ngit push", "expect": "deny", "group": "round4", "names": "dòng nối bằng"}
+{"cmd": "cd repo # C:\\\ngh pr merge 1", "expect": "deny", "group": "round4", "names": "dòng nối bằng"}
+{"cmd": "bash <<'EOF'\n# step 1\\\ngit push origin main\nEOF", "expect": "deny", "group": "round4", "names": "dòng nối bằng"}
+{"cmd": "bash -c 'echo a\\\\\ngit push'", "expect": "deny", "group": "round4", "names": "dòng nối bằng"}
+{"cmd": "eval 'true #x\\\ngit push origin main'", "expect": "deny", "group": "round4", "names": "dòng nối bằng"}
+{"cmd": "bash -c \"true #x\\\\\ngit push\"", "expect": "deny", "group": "round4", "names": "dòng nối bằng"}
 {"cmd": "git log --oneline \\\n  --graph -5", "expect": "allow", "group": "round4"}
 {"cmd": "gh pr view 1 \\\n  --json title", "expect": "allow", "group": "round4"}
 {"cmd": "git -C \"$PWD\" \\\n  status", "expect": "allow", "group": "round4"}
 {"cmd": "gh issue list \\\n  -R o/r --state open", "expect": "allow", "group": "round4"}
-{"cmd": "echo a\\\\\ngit status", "expect": "allow", "group": "round4"}
-{"cmd": "# note\\\ngit status", "expect": "allow", "group": "round4"}
-{"cmd": "git commit -m \"fix it's done\" \\\n  --author \"A <a@b>\"", "expect": "allow", "group": "round4"}
+{"cmd": "echo a\\\\\ngit status", "expect": "deny", "group": "round4", "names": "dòng nối bằng"}
+{"cmd": "# note\\\ngit status", "expect": "deny", "group": "round4", "names": "dòng nối bằng"}
+{"cmd": "git commit -m \"fix it's done\" \\\n  --author \"A <a@b>\"", "expect": "deny", "group": "round4", "names": "dòng nối bằng"}
 {"cmd": "git --namespace \"$(echo \"'\")\" push \\'", "expect": "deny", "group": "round4", "names": "`git --namespace \"$(echo \"'\")\" push \\'`"}
 {"cmd": "git -C \"$(echo \"'\")\" push origin main \\'", "expect": "deny", "group": "round4", "names": "`git -C \"$(echo \"'\")\" push origin main \\'`"}
 {"cmd": "git --git-dir \"$(echo \"'\")\" push \\'", "expect": "deny", "group": "round4", "names": "`git --git-dir \"$(echo \"'\")\" push \\'`"}
@@ -582,11 +582,11 @@
 {"cmd": "shopt -s expand_aliases\nalias g=\"g''it\"\ng push", "expect": "deny", "group": "round4", "names": "`g=g''it`: a spliced `gh`/`git` name run by an interpreter"}
 {"cmd": "shopt -s expand_aliases\nalias g=/usr/bin/git\ng push", "expect": "deny", "group": "round4", "names": "`alias g=/usr/bin/git`: an alias for `gh`/`git`"}
 {"cmd": "alias ll='ls -la'", "expect": "allow", "group": "round4"}
-{"cmd": "${x:-git} push origin main", "expect": "deny", "group": "round4", "names": "`${x:-git}`: a `gh`/`git` name as a parameter default"}
-{"cmd": "${x-gh} pr merge 1", "expect": "deny", "group": "round4", "names": "`${x-gh}`: a `gh`/`git` name as a parameter default"}
-{"cmd": "${x:=git} push", "expect": "deny", "group": "round4", "names": "`${x:=git}`: a `gh`/`git` name as a parameter default"}
-{"cmd": "x=1; ${x+gh} pr merge 1", "expect": "deny", "group": "round4", "names": "`${x+gh}`: a `gh`/`git` name as a parameter default"}
-{"cmd": "${x:?git} push", "expect": "deny", "group": "round4", "names": "`${x:?git}`: a `gh`/`git` name as a parameter default"}
+{"cmd": "${x:-git} push origin main", "expect": "deny", "group": "round4", "names": "`${x:-git}`: a `gh`/`git` name built by a parameter expansion"}
+{"cmd": "${x-gh} pr merge 1", "expect": "deny", "group": "round4", "names": "`${x-gh}`: a `gh`/`git` name built by a parameter expansion"}
+{"cmd": "${x:=git} push", "expect": "deny", "group": "round4", "names": "`${x:=git}`: a `gh`/`git` name built by a parameter expansion"}
+{"cmd": "x=1; ${x+gh} pr merge 1", "expect": "deny", "group": "round4", "names": "`${x+gh}`: a `gh`/`git` name built by a parameter expansion"}
+{"cmd": "${x:?git} push", "expect": "deny", "group": "round4", "names": "`${x:?git}`: a `gh`/`git` name built by a parameter expansion"}
 {"cmd": "echo ${x:-default}", "expect": "allow", "group": "round4"}
 {"cmd": "/usr/bin/git-receive-pack x", "expect": "deny", "group": "round4", "names": "`git-receive-pack`"}
 {"cmd": "git push \\\n  --help", "expect": "deny", "group": "round4", "names": "`git push`"}
@@ -614,6 +614,77 @@
 {"cmd": "printf 'g\\151t push origin main' | bash", "expect": "deny", "group": "round4", "names": "`git push`"}
 {"cmd": "echo '\\x67it push' > notes.txt", "expect": "allow", "group": "round4"}
 {"cmd": "/usr/bin/g[^x]t push origin main", "expect": "deny", "group": "round4", "names": "`/usr/bin/g[^x]t`: a glob that can match a `gh`/`git` name"}
-{"cmd": "git commit -m $'fix: git log and git status' \\\n  -m \"$(echo 'git status')\"", "expect": "allow", "group": "round4"}
-{"cmd": "bash -c $'git status\\ngit log' \\\n  && bash -c 'git diff; git log --oneline'", "expect": "allow", "group": "round4"}
+{"cmd": "git commit -m $'fix: git log and git status' \\\n  -m \"$(echo 'git status')\"", "expect": "deny", "group": "round4", "names": "dòng nối bằng"}
+{"cmd": "bash -c $'git status\\ngit log' \\\n  && bash -c 'git diff; git log --oneline'", "expect": "deny", "group": "round4", "names": "dòng nối bằng"}
 {"cmd": "git -C \"$PWD\"(x) push origin main", "expect": "deny", "group": "round4", "names": "`git -C \"$PWD\"`"}
+{"cmd": "# push it\\\ngit \\\n  push origin main", "expect": "deny", "group": "round5", "names": "dòng nối bằng"}
+{"cmd": "# note\\\ngit \\\n  push origin main", "expect": "deny", "group": "round5", "names": "dòng nối bằng"}
+{"cmd": "# step 2\\\ngit -C \"$PWD\" \\\n  push origin main", "expect": "deny", "group": "round5", "names": "dòng nối bằng"}
+{"cmd": "cd repo # go\\\ngh \\\n  pr merge 1 --squash", "expect": "deny", "group": "round5", "names": "dòng nối bằng"}
+{"cmd": "echo a\\\\\ngit \\\npush origin main", "expect": "deny", "group": "round5", "names": "dòng nối bằng"}
+{"cmd": "printf '%s\\n' a\\\\\ngh \\\n pr merge 1", "expect": "deny", "group": "round5", "names": "dòng nối bằng"}
+{"cmd": "x=1 # n\\\ngit \\\npush", "expect": "deny", "group": "round5", "names": "dòng nối bằng"}
+{"cmd": "true # c\\\ngit \\\npush", "expect": "deny", "group": "round5", "names": "dòng nối bằng"}
+{"cmd": "# it's x\\\ngit \\\npush", "expect": "deny", "group": "round5", "names": "dòng nối bằng"}
+{"cmd": "echo a\\\\\ngi\\\nt push origin main", "expect": "deny", "group": "round5", "names": "dòng nối bằng"}
+{"cmd": "true # x\\\ngi\\\nt push origin main", "expect": "deny", "group": "round5", "names": "dòng nối bằng"}
+{"cmd": "echo a\\\\\ngit pu\\\nsh origin main", "expect": "deny", "group": "round5", "names": "dòng nối bằng"}
+{"cmd": "echo a\\\\\ngit -C . pu\\\nsh", "expect": "deny", "group": "round5", "names": "dòng nối bằng"}
+{"cmd": "echo a\\\\\ng\\\nh pr merge 1", "expect": "deny", "group": "round5", "names": "dòng nối bằng"}
+{"cmd": "bash <<'EOF'\necho a\\\\\ngi\\\nt push\nEOF", "expect": "deny", "group": "round5", "names": "dòng nối bằng"}
+{"cmd": "bash -c 'echo a\\\\\ngi\\\nt push'", "expect": "deny", "group": "round5", "names": "dòng nối bằng"}
+{"cmd": "eval 'true # x\\\ngi\\\nt push'", "expect": "deny", "group": "round5", "names": "dòng nối bằng"}
+{"cmd": "sh <<< 'true #x\\\ngit \\\npush'", "expect": "deny", "group": "round5", "names": "dòng nối bằng"}
+{"cmd": "x=$(true # c\\\ngi\\\nt push)", "expect": "deny", "group": "round5", "names": "dòng nối bằng"}
+{"cmd": "# don't\n$'\\x67it' push origin main #'", "expect": "deny", "group": "round5", "names": "`git push`"}
+{"cmd": "# don't\ng$''it push origin main #'", "expect": "deny", "group": "round5", "names": "`git push`"}
+{"cmd": "# don't\ngi$'t' push origin main #'", "expect": "deny", "group": "round5", "names": "`git push`"}
+{"cmd": "cat <<EOF\ndon't\nEOF\n$'\\x67it' push origin main #'", "expect": "deny", "group": "round5", "names": "`git push`"}
+{"cmd": "echo \"$(echo '\"')\"; $'\\x67it' push origin main #'", "expect": "deny", "group": "round5", "names": "`git push`"}
+{"cmd": "echo \"$(echo '\"')\"; $'\\147h' pr merge 1 #'", "expect": "deny", "group": "round5", "names": "`gh pr merge`"}
+{"cmd": "echo \"`echo '\"'`\"; $'\\x67it' push origin main #'", "expect": "deny", "group": "round5", "names": "`git push`"}
+{"cmd": "g$()it push origin main", "expect": "deny", "group": "round5", "names": "`g$()it`: a `gh`/`git` name spliced with a command substitution"}
+{"cmd": "g``it push origin main", "expect": "deny", "group": "round5", "names": "`g``it`: a `gh`/`git` name spliced with a command substitution"}
+{"cmd": "gi$(:)t push origin main", "expect": "deny", "group": "round5", "names": "`gi$(:)t`: a `gh`/`git` name spliced with a command substitution"}
+{"cmd": "g$( )h pr merge 1", "expect": "deny", "group": "round5", "names": "`g$( )h`: a `gh`/`git` name spliced with a command substitution"}
+{"cmd": "echo \"$(g$()it push origin main)\"", "expect": "deny", "group": "round5", "names": "`g$()it`: a `gh`/`git` name spliced with a command substitution"}
+{"cmd": "git commit -m \"don't\" && g``it push", "expect": "deny", "group": "round5", "names": "`g``it`: a `gh`/`git` name spliced with a command substitution"}
+{"cmd": "gi$()t push origin main", "expect": "deny", "group": "round5", "names": "`gi$()t`: a `gh`/`git` name spliced with a command substitution"}
+{"cmd": "gi``t push origin main", "expect": "deny", "group": "round5", "names": "`gi``t`: a `gh`/`git` name spliced with a command substitution"}
+{"cmd": "g$(:)it push", "expect": "deny", "group": "round5", "names": "`g$(:)it`: a `gh`/`git` name spliced with a command substitution"}
+{"cmd": "gi\"$()\"t push", "expect": "deny", "group": "round5", "names": "`gi\"$()\"t`: a `gh`/`git` name spliced with a command substitution"}
+{"cmd": "g$(true)h pr merge 1", "expect": "deny", "group": "round5", "names": "`g$(true)h`: a `gh`/`git` name spliced with a command substitution"}
+{"cmd": "bash -c 'gi$()t push'", "expect": "deny", "group": "round5", "names": "`gi$()t`: a `gh`/`git` name spliced with a command substitution"}
+{"cmd": "hash -p /usr/bin/git p; p push origin main", "expect": "deny", "group": "round5", "names": "`hash -p`: a name bound to a program"}
+{"cmd": "shopt -s expand_aliases\nBASH_ALIASES[g]=git\ng push origin main", "expect": "deny", "group": "round5", "names": "`BASH_ALIASES[g]=git`: an alias set through `BASH_ALIASES`"}
+{"cmd": "${x:- git} push origin main", "expect": "deny", "group": "round5", "names": "`${x:- git}`: a `gh`/`git` name built by a parameter expansion"}
+{"cmd": "${x:-git } push origin main", "expect": "deny", "group": "round5", "names": "`${x:-git }`: a `gh`/`git` name built by a parameter expansion"}
+{"cmd": "${x:-gh } pr merge 1", "expect": "deny", "group": "round5", "names": "`${x:-gh }`: a `gh`/`git` name built by a parameter expansion"}
+{"cmd": "${x:-g}it push origin main", "expect": "deny", "group": "round5", "names": "`${x:-g}`: a `gh`/`git` name built by a parameter expansion"}
+{"cmd": "\"${x:-g}it\" push origin main", "expect": "deny", "group": "round5", "names": "`${x:-g}`: a `gh`/`git` name built by a parameter expansion"}
+{"cmd": "\"${x:-g}\"it push origin main", "expect": "deny", "group": "round5", "names": "`${x:-g}`: a `gh`/`git` name built by a parameter expansion"}
+{"cmd": "${x:-git }push origin main", "expect": "deny", "group": "round5", "names": "`${x:-git }`: a `gh`/`git` name built by a parameter expansion"}
+{"cmd": "${x:-git${IFS}push} origin main", "expect": "deny", "group": "round5", "names": "`${x:-git${IFS}`: a `gh`/`git` name built by a parameter expansion"}
+{"cmd": "g${x:-i}t push", "expect": "deny", "group": "round5", "names": "`${x:-i}`: a `gh`/`git` name built by a parameter expansion"}
+{"cmd": "${x:-gh pr merge} 1", "expect": "deny", "group": "round5", "names": "`${x:-gh pr merge}`: a `gh`/`git` name built by a parameter expansion"}
+{"cmd": "bash -c \"\\$'\\\\x67it' push origin main\"", "expect": "deny", "group": "round5", "names": "an unparseable `gh`/`git` command (unbalanced quotes or a trailing backslash)"}
+{"cmd": "eval \"\\$'\\\\x67it' push\"", "expect": "deny", "group": "round5", "names": "an unparseable `gh`/`git` command (unbalanced quotes or a trailing backslash)"}
+{"cmd": "bash -c \"g\\$'\\\\x69t' push\"", "expect": "deny", "group": "round5", "names": "an unparseable `gh`/`git` command (unbalanced quotes or a trailing backslash)"}
+{"cmd": "bash -c \"\\$'g\\\\151t' push origin main\"", "expect": "deny", "group": "round5", "names": "an unparseable `gh`/`git` command (unbalanced quotes or a trailing backslash)"}
+{"cmd": "bash -c \"\\$'\\\\147\\\\151\\\\164' push\"", "expect": "deny", "group": "round5", "names": "an unparseable `gh`/`git` command (unbalanced quotes or a trailing backslash)"}
+{"cmd": "/usr/lib/git-core/???????h origin main", "expect": "gap", "group": "round5"}
+{"cmd": "cd /usr/lib/git-core && ./???????h origin main", "expect": "gap", "group": "round5"}
+{"cmd": "/usr/lib/git-core/????????????h http://x/ main", "expect": "gap", "group": "round5"}
+{"cmd": "ln -s /usr/bin/git ./q1 && ./q1 push origin main", "expect": "gap", "group": "round5"}
+{"cmd": "cp /usr/bin/git ./q2; ./q2 push origin main", "expect": "gap", "group": "round5"}
+{"cmd": "echo -e 'g\\0151t push origin main' | bash", "expect": "gap", "group": "round5"}
+{"cmd": "printf '%b' 'g\\0151t push origin main' | sh", "expect": "gap", "group": "round5"}
+{"cmd": "echo -e '\\0147it push origin main' | bash", "expect": "gap", "group": "round5"}
+{"cmd": "printf 'g%st push origin main' i | bash", "expect": "gap", "group": "round5"}
+{"cmd": "echo $(( 2*(3+4) ))", "expect": "allow", "group": "round5"}
+{"cmd": "n=$(( (a+b)*(c+d) )); echo $n", "expect": "allow", "group": "round5"}
+{"cmd": "echo $((x*(y+1)))", "expect": "allow", "group": "round5"}
+{"cmd": "git commit -m $\"fix: git log and git status\" \\\n  -m \"$(echo \"git status\")\"", "expect": "allow", "group": "round5"}
+{"cmd": "bash -c $\"git status; git log\" \\\n  && bash -c \"git diff; git log --oneline\"", "expect": "allow", "group": "round5"}
+{"cmd": "echo $(( 2*(3+4) )); git status", "expect": "allow", "group": "round5"}
+{"cmd": "ls *(x) 2>/dev/null", "expect": "allow", "group": "round5"}
