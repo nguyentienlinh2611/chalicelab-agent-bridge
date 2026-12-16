@@ -3,9 +3,11 @@
 `gh pr|issue|release|repo` trừ các động từ chỉ đọc `gh issue view|list|status`, `gh pr view|list|diff|checks|status`,
 `gh repo view`, `gh release view|list` (Linh quyết 15/12/2026, dòng H9: người làm cần đọc issue/PR). Xét MỌI lần
 `gh` trong lệnh, không chỉ lần đầu (`gh pr list; gh pr merge 2` bị chặn). Từ ngay sau lệnh con phải đúng một động từ
-đọc; thiếu, bắt đầu bằng `-` (`gh issue --repo x view`), có ngoặc hay `\\` đều bị chặn; `gh issue view;gh issue close 1`
-cho `view` rồi xét tiếp `gh issue close`. Chỉ thư viện chuẩn. Cổng chạy lệnh đặt hook này trong `--settings` của phiên
-(`hostexec.SETTINGS_JSON`); Task 7 cài tệp vào `STATE/run/hooks/`, nơi hộp không thấy.
+đọc, theo sau là hết chuỗi, khoảng trắng hay một ký tự không phải chữ/số/`_`/`-` (`view,` `view.` `view)` `view"` là
+`view`; `viewer`, `view-x`, `view_x`, `'view'` thì không). Thiếu từ, hay từ bắt đầu bằng `-` (`gh issue --repo x view`):
+chặn. Sau một động từ đọc, việc tìm `gh` đi tiếp ngay sau động từ đó, nên `gh issue view;gh issue close 1` hay
+`gh pr view$(gh pr merge 1)` vẫn bị chặn ở lần `gh` sau. Chỉ thư viện chuẩn. Cổng chạy lệnh đặt hook này trong
+`--settings` của phiên (`hostexec.SETTINGS_JSON`); Task 7 cài tệp vào `STATE/run/hooks/`, nơi hộp không thấy.
 
 LỚP NÀY LÁCH ĐƯỢC, KHÔNG PHẢI RANH GIỚI. Người làm chạy bằng uid của Linh: nó viết được một script gọi `git push`,
 dùng `git "push"`, `$(echo git) push`, một alias git, Python, hay `curl` tới API của GitHub; nó cũng sửa được tệp
@@ -30,14 +32,18 @@ GIT_PUSH = re.compile(r"(?<![\w-])git(?:\s+-[Cc]" + _VALUE
                       + r"|\s+--(?:git-dir|work-tree|namespace|config-env|exec-path)" + _VALUE
                       + r"|\s+-\S+)*\s+(push)(?![\w-])")
 # Nhóm 2 là từ ngay sau lệnh con, dừng ở khoảng trắng hay dấu điều khiển của shell (`;&|()<>` và dấu huyền), None
-# khi không có. Ngoặc kép/đơn, `\\`, `$` nằm trong từ nên `'view'`, `vi\\ew`, `view$(…)` không phải `view` và bị chặn.
-# `finditer` tìm tiếp từ cuối lần khớp: `gh pr list; gh pr merge 2` cho `list` rồi `gh pr merge`. Một `gh` khác chỉ
-# lọt vào phần đã khớp khi dính liền không trắng trong một từ tuỳ chọn; khi đó lệnh con và động từ của nó chính là
-# lệnh con và động từ của lần khớp ngoài (tuỳ chọn không nuốt được từ không bắt đầu bằng `-`), nên vẫn bị xét.
+# khi không có. Ngoặc đơn/kép hay `\\` ở đầu từ (`'view'`, `"view"`) hay giữa động từ (`vi\\ew`) làm từ không phải
+# động từ đọc nào, nên bị chặn.
+# Từ là động từ đọc khi nó BẮT ĐẦU bằng động từ đó và sau động từ không là chữ/số/`_`/`-` (`READ_VERB`): `view,`
+# trong lời commit là `view`. Khi đó tìm tiếp ngay sau động từ (không phải cuối từ), nên `view,gh pr merge` hay
+# `view$(gh pr merge 1)` vẫn cho `gh pr merge`. Một `gh` khác chỉ lọt vào phần đã khớp khi dính liền không trắng trong
+# một từ tuỳ chọn; khi đó lệnh con và động từ của nó chính là lệnh con và động từ của lần khớp ngoài (tuỳ chọn không
+# nuốt được từ không bắt đầu bằng `-`), nên vẫn bị xét.
 GH = re.compile(r"(?<![\w-])gh(?:\s+(?:-R|--repo|--hostname)" + _VALUE + r"|\s+-\S+)*"
                 r"\s+(pr|issue|api|release|repo)(?![\w-])(?:\s+([^\s;&|()<>`]+))?")
 GH_READS = {"issue": {"view", "list", "status"}, "pr": {"view", "list", "diff", "checks", "status"},
             "repo": {"view"}, "release": {"view", "list"}}           # `api` không có: nó ghi được bằng -X/-f
+READ_VERB = {sub: re.compile(r"(?:" + "|".join(sorted(verbs)) + r")(?![\w-])") for sub, verbs in GH_READS.items()}
 REASON = ("Blocked by the agent bridge: `{what}` is not allowed in this session. This run must not push or write to "
           "GitHub; leave the work as local commits on the run branch. Only these read-only gh commands are allowed: "
           "gh issue view|list|status, gh pr view|list|diff|checks|status, gh repo view, gh release view|list "
@@ -51,10 +57,13 @@ def denied(command: str) -> str:
     command = command.replace("\\\n", "")
     if GIT_PUSH.search(command):
         return "git push"
-    for m in GH.finditer(command):
+    pos = 0
+    while m := GH.search(command, pos):
         sub, verb = m.group(1), m.group(2)
-        if verb not in GH_READS.get(sub, ()):
+        read = READ_VERB[sub].match(verb) if sub in READ_VERB and verb else None
+        if not read:
             return f"gh {sub} {verb}" if sub != "api" and verb and not verb.startswith("-") else f"gh {sub}"
+        pos = m.start(2) + read.end()                         # tìm tiếp ngay sau động từ, không phải cuối từ
     return ""
 
 

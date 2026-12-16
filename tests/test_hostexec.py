@@ -496,6 +496,32 @@ def test_hook_allows_other_commands(cmd):
     assert p.returncode == 0 and p.stdout == ""
 
 
+# Dòng H9 lặp lại 16/12 (run wf-20261216-071532-ca60): hook quét cả lời commit và thân heredoc (có ý: chữ trong ngoặc
+# chạy được qua `bash -c`), nhưng `view,` bị đọc thành một động từ khác nên lời commit nhắc lệnh đọc cũng bị chặn.
+@pytest.mark.parametrize("cmd", [
+    'git commit -m "đọc bằng gh issue view, không ghi"',
+    "git commit -F - <<'EOF'\nevidence: gh issue view, gh pr view.\nEOF",
+    'echo "(gh pr list)"', 'echo "gh pr diff."', "echo 'gh release list;'",
+])
+def test_hook_allows_read_verb_followed_by_punctuation(cmd):
+    p = hook(cmd)
+    assert p.returncode == 0 and p.stderr == "", (cmd, p.stderr)
+
+
+@pytest.mark.parametrize("cmd, what", [
+    ("gh issue view;gh issue close 1", "gh issue close"), ("gh pr view$(gh pr merge 1)", "gh pr merge"),
+    ("gh issue view,gh pr merge 1", "gh pr merge"), ('gh issue view"x"gh pr close 1', "gh pr close"),
+    ("gh issue viewer 1", "gh issue viewer"), ("gh issue view-x 1", "gh issue view-x"),
+    ("gh issue view_x 1", "gh issue view_x"),
+    # Chữ nhắc một động từ ghi vẫn bị chặn, kể cả trong lời commit: hook không phân biệt chữ với lệnh (chữ trong ngoặc
+    # có thể chạy qua `bash -c`), nên thận trọng có chủ ý. Người làm ghi lời commit ra tệp nếu cần nhắc lệnh ghi.
+    ('git commit -m "then gh pr merge 2"', "gh pr merge"),
+])
+def test_hook_still_blocks_glued_or_longer_verbs(cmd, what):
+    p = hook(cmd)
+    assert p.returncode == 2 and f"`{what}`" in p.stderr, (cmd, p.stderr)
+
+
 def test_hook_patterns_do_not_backtrack_exponentially():
     t = time.monotonic()
     assert hook("git " + "-C " * 200 + "x").returncode == 0 and hook("gh " + "-R " * 200 + "x").returncode == 0
