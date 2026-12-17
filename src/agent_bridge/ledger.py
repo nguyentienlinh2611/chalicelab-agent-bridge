@@ -80,7 +80,8 @@ _NAME = r"(?<![\w-])(?=[\w-]*?(?:" + _WORDS + r"))[\w-]++"
 # toàn `token=\"x ` vẫn che trong thời gian tuyến tính.
 _QUOTED = r"\"(?:[^\"\\\n]|\\.)*+\"?|'[^'\n]*+'?"
 _OP = r"(?![-<>|;&])"         # một giá trị không bao giờ là cờ kế tiếp hay toán tử shell (`<<<`, `<`, `|`, `;`, `&`, `>`)
-_VALUE = r"(?:\\?(?:" + _QUOTED + r")|[^\s\"']\S*+|(?=\s|$))"
+_STR_PREFIX = r"[fFbBrRuU]{0,2}"      # tiền tố chuỗi Python (f"…", b"…", rb"…") trước giá trị trong nháy
+_VALUE = r"(?:\\?" + _STR_PREFIX + r"(?:" + _QUOTED + r")|[^\s\"']\S*+|(?=\s|$))"
 _WORD_VALUE = r"(?:" + _QUOTED + r"|[^\s\"']\S*+)"
 _SEP_PREFIX = r"[\\\"'\]]{0,4}[ \t]*"     # nháy, `]`, `\` (JSON trong chuỗi shell: `{\"password\":\"v\"}`) trước dấu
 # tên kiểu tiêu đề hay khoá, rồi `:`: giá trị là chuỗi trong nháy (có thể có `\` trước), hay phần còn lại tới dấu nháy
@@ -89,10 +90,12 @@ _NAMED_COLON = re.compile(r"(?i)(" + _NAME + _SEP_PREFIX + r":[ \t]*)(?:\\?(?:" 
 # tên rồi `=` (gán trong shell, khoá dict, tham số URL `?token=`): giá trị là chuỗi trong nháy hay một từ
 _NAMED_EQ = re.compile(r"(?i)(" + _NAME + _SEP_PREFIX + r"=[ \t]*)" + _VALUE)
 _BEARER = re.compile(r"(?i)(?<![\w-])(bearer[ \t]+)(?:" + _QUOTED + r"|[^\s\"'*]++)")
-_LONG_FLAG = re.compile(r"(?i)(?<!\S)(--(?=[\w-]*?(?:token|api-?key|secret|pass|auth|credential))[\w-]++[ \t]+"
-                        r"(?:<<<[ \t]*)?)" + _OP + _WORD_VALUE)      # `--with-token <<< v`: che v, giữ `<<<`
-# tên trong nháy, rồi `,` (tiêu đề truyền làm hai đối số: `add_header("Authorization","token v")`)
-_NAMED_COMMA = re.compile(r"(?i)([\"']" + _NAME + r"[\"'][ \t]*,[ \t]*)(?:" + _QUOTED + r"|[^\s\"',)]++)")
+_LONG_FLAG = re.compile(r"(?i)(?<!\S)(--(?=[\w-]*?(?:token|api-?key|secret|pass|auth|credential|sig))[\w-]++"
+                        r"(?:[ \t]+(?:<<<[ \t]*)?|<<<[ \t]*))" + _OP + _WORD_VALUE)   # `--with-token <<< v`, `<<<v`
+# tên trong nháy, rồi `,` (tiêu đề truyền làm hai đối số: `add_header("Authorization","token v")`); nháy có thể có
+# `\` trước (JSON trong `python3 -c "…"`), giá trị có thể có tiền tố chuỗi (`f"token v"`)
+_NAMED_COMMA = re.compile(r"(?i)(\\?[\"']" + _NAME + r"\\?[\"'][ \t]*,[ \t]*)(?:\\?" + _STR_PREFIX + r"(?:"
+                          + _QUOTED + r")|[^\s\"',)\\]++)")
 _USER = re.compile(r"(?<!\S)(-u[ \t]*|--user(?:=|[ \t]+))(" + _WORD_VALUE + ")")
 _SHORT_P = re.compile(r"(?<!\S)-p(?=\S)" + _VALUE)
 # Luật theo đoạn lệnh (đoạn = giữa `;`, `&`, `|`, xuống dòng): chỉ trong đoạn mở đầu bằng một chương trình đã biết
@@ -133,7 +136,10 @@ def _mixed(text: str) -> bool:
 
 
 def _word_like(part: str) -> bool:
-    """Một phần đường dẫn: ngắn, hay ghép từ các mảnh ngắn hơn 8 hoặc không trộn chữ với số."""
+    """Một phần đường dẫn: ngắn, hay ghép từ các mảnh ngắn hơn 8 hoặc không trộn chữ với số. Một phần dài ≥ 8 có cả
+    chữ hoa, chữ thường và số (dạng base64: `openssl rand -base64`) không bao giờ là phần đường dẫn."""
+    if len(part) >= PIECE_MIN and _UPPER.search(part) and _LOWER.search(part) and _DIGIT.search(part):
+        return False
     return len(part) < GENERIC_MIN or all(len(p) < PIECE_MIN or not _mixed(p) for p in _PIECES.split(part))
 
 
@@ -189,7 +195,8 @@ def mask_assignments(text: str, generic: bool = True) -> str:
 
 
 def _short(v: object, limit: int = NAME_MAX) -> str:
-    return runs.plain_line(str(v))[:limit]
+    """Cắt trước khi thoát ký tự: thoát cả 32.000 ký tự rồi mới cắt từng tốn ~5 ms mỗi mục (ngoài hạn giờ)."""
+    return runs.plain_line(str(v)[:limit])[:limit]
 
 
 def _drop_partial(text: str) -> str:
@@ -323,7 +330,7 @@ class _Book:
             if len(self.seen) < SEEN_MAX:
                 self.seen.add(h)
         tool = _tool(name)
-        e = {"ts": ts[:INPUT_MAX] if isinstance(ts, str) else None, "session_id": label, "tool": tool,
+        e = {"ts": ts[:NAME_MAX] if isinstance(ts, str) else None, "session_id": label, "tool": tool,
              "summary": _raw_summary(name, inp), "error": False, "hook_denied": False}
         self.entries.append(e)
         self.counts[tool if tool in self.counts or len(self.counts) < COUNTS_MAX + (OTHER in self.counts)
@@ -446,17 +453,20 @@ def build(run_id: str, cwd: Path, session_ids: list[str], *, projects: Path | No
     finally:
         if folder is not None:
             os.close(folder)
-    entries, masked = list(book.entries), 0
-    for e in entries:           # che chỉ các mục còn giữ (≤ ENTRIES_MAX), trong hạn giờ và trần ký tự
+    entries, masked, stop = list(book.entries), 0, None
+    # Che các mục còn giữ (≤ ENTRIES_MAX) trong hạn giờ và trần ký tự, mới nhất trước: MCP chỉ hiện các mục mới nhất,
+    # nên khi hết ngân sách thì các mục cũ nhất mới mang tên công cụ.
+    for e in reversed(entries):
         e["ts"] = None if e["ts"] is None else _short(e["ts"])
         raw, e["summary"] = e["summary"], e["tool"]       # không bao giờ để lại một tóm tắt chưa che
         if raw is None:
             continue
         if deadline is not None and time.monotonic() >= deadline:
-            book.budget = "time"
+            stop = "time"
         elif masked + len(raw) > MASK_CHARS:
-            book.budget = "chars"
-        if book.budget in ("time", "chars"):
+            stop = "chars"
+        if stop:
+            book.budget = book.budget or stop          # giữ lý do đầu tiên: "bytes" (phiên bị bỏ qua) vẫn thấy được
             continue
         masked += len(raw)
         e["summary"] = _clean_summary(raw)

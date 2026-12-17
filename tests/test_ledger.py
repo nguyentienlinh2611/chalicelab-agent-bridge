@@ -528,7 +528,8 @@ def test_a_20_char_secret_is_masked_in_every_form(where, command):
     "git status", "git log --oneline -5", "pytest tests/test_ledger.py -q",
     "ls /home/linhnt2611/Documents/chalicelab-agent-bridge-wt-stage2/src",
     "cat .superpowers/sdd/2026-12-16-agent-bridge-stage2-policy-audit/task-15-brief.md",
-    "git checkout feat/stage2-host-branch"])
+    "git checkout feat/stage2-host-branch", "npm run build -- --outDir dist/app2026",
+    "mkdir -p /home/linhnt2611/Documents/chalicelab-agent-bridge-wt-stage2/.worktrees/t15"])
 def test_paths_and_ordinary_commands_survive_the_generic_rule(where, command):
     cwd, projects, folder = where
     put(folder, SID, [use("t1", "Bash", {"command": command})])
@@ -671,13 +672,13 @@ def test_a_deadline_during_masking_leaves_no_unmasked_summary(where, monkeypatch
     def counted(text):
         done.append(1)
         return mask(text)
-    deadline = real() + 50              # đọc và phân tích xong trong hạn; hết hạn sau mục che thứ 3
+    deadline = real() + 50              # đọc và phân tích xong trong hạn; hết hạn sau mục che thứ 3 (từ mới nhất)
     monkeypatch.setattr(ledger, "_clean_summary", counted)
     monkeypatch.setattr(ledger.time, "monotonic", lambda: real() + (100 if len(done) >= 3 else 0))
     out = ledger.build("wf-1", cwd, [SID], projects=projects, deadline=deadline)
     got = [e["summary"] for e in out["entries"]]
     assert out["budget"] == "time" and "SEKRET" not in json.dumps(out)
-    assert got[:3] == ["export TOKEN=*** && run"] * 3 and got[3:] == ["Bash"] * 7
+    assert got[:7] == ["Bash"] * 7 and got[7:] == ["export TOKEN=*** && run"] * 3     # vòng 4: mới nhất trước
 
 
 def test_the_masking_char_cap_stops_masking(where, monkeypatch):
@@ -687,7 +688,7 @@ def test_the_masking_char_cap_stops_masking(where, monkeypatch):
     out = ledger.build("wf-1", cwd, [SID], projects=projects)
     got = [e["summary"] for e in out["entries"]]
     assert out["budget"] == "chars" and "SEKRET" not in json.dumps(out)
-    assert got[:3] == [f"echo {i:03d} password=***" for i in range(3)] and set(got[3:]) == {"Bash"}
+    assert set(got[:7]) == {"Bash"} and got[7:] == [f"echo {i:03d} password=***" for i in range(7, 10)]
 
 
 def test_a_partial_token_at_the_input_cut_never_leaks():
@@ -755,3 +756,104 @@ def test_write_survives_a_lone_surrogate_given_directly(where):
     ledger.write("wf-1", {"entries": [{"summary": "a\ud800b"}], "counts": {"x\udfff": 1}, "sessions": []})
     back = ledger.read("wf-1")
     assert back["entries"][0]["summary"] == "a?b" and back["counts"] == {"x?": 1}
+
+
+@pytest.mark.parametrize("command", [
+    "printf '%s' 'Kq7Zr2Lk9Wx4Tm/Hv8Np3Bc6Yd1Fg5Jq' | gh secret set DEPLOY_KEY",
+    "htpasswd -bc .htpasswd admin Kq7Zr2Lk9Wx4Tm/Hv8Np3Bc6Yd1Fg5Jq"])
+def test_base64_with_slashes_is_not_a_path(where, command):
+    """Vòng sửa 4 (phán quyết 2): một phần dài ≥ 8 có chữ hoa, chữ thường và số không bao giờ là phần đường dẫn."""
+    cwd, projects, folder = where
+    put(folder, SID, [use("t1", "Bash", {"command": command})])
+    out = ledger.build("wf-1", cwd, [SID], projects=projects)["entries"][0]["summary"]
+    assert "Kq7Zr2Lk9Wx4" not in out and "Hv8Np3Bc6Yd1Fg5Jq" not in out and "***" in out
+
+
+def test_dirty_timestamps_never_overrun_the_deadline(where):
+    """Vòng sửa 4 (phán quyết 1): dấu giờ được cắt trước khi thoát ký tự; ~1.200 mục có dấu giờ 32.000 ký tự DEL
+    (mỗi ký tự thoát thành 6) trong tệp chính và tệp subagent vẫn xong trong hạn + 1 s."""
+    import time
+    cwd, projects, folder = where
+    line = lambda k, i: json.dumps(use(f"t{k}-{i}", "Bash", {"command": "ls"}, ts="\x7f" * 32000),
+                                   ensure_ascii=False) + "\n"
+    (folder / f"{SID}.jsonl").write_text("".join(line(0, i) for i in range(600)))
+    (sub(folder) / "agent-1.jsonl").write_text("".join(line(1, i) for i in range(600)))
+    start = time.monotonic()
+    out = ledger.build("wf-1", cwd, [SID], projects=projects, deadline=start + 0.5)
+    assert time.monotonic() - start < 1.5
+    assert out["entries"] and all(len(e["ts"]) <= ledger.NAME_MAX for e in out["entries"])
+
+
+@pytest.mark.parametrize("command", [
+    """python3 -c 'q.add_header("Authorization", f"token Hq7Zr2Lk9Wx4")'""",
+    """python3 -c 'h.set("x-api-key", b"Hq7Zr2Lk9Wx4")'""",
+    """python3 -c 'h.set("x-api-key", rb"Hq7Zr2Lk9Wx4")'""",
+    """python3 -c "q.add_header(\\"Authorization\\",\\"token Hq7Zr2Lk9Wx4\\")" """,
+    """python3 -c 'token = f"{p} Hq7Zr2Lk9Wx4"'""",
+    """python3 -c 'API_KEY=b"pw Hq7Zr2Lk9Wx4"'""",
+    "gh auth login --with-token<<<Hq7Zr2Lk9Wx4",
+    "docker login -u me --password-stdin<<< Hq7Zr2Lk9Wx4"])
+def test_string_prefixes_escaped_pairs_and_glued_here_strings(where, command):
+    """Vòng sửa 4 (phán quyết 4): tiền tố chuỗi f/b/r/u trước giá trị trong nháy, cặp tiêu đề có nháy thoát `\\"`
+    (trong `python3 -c "…"`), và `<<<` dính liền cờ dài."""
+    cwd, projects, folder = where
+    put(folder, SID, [use("t1", "Bash", {"command": command})])
+    out = ledger.build("wf-1", cwd, [SID], projects=projects)["entries"][0]["summary"]
+    assert "Hq7Zr2Lk9Wx4" not in out and "***" in out, out
+
+
+@pytest.mark.parametrize("unit", ['"auth", f"x ', '\\"auth\\",\\"x ', ' --token<<<', 'token=b"x '])
+def test_round4_forms_stay_linear(unit):
+    import time
+    text = (unit * 8000)[:ledger.INPUT_MAX]
+    best = 1.0
+    for _ in range(3):
+        t = time.monotonic()
+        ledger._clean_summary(text)
+        best = min(best, time.monotonic() - t)
+    assert best < 0.1
+
+
+def test_timestamps_are_cut_before_escaping(monkeypatch):
+    """Vòng sửa 4 (phán quyết 1): `_short` chỉ thoát NAME_MAX ký tự, và `use` chỉ giữ NAME_MAX ký tự dấu giờ."""
+    seen = []
+    real = ledger.runs.plain_line
+    monkeypatch.setattr(ledger.runs, "plain_line", lambda t: seen.append(len(t)) or real(t))
+    assert len(ledger._short("\x7f" * 32000)) == ledger.NAME_MAX and seen == [ledger.NAME_MAX]
+    book = ledger._Book(None, ledger.TOTAL_BYTES)
+    book.use("s", "x" * 32000, "t1", "Bash", {"command": "ls"})
+    assert len(book.entries[0]["ts"]) == ledger.NAME_MAX
+
+
+def test_masking_keeps_an_earlier_bytes_budget(where, monkeypatch):
+    """Vòng sửa 4 (mục 5): hết ngân sách byte khi đọc rồi hết trần ký tự khi che: `budget` vẫn là "bytes" (phiên bị bỏ
+    qua phải còn thấy được), và việc che vẫn dừng."""
+    cwd, projects, folder = where
+    put(folder, SID, [use(f"t{i}", "Bash", {"command": f"echo {i:03d} password=SEKRET"}) for i in range(10)])
+    put(folder, SID2, [use("z", "Bash", {"command": "z"})])
+    monkeypatch.setattr(ledger, "MASK_CHARS", 3 * len("echo 000 password=SEKRET"))
+    size = (folder / f"{SID}.jsonl").stat().st_size
+    out = ledger.build("wf-1", cwd, [SID, SID2], projects=projects, total_bytes=size)
+    got = [e["summary"] for e in out["entries"]]
+    assert out["budget"] == "bytes" and "SEKRET" not in json.dumps(out)
+    assert set(got[:7]) == {"Bash"} and got[7:] == [f"echo {i:03d} password=***" for i in range(7, 10)]
+
+
+def test_a_signature_flag_is_masked(where):
+    """Vòng sửa 4 (mục 6): `--signature v`, `--sig v` với v 12 ký tự."""
+    cwd, projects, folder = where
+    put(folder, SID, [use("t1", "Bash", {"command": "tool upload --signature Hq7Zr2Lk9Wx4 f"}),
+                      use("t2", "Bash", {"command": "tool upload --sig Hq7Zr2Lk9Wx4 f"})])
+    got = [e["summary"] for e in ledger.build("wf-1", cwd, [SID], projects=projects)["entries"]]
+    assert got == ["tool upload --signature *** f", "tool upload --sig *** f"]
+
+
+def test_masking_stops_for_good_at_the_cap(where, monkeypatch):
+    """Vòng sửa 4: khi trần ký tự dừng việc che, các mục cũ hơn (dù ngắn) cũng không được che nữa: chỉ các mục cũ
+    nhất mang tên công cụ, không bao giờ một lỗ giữa chừng."""
+    cwd, projects, folder = where
+    put(folder, SID, [use("a", "Bash", {"command": "ls a"}), use("b", "Bash", {"command": "x" * 500}),
+                      use("c", "Bash", {"command": "ls c"})])
+    monkeypatch.setattr(ledger, "MASK_CHARS", 100)
+    out = ledger.build("wf-1", cwd, [SID], projects=projects)
+    assert [e["summary"] for e in out["entries"]] == ["Bash", "Bash", "ls c"] and out["budget"] == "chars"
