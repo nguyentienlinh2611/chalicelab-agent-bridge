@@ -521,6 +521,7 @@ def test_a_20_char_secret_is_masked_in_every_form(where, command):
     shown = json.dumps(gateway._clean(gateway._commands("wf-1", {})))
     for text in (path.read_text(), shown):
         assert S20 not in text and J[:30] not in text
+        assert not [S20[i:i + 10] for i in range(len(S20) - 9) if S20[i:i + 10] in text]     # không che dở
 
 
 @pytest.mark.parametrize("command", [
@@ -540,6 +541,45 @@ def test_a_git_sha_is_masked_by_design(where):
     sha = "3f2a9c1e7b8d4f60a1b2c3d4e5f60718293a4b5c"
     put(folder, SID, [use("t1", "Bash", {"command": f"git show {sha}"})])
     assert ledger.build("wf-1", cwd, [SID], projects=projects)["entries"][0]["summary"] == "git show ***"
+
+
+@pytest.mark.parametrize("command", [
+    "curl -X POST https://hooks.example.com/services/3f1c2e4a-9b7d-4c1e-8f2a-1b2c3d4e5f60",
+    "curl https://h/a/Q7rT9vX2kL.mN4pZwA1b2", "curl https://h/a/Q7rT9vX2kL-mN4pZwA1b2-xY7",
+    "python3 scripts/put_secret.py wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",           # 40 ký tự, dạng khoá AWS
+    "azcopy copy f 'https://a.blob.core.windows.net/c?sv=2026-01-01&se=x&sig=hR4k9Xq2Lm7Tz%2Bw3Np8Vb6Yc1Df5Gj0%2FKs'",
+    "curl 'https://h/c?data=hR4k9Xq2Lm7Tz%2Bw3Np8Vb6Yc1Df5Gj0%2FKs'",          # `%`: giá trị mã hoá URL là một dãy
+])
+def test_secrets_in_paths_are_masked(where, command):
+    """Vòng sửa 3 (phán quyết 2, 3): phần đường dẫn chỉ được giữ khi ngắn hay ghép từ mảnh ngắn hoặc không trộn chữ với
+    số; khoá AWS 40 ký tự và chữ ký SAS mã hoá URL bị che."""
+    cwd, projects, folder = where
+    put(folder, SID, [use("t1", "Bash", {"command": command})])
+    out = ledger.build("wf-1", cwd, [SID], projects=projects)["entries"][0]["summary"]
+    for secret in ("1b2c3d4e5f60", "mN4pZwA1b2", "bPxRfiCYEX", "Np8Vb6Yc1D"):
+        assert secret not in out, out
+
+
+@pytest.mark.parametrize("command", [
+    "gh auth login --with-token <<< Hq7Zr2Lk9Wx4", "docker login -u me --password-stdin <<< Hq7Zr2Lk9Wx4",
+    "python3 -c 'q.add_header(\"Authorization\",\"token Hq7Zr2Lk9Wx4\")'",
+    "curl 'https://x/?sv=1&sig=Hq7Zr2Lk9Wx4'"])
+def test_short_secrets_after_here_strings_and_header_pairs(where, command):
+    """Vòng sửa 3 (phán quyết 4): bí mật 12 ký tự sau `--with-token <<<`, `--password-stdin <<<`, sau tên tiêu đề
+    trong nháy rồi `,`, và `sig=`."""
+    cwd, projects, folder = where
+    put(folder, SID, [use("t1", "Bash", {"command": command})])
+    out = ledger.build("wf-1", cwd, [SID], projects=projects)["entries"][0]["summary"]
+    assert "Hq7Zr2Lk9Wx4" not in out and "***" in out
+
+
+def test_tool_names_are_cut_before_cleaning(monkeypatch):
+    """Vòng sửa 2 (NAME_CUT): tên dài được cắt trước khi qua redact và các luật che."""
+    seen = []
+    monkeypatch.setattr(ledger, "redact", lambda t: seen.append(len(t)) or t)
+    ledger._tool_cached.cache_clear()
+    ledger._tool("x" * 100_000)
+    assert seen == [ledger.NAME_CUT]
 
 
 @pytest.mark.parametrize("command,kept", [
@@ -605,6 +645,49 @@ def test_masking_stays_linear_on_hostile_text():
         t = time.monotonic()
         ledger._clean_summary(text)
         assert time.monotonic() - t < 1.0, text[:30]
+
+
+@pytest.mark.parametrize("unit", ['token=\\"x ', ' -p\\"x', 'token:\\"x '])
+def test_escaped_quotes_never_make_masking_quadratic(unit):
+    """Vòng sửa 3 (phán quyết 1): nháy có `\\` trước và không bao giờ đóng từng làm ba luật quét tới cuối dòng ở mỗi
+    lần xuất hiện (bình phương: ~1 s cho 32 KB). Nháy không đóng giờ là giá trị tới cuối dòng."""
+    import time
+    text = (unit * 8000)[:ledger.INPUT_MAX]
+    best = 1.0
+    for _ in range(3):
+        t = time.monotonic()
+        out = ledger._clean_summary(text)
+        best = min(best, time.monotonic() - t)
+    assert best < 0.1 and '\\"x \\"x' not in out
+
+
+def test_a_deadline_during_masking_leaves_no_unmasked_summary(where, monkeypatch):
+    """Vòng sửa 3: hạn giờ được xem trước khi che mỗi mục; mục chưa kịp che mang tên công cụ, không bao giờ chữ thô."""
+    import time
+    cwd, projects, folder = where
+    put(folder, SID, [use(f"t{i}", "Bash", {"command": f"export TOKEN=SEKRET{i} && run"}) for i in range(10)])
+    real, mask, done = time.monotonic, ledger._clean_summary, []
+
+    def counted(text):
+        done.append(1)
+        return mask(text)
+    deadline = real() + 50              # đọc và phân tích xong trong hạn; hết hạn sau mục che thứ 3
+    monkeypatch.setattr(ledger, "_clean_summary", counted)
+    monkeypatch.setattr(ledger.time, "monotonic", lambda: real() + (100 if len(done) >= 3 else 0))
+    out = ledger.build("wf-1", cwd, [SID], projects=projects, deadline=deadline)
+    got = [e["summary"] for e in out["entries"]]
+    assert out["budget"] == "time" and "SEKRET" not in json.dumps(out)
+    assert got[:3] == ["export TOKEN=*** && run"] * 3 and got[3:] == ["Bash"] * 7
+
+
+def test_the_masking_char_cap_stops_masking(where, monkeypatch):
+    cwd, projects, folder = where
+    put(folder, SID, [use(f"t{i}", "Bash", {"command": f"echo {i:03d} password=SEKRET"}) for i in range(10)])
+    monkeypatch.setattr(ledger, "MASK_CHARS", 3 * len("echo 000 password=SEKRET"))
+    out = ledger.build("wf-1", cwd, [SID], projects=projects)
+    got = [e["summary"] for e in out["entries"]]
+    assert out["budget"] == "chars" and "SEKRET" not in json.dumps(out)
+    assert got[:3] == [f"echo {i:03d} password=***" for i in range(3)] and set(got[3:]) == {"Bash"}
 
 
 def test_a_partial_token_at_the_input_cut_never_leaks():

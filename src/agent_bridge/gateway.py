@@ -1979,7 +1979,7 @@ def _commands(run_id: str, final: object) -> dict:
                   if isinstance(v, int) and not isinstance(v, bool)}
         return {"commands": commands, "commands_counts": counts, "commands_sessions": sessions,
                 "commands_source": ledger.SOURCE,
-                "commands_budget": data.get("budget") if data.get("budget") in ("bytes", "time") else None,
+                "commands_budget": data.get("budget") if data.get("budget") in ("bytes", "time", "chars") else None,
                 **({"commands_summary_cut": SUMMARY_CUT} if cut else {})}
     if not isinstance(final, dict):
         reason = LEDGER_PENDING
@@ -2009,7 +2009,8 @@ def get_execution_evidence(*, run_id: str) -> dict:
     commands_counts (calls per tool), commands_sessions (each transcript file read: its number, the number of its
     parent session for a subagent, its state; "skipped" when the server's reading budget ran out first),
     commands_budget ("bytes" or "time" when the server stopped reading the transcripts early, so later calls are
-    missing; otherwise null), commands_source (the label, or why there is no ledger), and no network log."""
+    missing, and "time" or "chars" also when it stopped masking, so the last summaries are only the tool name;
+    otherwise null), commands_source (the label, or why there is no ledger), and no network log."""
     r, res = _run(run_id), _result_file(run_id) or {}
     host, entry = _book_entry(run_id, r)
     if host:

@@ -3090,6 +3090,8 @@ def test_evidence_passes_flags_sessions_and_cuts_summaries(host_state):
     ledger.write(run.id, {"entries": entries[:5], "counts": {}, "sessions": [], "budget": "time"})
     ev = gateway.get_execution_evidence(run_id=run.id)
     assert "commands_summary_cut" not in ev and ev["commands_budget"] == "time"
+    ledger.write(run.id, {"entries": [], "counts": {}, "sessions": [], "budget": "chars"})
+    assert gateway.get_execution_evidence(run_id=run.id)["commands_budget"] == "chars"
     ledger.write(run.id, {"entries": [], "counts": {}, "sessions": [], "budget": "forged words"})
     assert gateway.get_execution_evidence(run_id=run.id)["commands_budget"] is None
 

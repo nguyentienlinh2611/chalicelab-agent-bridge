@@ -42,6 +42,7 @@ SOURCE = ("self-reported: extracted from the executor's own session transcript, 
           "account and could be altered by it")
 MAX_BYTES = 20_000_000      # byte đọc tối đa của một tệp bản ghi phiên (tệp chính hay một tệp subagent)
 TOTAL_BYTES = 40_000_000    # byte đọc tối đa cho cả một lần dựng (mọi phiên, mọi tệp subagent)
+MASK_CHARS = 8_000_000      # ký tự đem che tối đa trong một lần dựng; quá trần thì tóm tắt là tên công cụ
 DEADLINE_EVERY = 1000       # dòng giữa hai lần xem hạn giờ
 NAME_CUT = 256              # ký tự tên công cụ xét trước khi làm sạch
 ENTRIES_MAX = 2000          # mục giữ lại (những mục cuối)
@@ -73,9 +74,11 @@ _FILE_TOOLS = ("Read", "Write", "Edit", "NotebookEdit")
 # (lượng từ chiếm hữu `++`): không vậy thì một dãy chữ dài không có dấu phân cách làm mẫu thử lại từ mọi vị trí (thời
 # gian bình phương).
 MASK = "***"
-_WORDS = r"token|secret|pass|key|auth|cookie|session|credential"
+_WORDS = r"token|secret|pass|key|auth|cookie|session|credential|sig"     # sig: cả `signature` và `?sig=` (SAS)
 _NAME = r"(?<![\w-])(?=[\w-]*?(?:" + _WORDS + r"))[\w-]++"
-_QUOTED = r"\"(?:[^\"\\\n]|\\.)*+\"|'[^'\n]*+'"
+# Nháy không đóng cũng là giá trị (tới chỗ dãy dừng): mẫu không bao giờ thất bại sau một lần quét dài, nên một dòng
+# toàn `token=\"x ` vẫn che trong thời gian tuyến tính.
+_QUOTED = r"\"(?:[^\"\\\n]|\\.)*+\"?|'[^'\n]*+'?"
 _OP = r"(?![-<>|;&])"         # một giá trị không bao giờ là cờ kế tiếp hay toán tử shell (`<<<`, `<`, `|`, `;`, `&`, `>`)
 _VALUE = r"(?:\\?(?:" + _QUOTED + r")|[^\s\"']\S*+|(?=\s|$))"
 _WORD_VALUE = r"(?:" + _QUOTED + r"|[^\s\"']\S*+)"
@@ -86,8 +89,10 @@ _NAMED_COLON = re.compile(r"(?i)(" + _NAME + _SEP_PREFIX + r":[ \t]*)(?:\\?(?:" 
 # tên rồi `=` (gán trong shell, khoá dict, tham số URL `?token=`): giá trị là chuỗi trong nháy hay một từ
 _NAMED_EQ = re.compile(r"(?i)(" + _NAME + _SEP_PREFIX + r"=[ \t]*)" + _VALUE)
 _BEARER = re.compile(r"(?i)(?<![\w-])(bearer[ \t]+)(?:" + _QUOTED + r"|[^\s\"'*]++)")
-_LONG_FLAG = re.compile(r"(?i)(?<!\S)(--(?=[\w-]*?(?:token|api-?key|secret|pass|auth|credential))[\w-]++[ \t]+)" + _OP
-                        + _WORD_VALUE)
+_LONG_FLAG = re.compile(r"(?i)(?<!\S)(--(?=[\w-]*?(?:token|api-?key|secret|pass|auth|credential))[\w-]++[ \t]+"
+                        r"(?:<<<[ \t]*)?)" + _OP + _WORD_VALUE)      # `--with-token <<< v`: che v, giữ `<<<`
+# tên trong nháy, rồi `,` (tiêu đề truyền làm hai đối số: `add_header("Authorization","token v")`)
+_NAMED_COMMA = re.compile(r"(?i)([\"']" + _NAME + r"[\"'][ \t]*,[ \t]*)(?:" + _QUOTED + r"|[^\s\"',)]++)")
 _USER = re.compile(r"(?<!\S)(-u[ \t]*|--user(?:=|[ \t]+))(" + _WORD_VALUE + ")")
 _SHORT_P = re.compile(r"(?<!\S)-p(?=\S)" + _VALUE)
 # Luật theo đoạn lệnh (đoạn = giữa `;`, `&`, `|`, xuống dòng): chỉ trong đoạn mở đầu bằng một chương trình đã biết
@@ -101,12 +106,18 @@ _SEGMENT_FLAG = re.compile(r"(?<!\S)((?:-p|-a|-b|--password|--body|aws_secret_ac
 # (npm, yarn, poetry, rclone, git config): sau chữ `config` trong đoạn, mỗi cặp "tên có từ khoá, khoảng trắng, giá trị"
 _CONFIG = re.compile(r"(?<![\w-])config(?![\w-])")
 _CONFIG_PAIR = re.compile(r"(?i)(?<!\S)((?=\S*?(?:" + _WORDS + r"))\S++[ \t]+)" + _OP + _WORD_VALUE)
-# Luật chung, chạy sau mọi luật có tên: một dãy tối đa [A-Za-z0-9+/_=.-] dài ≥ 20 ký tự, có cả chữ lẫn số, bị che cả
-# dãy. Không che dãy là đường dẫn: có `/` và mọi mảnh (tách theo `/`, `.`, `_`, `-`) ngắn hơn 20. Che thừa có chủ ý:
-# SHA git, UUID, base64, JWT cũng bị che.
+# Luật chung, chạy sau mọi luật có tên: một dãy tối đa [A-Za-z0-9+/_=.%-] dài ≥ 20 ký tự (`%`: giá trị mã hoá URL là
+# một dãy), có cả chữ lẫn số, bị che cả dãy. Không che dãy là đường dẫn: có `/` và mỗi phần (tách theo `/`) ngắn hơn
+# 20, hay mọi mảnh của phần đó (tách theo `.`, `_`, `-`) ngắn hơn 8 hoặc không có cả chữ lẫn số
+# (`chalicelab-agent-bridge-wt-stage2` giữ, UUID hay khoá có gạch trong URL bị che). Khoá bí mật AWS (40 ký tự
+# base64, có thể có `/`) luôn bị che. Che thừa có chủ ý: SHA git, UUID, base64, JWT cũng bị che.
 GENERIC_MIN = 20
-_RUN = re.compile(r"(?<![A-Za-z0-9+/_=.-])[A-Za-z0-9+/_=.-]{" + str(GENERIC_MIN) + r",}")
-_PIECES = re.compile(r"[/._-]")
+PIECE_MIN = 8
+_RUN = re.compile(r"(?<![A-Za-z0-9+/_=.%-])[A-Za-z0-9+/_=.%-]{" + str(GENERIC_MIN) + r",}")
+_PIECES = re.compile(r"[._-]")
+_AWS_SECRET = re.compile(r"[A-Za-z0-9/+]{40}")
+_UPPER = re.compile(r"[A-Z]")
+_LOWER = re.compile(r"[a-z]")
 _LETTER = re.compile(r"[A-Za-z]")
 _DIGIT = re.compile(r"[0-9]")
 
@@ -117,11 +128,22 @@ def project_name(cwd: Path | str) -> str:
     return finalize._project_dir(cwd).name
 
 
+def _mixed(text: str) -> bool:
+    return bool(_LETTER.search(text) and _DIGIT.search(text))
+
+
+def _word_like(part: str) -> bool:
+    """Một phần đường dẫn: ngắn, hay ghép từ các mảnh ngắn hơn 8 hoặc không trộn chữ với số."""
+    return len(part) < GENERIC_MIN or all(len(p) < PIECE_MIN or not _mixed(p) for p in _PIECES.split(part))
+
+
 def _generic(m: re.Match) -> str:
     run = m[0]
-    if not (_LETTER.search(run) and _DIGIT.search(run)):
+    if not _mixed(run):
         return run
-    if "/" in run and all(len(p) < GENERIC_MIN for p in _PIECES.split(run)):
+    if _AWS_SECRET.fullmatch(run) and ("+" in run or (_UPPER.search(run) and _LOWER.search(run))):
+        return MASK                                 # khoá bí mật AWS, kể cả khi `/` cắt nó thành phần ngắn
+    if "/" in run and all(_word_like(p) for p in run.split("/")):
         return run                                  # đường dẫn
     return MASK
 
@@ -139,6 +161,7 @@ def _named(text: str) -> str:
     text = _BEARER.sub(lambda m: m[1] + MASK, text)          # trước luật `:`: `Authorization: Bearer 'v'`
     text = _NAMED_EQ.sub(lambda m: m[1] + MASK, text)        # trước luật `:`: `Authorization: Token token="v"`
     text = _NAMED_COLON.sub(lambda m: m[1] + MASK, text)
+    text = _NAMED_COMMA.sub(lambda m: m[1] + MASK, text)
     text = _LONG_FLAG.sub(lambda m: m[1] + MASK, text)
     text = _USER.sub(lambda m: m[1] + MASK if ":" in m[2] else m[0], text)
     text = _SHORT_P.sub("-p" + MASK, text)
@@ -264,7 +287,7 @@ class _Book:
         self.entries: deque[dict] = deque(maxlen=ENTRIES_MAX)
         self.counts: Counter[str] = Counter()
         self.deadline, self.bytes_left = deadline, total_bytes
-        self.budget: str | None = None          # "bytes" hay "time" khi đã ngừng đọc vì hết ngân sách
+        self.budget: str | None = None          # "bytes", "time" hay "chars" khi đã ngừng vì hết ngân sách
         self.group()
 
     def late(self) -> bool:
@@ -390,7 +413,8 @@ def build(run_id: str, cwd: Path, session_ids: list[str], *, projects: Path | No
     missing, unreadable (mã không phải UUID, liên kết mềm, không phải tệp thường, lỗi đọc) hay truncated (quá
     `max_bytes`, hết ngân sách byte hay hạn giờ giữa tệp: chỉ các dòng đã đọc) hay skipped (ngân sách hết trước
     khi tới tệp này). Ngân sách của cả lần dựng: `total_bytes` byte và hạn `deadline` (giá trị `time.monotonic()`,
-    xem mỗi DEADLINE_EVERY dòng); hết thì `budget` là "bytes" hay "time", ngược lại None."""
+    xem mỗi DEADLINE_EVERY dòng và trước khi che mỗi mục) và MASK_CHARS ký tự đem che; hết thì `budget` là "bytes",
+    "time" hay "chars" (các mục chưa kịp che có tóm tắt là tên công cụ), ngược lại None."""
     projects = Path.home() / ".claude" / "projects" if projects is None else Path(projects)
     book, sessions, done = _Book(deadline, total_bytes), [], set()
     try:
@@ -422,10 +446,20 @@ def build(run_id: str, cwd: Path, session_ids: list[str], *, projects: Path | No
     finally:
         if folder is not None:
             os.close(folder)
-    entries = list(book.entries)
-    for e in entries:           # che chỉ các mục còn giữ (≤ ENTRIES_MAX)
+    entries, masked = list(book.entries), 0
+    for e in entries:           # che chỉ các mục còn giữ (≤ ENTRIES_MAX), trong hạn giờ và trần ký tự
         e["ts"] = None if e["ts"] is None else _short(e["ts"])
-        e["summary"] = e["tool"] if e["summary"] is None else _clean_summary(e["summary"])
+        raw, e["summary"] = e["summary"], e["tool"]       # không bao giờ để lại một tóm tắt chưa che
+        if raw is None:
+            continue
+        if deadline is not None and time.monotonic() >= deadline:
+            book.budget = "time"
+        elif masked + len(raw) > MASK_CHARS:
+            book.budget = "chars"
+        if book.budget in ("time", "chars"):
+            continue
+        masked += len(raw)
+        e["summary"] = _clean_summary(raw)
     return {"source": SOURCE, "sessions": sessions, "entries": entries, "counts": dict(book.counts),
             "budget": book.budget}
 
