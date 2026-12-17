@@ -857,3 +857,184 @@ def test_masking_stops_for_good_at_the_cap(where, monkeypatch):
     monkeypatch.setattr(ledger, "MASK_CHARS", 100)
     out = ledger.build("wf-1", cwd, [SID], projects=projects)
     assert [e["summary"] for e in out["entries"]] == ["Bash", "Bash", "ls c"] and out["budget"] == "chars"
+
+
+# ---------------------------------------------------------------- vòng sửa 5
+
+# ba loại bí mật: có ký hiệu, cụm từ không có số, ngắn. Một chuỗi dài toàn chữ và số che giấu lỗi (luật chung bắt nó).
+SECRETS5 = ["xK9#mP2$vL5@nQ8!wR3^tY6z", "correct-horse-battery-staple", "Hq7Zr2Lk9Wx4"]
+SQ, DQ = "'\\''", "'\"'\"'"       # hai cách viết một dấu ' trong kịch bản nằm trong '…'
+QUOTE_FORMS = [                   # (lệnh, chữ sau giá trị phải còn thấy)
+    ("python3 -c 'API_KEY = b" + SQ + "{s}" + SQ + "; run(API_KEY)' && git push origin main",
+     " run(API_KEY)' && git push origin main"),
+    ("python3 -c 'API_KEY = b" + DQ + "{s}" + DQ + "; run(API_KEY)' && git push origin main",
+     " run(API_KEY)' && git push origin main"),
+    ("ssh host 'export DB_PASS=" + SQ + "{s}" + SQ + " && ./run'", " && ./run'"),
+    ("ssh host 'export DB_PASS=" + DQ + "{s}" + DQ + " && ./run'", " && ./run'"),
+    *((f"python3 - <<'EOF'\nNAME_KEY = {p}{q}{{s}}{q} | x\nEOF", " | x")
+      for p in ("", "r", "b", "f") for q in ('"""', "'''")),
+    ("python3 - <<'EOF'\ntoken=f'{{p}}''{s}' | x\nEOF", " | x"),
+    ("python3 - <<'EOF'\ntoken='{{p}}''{s}' | x\nEOF", " | x"),
+    ("ssh h 'tool --password " + SQ + "{s}" + SQ + " db'", " db'"),
+    ("ssh h 'tool --password " + DQ + "{s}" + DQ + " db'", " db'"),
+    ("ssh h 'mysql -p" + SQ + "{s}" + SQ + " db'", " db'"),
+    ("python3 -c 'd = {{\"password\": " + SQ + "{s}" + SQ + "}}; run(d)'", " run(d)'"),
+    ("ssh h 'curl -u " + SQ + "me:{s}" + SQ + " https://x'", " https://x'"),
+    # phần B: tiền tố chuỗi cùng nháy thoát, và sau `:`
+    ('python3 -c "q.add_header(\\"Authorization\\", f\\"token {s}\\")" && git push origin main',
+     " && git push origin main"),
+    ('python3 -c "API_KEY=f\\"pw {s}\\"" && git push origin main', " && git push origin main"),
+    ('python3 - <<\'EOF\'\nh = {{"Authorization": f"token {s}"}} | x\nEOF', "} | x"),
+    ("python3 - <<'EOF'\nh = {{'password': r'{s}'}} | x\nEOF", "} | x"),
+    ('python3 - <<\'EOF\'\nh = {{"X-Api-Key": b"{s}"}} | x\nEOF', "} | x"),
+    ('python3 -c "h = {{\\"Authorization\\": f\\"token {s}\\"}}" && git push', " && git push"),
+    ('python3 -c "q.add_header(\\"Authorization\\", f\\"token {s}\\"); run(q)"', '); run(q)"'),
+    # giá trị có khoảng trắng: dạng nháy phải khớp trọn, phần dính liền (tới khoảng trắng) không đủ
+    *((f"python3 -c 'API_KEY = {p}{q}token {{s}}{q} | x'", " | x'")
+      for p in ("", "f") for q in (SQ, DQ, 3 * SQ, 3 * DQ, '"""')),
+    ('python3 -c "API_KEY = f\'\'\'token {s}\'\'\' | x"', ' | x"'),
+    ('python3 -c "API_KEY = rb\\"\\"\\"token {s}\\"\\"\\" | x"', ' | x"'),
+    ('PASSWORD = """token {s}\nrest"""', "rest"),                              # nháy ba đóng ở dòng khác
+    # tên cũng nằm trong nháy ghép
+    ("python3 -c 'd = {{" + DQ + "password" + DQ + ": " + DQ + "token {s}" + DQ + "}} | x'", "} | x'"),
+    ("python3 -c 'os.environ[" + DQ + "API_KEY" + DQ + "] = " + DQ + "token {s}" + DQ + " | x'", " | x'"),
+    ("python3 -c 'q.add_header(" + SQ + "Authorization" + SQ + ", " + SQ + "token {s}" + SQ + ") | x'", ") | x'"),
+    ("python3 -c 'q.add_header(" + DQ + "Authorization" + DQ + ", " + DQ + "token {s}" + DQ + ") | x'", ") | x'"),
+]
+
+
+def shown(where, command):
+    """Tóm tắt trên đĩa và qua MCP của một lệnh Bash."""
+    from agent_bridge import gateway
+    cwd, projects, folder = where
+    put(folder, SID, [use("t1", "Bash", {"command": command})])
+    path = ledger.write("wf-1", ledger.build("wf-1", cwd, [SID], projects=projects))
+    return (json.loads(path.read_text())["entries"][0]["summary"],
+            gateway._clean(gateway._commands("wf-1", {}))["commands"][0]["summary"])
+
+
+@pytest.mark.parametrize("secret", SECRETS5)
+@pytest.mark.parametrize("form,after", QUOTE_FORMS)
+def test_spliced_and_prefixed_quotes_hide_the_whole_value(where, form, after, secret):
+    """Vòng sửa 5 (phán quyết A, B): nháy ghép `'\\''`, `'"'"'`, nháy ba, chuỗi nối liền, tiền tố chuỗi cùng nháy thoát:
+    cả giá trị bị che trên đĩa và qua MCP, chữ sau giá trị còn thấy."""
+    for out in shown(where, form.format(s=secret)):
+        assert secret not in out and secret[-6:] not in out and "***" in out, out
+        assert after in out, out
+
+
+@pytest.mark.parametrize("command,masked", [
+    # nháy đóng của lớp ngoài không phải một mảnh giá trị nữa: không lặp qua các mảnh nháy dính liền
+    ("""API_KEY="S"' && git push 'x'""", """API_KEY=***' && git push 'x'"""),
+    ("""bash -c 'API_KEY="S"'; git push origin 'x'""", """bash -c 'API_KEY=***'; git push origin 'x'"""),
+    ("""bash -c 'API_KEY="S"'&&git push origin x""", """bash -c 'API_KEY=***'&&git push origin x"""),
+    ("""python3 -c 'API_KEY=b"S"';ls x""", """python3 -c 'API_KEY=***';ls x"""),
+    ("""python3 -c 'API_KEY = r\"\"\"S\"\"\"'; git push origin main""",
+     """python3 -c 'API_KEY = ***'; git push origin main"""),
+    # `'\\''` hay nháy ba ở đây đóng một giá trị rỗng, không mở giá trị mới
+    ("ssh h 'grep '\\''token='\\'' f && git push origin main'",
+     "ssh h 'grep '\\''token=***' f && git push origin main'"),
+    ("ssh h 'echo '\\''token='\\''; git push origin main'", "ssh h 'echo '\\''token=***'; git push origin main'"),
+    ('bash -c "export TOKEN=""" && git push origin main', 'bash -c "export TOKEN=***" && git push origin main'),
+    ('h.set("password", ab\\S)', 'h.set("password", ***)'),         # phần B: giá trị trần có `\\`
+])
+def test_a_closing_quote_never_hides_the_next_command(command, masked):
+    assert ledger.mask_assignments(command) == masked
+
+
+@pytest.mark.parametrize("secret", [";kQ2#mW7pL!xR", "&kQ2mW7pLxRv", ")kQ2#mW7pL!xR"])
+@pytest.mark.parametrize("form", ["DB_PASS=" + SQ + "{s}" + SQ, "DB_PASS=" + DQ + "{s}" + DQ, "DB_PASS='''{s}'''",
+                                  "DB_PASS=f'{{p}}''{s}'", "DB_PASS='{{p}}''{s}'"])
+def test_a_secret_that_starts_with_punctuation_is_not_code(form, secret):
+    """Nháy theo sau là dấu câu chỉ là nháy đóng khi phần tới khoảng trắng giống mã (`';ls x`)."""
+    command = "ssh h 'export " + form.format(s=secret) + " && ./run'"
+    assert ledger.mask_assignments(command) == "ssh h 'export DB_PASS=*** && ./run'"
+
+
+@pytest.mark.parametrize("command", [
+    'requests.get(u,token=f"{a}",headers={"Authorization": "token Hq7Zr2Lk9Wx4"})',
+    'connect(token=f"{a}",password = "Hq7Zr2Lk9Wx4")',
+    'connect(token="a"\'b\',password= "Hq7Zr2Lk9Wx4")',
+    """curl -H 'Authorization: Token token=f"a"'Hq7Zr2Lk9Wx4'' x"""])       # luật `:` sau luật `=` giữ dấu dính liền
+def test_glued_text_never_swallows_the_next_name(command):
+    """Phần dính liền sau một chuỗi có tiền tố bị che tới khoảng trắng, nhưng chỉ sau khi mọi luật có tên đã chạy: nếu
+    không, tên của giá trị kế tiếp mất và giá trị đó lộ."""
+    assert "Hq7Zr2Lk9Wx4" not in ledger.mask_assignments(command)
+
+
+@pytest.mark.parametrize("unit", [
+    "token='\\''x ", "token='\"'\"'x ", 'token="""x ', "token=b'''x ", "token=''", "token=f'a''b", '"auth": f\\"x ',
+    '"auth", b\'\\\'\'x ', "token=''';", "-u '\\''a:", "token=\"\"'a=", "'\\''", "'\"'\"'", '"""', "f'"])
+def test_round5_forms_stay_linear(unit):
+    import time
+    for text in ((unit * 32000)[:ledger.INPUT_MAX], ("token=" + unit * 32000)[:ledger.INPUT_MAX]):
+        best = 1.0
+        for _ in range(3):
+            t = time.monotonic()
+            ledger._clean_summary(text)
+            best = min(best, time.monotonic() - t)
+        assert best < 0.1
+
+
+def _tool_line(names):
+    return json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": n} for n in names]}},
+                      ensure_ascii=False) + "\n"
+
+
+def test_the_deadline_holds_after_the_byte_budget_ran_out(where):
+    """Vòng sửa 5 (phán quyết C): tệp cuối bị ngân sách byte cắt vẫn được xem hạn giờ khi đọc; lý do đầu tiên giữ."""
+    import time
+    cwd, projects, folder = where
+    line = _tool_line(["\x7f" * 110])
+    (folder / f"{SID}.jsonl").write_text("{}\n")
+    (sub(folder) / "agent-1.jsonl").write_text(line * 40_000)
+    start = time.monotonic()
+    out = ledger.build("wf-1", cwd, [SID], projects=projects, deadline=start + 0.3,
+                       total_bytes=len(line.encode()) * 39_000)
+    took = time.monotonic() - start
+    assert took < 1.3 and out["budget"] == "bytes" and out["sessions"][1]["state"] == "truncated", took
+    assert 0 < sum(out["counts"].values()) < 39_000         # dừng giữa tệp vì hạn giờ, không phải vì hết dòng
+
+
+@pytest.mark.parametrize("per_line", [1000, 99])
+def test_the_deadline_is_checked_between_blocks(where, per_line):
+    """Vòng sửa 5 (phán quyết C): nhiều khối tool_use mỗi dòng: hạn giờ được xem mỗi 100 khối, đếm qua các dòng (99 khối
+    mỗi dòng cũng vậy), không chỉ mỗi 1.000 dòng."""
+    import time
+    cwd, projects, folder = where
+    (folder / f"{SID}.jsonl").write_text(_tool_line(["\x7f" * 110] * per_line) * (40_000 // per_line))
+    start = time.monotonic()
+    out = ledger.build("wf-1", cwd, [SID], projects=projects, deadline=start + 0.3)
+    took = time.monotonic() - start
+    assert took < 1.3 and out["budget"] == "time" and out["sessions"][0]["state"] == "truncated", took
+    assert 0 < sum(out["counts"].values()) < 39_000
+
+
+def test_late_keeps_the_first_reason():
+    book = ledger._Book(0.0, 10)
+    book.budget = "bytes"
+    assert book.late() is True and book.budget == "bytes"
+    book = ledger._Book(0.0, 10)
+    assert book.late() is True and book.budget == "time"
+    assert ledger._Book(None, 10).late() is False
+
+
+@pytest.mark.parametrize("part,masked", [
+    ("Kq7Zr2Lk", True), ("Kq7Zr2Lk9W", True), ("Kq7Zr2Lk9Wx", True),           # 8, 10, 11 ký tự, đủ ba loại
+    ("Kq7Zr2L", False),                                                        # 7 ký tự: dưới PIECE_MIN
+    ("KQ7ZR2LK", False), ("RELEASE2026", False),                               # không có chữ thường: còn thấy
+    ("kq7zr2lk", False), ("KqzZrxLkWx", False)])                               # không chữ hoa; không số
+def test_base64_part_rule_is_pinned(part, masked):
+    """Vòng sửa 5 (phán quyết E): một phần `/` dài ≥ 8 có đủ chữ hoa, chữ thường và số làm cả dãy bị che; thiếu một
+    loại, hay ngắn hơn 8, thì là đường dẫn."""
+    text = f"ls builds/out/{part}/v2/logs"
+    assert ledger.mask_assignments(text) == ("ls ***" if masked else text)
+
+
+def test_evidence_docstring_says_which_summaries_are_bare():
+    """Vòng sửa 5 (phán quyết D): che mới nhất trước, nên các mục cũ nhất mang tên công cụ; "bytes" cũng có thể đi cùng
+    việc ngừng che."""
+    from agent_bridge import gateway
+    doc = " ".join(gateway.get_execution_evidence.__doc__.split())
+    assert "the oldest summaries are only the tool name" in doc and "last summaries" not in doc
+    assert '"bytes"' in doc and "masking may also have stopped" in doc

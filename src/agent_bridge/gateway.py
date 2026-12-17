@@ -2008,9 +2008,9 @@ def get_execution_evidence(*, run_id: str) -> dict:
     made inside the executor's subagents are included when their transcript files exist, and are still self-reported),
     commands_counts (calls per tool), commands_sessions (each transcript file read: its number, the number of its
     parent session for a subagent, its state; "skipped" when the server's reading budget ran out first),
-    commands_budget ("bytes" or "time" when the server stopped reading the transcripts early, so later calls are
-    missing, and "time" or "chars" also when it stopped masking, so the last summaries are only the tool name;
-    otherwise null), commands_source (the label, or why there is no ledger), and no network log."""
+    commands_budget (null, or the first limit the server hit: "bytes" means later calls may be missing, and masking
+    may also have stopped; "time" the same; "chars" that masking stopped; when masking stops, the oldest summaries
+    are only the tool name), commands_source (the label, or why there is no ledger), and no network log."""
     r, res = _run(run_id), _result_file(run_id) or {}
     host, entry = _book_entry(run_id, r)
     if host:

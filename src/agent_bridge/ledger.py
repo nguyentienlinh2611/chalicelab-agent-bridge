@@ -44,6 +44,7 @@ MAX_BYTES = 20_000_000      # byte đọc tối đa của một tệp bản ghi 
 TOTAL_BYTES = 40_000_000    # byte đọc tối đa cho cả một lần dựng (mọi phiên, mọi tệp subagent)
 MASK_CHARS = 8_000_000      # ký tự đem che tối đa trong một lần dựng; quá trần thì tóm tắt là tên công cụ
 DEADLINE_EVERY = 1000       # dòng giữa hai lần xem hạn giờ
+DEADLINE_BLOCKS = 100       # khối `message.content` (đếm qua các dòng của một tệp) giữa hai lần xem hạn giờ
 NAME_CUT = 256              # ký tự tên công cụ xét trước khi làm sạch
 ENTRIES_MAX = 2000          # mục giữ lại (những mục cuối)
 SUMMARY_MAX = 2000          # ký tự mỗi `summary`
@@ -78,26 +79,56 @@ _WORDS = r"token|secret|pass|key|auth|cookie|session|credential|sig"     # sig: 
 _NAME = r"(?<![\w-])(?=[\w-]*?(?:" + _WORDS + r"))[\w-]++"
 # Nháy không đóng cũng là giá trị (tới chỗ dãy dừng): mẫu không bao giờ thất bại sau một lần quét dài, nên một dòng
 # toàn `token=\"x ` vẫn che trong thời gian tuyến tính.
-_QUOTED = r"\"(?:[^\"\\\n]|\\.)*+\"?|'[^'\n]*+'?"
+_IN_SINGLE, _IN_DOUBLE, _IN_ESCAPED = r"[^'\n]*+", r"(?:[^\"\\\n]|\\.)*+", r"(?:[^\"\\\n]|\\[^\"\n])*+"
+# Khoảng trắng, hay dấu câu rồi mã tới khoảng trắng: dấu nháy đứng trước đó đóng một chuỗi chứ không mở giá trị
+# (`grep '\''token='\'' f && …`, `API_KEY="v"';ls x`). Tập ký tự hẹp có chủ ý: một bí mật mở đầu bằng dấu câu và có ký
+# hiệu khác (`'\'';x!9#…`) không phải mã, nên vẫn là giá trị.
+_CODE = r"(?:\s|$|[;&|),\]}][\w./()\[\]{},;:&|=$*-]*+(?:\s|$))"
+
+
+def _between(mark: str, inside: str) -> str:
+    """Giá trị giữa hai dấu `mark` viết bằng nhiều ký tự. Không có dấu đóng trên cùng dòng thì không khớp (trừ khi giá
+    trị chạy tới hết dòng): rơi về hai dạng thường, phần còn lại do _GLUED lo."""
+    return f"{mark}(?!{_CODE}){inside}(?:{mark}|(?![^\\n]))"
+
+
+# `'\''` và `'"'"'` là một dấu ' trong kịch bản nằm trong '…' (`ssh h '…'`, `python3 -c '…'`); ba dấu liền là nháy ba
+# của Python
+_SPLICES = [mark for one in (r"'\\''", r"'\"'\"'") for mark in (f"(?:{one}){{3}}", one)]
+_QUOTED = "|".join([*(_between(mark, _IN_SINGLE) for mark in _SPLICES),
+                    _between(r"\"\"\"", _IN_DOUBLE), _between("'''", _IN_SINGLE),
+                    r"\"" + _IN_DOUBLE + r"\"?", "'" + _IN_SINGLE + "'?"])
 _OP = r"(?![-<>|;&])"         # một giá trị không bao giờ là cờ kế tiếp hay toán tử shell (`<<<`, `<`, `|`, `;`, `&`, `>`)
-_STR_PREFIX = r"[fFbBrRuU]{0,2}"      # tiền tố chuỗi Python (f"…", b"…", rb"…") trước giá trị trong nháy
-_VALUE = r"(?:\\?" + _STR_PREFIX + r"(?:" + _QUOTED + r")|[^\s\"']\S*+|(?=\s|$))"
+# giá trị trong nháy, có thể có tiền tố chuỗi Python (f"…", b"…", rb"…"); sau tiền tố, nháy có `\` trước (`f\"…\"` trong
+# `python3 -c "…"`) đóng ở `\"` kế tiếp, để mã sau nó trong cùng chuỗi `-c` còn thấy
+_STRING = (r"(?:\\?[fFbBrRuU]{1,2}(?:" + _between(r"(?:\\\"){3}", _IN_ESCAPED) + "|" + _between(r"\\\"", _IN_ESCAPED)
+           + r"|\\?(?:" + _QUOTED + r"))|\\?(?:" + _QUOTED + "))")
+_VALUE = r"(?:" + _STRING + r"|[^\s\"']\S*+|(?=\s|$))"
 _WORD_VALUE = r"(?:" + _QUOTED + r"|[^\s\"']\S*+)"
-_SEP_PREFIX = r"[\\\"'\]]{0,4}[ \t]*"     # nháy, `]`, `\` (JSON trong chuỗi shell: `{\"password\":\"v\"}`) trước dấu
+# nháy, `]`, `\` trước dấu (JSON trong chuỗi shell: `{\"password\":\"v\"}`; dài nhất là `'"'"']`)
+_SEP_PREFIX = r"[\\\"'\]]{0,6}[ \t]*"
 # tên kiểu tiêu đề hay khoá, rồi `:`: giá trị là chuỗi trong nháy (có thể có `\` trước), hay phần còn lại tới dấu nháy
 # hay hết dòng
-_NAMED_COLON = re.compile(r"(?i)(" + _NAME + _SEP_PREFIX + r":[ \t]*)(?:\\?(?:" + _QUOTED + r")|[^\"'\n]*)")
+_NAMED_COLON = re.compile(r"(?i)(" + _NAME + _SEP_PREFIX + r":[ \t]*)(?:" + _STRING + r"|[^\"'\n]*)")
 # tên rồi `=` (gán trong shell, khoá dict, tham số URL `?token=`): giá trị là chuỗi trong nháy hay một từ
 _NAMED_EQ = re.compile(r"(?i)(" + _NAME + _SEP_PREFIX + r"=[ \t]*)" + _VALUE)
 _BEARER = re.compile(r"(?i)(?<![\w-])(bearer[ \t]+)(?:" + _QUOTED + r"|[^\s\"'*]++)")
 _LONG_FLAG = re.compile(r"(?i)(?<!\S)(--(?=[\w-]*?(?:token|api-?key|secret|pass|auth|credential|sig))[\w-]++"
                         r"(?:[ \t]+(?:<<<[ \t]*)?|<<<[ \t]*))" + _OP + _WORD_VALUE)   # `--with-token <<< v`, `<<<v`
 # tên trong nháy, rồi `,` (tiêu đề truyền làm hai đối số: `add_header("Authorization","token v")`); nháy có thể có
-# `\` trước (JSON trong `python3 -c "…"`), giá trị có thể có tiền tố chuỗi (`f"token v"`)
-_NAMED_COMMA = re.compile(r"(?i)(\\?[\"']" + _NAME + r"\\?[\"'][ \t]*,[ \t]*)(?:\\?" + _STR_PREFIX + r"(?:"
-                          + _QUOTED + r")|[^\s\"',)\\]++)")
+# `\` trước (JSON trong `python3 -c "…"`) hay là `'\''`, `'"'"'`
+_NAMED_COMMA = re.compile(r"(?i)(\\?[\"']" + _NAME + r"[\\\"']{1,6}[ \t]*,[ \t]*)(?:" + _STRING + r"|[^\s\"',)]++)")
 _USER = re.compile(r"(?<!\S)(-u[ \t]*|--user(?:=|[ \t]+))(" + _WORD_VALUE + ")")
-_SHORT_P = re.compile(r"(?<!\S)-p(?=\S)" + _VALUE)
+_SHORT_P = re.compile(r"(?<!\S)(-p)(?=\S)" + _VALUE)
+# Phần dính liền sau một giá trị trong nháy (`f'{p}''v'`, `"a"'v'`, `b"a"v`) cũng là giá trị, tới khoảng trắng. Nó chỉ
+# được đánh dấu (_GLUE sau MASK) rồi bỏ khi mọi luật có tên đã chạy: bỏ ngay thì tên của một giá trị kế tiếp dính ở đó
+# (`f(token=f"{a}",headers={"Authorization": "v"})`) mất theo, và giá trị đó lộ.
+_GLUE = "\0"
+_OPENED = re.compile(r"\\?(?:[fFbBrRuU]{1,2}\\?)?[\"']")
+_GLUED = re.compile(r"\\?[\"'][\\\"']*+(?!" + _CODE + ")")          # một mảnh nháy nữa mở ra
+_CLOSED = re.compile(r"\\?[\"'][\\\"']*+(?=" + _CODE + ")")         # dấu đóng của lớp ngoài
+_SPACE = re.compile(r"\s")
+_GLUE_END = re.compile(re.escape(MASK + _GLUE) + r"\S*+")
 # Luật theo đoạn lệnh (đoạn = giữa `;`, `&`, `|`, xuống dòng): chỉ trong đoạn mở đầu bằng một chương trình đã biết
 # nhận mật khẩu ở cờ ngắn, nên `mkdir -p`, `ssh -p 22`, `cp -a` không bị đụng.
 _SEGMENT_SPLIT = re.compile(r"([;&|\n])")
@@ -156,23 +187,42 @@ def _generic(m: re.Match) -> str:
 
 def _segment(seg: str) -> str:
     if _SEGMENT_TOOL.match(seg):
-        seg = _SEGMENT_FLAG.sub(lambda m: m[1] + MASK, seg)
+        seg = _SEGMENT_FLAG.sub(_hide, seg)
     c = _CONFIG.search(seg)
     if c:
-        seg = seg[:c.end()] + _CONFIG_PAIR.sub(lambda m: m[1] + MASK, seg[c.end():])
+        seg = seg[:c.end()] + _CONFIG_PAIR.sub(_hide, seg[c.end():])
     return seg
 
 
+def _hide(m: re.Match, word: bool = False) -> str:
+    """m[1] giữ lại, phần sau nó là giá trị: che, và đánh dấu (_GLUE) khi chữ dính liền sau nó cũng là giá trị: sau một
+    chuỗi trong nháy còn một mảnh nháy nữa; hay (word: luật `=` và `-p`) giá trị là một từ không mở đầu bằng nháy
+    (`b"a"v`); hay giá trị kết thúc bằng một phần đã đánh dấu."""
+    value = m[0][len(m[1]):]
+    if word and value.lstrip("\\")[:1] not in ('"', "'"):
+        glued = not _CLOSED.match(m.string, m.end())
+    else:
+        glued = _OPENED.match(value) and _GLUED.match(m.string, m.end())
+    if glued or (_GLUE in value and not _SPACE.search(value.rpartition(_GLUE)[2])):
+        return m[1] + MASK + _GLUE
+    return m[1] + MASK
+
+
+def _hide_word(m: re.Match) -> str:
+    return _hide(m, True)
+
+
 def _named(text: str) -> str:
-    text = _BEARER.sub(lambda m: m[1] + MASK, text)          # trước luật `:`: `Authorization: Bearer 'v'`
-    text = _NAMED_EQ.sub(lambda m: m[1] + MASK, text)        # trước luật `:`: `Authorization: Token token="v"`
-    text = _NAMED_COLON.sub(lambda m: m[1] + MASK, text)
-    text = _NAMED_COMMA.sub(lambda m: m[1] + MASK, text)
-    text = _LONG_FLAG.sub(lambda m: m[1] + MASK, text)
-    text = _USER.sub(lambda m: m[1] + MASK if ":" in m[2] else m[0], text)
-    text = _SHORT_P.sub("-p" + MASK, text)
+    text = _BEARER.sub(_hide, text)          # trước luật `:`: `Authorization: Bearer 'v'`
+    text = _NAMED_EQ.sub(_hide_word, text)   # trước luật `:`: `Authorization: Token token="v"`
+    text = _NAMED_COLON.sub(_hide, text)
+    text = _NAMED_COMMA.sub(_hide, text)
+    text = _LONG_FLAG.sub(_hide, text)
+    text = _USER.sub(lambda m: _hide(m) if ":" in m[2] else m[0], text)
+    text = _SHORT_P.sub(_hide_word, text)
     parts = _SEGMENT_SPLIT.split(text)
-    return "".join(_segment(p) if i % 2 == 0 else p for i, p in enumerate(parts))
+    text = "".join(_segment(p) if i % 2 == 0 else p for i, p in enumerate(parts))
+    return _GLUE_END.sub(MASK, text)
 
 
 def mask_assignments(text: str, generic: bool = True) -> str:
@@ -298,9 +348,11 @@ class _Book:
         self.group()
 
     def late(self) -> bool:
-        if self.budget is None and self.deadline is not None and time.monotonic() >= self.deadline:
-            self.budget = "time"
-        return self.budget == "time"
+        """Đã tới hạn giờ chưa, dù ngân sách nào hết trước; `budget` giữ lý do đầu tiên."""
+        if self.deadline is None or time.monotonic() < self.deadline:
+            return False
+        self.budget = self.budget or "time"
+        return True
 
     def read(self, dir_fd: int, name: str, max_bytes: int) -> tuple[str, bytes]:
         """Như `_read_at`, trong ngân sách: hết giờ hay hết byte thì `skipped` (không mở tệp); tệp bị ngân sách byte
@@ -348,6 +400,7 @@ class _Book:
 
     def parse(self, label: str, raw: bytes) -> bool:
         """Đọc các dòng; trả False khi hạn giờ tới giữa chừng (phần còn lại không đọc)."""
+        blocks = 0
         for n, line in enumerate(_lines(raw), 1):
             if n % DEADLINE_EVERY == 0 and self.late():
                 return False
@@ -364,6 +417,9 @@ class _Book:
             if not isinstance(content, list):
                 continue
             for b in content:
+                blocks += 1
+                if blocks % DEADLINE_BLOCKS == 0 and self.late():
+                    return False
                 if not isinstance(b, dict):
                     continue
                 if b.get("type") == "tool_use" and d["type"] == "assistant":
@@ -420,8 +476,9 @@ def build(run_id: str, cwd: Path, session_ids: list[str], *, projects: Path | No
     missing, unreadable (mã không phải UUID, liên kết mềm, không phải tệp thường, lỗi đọc) hay truncated (quá
     `max_bytes`, hết ngân sách byte hay hạn giờ giữa tệp: chỉ các dòng đã đọc) hay skipped (ngân sách hết trước
     khi tới tệp này). Ngân sách của cả lần dựng: `total_bytes` byte và hạn `deadline` (giá trị `time.monotonic()`,
-    xem mỗi DEADLINE_EVERY dòng và trước khi che mỗi mục) và MASK_CHARS ký tự đem che; hết thì `budget` là "bytes",
-    "time" hay "chars" (các mục chưa kịp che có tóm tắt là tên công cụ), ngược lại None."""
+    xem mỗi DEADLINE_EVERY dòng, mỗi DEADLINE_BLOCKS khối và trước khi che mỗi mục) và MASK_CHARS ký tự đem che; hết thì
+    `budget` là lý do đầu tiên, "bytes", "time" hay "chars" (các mục chưa kịp che, cũ nhất, có tóm tắt là tên công cụ),
+    ngược lại None."""
     projects = Path.home() / ".claude" / "projects" if projects is None else Path(projects)
     book, sessions, done = _Book(deadline, total_bytes), [], set()
     try:
