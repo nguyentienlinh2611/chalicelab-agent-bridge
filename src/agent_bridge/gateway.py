@@ -165,6 +165,10 @@ LEDGER_MISSING = "no command ledger for this run"
 LEDGER_PENDING = "no command ledger for this run yet: the server writes it when it closes the run"
 LEDGER_FAILED = "no command ledger for this run: the server could not build it ({error})"
 LEDGER_UNREADABLE = "the command ledger of this run could not be read"
+# G2: sổ có mà không phiên nào được ghi (cổng chỉ ghi dòng session_id khi một việc kết thúc; cổng chết giữa bước thì
+# không có dòng): không biết người làm đã chạy gì, khác hẳn "không chạy lệnh nào"
+LEDGER_NO_SESSION = ("no executor session was recorded for this run, so the commands it ran are unknown; this does "
+                     "not mean it ran none")
 BOOK_UNREADABLE = ("the run book on the server has an entry that cannot be read (run {run_id}), so the server cannot tell "
                    "what that run changed and refuses new host runs. The user runs python -m agent_bridge.gateway "
                    "finish {run_id} at the machine to see what to do")
@@ -1978,7 +1982,11 @@ def _commands(run_id: str, final: object) -> dict:
     """Sổ lệnh của run (Task 15) cho get_execution_evidence. Nhãn là hằng của server, không bao giờ lấy từ tệp: người
     làm ghi được tệp, nên chỉ các trường đã biết, đúng kiểu, có trần mới ra. Như `gate_log`, mã phiên không ra MCP:
     mỗi phiên là một số thứ tự (`session`, từ 1, theo `commands_sessions`). Chữ trong sổ đã che lúc ghi và được
-    `_clean` che thêm lần nữa."""
+    `_clean` che thêm lần nữa. Không có sổ, hay sổ không có phiên nào (G2): `commands` là None và `commands_source`
+    nói vì sao; danh sách rỗng chỉ ra khi sổ có ít nhất một phiên (`state` của từng phiên nói tệp có đọc được không)."""
+    def none(reason: str) -> dict:
+        return {"commands": None, "commands_counts": None, "commands_sessions": None, "commands_source": reason,
+                "commands_budget": None}
     data = ledger.read(run_id)
     if data is not None:
         number: dict[str, int] = {}
@@ -1987,6 +1995,8 @@ def _commands(run_id: str, final: object) -> dict:
             if isinstance(x, dict) and isinstance(x.get("session_id"), str) and x["session_id"] not in number:
                 number[x["session_id"]] = len(number) + 1
                 rows.append(x)
+        if not rows:
+            return none(LEDGER_NO_SESSION)
 
         def num(v: object) -> int | None:
             return number.get(v) if isinstance(v, str) else None
@@ -2001,7 +2011,7 @@ def _commands(run_id: str, final: object) -> dict:
                 summary, cut = summary[:SUMMARY_CUT], True
             commands.append({"ts": _str(e.get("ts"), ledger.NAME_MAX), "session": num(e.get("session_id")),
                              "tool": _str(e.get("tool"), ledger.TOOL_MAX), "summary": summary,
-                             "error": e.get("error") is True, "hook_denied": e.get("hook_denied") is True})
+                             "error": e.get("error") is True})
         counts = {_str(k, ledger.TOOL_MAX): v for k, v in list(data["counts"].items())[:ledger.COUNTS_MAX + 1]
                   if isinstance(v, int) and not isinstance(v, bool)}
         return {"commands": commands, "commands_counts": counts, "commands_sessions": sessions,
@@ -2016,8 +2026,7 @@ def _commands(run_id: str, final: object) -> dict:
         reason = LEDGER_FAILED.format(error=runs.plain_line(final["ledger_error"])[:100])
     else:
         reason = LEDGER_MISSING
-    return {"commands": None, "commands_counts": None, "commands_sessions": None, "commands_source": reason,
-            "commands_budget": None}
+    return none(reason)
 
 
 @tool(read_only=True, title="Execution evidence")
@@ -2030,14 +2039,16 @@ def get_execution_evidence(*, run_id: str) -> dict:
     the user's account on the primary repository while the run was open, read at close with GET calls only; checked
     false means it could not be read and complete false that a list was cut, never that nothing was written;
     issue_updated items are not writes), commands (the last 500 tool calls of the executor: command, file path or URL,
-    each cut to 300 characters (commands_summary_cut says when one was), with error and hook_denied flags;
+    each cut to 300 characters (commands_summary_cut says when one was), with an error flag;
     self-reported, read from the executor's own session transcript, which it could alter, with secrets masked; calls
     made inside the executor's subagents are included when their transcript files exist, and are still self-reported),
     commands_counts (calls per tool), commands_sessions (each transcript file read: its number, the number of its
     parent session for a subagent, its state; "skipped" when the server's reading budget ran out first),
     commands_budget (null, or the first limit the server hit: "bytes" means later calls may be missing, and masking
     may also have stopped; "time" the same; "chars" that masking stopped; when masking stops, the oldest summaries
-    are only the tool name), commands_source (the label, or why there is no ledger), and no network log."""
+    are only the tool name), commands_source (the label, or why commands is null: there is no ledger, or no executor
+    session was recorded for the run, so what it ran is unknown; null never means it ran nothing, and an empty list
+    means that only when every state in commands_sessions is "ok"), and no network log."""
     r, res = _run(run_id), _result_file(run_id) or {}
     host, entry = _book_entry(run_id, r)
     if host:

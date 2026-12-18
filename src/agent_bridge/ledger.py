@@ -16,8 +16,8 @@ Dạng bản ghi (đọc tên trường từ run `wf-20261216-071532-ca60`, 16/1
 `message.content[]` có khối `tool_use` (`id`, `name`, `input`), dòng `user` mang khối `tool_result` (`tool_use_id`,
 `is_error` có thể vắng, `content` là chuỗi hay danh sách khối chữ). Dòng `api-request-blob` chép lại các khối đó cho lời
 gọi API sau: không đọc, nếu không mỗi lệnh bị đếm nhiều lần. Một `tool_use` id chỉ được tính một lần trong tệp chính và
-các tệp subagent của nó. Lần bị hook chặn (exit 2) có `is_error` true và nội dung
-"PreToolUse:Bash hook error: [<lệnh hook>]: Blocked by the agent bridge: …".
+các tệp subagent của nó. Mỗi mục có cờ `error` (lấy từ `is_error` của kết quả); cờ `hook_denied` đã bỏ cùng hook
+(spec 18.2), sổ cũ còn cờ đó vẫn đọc được (`read` bỏ nó).
 
 Bộ nhớ có trần: các mục giữ trong một deque 2.000 phần tử, số đếm tính dần, `tool_use` chờ kết quả giữ tối đa
 ENTRIES_MAX (mục cũ hơn đã ra khỏi deque nên không cần cờ nữa)."""
@@ -63,11 +63,6 @@ _SID = re.compile(r"[0-9a-f-]{36}")
 _AGENT = re.compile(r"agent-[A-Za-z0-9_-]{1,64}\.jsonl")
 _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-# Dấu chặn của hook deploy/hooks/deny_remote_writes.py (REASON và hai câu lỗi đầu vào đều mở đầu như vậy). Claude Code
-# đặt stderr của hook sau "]: " ở dòng đầu; chỉ nhận dấu ở đó hay ở đầu nội dung, để một lệnh lỗi thường in chữ này
-# (chạy test của hook) không thành "bị chặn".
-HOOK_MARK = "Blocked by the agent bridge"
-_DENIED = re.compile(r"(?:^|\]: )" + re.escape(HOOK_MARK))
 _FILE_TOOLS = ("Read", "Write", "Edit", "NotebookEdit")
 
 # Che giá trị (mask_assignments). Chạy sau redact.redact (redact đã che phần người dùng:mật khẩu@ trong URL). Mỗi mẫu
@@ -82,7 +77,10 @@ _NAME = r"(?<![\w-])(?=[\w-]*?(?:" + _WORDS + r"))[\w-]++"
 _IN_SINGLE, _IN_DOUBLE, _IN_ESCAPED = r"[^'\n]*+", r"(?:[^\"\\\n]|\\.)*+", r"(?:[^\"\\\n]|\\[^\"\n])*+"
 # Khoảng trắng, hay dấu câu rồi mã tới khoảng trắng: dấu nháy đứng trước đó đóng một chuỗi chứ không mở giá trị
 # (`grep '\''token='\'' f && …`, `API_KEY="v"';ls x`). Tập ký tự hẹp có chủ ý: một bí mật mở đầu bằng dấu câu và có ký
-# hiệu khác (`'\'';x!9#…`) không phải mã, nên vẫn là giá trị.
+# hiệu khác (`'\'';x!9#…`) không phải mã, nên vẫn là giá trị. Mọi dạng nháy của _QUOTED đều xét điều này, kể cả hai
+# dạng thường: `grep -rn "token=" src; mysql -p"v" db` từng đọc nháy đóng sau `token=` thành nháy mở, che cả phần
+# lệnh ở giữa và để lộ `v`. Cái giá đã nhận: một giá trị ngắn trong nháy mở đầu bằng khoảng trắng, hay bằng dấu câu rồi
+# mã tới khoảng trắng (`token=' v'`, `PASS=';abc def'`), không còn bị che.
 _CODE = r"(?:\s|$|[;&|),\]}][\w./()\[\]{},;:&|=$*-]*+(?:\s|$))"
 
 
@@ -97,7 +95,7 @@ def _between(mark: str, inside: str) -> str:
 _SPLICES = [mark for one in (r"'\\''", r"'\"'\"'") for mark in (f"(?:{one}){{3}}", one)]
 _QUOTED = "|".join([*(_between(mark, _IN_SINGLE) for mark in _SPLICES),
                     _between(r"\"\"\"", _IN_DOUBLE), _between("'''", _IN_SINGLE),
-                    r"\"" + _IN_DOUBLE + r"\"?", "'" + _IN_SINGLE + "'?"])
+                    f"\"(?!{_CODE})" + _IN_DOUBLE + r"\"?", f"'(?!{_CODE})" + _IN_SINGLE + "'?"])
 _OP = r"(?![-<>|;&])"         # một giá trị không bao giờ là cờ kế tiếp hay toán tử shell (`<<<`, `<`, `|`, `;`, `&`, `>`)
 # giá trị trong nháy, có thể có tiền tố chuỗi Python (f"…", b"…", rb"…"); sau tiền tố, nháy có `\` trước (`f\"…\"` trong
 # `python3 -c "…"`) đóng ở `\"` kế tiếp, để mã sau nó trong cùng chuỗi `-c` còn thấy
@@ -298,15 +296,6 @@ def _raw_summary(name: str, inp: object) -> str | None:
     return None
 
 
-def _text(content: object) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "\n".join(b["text"] for b in content
-                         if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str))
-    return ""
-
-
 def _read_at(dir_fd: int, name: str, max_bytes: int) -> tuple[str, bytes]:
     try:
         fd = os.open(name, _FILE, dir_fd=dir_fd)
@@ -383,7 +372,7 @@ class _Book:
                 self.seen.add(h)
         tool = _tool(name)
         e = {"ts": ts[:NAME_MAX] if isinstance(ts, str) else None, "session_id": label, "tool": tool,
-             "summary": _raw_summary(name, inp), "error": False, "hook_denied": False}
+             "summary": _raw_summary(name, inp), "error": False}
         self.entries.append(e)
         self.counts[tool if tool in self.counts or len(self.counts) < COUNTS_MAX + (OTHER in self.counts)
                     else OTHER] += 1
@@ -392,11 +381,10 @@ class _Book:
             if len(self.pending) > ENTRIES_MAX:     # mục cũ nhất đã ra khỏi deque: không cần nhận cờ nữa
                 del self.pending[next(iter(self.pending))]
 
-    def result(self, tid: object, is_error: object, content: object) -> None:
+    def result(self, tid: object, is_error: object) -> None:
         e = self.pending.pop(tid, None) if isinstance(tid, str) else None
         if e is not None:
             e["error"] = is_error is True
-            e["hook_denied"] = e["error"] and bool(_DENIED.search(_text(content).split("\n", 1)[0]))
 
     def parse(self, label: str, raw: bytes) -> bool:
         """Đọc các dòng; trả False khi hạn giờ tới giữa chừng (phần còn lại không đọc)."""
@@ -426,7 +414,7 @@ class _Book:
                     if isinstance(b.get("name"), str) and b["name"]:
                         self.use(label, d.get("timestamp"), b.get("id"), b["name"], b.get("input"))
                 elif b.get("type") == "tool_result" and d["type"] == "user":
-                    self.result(b.get("tool_use_id"), b.get("is_error"), b.get("content"))
+                    self.result(b.get("tool_use_id"), b.get("is_error"))
         return True
 
 
@@ -561,7 +549,8 @@ def write(run_id: str, data: dict) -> Path:
 
 
 def read(run_id: str) -> dict | None:
-    """Sổ đã ghi, hay None khi không có, không đọc được hay sai dạng (không bao giờ ném lỗi vì tệp)."""
+    """Sổ đã ghi, hay None khi không có, không đọc được hay sai dạng (không bao giờ ném lỗi vì tệp). Sổ ghi trước khi
+    gỡ hook còn cờ `hook_denied` trên mỗi mục: bỏ khi đọc, tệp trên đĩa giữ nguyên."""
     try:
         fd = os.open(path(run_id), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except (OSError, ValueError):
@@ -576,4 +565,9 @@ def read(run_id: str) -> dict | None:
         return None
     ok = (isinstance(data, dict) and isinstance(data.get("entries"), list) and isinstance(data.get("counts"), dict)
           and isinstance(data.get("sessions"), list))
-    return data if ok else None
+    if not ok:
+        return None
+    for e in data["entries"]:
+        if isinstance(e, dict):
+            e.pop("hook_denied", None)
+    return data

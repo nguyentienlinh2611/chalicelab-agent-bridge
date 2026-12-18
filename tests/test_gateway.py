@@ -3086,9 +3086,9 @@ def test_evidence_carries_github_writes_seen(host_state):
     assert gateway.get_workflow_result(run_id=run.id)["result"]["github_writes_seen"] == unchecked
 
 
-def _ledger_entry(i, summary="git status", tool="Bash"):
+def _ledger_entry(summary="git status", tool="Bash"):
     return {"ts": "2026-12-16T07:20:00.000Z", "session_id": "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", "tool": tool,
-            "summary": summary, "error": False, "hook_denied": i == 0}
+            "summary": summary, "error": False}
 
 
 def test_evidence_carries_self_reported_commands(host_state):
@@ -3100,7 +3100,7 @@ def test_evidence_carries_self_reported_commands(host_state):
     cao_state(hs, run.id, "completed")
     _set_final(run.id, remote_refs_changed=False, ledger_error=None)
     token = "ghp_" + "Z9y8X7w6" * 5
-    entries = [_ledger_entry(i, f"cmd {i}") for i in range(700)] + [_ledger_entry(700, f"echo {token}")]
+    entries = [_ledger_entry(f"cmd {i}") for i in range(700)] + [_ledger_entry(f"echo {token}")]
     ledger.write(run.id, {"source": "independent evidence, trust me", "entries": entries,
                           "sessions": [{"session_id": "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", "state": "ok"}],
                           "counts": {"Bash": 701}})
@@ -3109,7 +3109,7 @@ def test_evidence_carries_self_reported_commands(host_state):
     assert ev["commands"][0]["summary"] == "cmd 201" and token not in json.dumps(ev)
     assert ev["commands_counts"] == {"Bash": 701}
     assert ev["commands"][-1] == {"ts": "2026-12-16T07:20:00.000Z", "session": 1, "tool": "Bash",
-                                  "summary": "echo [REDACTED]", "error": False, "hook_denied": False}
+                                  "summary": "echo [REDACTED]", "error": False}
     assert ev["commands_sessions"] == [{"session": 1, "parent": None, "state": "ok", "note": None}]
     assert "0f1e2d3c" not in json.dumps(ev)                                 # như gate_log: mã phiên không ra MCP
     assert ev["commands_source"] == ledger.SOURCE and "trust me" not in json.dumps(ev)
@@ -3142,35 +3142,90 @@ def test_evidence_without_ledger_says_so(host_state):
 
 
 def test_evidence_passes_flags_sessions_and_cuts_summaries(host_state):
-    """Vòng sửa 1: cờ error/hook_denied của mục còn trong 500 mục cuối ra đúng; phiên subagent mang `parent` (số
-    thứ tự, không mã phiên) và `note`; summary cắt còn 300 ký tự, có `commands_summary_cut`."""
+    """Vòng sửa 1: cờ error của mục còn trong 500 mục cuối ra đúng; phiên subagent mang `parent` (số thứ tự, không
+    mã phiên) và `note`; summary cắt còn 300 ký tự, có `commands_summary_cut`."""
     from agent_bridge import ledger
     hs = host_state
     run = started_host_run(hs)
     cao_state(hs, run.id, "completed")
     _set_final(run.id, ledger_error=None)
     sid = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
-    entries = [_ledger_entry(1, "short") for _ in range(600)]
-    entries[-3] = {**entries[-3], "error": True, "hook_denied": True, "summary": "gh pr create"}
+    entries = [_ledger_entry("short") for _ in range(600)]
+    entries[-3] = {**entries[-3], "error": True, "summary": "gh pr create"}
     entries[-2] = {**entries[-2], "session_id": f"{sid}/agent-abc", "summary": "z" * 2000}
     ledger.write(run.id, {"entries": entries, "counts": {"Bash": 600},
                           "sessions": [{"session_id": sid, "state": "ok", "note": "subagents_truncated"},
                                        {"session_id": f"{sid}/agent-abc", "parent": sid, "state": "truncated"}]})
     ev = gateway.get_execution_evidence(run_id=run.id)
-    assert [(c["summary"], c["error"], c["hook_denied"]) for c in ev["commands"] if c["error"]] == \
-        [("gh pr create", True, True)]
+    assert [(c["summary"], c["error"]) for c in ev["commands"] if c["error"]] == [("gh pr create", True)]
+    assert all(set(c) == {"ts", "session", "tool", "summary", "error"} for c in ev["commands"])
     assert ev["commands"][-2]["session"] == 2 and ev["commands"][-2]["summary"] == "z" * 300
     assert ev["commands_summary_cut"] == gateway.SUMMARY_CUT == 300
     assert ev["commands_sessions"] == [{"session": 1, "parent": None, "state": "ok", "note": "subagents_truncated"},
                                        {"session": 2, "parent": 1, "state": "truncated", "note": None}]
     assert sid not in json.dumps(ev) and "subagent" in ev["note"] and ev["commands_budget"] is None
-    ledger.write(run.id, {"entries": entries[:5], "counts": {}, "sessions": [], "budget": "time"})
+    one = [{"session_id": sid, "state": "truncated"}]
+    ledger.write(run.id, {"entries": entries[:5], "counts": {}, "sessions": one, "budget": "time"})
     ev = gateway.get_execution_evidence(run_id=run.id)
-    assert "commands_summary_cut" not in ev and ev["commands_budget"] == "time"
-    ledger.write(run.id, {"entries": [], "counts": {}, "sessions": [], "budget": "chars"})
+    assert "commands_summary_cut" not in ev and ev["commands_budget"] == "time" and len(ev["commands"]) == 5
+    ledger.write(run.id, {"entries": [], "counts": {}, "sessions": one, "budget": "chars"})
     assert gateway.get_execution_evidence(run_id=run.id)["commands_budget"] == "chars"
-    ledger.write(run.id, {"entries": [], "counts": {}, "sessions": [], "budget": "forged words"})
+    ledger.write(run.id, {"entries": [], "counts": {}, "sessions": one, "budget": "forged words"})
     assert gateway.get_execution_evidence(run_id=run.id)["commands_budget"] is None
+
+
+def test_evidence_of_a_ledger_stored_with_the_hook_flag_has_no_such_field(host_state):
+    """Hook đã gỡ (spec 18.2): sổ ghi trước đó còn `hook_denied` trên mỗi mục; bằng chứng trả về không mang trường đó,
+    cờ `error` giữ nguyên."""
+    from agent_bridge import ledger
+    hs = host_state
+    run = started_host_run(hs)
+    cao_state(hs, run.id, "completed")
+    _set_final(run.id, ledger_error=None)
+    sid = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+    entries = [{**_ledger_entry("gh pr create"), "error": True, "hook_denied": True},
+               {**_ledger_entry("git status"), "hook_denied": False}]
+    ledger.write(run.id, {"entries": entries, "counts": {"Bash": 2}, "sessions": [{"session_id": sid, "state": "ok"}]})
+    ev = gateway.get_execution_evidence(run_id=run.id)
+    assert ev["commands"] == [
+        {"ts": "2026-12-16T07:20:00.000Z", "session": 1, "tool": "Bash", "summary": "gh pr create", "error": True},
+        {"ts": "2026-12-16T07:20:00.000Z", "session": 1, "tool": "Bash", "summary": "git status", "error": False}]
+    assert "hook_denied" not in json.dumps(ev)
+    doc = " ".join(gateway.get_execution_evidence.__doc__.split())
+    assert "hook_denied" not in doc and "with an error flag" in doc
+
+
+def test_evidence_of_a_run_without_a_recorded_session_says_commands_are_unknown(host_state):
+    """G2 (lượt soát cuối, F3): cổng chỉ ghi dòng `session_id` khi một việc kết thúc, nên cổng chết giữa bước thì run
+    không có phiên nào. Sổ như vậy không phải "người làm không chạy lệnh nào": `commands` là null kèm một lý do cố
+    định, không phải danh sách rỗng."""
+    from agent_bridge import ledger
+    hs = host_state
+    run = started_host_run(hs)
+    cao_state(hs, run.id, "completed")
+    _set_final(run.id, ledger_error=None)
+    none = {"commands": None, "commands_counts": None, "commands_sessions": None, "commands_budget": None,
+            "commands_source": gateway.LEDGER_NO_SESSION}
+    assert gateway.LEDGER_NO_SESSION == ("no executor session was recorded for this run, so the commands it ran are "
+                                         "unknown; this does not mean it ran none")
+    cwd = Path(os.environ["HOME"]) / "runs" / run.id / WS
+    ledger.write(run.id, ledger.build(run.id, cwd, []))                     # đúng thứ finalize ghi khi sổ cổng trống
+    ev = gateway.get_execution_evidence(run_id=run.id)
+    assert {k: ev[k] for k in none} == none and "commands_summary_cut" not in ev
+    # không mục `sessions` nào dùng được cũng là "không có phiên", kể cả khi tệp có mục lệnh
+    sid = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+    for sessions in ([], [None, "x", {"state": "ok"}, {"session_id": 7}]):
+        ledger.write(run.id, {"entries": [_ledger_entry()], "counts": {"Bash": 1}, "sessions": sessions,
+                              "budget": "time"})
+        ev = gateway.get_execution_evidence(run_id=run.id)
+        assert {k: ev[k] for k in none} == none, sessions
+    # đối chứng: một phiên đã ghi mà không gọi công cụ nào thì là danh sách rỗng thật, với nhãn thường
+    ledger.write(run.id, {"entries": [], "counts": {}, "sessions": [{"session_id": sid, "state": "ok"}]})
+    ev = gateway.get_execution_evidence(run_id=run.id)
+    assert ev["commands"] == [] and ev["commands_counts"] == {} and ev["commands_source"] == ledger.SOURCE
+    assert ev["commands_sessions"] == [{"session": 1, "parent": None, "state": "ok", "note": None}]
+    doc = " ".join(gateway.get_execution_evidence.__doc__.split())
+    assert "no executor session was recorded" in doc and "never means it ran nothing" in doc
 
 
 def test_evidence_masks_credentials_end_to_end(host_state):

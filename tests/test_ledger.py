@@ -3,8 +3,7 @@
 Mọi bản ghi phiên ở đây là tệp giả, cùng dạng với bản ghi thật của Claude Code (đọc tên trường từ run
 `wf-20261216-071532-ca60`): dòng `assistant` mang `message.content[]` có `tool_use` (`id`, `name`, `input`, `caller`),
 dòng `user` mang `tool_result` (`tool_use_id`, `is_error` có thể vắng, `content` là chuỗi), dòng `api-request-blob`
-chép lại các khối đó cho lời gọi API sau và không được đếm lần nữa. Lần bị hook chặn: `is_error` true, `content` là
-"PreToolUse:Bash hook error: [<lệnh hook>]: Blocked by the agent bridge: …"."""
+chép lại các khối đó cho lời gọi API sau và không được đếm lần nữa."""
 import json
 import os
 import stat
@@ -16,8 +15,10 @@ from agent_bridge import ledger
 
 SID = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
 SID2 = "11111111-2222-3333-4444-555555555555"
-DENIAL = ("PreToolUse:Bash hook error: [python3 /home/u/.local/lib/deny_remote_writes.py]: Blocked by the agent "
-          "bridge: gh pr create is not allowed in this session. This run must not push or write to GitHub.")
+# lời chặn của hook cũ (đã gỡ ngày 18/12/2026, spec 18.2): giờ chỉ là nội dung của một kết quả lỗi như mọi lỗi khác
+OLD_DENIAL = ("PreToolUse:Bash hook error: [python3 /home/u/.local/lib/deny_remote_writes.py]: Blocked by the agent "
+              "bridge: gh pr create is not allowed in this session. This run must not push or write to GitHub.")
+ENTRY_KEYS = {"ts", "session_id", "tool", "summary", "error"}
 
 
 @pytest.fixture
@@ -83,12 +84,13 @@ def test_build_extracts_bash_and_file_tools(where):
     assert out["source"] == ledger.SOURCE
     assert out["source"].startswith("self-reported: extracted from the executor's own session transcript")
     assert out["sessions"] == [{"session_id": SID, "state": "ok"}]
-    got = [(e["tool"], e["summary"], e["error"], e["hook_denied"]) for e in out["entries"]]
-    assert got == [("Bash", "git status", False, False), ("Read", "/w/a.py", False, False),
-                   ("Write", "/w/b.py", False, False), ("Edit", "/w/c.py", True, False),
-                   ("NotebookEdit", "/w/n.ipynb", False, False), ("WebFetch", "https://example.com/p", False, False),
-                   ("WebSearch", "cobra flags", False, False), ("Grep", "def x src", False, False),
-                   ("Glob", "**/*.py", False, False), ("TodoWrite", "TodoWrite", False, False)]
+    got = [(e["tool"], e["summary"], e["error"]) for e in out["entries"]]
+    assert got == [("Bash", "git status", False), ("Read", "/w/a.py", False),
+                   ("Write", "/w/b.py", False), ("Edit", "/w/c.py", True),
+                   ("NotebookEdit", "/w/n.ipynb", False), ("WebFetch", "https://example.com/p", False),
+                   ("WebSearch", "cobra flags", False), ("Grep", "def x src", False),
+                   ("Glob", "**/*.py", False), ("TodoWrite", "TodoWrite", False)]
+    assert all(set(e) == ENTRY_KEYS for e in out["entries"])
     assert out["entries"][1]["ts"] == "2026-12-16T07:21:00.000Z"
     assert all(e["session_id"] == SID for e in out["entries"])
     assert out["counts"] == {"Bash": 1, "Read": 1, "Write": 1, "Edit": 1, "NotebookEdit": 1, "WebFetch": 1,
@@ -96,22 +98,21 @@ def test_build_extracts_bash_and_file_tools(where):
     assert "secret body" not in json.dumps(out) and "private plan" not in json.dumps(out)
 
 
-def test_hook_denial_is_marked(where):
+def test_entries_carry_an_error_flag_and_no_hook_flag(where):
+    """Hook đã gỡ (spec 18.2): mục của sổ không còn cờ `hook_denied`, kể cả khi kết quả mang lời chặn của hook cũ; cờ
+    `error` vẫn theo `is_error` của kết quả, bất kể nội dung là chuỗi hay danh sách khối chữ."""
     cwd, projects, folder = where
-    put(folder, SID, [use("t1", "Bash", {"command": "gh pr create"}), res("t1", DENIAL, is_error=True),
-                      # chữ của dấu trong một kết quả lỗi thường (chạy test của hook) không phải lần bị chặn
-                      use("t2", "Bash", {"command": "pytest"}),
-                      res("t2", "Exit code 1\nE  Blocked by the agent bridge: x", is_error=True),
-                      # dấu trong kết quả không lỗi: không bị chặn
-                      use("t3", "Bash", {"command": "cat hook.py"}), res("t3", DENIAL, is_error=False),
-                      # nội dung dạng danh sách khối chữ
+    put(folder, SID, [use("t1", "Bash", {"command": "gh pr create"}), res("t1", OLD_DENIAL, is_error=True),
+                      use("t2", "Bash", {"command": "pytest"}), res("t2", "Exit code 1\nE  x", is_error=True),
+                      use("t3", "Bash", {"command": "cat hook.py"}), res("t3", OLD_DENIAL, is_error=False),
                       use("t4", "Bash", {"command": "git push"}),
-                      res("t4", [{"type": "text", "text": DENIAL}], is_error=True),
-                      # không có kết quả: không lỗi, không bị chặn
-                      use("t5", "Bash", {"command": "sleep 1"})])
-    e = ledger.build("wf-1", cwd, [SID], projects=projects)["entries"]
-    assert [(x["error"], x["hook_denied"]) for x in e] == [(True, True), (True, False), (False, False),
-                                                          (True, True), (False, False)]
+                      res("t4", [{"type": "text", "text": OLD_DENIAL}], is_error=True),
+                      use("t5", "Bash", {"command": "sleep 1"})])           # không có kết quả: không lỗi
+    out = ledger.build("wf-1", cwd, [SID], projects=projects)
+    assert [x["error"] for x in out["entries"]] == [True, True, False, True, False]
+    assert all(set(x) == ENTRY_KEYS for x in out["entries"])
+    assert "hook_denied" not in json.dumps(out)
+    assert not hasattr(ledger, "HOOK_MARK") and not hasattr(ledger, "_DENIED")
 
 
 def test_secrets_are_masked_before_write(where):
@@ -276,21 +277,13 @@ def test_ordinary_commands_are_not_masked(where, command):
     assert ledger.build("wf-1", cwd, [SID], projects=projects)["entries"][0]["summary"] == command
 
 
-def test_hook_marker_elsewhere_on_the_first_line_is_not_a_denial(where):
-    cwd, projects, folder = where
-    put(folder, SID, [use("t1", "Bash", {"command": "x"}),
-                      res("t1", "Error: Blocked by the agent bridge: not from the hook", is_error=True)])
-    e = ledger.build("wf-1", cwd, [SID], projects=projects)["entries"]
-    assert [(x["error"], x["hook_denied"]) for x in e] == [(True, False)]
-
-
 def test_blob_lines_add_no_entry_and_flip_no_flag(where):
     cwd, projects, folder = where
     put(folder, SID, [use("t1", "Bash", {"command": "real"}), res("t1", "ok", is_error=False),
                       blob(use("new-1", "Bash", {"command": "only in a blob"})),
-                      blob(res("t1", DENIAL, is_error=True))])
+                      blob(res("t1", "Exit code 1", is_error=True))])
     e = ledger.build("wf-1", cwd, [SID], projects=projects)["entries"]
-    assert [(x["summary"], x["error"], x["hook_denied"]) for x in e] == [("real", False, False)]
+    assert [(x["summary"], x["error"]) for x in e] == [("real", False)]
 
 
 def sub(folder, sid=SID):
@@ -308,12 +301,12 @@ def test_subagent_calls_are_read(where):
     put(folder, SID, [use("a1", "Agent", {"prompt": "secret plan", "description": "d"}), copy,
                       res("a1", "done")])
     put(sub(folder), "agent-a02c5ad8", [use("s1", "Bash", {"command": "gh pr list"}),
-                                        res("s1", DENIAL, is_error=True),
+                                        res("s1", "Exit code 1", is_error=True),
                                         use("s2", "Read", {"file_path": "/w/x.py"})])
     out = ledger.build("wf-1", cwd, [SID], projects=projects)
     assert out["sessions"] == [{"session_id": SID, "state": "ok"},
                                {"session_id": f"{SID}/agent-a02c5ad8", "parent": SID, "state": "ok"}]
-    got = [(e["session_id"], e["tool"], e["summary"], e["hook_denied"]) for e in out["entries"]]
+    got = [(e["session_id"], e["tool"], e["summary"], e["error"]) for e in out["entries"]]
     assert got == [(SID, "Agent", "Agent", False), (SID, "Bash", "gh pr list", True),
                    (f"{SID}/agent-a02c5ad8", "Read", "/w/x.py", False)]
     assert out["counts"] == {"Agent": 1, "Bash": 1, "Read": 1}
@@ -404,12 +397,12 @@ def test_many_unanswered_calls_keep_the_flags_of_the_kept_entries(where):
     """Phán quyết 4: by_id chỉ giữ tool_use chưa có kết quả, có trần; mục còn trong 2.000 mục cuối vẫn nhận cờ."""
     cwd, projects, folder = where
     lines = [use(f"t{i}", "Bash", {"command": f"c{i}"}) for i in range(5000)]
-    lines += [res("t4999", DENIAL, is_error=True), res("t3000", "x", is_error=True)]
+    lines += [res("t4999", "Exit code 1", is_error=True), res("t3000", "x", is_error=True)]
     put(folder, SID, lines)
     out = ledger.build("wf-1", cwd, [SID], projects=projects)
     e = {x["summary"]: x for x in out["entries"]}
     assert len(out["entries"]) == 2000 and out["counts"] == {"Bash": 5000}
-    assert e["c4999"]["hook_denied"] is True and e["c3000"]["error"] is True and e["c3001"]["error"] is False
+    assert e["c4999"]["error"] is True and e["c3000"]["error"] is True and e["c3001"]["error"] is False
 
 
 # ---------------------------------------------------------------- vòng sửa 2
@@ -526,10 +519,10 @@ def test_a_20_char_secret_is_masked_in_every_form(where, command):
 
 @pytest.mark.parametrize("command", [
     "git status", "git log --oneline -5", "pytest tests/test_ledger.py -q",
-    "ls /home/linhnt2611/Documents/chalicelab-agent-bridge-wt-stage2/src",
+    "ls /home/user/Documents/chalicelab-agent-bridge-wt-stage2/src",
     "cat .superpowers/sdd/2026-12-16-agent-bridge-stage2-policy-audit/task-15-brief.md",
     "git checkout feat/stage2-host-branch", "npm run build -- --outDir dist/app2026",
-    "mkdir -p /home/linhnt2611/Documents/chalicelab-agent-bridge-wt-stage2/.worktrees/t15"])
+    "mkdir -p /home/user/Documents/chalicelab-agent-bridge-wt-stage2/.worktrees/t15"])
 def test_paths_and_ordinary_commands_survive_the_generic_rule(where, command):
     cwd, projects, folder = where
     put(folder, SID, [use("t1", "Bash", {"command": command})])
@@ -937,9 +930,48 @@ def test_spliced_and_prefixed_quotes_hide_the_whole_value(where, form, after, se
     ("ssh h 'echo '\\''token='\\''; git push origin main'", "ssh h 'echo '\\''token=***'; git push origin main'"),
     ('bash -c "export TOKEN=""" && git push origin main', 'bash -c "export TOKEN=***" && git push origin main'),
     ('h.set("password", ab\\S)', 'h.set("password", ***)'),         # phần B: giá trị trần có `\\`
+    # L1 (lượt soát cuối 17/12): nháy thường ngay sau `token=` hay `password: ` cũng là nháy đóng khi theo sau là
+    # khoảng trắng hay mã: lệnh kế tiếp còn thấy
+    ("grep -rn 'token=' src && git push origin main", "grep -rn 'token=' src && git push origin main"),
+    ('grep -rn "password: " src | head; git push', 'grep -rn "password: ***" src | head; git push'),
+    ("git log --grep='secret=' && git push", "git log --grep='secret=' && git push"),
+    ("grep -c 'Authorization: ' a.log; rm -rf build", "grep -c 'Authorization: ***' a.log; rm -rf build"),
+    ("grep -rn 'token=' src; rm -rf build; echo 'done'", "grep -rn 'token=' src; rm -rf build; echo 'done'"),
+    # ... và không ghép với nháy mở của giá trị kế tiếp, nên mật khẩu ngắn sau đó vẫn được luật của nó che
+    ('grep -rn "token=" src; mysql -p"Zq7xW" db', 'grep -rn "token=" src; mysql -p*** db'),
+    ('grep -c "API_KEY=" .env; curl -u "me:Zq7xW" http://h', 'grep -c "API_KEY=" .env; curl -u *** http://h'),
+    ('echo "password: "; docker login -p "Zq7xW pw" r', 'echo "password: ***"; docker login -p *** r'),
+    ('bash -c "grep -rn \\"token=\\" src && git push origin main"',
+     'bash -c "grep -rn \\"token=*** src && git push origin main"'),
 ])
 def test_a_closing_quote_never_hides_the_next_command(command, masked):
     assert ledger.mask_assignments(command) == masked
+
+
+@pytest.mark.parametrize("command,tail", [
+    ('grep -rn "token=" src; mysql -p"Zq7xW" db', " db"),
+    ('grep -c "API_KEY=" .env; curl -u "me:Zq7xW" http://h', " http://h"),
+    ('echo "password: "; docker login -p "Zq7xW pw" r', " r"),
+    ("grep -rn 'token=' src && git push origin main", " && git push origin main"),
+])
+def test_a_search_for_a_credential_name_never_shows_the_next_password(where, command, tail):
+    """L1 trên đĩa và qua MCP. Trước đây nháy đóng của chuỗi tìm kiếm ghép với nháy mở của mật khẩu kế tiếp: phần ở
+    giữa bị che, còn mật khẩu ngắn hiện nguyên văn."""
+    for out in shown(where, command):
+        assert "Zq7xW" not in out and out.endswith(tail), out
+
+
+@pytest.mark.parametrize("command", ["token=' S3cretV'", "mysql -p ' S3cret'", "PASS=';abc def'"])
+def test_known_cost_a_short_quoted_value_that_starts_like_code_is_shown(command):
+    """Cái giá đã nhận của L1 (người soát ghi ngày 17/12): một giá trị ngắn trong nháy mở đầu bằng khoảng trắng, hay
+    bằng một trong `;&|),]}` rồi chỉ có ký tự mã tới khoảng trắng, không còn được coi là giá trị. Vòng sửa 5 đã nhận cùng
+    cái giá này cho nháy ghép và nháy ba. Test ghim hành vi để ai đổi luật thấy nó đổi, không phải để giữ nó."""
+    assert ledger.mask_assignments(command) == command
+
+
+def test_a_long_secret_after_a_quote_that_looks_closing_is_still_masked():
+    """Luật chung không phụ thuộc dấu nháy: bí mật ≥ 20 ký tự có cả chữ lẫn số vẫn bị che ở dạng trên."""
+    assert ledger.mask_assignments(f"token=' {S20}' && ls") == "token=' ***' && ls"
 
 
 @pytest.mark.parametrize("secret", [";kQ2#mW7pL!xR", "&kQ2mW7pLxRv", ")kQ2#mW7pL!xR"])
@@ -964,7 +996,10 @@ def test_glued_text_never_swallows_the_next_name(command):
 
 @pytest.mark.parametrize("unit", [
     "token='\\''x ", "token='\"'\"'x ", 'token="""x ', "token=b'''x ", "token=''", "token=f'a''b", '"auth": f\\"x ',
-    '"auth", b\'\\\'\'x ', "token=''';", "-u '\\''a:", "token=\"\"'a=", "'\\''", "'\"'\"'", '"""', "f'"])
+    '"auth", b\'\\\'\'x ', "token=''';", "-u '\\''a:", "token=\"\"'a=", "'\\''", "'\"'\"'", '"""', "f'",
+    # L1: nháy thường theo sau là khoảng trắng hay mã (nhánh mới của hai dạng nháy thường)
+    "token=' ", 'token=" ', 'token=\\" ', "token=';a ", 'token=";a', '"token=" ', "'token=' x ", 'password: " ',
+    "-p ' ", '--token " ', 'bearer " ', "config token ' ", "'token',' ", "token=';", "' ", '";'])
 def test_round5_forms_stay_linear(unit):
     import time
     for text in ((unit * 32000)[:ledger.INPUT_MAX], ("token=" + unit * 32000)[:ledger.INPUT_MAX]):
@@ -1038,3 +1073,28 @@ def test_evidence_docstring_says_which_summaries_are_bare():
     doc = " ".join(gateway.get_execution_evidence.__doc__.split())
     assert "the oldest summaries are only the tool name" in doc and "last summaries" not in doc
     assert '"bytes"' in doc and "masking may also have stopped" in doc
+
+
+# ---------------------------------------------------------------- gỡ hook (spec 18.2)
+
+def test_a_ledger_stored_with_the_hook_flag_loads_without_it(where):
+    """Sổ ghi trước ngày gỡ hook còn `hook_denied` trên mỗi mục: vẫn đọc được, và cờ không còn ở bản đọc lẫn qua MCP.
+    Tệp trên đĩa không bị viết lại."""
+    from agent_bridge import gateway
+    old = {"source": ledger.SOURCE, "budget": None, "counts": {"Bash": 2},
+           "sessions": [{"session_id": SID, "state": "ok"}],
+           "entries": [{"ts": "2026-12-16T07:20:00.000Z", "session_id": SID, "tool": "Bash",
+                        "summary": "gh pr create", "error": True, "hook_denied": True},
+                       {"ts": None, "session_id": SID, "tool": "Bash", "summary": "git status", "error": False,
+                        "hook_denied": False},
+                       "not an entry"]}
+    path = ledger.write("wf-1", old)
+    before = path.read_bytes()
+    back = ledger.read("wf-1")
+    assert back is not None and back["entries"][2] == "not an entry"
+    assert [set(e) for e in back["entries"][:2]] == [ENTRY_KEYS, ENTRY_KEYS]
+    assert [(e["summary"], e["error"]) for e in back["entries"][:2]] == [("gh pr create", True), ("git status", False)]
+    assert gateway._clean(gateway._commands("wf-1", {}))["commands"] == [
+        {"ts": "2026-12-16T07:20:00.000Z", "session": 1, "tool": "Bash", "summary": "gh pr create", "error": True},
+        {"ts": None, "session": 1, "tool": "Bash", "summary": "git status", "error": False}]
+    assert path.read_bytes() == before and b"hook_denied" in before
