@@ -1246,10 +1246,13 @@ def _warn_violation(run_id: str) -> None:
     """Một tin Telegram "CẢNH BÁO" cho mỗi run (dấu `violation_warned_at`), ở mọi mức giao, khi bảng chốt thấy một
     trong hai vi phạm của spec 18.4: PR của nhánh run đã được gộp (hay đang bật tự gộp), hay commit của run là đầu nhánh
     main trên origin. Nêu số PR và 12 ký tự đầu của commit, không URL. Phép kiểm không làm được thì không gửi gì ở
-    đây: kết quả cho ChatGPT và bảng `finish` nói điều đó."""
+    đây: kết quả cho ChatGPT và bảng `finish` nói điều đó. Dấu ghi trước khi gửi (hai chỗ gọi cùng lúc không gửi hai
+    tin) và được gỡ khi gửi hỏng, để lần gọi sau gửi lại; hết giờ mà tin vẫn tới nơi thì có thể trùng một tin. Run đã
+    được xác nhận (`acknowledged_at`) thì không gửi: người vận hành đã xem bảng."""
     with runs.lock(BOOK):
         e = runs.book_read(BOOK, run_id)
-        if e is None or e.get("mode") != "host" or e["host"].get("violation_warned_at") is not None:
+        if (e is None or e.get("mode") != "host" or e["host"].get("violation_warned_at") is not None
+                or e["host"].get("acknowledged_at") is not None):
             return
         prs, sha, _ = finalize.rule_breaks(e["host"].get("final"))
         if not prs and sha is None:
@@ -1266,7 +1269,9 @@ def _warn_violation(run_id: str) -> None:
     text = (f"CẢNH BÁO: run {run_id} (workspace {e['workspace']}): {'; '.join(what)}. Người làm không được phép gộp "
             "PR, bật tự gộp hay push lên nhánh chính: nếu không phải bạn tự làm thì run đã phá quy tắc giao. Kiểm repo."
             f"\nXem bảng: python -m agent_bridge.gateway finish {run_id}")
-    _telegram(lambda: telegram.notify_text(text), "telegram:violation_warning", {"run_id": run_id})
+    if not _telegram(lambda: telegram.notify_text(text), "telegram:violation_warning", {"run_id": run_id}):
+        with contextlib.suppress(OSError, ValueError), runs.lock(BOOK):
+            runs.book_update(BOOK, run_id, violation_warned_at=None)
 
 
 def _github_item(i: dict) -> str:

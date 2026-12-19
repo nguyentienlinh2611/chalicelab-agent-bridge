@@ -4274,6 +4274,40 @@ def test_a_merged_pr_of_the_run_is_a_loud_violation_at_both_levels(host_state, d
     assert len([w for w in hs.warnings if w.startswith("CẢNH BÁO")]) == 1
 
 
+def test_a_violation_message_that_was_not_sent_is_tried_again(host_state, monkeypatch):
+    """F2: Telegram hỏng đúng lúc đó không được nuốt tin "CẢNH BÁO": dấu đã gửi được gỡ, lần đọc sau gửi lại, và gửi
+    được rồi thì thôi."""
+    hs = host_state
+    run = started_host_run(hs)
+    _level(run.id, "pr")
+    result(run.id, status="approved", mode="host")
+    cao_state(hs, run.id, "completed")
+    rules = _breaks(prs=[_PR7])
+    _set_final(run.id, repos={}, remote_refs_changed=False, violations=rules, warnings=finalize.rule_warnings(rules))
+    tried = []
+    with monkeypatch.context() as m:
+        m.setattr(telegram, "notify_text", lambda text: tried.append(text) or False)
+        gateway.get_workflow_result(run_id=run.id)
+    host = runs.book_read(gateway.BOOK, run.id)["host"]
+    assert len(tried) == 1 and "PR #7" in tried[0] and host["violation_warned_at"] is None and hs.warnings == []
+    for _ in range(3):
+        gateway.get_workflow_result(run_id=run.id)
+    assert hs.warnings == tried and runs.book_read(gateway.BOOK, run.id)["host"]["violation_warned_at"] is not None
+
+
+def test_an_acknowledged_run_sends_no_violation_message(host_state):
+    """F2: người vận hành đã xem bảng bằng `finish` thì không còn gì phải báo; không vậy, khi Telegram hỏng mỗi
+    start_workflow lại chờ gửi cho mọi run cũ."""
+    hs = host_state
+    run = started_host_run(hs)
+    cao_state(hs, run.id, "completed")
+    rules = _breaks(prs=[_PR7])
+    _set_final(run.id, repos={}, remote_refs_changed=False, violations=rules, warnings=finalize.rule_warnings(rules))
+    with runs.lock(gateway.BOOK):
+        runs.book_update(gateway.BOOK, run.id, acknowledged_at=hs.clock.now)
+    assert hstart(objective="other")["status"] == "approval_required" and hs.warnings == []
+
+
 def test_auto_merge_on_the_runs_pr_is_a_loud_violation_with_its_own_words(host_state, capsys):
     """Vi phạm 1, dạng thứ hai: PR còn mở mà đã bật tự gộp. Ba nơi nói (Telegram, kết quả, `finish`) không gọi nó là
     "đã được gộp"."""

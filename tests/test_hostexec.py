@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_bridge import finalize, gateway, hostexec, rundir, runs
+from agent_bridge import finalize, gateway, hostexec, rundir, runs, telegram
 
 T0 = 1_800_000_000.0
 RUN = "wf-1"
@@ -683,6 +683,37 @@ def test_finish_without_a_live_executor_removes_the_empty_worktree(gate):
     git(gate.source, "update-ref", f"refs/heads/agent/{RUN}", gate.base)
     r = gate.ask({"v": 1, "job": "finish", "run_id": RUN})
     assert r["ok"] is True and r["kept_reason"] == "" and r["repos"][REPO]["removed"] is True
+
+
+def test_finish_sends_the_violation_message_after_it_has_answered(gate, monkeypatch):
+    """F4: cổng chốt run trên đường thường, nên nó cũng gửi tin "CẢNH BÁO"; không chờ ChatGPT đọc kết quả. Gửi SAU khi đã
+    trả lời hộp: một Telegram chậm không ăn vào hạn 60 giây của hộp, và lỗi lúc gửi không đổi câu trả lời."""
+    pr7 = {"checked": True, "reason": "", "found": [{"number": 7, "url": None}], "truncated": False}
+    monkeypatch.setattr(finalize, "_merged_pr", lambda *a: pr7)
+    a, b = socket.socketpair()
+    answered, sent = [], []
+
+    def notify(text):
+        a.settimeout(5)
+        answered.append(a.recv(65536))                              # câu trả lời đã nằm trong ống lúc gửi tin
+        sent.append(text)
+        raise RuntimeError("telegram down")
+
+    monkeypatch.setattr(telegram, "notify_text", notify)
+    a.sendall(json.dumps({"v": 1, "job": "finish", "run_id": RUN}).encode() + b"\n")
+    a.shutdown(socket.SHUT_WR)
+    assert hostexec.serve(b, now=lambda: T0) == 0
+    assert len(sent) == 1 and sent[0].startswith(f"CẢNH BÁO: run {RUN}") and "PR #7" in sent[0]
+    assert json.loads(answered[0])["ok"] is True and answered[0].endswith(b"\n") and a.recv(65536) == b""
+    a.close()
+
+
+def test_a_crash_while_warning_never_changes_the_finish_answer(gate, monkeypatch):
+    def crash(run_id):
+        raise RuntimeError("x")
+    monkeypatch.setattr(gateway, "_warn_github", crash)
+    assert gate.ask({"v": 1, "job": "finish", "run_id": RUN})["ok"] is True
+    assert "error_class" not in json.loads(hostexec.LOG.read_text().splitlines()[-1])
 
 
 @pytest.mark.parametrize("keep", ["yes", 1, [], {}])

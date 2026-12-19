@@ -10,7 +10,8 @@ duyệt còn đang chạy (dòng sổ của gateway, `runs.book_running`):
 - `snapshot`: xuất đúng nội dung đã commit ở đầu nhánh run vào `review/` của workspace cho người soát chỉ đọc; tệp
   không thuộc git chỉ được liệt kê tên.
 - `check`: chạy lệnh kiểm đã duyệt, lấy từ sổ run (`host.checks`), không bao giờ từ hộp.
-- `finish`: gọi `finalize.finalize` (vẫn phục vụ sau khi dấu "đang chạy" quá hạn, Quyết định R12).
+- `finish`: gọi `finalize.finalize` (vẫn phục vụ sau khi dấu "đang chạy" quá hạn, Quyết định R12), rồi, khi đã trả lời
+  hộp, gửi các tin Telegram của bảng chốt (`gateway._warn_github`: vi phạm, lần ghi GitHub).
 
 Phần không bị giới hạn của hộp (máy chủ CAO, tmux, kịch bản `review_loop`, phía khách của cổng) được tin cho một run
 `host`: nó chọn lúc gọi bốn việc trên. Cổng chỉ giới hạn số phiên, bước, model và mức suy luận; nó không phân biệt
@@ -21,7 +22,7 @@ Chữ trả về hộp là câu tiếng Anh cố định (`Refused`); lỗi nộ
 chỉ ghi tên lớp lỗi.
 
 Khoá (Quyết định R40). Không bao giờ chờ khoá chuỗi trong lúc giữ khoá sổ (`runs.lock`): `finalize` giữ khoá chuỗi rồi
-lấy khoá sổ. Cổng không lấy khoá sổ ở đâu cả (đọc sổ không cần khoá: tệp sổ ghi bằng `os.replace`).
+lấy khoá sổ. Cổng không bao giờ lấy khoá sổ khi đang giữ khoá chuỗi (đọc sổ không cần khoá: ghi bằng `os.replace`).
 - `claude`, `snapshot`, `check` giữ khoá chuỗi (`finalize.chain_lock`, chờ tối đa `CLAIM_WAIT`) trong lúc làm việc, rồi
   đọc lại sổ sau khi giành được khoá: `finalize` ghi `finalized_at` trước rồi chờ khoá chuỗi, nên nó chờ việc đang chạy
   xong, và việc nào giành khoá sau đó thấy run đã chốt. `snapshot` giữ khoá để không xuất khi phiên người làm của bước
@@ -43,6 +44,7 @@ spec 18.2): lớp xét lệnh duy nhất là `--permission-mode auto` của Clau
 """
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
@@ -1035,6 +1037,10 @@ def serve(conn: socket.socket, *, now: Callable[[], float] = time.time) -> int:
                 keep, question = finish_args(header)
                 answer(finish(entry, keep, now(), question))
                 exit_code = 0
+                log_once(0)
+                # tin Telegram của bảng vừa chốt, sau khi đã trả lời: gửi chậm không ăn vào hạn 60 giây của hộp
+                with contextlib.suppress(Exception):
+                    gateway._warn_github(run_id)
             rc = 0
     except Refused as e:
         extra["error_class"] = "Refused"
