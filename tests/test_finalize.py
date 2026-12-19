@@ -1744,8 +1744,13 @@ def test_github_writes_names_the_only_repo_it_read(tmp_path, env, monkeypatch):
 
 # ---------------------------------------------------------------- hai vi phạm lúc chốt (Task 18, spec 18.4)
 
-def _pull(n, branch="agent/wf-1", merged=None):
-    return {"number": n, "html_url": f"https://github.com/o/n/pull/{n}", "state": "closed" if merged else "open",
+_AUTO = {"enabled_by": {"login": "linh"}, "merge_method": "squash", "commit_title": "TITLE-NEVER-STORED",
+         "commit_message": "x"}
+
+
+def _pull(n, branch="agent/wf-1", merged=None, auto=None):
+    return {"number": n, "auto_merge": auto,
+            "html_url": f"https://github.com/o/n/pull/{n}", "state": "closed" if merged else "open",
             "merged_at": _iso(merged) if merged else None, "head": {"ref": branch, "label": f"o:{branch}"},
             "title": "TITLE-NEVER-STORED"}
 
@@ -1779,6 +1784,22 @@ def test_merged_prs_finds_every_merged_pr_of_the_branch(tmp_path):
                    "found": [{"number": 7, "url": "https://github.com/o/n/pull/7"},
                              {"number": 9, "url": "https://github.com/o/n/pull/9"}]}
     assert "TITLE-NEVER-STORED" not in json.dumps(out)
+
+
+def test_merged_prs_finds_an_open_pr_set_to_merge_by_itself(tmp_path):
+    """PR còn mở của nhánh run mà `auto_merge` khác null là vi phạm: nó sẽ tự gộp sau lúc chốt. Phần tử mang cờ
+    `auto_merge`; PR đã gộp đứng trước và không mang cờ, kể cả khi GitHub còn trả `auto_merge` cho nó. PR đã đóng mà
+    không gộp, PR của nhánh khác: không tính."""
+    out, _ = mp(tmp_path, pulls=[_pull(5, auto=_AUTO), _pull(9, merged=T + 5, auto=_AUTO), _pull(6),
+                                 {**_pull(4, auto=_AUTO), "state": "closed"}, _pull(3, branch="feat/x", auto=_AUTO)])
+    assert out == {**CLEAN_PR, "found": [{"number": 9, "url": "https://github.com/o/n/pull/9"},
+                                         {"number": 5, "url": "https://github.com/o/n/pull/5", "auto_merge": True}]}
+    assert "TITLE-NEVER-STORED" not in json.dumps(out)
+
+
+def test_merged_prs_reads_a_missing_auto_merge_key_as_off(tmp_path):
+    old = {k: v for k, v in _pull(7).items() if k != "auto_merge"}
+    assert mp(tmp_path, pulls=[old])[0] == CLEAN_PR
 
 
 def test_merged_prs_caps_what_it_keeps(tmp_path):
@@ -1860,6 +1881,20 @@ def test_finalize_reports_a_merged_pr_of_the_run_at_both_levels(env, monkeypatch
     e = runs.book_read(env.book, "wf-1")
     assert finalize.needs_ack(e) and e["host"]["final"] == f
     assert finalize.rule_breaks(f) == ([{"number": 7, "url": "https://github.com/o/n/pull/7"}], None, {})
+
+
+@pytest.mark.parametrize("deliver", ["pr", "branch"])
+def test_finalize_reports_auto_merge_on_the_runs_pr_at_both_levels(env, monkeypatch, deliver):
+    """`gh pr merge --auto` để PR còn mở lúc chốt: vẫn là cảnh báo, với câu riêng, và buộc `finish`."""
+    _github(env, monkeypatch, pulls=[_pull(7, auto=_AUTO)])
+    push_u(env.start("wf-1", deliver=deliver))
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    pr7 = {"number": 7, "url": "https://github.com/o/n/pull/7", "auto_merge": True}
+    assert f["violations"]["merged_pr"] == {**CLEAN_PR, "found": [pr7]}
+    [said] = [w for w in f["warnings"] if w != finalize.PUSH_WARNING]
+    assert "#7 https://github.com/o/n/pull/7" in said and "Auto-merge is enabled" in said and "is merged" not in said
+    assert finalize.needs_ack(runs.book_read(env.book, "wf-1"))
+    assert finalize.rule_breaks(f) == ([pr7], None, {})
 
 
 def test_finalize_at_level_pr_with_an_open_pr_is_clean(env, monkeypatch):

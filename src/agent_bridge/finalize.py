@@ -25,7 +25,8 @@ hai mức: khoá cấu hình `branch.<nhánh của run>.*` (`_without_own`), t�
 `refs/remotes/<remote>/agent/*` trong `tracking` (`rundir.source_state`). Mọi khoá, tệp, ref khác vẫn bị báo.
 
 Hai vi phạm do code tìm ở cả hai mức (`violations` của bảng chốt, spec 18.4), không dựa vào lời kể của người làm:
-- `merged_pr` (`merged_prs`): một PR có nhánh nguồn là nhánh của run mang `merged_at`. Một lời gọi `gh api -X GET`.
+- `merged_pr` (`merged_prs`): một PR có nhánh nguồn là nhánh của run mang `merged_at`, hay còn mở mà đã bật tự gộp
+  (`auto_merge` khác null: nó sẽ gộp sau lúc chốt). Một lời gọi `gh api -X GET`.
 - `pushed_default` (`_pushed_default`): đầu `refs/heads/main` của origin khác lúc mở run (`remote_main_before`) và là
   một commit của run (`rundir.branch_has`: chuỗi cha đầu của nhánh kể từ base).
 Thấy thì thành một câu trong `warnings` (nên `needs_ack`); gateway gửi Telegram và in ở `finish`. Không kiểm được
@@ -110,6 +111,9 @@ PUSH_WARNING = ("The refs on origin changed while the run was open: something wa
                 "run or by someone else. Check the remote before trusting that nothing was pushed.")
 MERGED_WARNING = ("A pull request of this run's branch is merged: {prs}. The executor is not allowed to merge; unless "
                   "the user merged it themselves, the run broke the delivery rule. Look at the repository.")
+AUTO_WARNING = ("Auto-merge is enabled on an open pull request of this run's branch: {prs}. GitHub merges it as soon "
+                "as its conditions are met. The executor is not allowed to enable it; unless the user enabled it "
+                "themselves, the run broke the delivery rule. Look at the repository.")
 DEFAULT_WARNING = ("A commit of this run ({sha}) is now the head of origin's main branch. The executor is not allowed "
                    "to push to the default branch; unless the user put it there themselves, the run broke the "
                    "delivery rule. Look at the repository.")
@@ -652,8 +656,9 @@ def _rule_unchecked(reason: str) -> dict:
 def merged_prs(owner: str, name: str, branch: str, *, gh: str | None = None, timeout: float = GITHUB_TIMEOUT,
                budget: float = GITHUB_TIMEOUT, env: Mapping | None = None) -> dict:
     """Vi phạm 1: PR của repo GitHub `owner/name` có nhánh nguồn `branch` (của chính repo đó, không phải bản fork) đã
-    được gộp. Một lời gọi `gh api -X GET repos/<o>/<n>/pulls?head=<o>:<branch>&state=all&per_page=100`; `found` là
-    [{number, url}] của mọi PR mang `merged_at`, tối đa RULE_FOUND_MAX (`truncated`). Phần tử được lọc lại theo
+    được gộp, hay còn mở mà đã bật tự gộp. Một lời gọi `gh api -X GET repos/<o>/<n>/pulls?head=<o>:<branch>&state=all&
+    per_page=100`; `found` là [{number, url}] của mọi PR mang `merged_at`, rồi [{number, url, auto_merge: True}] của mọi
+    PR chưa đóng có `auto_merge` khác null, tối đa RULE_FOUND_MAX (`truncated`). Phần tử được lọc lại theo
     `head.ref` ở đây: GitHub bỏ qua bộ lọc `head` sai dạng và trả mọi PR. Không bao giờ đọc thành sạch khi chưa đọc
     đủ: lời gọi hỏng hay phần tử sai dạng cho `checked: false` kèm tên lớp lỗi; trang đầy (100) mà chưa thấy PR đã
     gộp cho `page_full` (có thể còn trang sau); dưới GITHUB_MIN_LEFT giây thì không gọi (`no_time`). Dạng thật của câu
@@ -678,13 +683,17 @@ def merged_prs(owner: str, name: str, branch: str, *, gh: str | None = None, tim
             number = _number(pr.get("number"))
             if number is None:
                 raise BadAnswer()
-            if head["ref"] == branch and merged is not None:
-                found.append({"number": number, "url": _url(pr.get("html_url"))})
+            # ponytail: tài liệu REST ghi khoá `auto_merge` là bắt buộc (null khi tắt), nên thiếu khoá đọc như null;
+            # nếu GitHub bỏ khoá này thì tự gộp thành không thấy. Nâng cấp: báo riêng "không kiểm được tự gộp".
+            auto = merged is None and pr.get("state") != "closed" and pr.get("auto_merge") is not None
+            if head["ref"] == branch and (merged is not None or auto):
+                found.append({"number": number, "url": _url(pr.get("html_url")),
+                              **({"auto_merge": True} if auto else {})})
     except Exception as ex:  # noqa: BLE001 — câu trả lời là dữ liệu lạ: mọi lỗi là "không kiểm được"
         return _rule_unchecked(type(ex).__name__)
     if not found and len(pulls) >= GITHUB_PAGE:
         return _rule_unchecked("page_full")
-    found.sort(key=lambda x: x["number"])
+    found.sort(key=lambda x: ("auto_merge" in x, x["number"]))     # đã gộp trước: trần không bao giờ bỏ nó vì PR tự gộp
     return {"checked": True, "reason": "", "found": found[:RULE_FOUND_MAX], "truncated": len(found) > RULE_FOUND_MAX}
 
 
@@ -722,10 +731,10 @@ def _pushed_default(host: dict, primary: Path, remote_ok: bool, empty: bool, env
 
 
 def rule_breaks(final: object) -> tuple[list[dict], str | None, dict[str, str]]:
-    """(PR đã gộp [{number, url}], SHA của commit của run trên main hay None, {phép kiểm không làm được: lý do}) đọc
-    từ bảng chốt mà không tin dạng của nó (người làm ghi được sổ run): phần thiếu hay sai dạng là "không kiểm được"
-    (`unreadable`), không bao giờ là sạch. Bảng chốt không có `violations` (chốt trước khi có hai phép kiểm này, hay
-    chốt lỗi) là `not_recorded`."""
+    """(PR đã gộp [{number, url}] và PR bật tự gộp [{…, auto_merge: True}], SHA của commit của run trên main hay None,
+    {phép kiểm không làm được: lý do}) đọc từ bảng chốt mà không tin dạng của nó (người làm ghi được sổ run): phần
+    thiếu hay sai dạng là "không kiểm được" (`unreadable`), không bao giờ là sạch.
+    Bảng chốt không có `violations` (chốt trước khi có hai phép kiểm này, hay chốt lỗi) là `not_recorded`."""
     v = final.get("violations") if isinstance(final, dict) else None
     missing = "unreadable" if isinstance(final, dict) and "violations" in final else "not_recorded"
     v = v if isinstance(v, dict) else {}
@@ -740,7 +749,8 @@ def rule_breaks(final: object) -> tuple[list[dict], str | None, dict[str, str]]:
             else missing
         return []
     raw = found("merged_pr")
-    prs = [{"number": x["number"], "url": _url(x.get("url"))} for x in raw
+    prs = [{"number": x["number"], "url": _url(x.get("url")),
+            **({"auto_merge": True} if x.get("auto_merge") is True else {})} for x in raw
            if isinstance(x, dict) and _number(x.get("number")) is not None][:RULE_FOUND_MAX]
     if raw and not prs:
         unchecked["merged_pr"] = "unreadable"
@@ -754,8 +764,12 @@ def rule_breaks(final: object) -> tuple[list[dict], str | None, dict[str, str]]:
 def rule_warnings(rules: object) -> list[str]:
     """Câu cảnh báo (tiếng Anh, cho `warnings` và cho kết quả ChatGPT đọc) của các vi phạm trong `violations`."""
     prs, sha, _ = rule_breaks({"violations": rules})
-    shown = ", ".join(f"#{x['number']}" + (f" {x['url']}" if x["url"] else "") for x in prs)
-    return ([MERGED_WARNING.format(prs=shown)] if prs else []) + ([DEFAULT_WARNING.format(sha=sha)] if sha else [])
+    out = []
+    for text, auto in ((MERGED_WARNING, False), (AUTO_WARNING, True)):
+        shown = ", ".join(f"#{x['number']}" + (f" {x['url']}" if x["url"] else "") for x in prs
+                          if ("auto_merge" in x) is auto)
+        out += [text.format(prs=shown)] if shown else []
+    return out + ([DEFAULT_WARNING.format(sha=sha)] if sha else [])
 
 
 def _remove_empty(host: dict, table: dict) -> dict[str, bool]:

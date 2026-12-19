@@ -2555,6 +2555,29 @@ def test_host_run_at_level_pr(host_state, monkeypatch, capsys):
     assert hostexec.deliver_level(runs.book_read(gateway.BOOK, run.id)) == "pr"
 
 
+@pytest.mark.parametrize("kw, level", [({"deliver": "pr"}, "pr"), ({}, "pr"), ({"deliver": "branch"}, "branch")])
+def test_gate_and_finalize_read_the_level_start_workflow_wrote(host_state, kw, level):
+    """Mức đi từ start_workflow (nêu `deliver`, hay theo `max_deliver: pr` của workspace) tới cổng và tới lúc chốt qua
+    cùng một dòng sổ, không test nào viết tay dòng đó: push nhánh run rồi chốt, hai bên đọc cùng một mức."""
+    from agent_bridge import hostexec
+    hs = host_state
+    set_workspaces(hs, cl=host_cfg(hs.source, max_deliver="pr", write=True))
+    run = started_host_run(hs, **kw)
+    row = runs.book_read(gateway.BOOK, run.id)
+    assert hostexec.deliver_level(row) == level and finalize.level_pr(row) is (level == "pr")
+    env = hostexec.claude_env({}, None, hostexec.deliver_level(row))
+    assert ("GIT_CONFIG_VALUE_0" in env) is (level == "branch")             # URL push chết chỉ ở mức `branch`
+    put(run.worktree, {"work.txt": "done\n"}, "agent work")
+    sh(run.worktree, "push", "-q", "-u", "origin", run.branch)
+    result(run.id, status="approved", mode="host")
+    cao_state(hs, run.id, "completed")
+    f = finalize.finalize(gateway.BOOK, run.id, now=hs.clock.now, result_of=gateway._result_file)
+    row = runs.book_read(gateway.BOOK, run.id)
+    assert f["remote_refs_changed"] is True and (finalize.PUSH_WARNING in f["warnings"]) is (level == "branch")
+    assert finalize.needs_ack(row) is (level == "branch") and hostexec.deliver_level(row) == level
+    assert ("warning" in gateway.get_workflow_result(run_id=run.id)) is (level == "branch")
+
+
 def test_tool_descriptions_explain_the_levels():
     """Plan Task 17 mục 5: ChatGPT đọc lời mô tả công cụ. Nó phải biết `pr` là gì, rằng mức là quyền chứ không tự mở PR,
     và rằng gộp không bao giờ nằm trong run."""
@@ -3089,6 +3112,13 @@ def test_evidence_carries_github_writes_seen(host_state):
 def _ledger_entry(summary="git status", tool="Bash"):
     return {"ts": "2026-12-16T07:20:00.000Z", "session_id": "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", "tool": tool,
             "summary": summary, "error": False}
+
+
+def test_evidence_doc_says_which_repository_was_read():
+    """G1: lời mô tả công cụ không nói thay cho cả tài khoản: chỉ repo chính của run được đọc."""
+    doc = " ".join(gateway.get_execution_evidence.__doc__.split())
+    assert ("GitHub activity of the user's account on the primary repository (repo; other repositories, project boards "
+            "and gists are not checked) while the run was open") in doc
 
 
 def test_evidence_carries_self_reported_commands(host_state):
@@ -3987,8 +4017,9 @@ def test_plan_hint_is_empty_on_box(state):
 def test_plan_hint_reaches_telegram_plan_text(host_state):
     hstart(criteria="comment the result with gh issue comment 543")
     text = host_state.telegram[-1]
-    assert WRITE_HINT.format("gh issue comment") in text
-    assert text.index("Tiêu chí nghiệm thu:") < text.index("Gợi ý (không chặn)") < text.index("criterion 1 asks")
+    vi = 'dòng 1 của tiêu chí có vẻ đòi push hay ghi lên GitHub ("gh issue comment")'
+    assert text.index("Tiêu chí nghiệm thu:") < text.index("Gợi ý (không chặn)") < text.index(vi)
+    assert "criterion" not in text and "asks for" not in text
     assert "policy_conflict" not in text and "không được chạy lệnh" not in text
     hstart(criteria="read issue 543 with gh issue view")
     assert "asks for" not in host_state.telegram[-1] and "Gợi ý" not in host_state.telegram[-1]
@@ -3997,6 +4028,25 @@ def test_plan_hint_reaches_telegram_plan_text(host_state):
            "step_timeout_seconds": 1, "worst_case_minutes": 1, "continue_run": "", "abandons": "", "objective": "o",
            "criteria": "c"}                                            # tệp chờ duyệt cũ, chưa có plan_hint
     assert "Gợi ý" not in telegram.plan_text("ref", old)
+
+
+def test_plan_hint_is_vietnamese_in_telegram_and_english_for_chatgpt(host_state):
+    """Người vận hành đọc tin Telegram: mỗi dòng gợi ý ở đó bằng tiếng Việt. ChatGPT, tệp chờ duyệt: vẫn tiếng Anh."""
+    r = hstart(objective="then gh pr merge 5", criteria="git push origin HEAD")
+    assert all(" asks for a " in h for h in r["plan_hint"]) and len(r["plan_hint"]) == 2
+    assert waiting(r["plan_ref"])["show"]["plan_hint"] == r["plan"]["plan_hint"] == r["plan_hint"]
+    assert host_state.telegram[-1].split(":\n")[-1].splitlines() == [
+        'dòng 1 của mục tiêu có vẻ đòi gộp hay push lên nhánh chính ("gh pr merge"): run không bao giờ được gộp, bạn '
+        "tự gộp; nhờ ChatGPT bỏ dòng này",
+        'dòng 1 của tiêu chí có vẻ đòi push hay ghi lên GitHub ("git push"), nhưng workspace này chỉ cho mức giao '
+        "branch; nhờ ChatGPT bỏ dòng này, hoặc bạn nâng max_deliver của workspace lên pr"]
+    set_workspaces(host_state, cl=host_cfg(host_state.source, max_deliver="pr", write=True))
+    hstart(criteria="\n".join(["git push origin HEAD"] * 12), deliver="branch")
+    lines = host_state.telegram[-1].splitlines()
+    assert lines[-1] == "và 2 dòng nữa" and lines[-2] == (
+        'dòng 10 của tiêu chí có vẻ đòi push hay ghi lên GitHub ("git push"), nhưng run này chạy ở mức giao branch; '
+        "nhờ ChatGPT bỏ dòng này, hoặc lập lại kế hoạch với mức giao pr")
+    assert gateway._hint_vi("a line it does not know") == "a line it does not know"
 
 
 def test_policy_conflict_closes_the_chains_earlier_question(state, clock):
@@ -4203,6 +4253,31 @@ def test_a_merged_pr_of_the_run_is_a_loud_violation_at_both_levels(host_state, d
     assert len([w for w in hs.warnings if w.startswith("CẢNH BÁO")]) == 1
 
 
+def test_auto_merge_on_the_runs_pr_is_a_loud_violation_with_its_own_words(host_state, capsys):
+    """Vi phạm 1, dạng thứ hai: PR còn mở mà đã bật tự gộp. Ba nơi nói (Telegram, kết quả, `finish`) không gọi nó là
+    "đã được gộp"."""
+    hs = host_state
+    run = started_host_run(hs)
+    _level(run.id, "pr")
+    result(run.id, status="approved", mode="host")
+    cao_state(hs, run.id, "completed")
+    rules = _breaks(prs=[_PR7, {"number": 9, "url": "https://github.com/o/n/pull/9", "auto_merge": True}])
+    _set_final(run.id, repos={}, remote_refs_changed=False, violations=rules, warnings=finalize.rule_warnings(rules))
+    out = gateway.get_workflow_result(run_id=run.id)
+    assert "is merged: #7 https://github.com/o/n/pull/7." in out["warning"]
+    assert "Auto-merge is enabled on an open pull request of this run's branch: #9 https://github.com/o/n/pull/9." \
+        in out["warning"]
+    assert out["data_note"] == gateway.DATA_NOTE and "url fields inside violations" in gateway.DATA_NOTE
+    assert len(hs.warnings) == 1 and "PR #7 của nhánh run đã được gộp; PR #9 của nhánh run đang bật tự gộp" \
+        in hs.warnings[0]
+    assert gateway._human(["finish", run.id]) == 0
+    table = capsys.readouterr().out
+    assert "CẢNH BÁO: PR #7 của nhánh run đã được gộp (https://github.com/o/n/pull/7)" in table
+    assert "CẢNH BÁO: PR #9 của nhánh run đang bật tự gộp (https://github.com/o/n/pull/9)" in table
+    doc = " ".join(gateway.get_workflow_result.__doc__.split())
+    assert "or is open with auto-merge enabled" in doc
+
+
 def test_a_run_closed_without_a_result_still_warns_of_a_violation(host_state):
     hs = host_state
     run = started_host_run(hs)
@@ -4235,7 +4310,7 @@ def test_a_violation_check_that_was_not_made_is_never_shown_as_clean(host_state,
     assert not finalize.needs_ack(runs.book_read(gateway.BOOK, run.id))
     assert gateway._human(["finish", run.id]) == 0
     table = capsys.readouterr().out
-    assert "Không kiểm được PR của nhánh run đã được gộp hay chưa (GhFailed)" in table
+    assert "Không kiểm được PR của nhánh run đã được gộp hay bật tự gộp chưa (GhFailed)" in table
     assert "Không kiểm được commit của run có lên nhánh main của origin hay không (origin_unreadable)" in table
     _set_final(run.id, violations=_NO_BREAK)                                  # kiểm được và sạch: không câu nào
     assert "violations_note" not in gateway.get_workflow_result(run_id=run.id)
@@ -4288,7 +4363,7 @@ def test_the_github_write_reminder_is_not_sent_at_level_pr(host_state, deliver):
                github_writes_seen={**_SEEN, "checked": False, "reason": "GhFailed", "items": []})
     gateway.get_workflow_result(run_id=other.id)
     assert len(hs.warnings) == 1 and "không kiểm được lần ghi GitHub (GhFailed)" in hs.warnings[0]
-    assert "PR của nhánh run đã được gộp hay chưa" in hs.warnings[0] and "CẢNH BÁO" not in hs.warnings[0]
+    assert "PR của nhánh run đã được gộp hay bật tự gộp chưa" in hs.warnings[0] and "CẢNH BÁO" not in hs.warnings[0]
 
 
 @pytest.mark.parametrize("deliver", ["pr", "branch"])
