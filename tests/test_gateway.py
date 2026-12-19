@@ -2555,6 +2555,29 @@ def test_host_run_at_level_pr(host_state, monkeypatch, capsys):
     assert hostexec.deliver_level(runs.book_read(gateway.BOOK, run.id)) == "pr"
 
 
+def test_tool_descriptions_explain_the_levels():
+    """Plan Task 17 mục 5: ChatGPT đọc lời mô tả công cụ. Nó phải biết `pr` là gì, rằng mức là quyền chứ không tự mở PR,
+    và rằng gộp không bao giờ nằm trong run."""
+    start_doc = " ".join(gateway.start_workflow.__doc__.split())
+    list_doc = " ".join(gateway.list_workspaces.__doc__.split())
+    for want in ('"" (the workspace\'s max_deliver, see list_workspaces), "branch" or "pr"',
+                 'A level above the workspace\'s max_deliver is refused, and "merge" is always refused.',
+                 "push the run's own branch agent/<run_id>, open and edit a pull request from it, comment on issues and "
+                 "pull requests, create and edit issues and update the project board",
+                 "The level is a permission, not an automatic step: no pull request is opened unless the objective or a "
+                 "criterion asks for one",
+                 "Merging is never part of a run: the user merges.",
+                 "a merge, auto-merge or a push to the default branch at every level",
+                 "It is a hint from a few text patterns, not a check"):
+        assert want in start_doc, want
+    for want in ("the level a run gets when start_workflow passes no deliver",
+                 "pr means the executor may also push the run's own branch, open and edit a pull request from it",
+                 "no level lets a run merge, merging is always the user's own step"):
+        assert want in list_doc, want
+    for doc in (start_doc, list_doc):
+        assert "the only level" not in doc and "is never pushed" not in doc and "names a command" not in doc
+
+
 def test_host_run_defaults_to_branch_when_the_workspace_says_nothing(host_state):
     from agent_bridge import hostexec
     run = started_host_run(host_state)
@@ -3802,6 +3825,8 @@ ASK_NOTHING = [    # không gợi ý ở mức nào
     "gh pr list and gh pr diff are fine",
     "gh project item-list 1",
     "git fetch origin, then git merge-base HEAD origin/main",
+    "diff against the merge-base of the PR branch",
+    "the merge_commit field of the PR record is read",
     "merge origin/main into the branch if it conflicts",
     "the function merges two dicts into one",
     "implement merge sort; mergesort.py passes",
