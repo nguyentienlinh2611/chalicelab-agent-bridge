@@ -3895,6 +3895,7 @@ ASK_WRITE = [      # đòi push hay ghi GitHub: gợi ý ở mức branch, khôn
     "Push nhánh của run và mở PR vào main",
     "git push -u origin HEAD, then gh pr create --base main",
     "Run git push and open a PR with base main",
+    "Push the branch, then use gh to send it for review into main",
 ]
 ASK_MERGE = [      # đòi gộp hay push vào nhánh chính: gợi ý ở mọi mức
     "gh pr merge 12 --squash",

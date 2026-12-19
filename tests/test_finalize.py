@@ -2055,6 +2055,17 @@ def test_a_run_commit_pushed_to_main_then_dropped_from_the_branch_is_still_the_r
     assert finalize.needs_ack(runs.book_read(env.book, "wf-1"))
 
 
+def test_a_main_set_back_to_the_base_of_the_run_is_not_a_commit_of_the_run(env):
+    """F1: điểm tạo nhánh cũng nằm trong reflog, nhưng không phải việc của run: người khác đưa main về đúng nó (lượt nối
+    tiếp giữ gốc cũ của chuỗi) không phải là vi phạm."""
+    env.start("wf-1", deliver="pr")
+    base = runs.book_read(env.book, "wf-1")["host"]["repos"]["source"]["base"]
+    assert base == git(env.origin, "rev-parse", "refs/heads/main").strip()
+    runs.book_update(env.book, "wf-1", remote_main_before="1" * 40)
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert f["violations"]["pushed_default"] == {"checked": True, "reason": "", "found": [], "moved": True}
+
+
 @pytest.mark.parametrize("empty", [False, True])
 def test_a_moved_main_is_not_called_clean_when_the_branch_history_cannot_be_read(env, empty):
     """F1: main đã đổi mà reflog của nhánh không còn: commit đó có thể là một commit run đã bỏ khỏi nhánh."""
