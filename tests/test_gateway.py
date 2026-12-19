@@ -2557,8 +2557,10 @@ def test_host_run_at_level_pr(host_state, monkeypatch, capsys):
 
 @pytest.mark.parametrize("kw, level", [({"deliver": "pr"}, "pr"), ({}, "pr"), ({"deliver": "branch"}, "branch")])
 def test_gate_and_finalize_read_the_level_start_workflow_wrote(host_state, kw, level):
-    """Mức đi từ start_workflow (nêu `deliver`, hay theo `max_deliver: pr` của workspace) tới cổng và tới lúc chốt qua
-    cùng một dòng sổ, không test nào viết tay dòng đó: push nhánh run rồi chốt, hai bên đọc cùng một mức."""
+    """Dòng sổ do start_workflow ghi (nêu `deliver`, hay theo `max_deliver: pr` của workspace; không viết tay) được
+    `deliver_level`, `claude_env` và lúc chốt đọc ra cùng một mức. Test này không gọi cổng: việc cổng đưa mức vào phiên
+    claude và lệnh kiểm có `test_claude_session_env_follows_the_level_of_the_run` và
+    `test_check_env_follows_the_level_of_the_run` (tests/test_hostexec.py)."""
     from agent_bridge import hostexec
     hs = host_state
     set_workspaces(hs, cl=host_cfg(hs.source, max_deliver="pr", write=True))

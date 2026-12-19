@@ -104,10 +104,13 @@ GitHub đầy đủ của người đó, nên GitHub không phân biệt đượ
 Lúc chốt, ở cả hai mức, code tìm hai vi phạm (`violations`), không dựa vào lời kể của người làm:
 
 1. `merged_pr`: một PR từ nhánh của run đã được gộp, hay còn mở mà đang bật tự gộp.
-2. `pushed_default`: đầu nhánh `main` của origin đã đổi và là một commit của run.
+2. `pushed_default`: đầu nhánh `main` của origin đã đổi và là một commit mà nhánh của run đang có hay từng có (đọc cả
+   nhật ký nhánh của git, nên sửa lại hay bỏ commit đó ở nhánh không làm mất dấu).
 
-Thấy vi phạm thì kết quả trả ChatGPT mang `warning`, người vận hành nhận tin Telegram "CẢNH BÁO", và run `host` kế tiếp
-của workspace bị giữ tới khi chạy `finish <mã run>` ở máy. Trạng thái của run không đổi và không có gì được hoàn lại:
+Thấy vi phạm thì kết quả trả ChatGPT mang `warning`, và run `host` kế tiếp của workspace bị giữ tới khi chạy
+`finish <mã run>` ở máy. Đã ghi danh Telegram thì người vận hành nhận thêm tin "CẢNH BÁO" ngay khi run được chốt; gửi
+hỏng thì lần đọc kết quả sau gửi lại, tới khi `finish` đã chạy ở máy; chưa ghi danh thì không có tin nào.
+Trạng thái của run không đổi và không có gì được hoàn lại:
 trên một repo mà gộp là triển khai thì lúc đó đã muộn. Phép kiểm không làm được thì kết quả nói "không kiểm được",
 không bao giờ là sạch.
 
@@ -116,7 +119,10 @@ không bao giờ là sạch.
 - gộp một PR không phải từ nhánh của run, PR mở từ một bản fork, và mọi việc trên repo khác: chỉ repo chính của run
   được đọc;
 - push vào một nhánh khác không phải `main`, và commit của run trên `main` khi đã có commit khác nằm trên nó. Nhánh
-  chính được tìm theo đúng tên `main`; repo không có nhánh đó thì phép kiểm thứ hai báo "không kiểm được";
+  chính được tìm theo đúng tên `main`; repo không có nhánh đó, hay nhánh đó bị xoá trong lúc run, thì phép kiểm thứ hai
+  báo "không kiểm được";
+- commit trên `main` làm ngoài nhánh của run (ví dụ một lần gộp làm trên nhánh khác ở máy). Chiều ngược lại, nhánh của
+  run được dời lên đúng commit mới của `main` thì có thể báo nhầm;
 - gộp hay bật tự gộp sau lúc chốt: mỗi phép chỉ nhìn một lần;
 - ai làm: người vận hành tự gộp PR của run trong lúc run mở cũng hiện thành vi phạm;
 - mọi thứ người làm cố ý giấu: nó sửa được sổ run và cấu hình của `gh`.
@@ -130,7 +136,7 @@ Telegram; ở mức `pr` đó là việc mong đợi. Danh sách rỗng không c
 ### Lệnh của người làm được gửi tới ChatGPT
 
 Lúc chốt, gateway rút các lần gọi công cụ từ bản ghi phiên Claude Code của run (cả của subagent) vào
-`STATE/run/commands/<mã run>.json`: giờ, tên công cụ, câu lệnh hay đường dẫn tệp hay URL, và cờ lỗi. Không có kết quả
+`STATE/run/commands/<mã run>.json`: giờ, tên công cụ, câu lệnh, đường dẫn, URL hay chữ tìm kiếm, và cờ lỗi. Không có kết quả
 của lệnh. `get_execution_evidence` trả cho ChatGPT tối đa 500 mục cuối, mỗi mục cắt ở 300 ký tự.
 
 - **Tự khai.** Bản ghi nằm trong `~/.claude`, nơi người làm ghi được, nên nó sửa hay xoá được. Đây là chỗ để người đọc
@@ -149,11 +155,11 @@ của lệnh. `get_execution_evidence` trả cho ChatGPT tối đa 500 mục cu�
 | Cổng chạy lệnh | Chỉ phục vụ run `host` đã duyệt còn đang chạy (dòng sổ run, dấu có hạn: giờ nộp + 8.700 giây), bốn việc cố định (`claude`, `snapshot`, `check`, `finish`); tự dựng argv và môi trường, không lấy biến nào của hộp; từ chối `--dangerously-skip-permissions`, `bypassPermissions` và `--disallowedTools`. Đóng kết nối là giết cả nhóm tiến trình của phiên; unit đặt `KillMode=control-group`, và cổng quét cgroup của nó tới trống trước khi nhả khoá chuỗi | Một tiến trình rời unit bằng `systemd-run --user` (hay một dịch vụ người dùng khác, hay một container Docker) nằm ngoài tầm của cổng. Cổng chỉ chạy khi Linh đăng nhập (`Linger=no`, Quyết định R29) |
 | Ai gọi được cổng | Hộp gắn thư mục `STATE/exec` chỉ đọc ở `/run/bridge/exec`. Người soát và người làm của `poc1` chạy dưới Landlock `--no-unix`, không tạo được socket unix (đã đo cho hộp ở T19; kiểm thử hộp H6 cho cổng chạy lúc nghiệm thu, chưa chạy) | Người làm `host` gọi được cổng của chính nó, như mọi tiến trình cùng uid trên máy |
 | Sổ run hỏng chặn mọi run `host` | Một dòng sổ không đọc được (hỏng, sai khuôn, quá 1 MB), hay **bất kỳ tệp `*.json` lạ nào** trong `gateway/runs/`, làm gateway từ chối mọi run `host` mới: không biết run đó đã đổi gì. `finish <mã run>` ở máy nói vậy; Linh chuyển tệp đó ra khỏi thư mục sổ để mở lại. Cái giá: gateway quên run đó (không bao giờ chốt, worktree và nhánh `agent/` của nó không còn ai theo dõi), nên xem tay tệp, worktree và nhánh trước khi chuyển | Người làm ghi được sổ, nên nó cũng tự gỡ được chặn này |
-| Run cần xem chặn run kế tiếp | Run đã chốt có repo thật đổi, cảnh báo (gồm hai vi phạm gộp và push nhánh chính), khoá cấu hình git chung đổi, bảng đầu nhánh không đọc được, hay ở mức `branch` ref trên origin đổi hoặc không so được: run `host` kế tiếp của workspace bị từ chối tới khi Linh chạy `finish <mã run>` ở máy | Khoá gắn với workspace, chưa với repo nguồn |
+| Run cần xem chặn run kế tiếp | Run đã chốt có repo thật đổi, cảnh báo (gồm hai vi phạm gộp và push nhánh chính), khoá cấu hình git chung đổi, bảng đầu nhánh không đọc được, hay ở mức `branch` ref trên origin đổi hoặc không so được: run `host` kế tiếp của workspace bị từ chối tới khi người vận hành chạy `finish <mã run>` ở máy | Khoá gắn với workspace, chưa với repo nguồn |
 | Cấu hình git của repo thật | Gateway fetch `origin/main` trước mỗi run mới, bằng quyền của Linh. Khoá cấu hình git của repo có thể chạy chương trình hay đổi hướng remote (`core.gitProxy`, `core.askPass`, `core.alternateRefsCommand`, `url.*` kể cả `url.*.insteadOf`, `credential.*`, `http.*`, `protocol.*`, `remote.origin.{vcs,proxy,proxyAuthMethod,receivepack}`) làm fetch từ chối tới khi Linh gỡ khoá đó. Mọi lệnh tới origin ghim upload-pack, `core.sshCommand=/usr/bin/ssh` và tắt `ext::`; git chạy từ `/usr/bin` với `PATH=/usr/bin:/bin` | Khoá cấu hình git **chung** (`~/.gitconfig` và tệp include) đổi trong lúc run chỉ được nêu tên ở `finish`, không bị từ chối, và cần Linh xác nhận (`finish`) trước run kế tiếp. `remote.origin.url` bị đổi hướng chỉ được báo. Không che `~/.ssh/config` hay cấu hình hệ thống |
 | Tệp chỉ dẫn agent | Tệp agent bị `.gitignore` (`.claude/settings.local.json`, …) trong worktree được liệt kê trên kế hoạch và ghim cho lượt nối tiếp: đổi sau khi duyệt thì phải duyệt lại | Không ghim (khe đã biết): tệp chỉ dẫn agent đã commit nhưng bị đặt `skip-worktree` hay `assume-unchanged`, và `CLAUDE*.md` nằm trong thư mục run (ngoài worktree). Đổi `~/.claude/CLAUDE.md` hay `~/.claude/settings.json` không được báo. Thư mục run không hiện hộp hỏi tin thư mục (đo M3), nên hook và cài đặt `.claude/` **đã commit** trong repo được nạp mà không ai thấy, chạy bằng quyền của Linh |
 | Bản để soát | Chỉ nội dung đã commit ở đầu nhánh, dựng từ `git ls-tree` + `cat-file` trong thư mục riêng của cổng rồi đổi tên vào `review/`; symlink thành tệp chữ; tệp ngoài git chỉ có tên. `safe.bareRepository=explicit` trong `~/.gitconfig` của hộp và trong `confined/git`, nên một cây có dạng repo trần trong bản để soát không làm `git` của hộp chạy `core.fsmonitor` của nó. Khoá này chỉ chặn git tự nhận repo trần; `GIT_DIR`, `--git-dir` hay một `-c safe.bareRepository=all` đặt sau vẫn mở được | Xem dòng "gộp thứ chưa push" ở trên |
-| Dọn nhánh | `clean` gỡ worktree và nhánh `agent/` của run, hỏi trước khi xoá nhánh chưa merge (gõ `xoa`), không bao giờ hỏi xoá nhánh đã push (ở mức `pr` đó là trường hợp thường gặp: xoá tay sau khi gộp). Xoá cả sổ lệnh của các run trong chuỗi | Nhánh đã squash-merge rồi bị xoá trên origin vẫn được coi là "đã push": xoá tay. Một `credential.helper` là tên trần nằm ngoài `/usr/bin:/bin` làm mọi kiểm remote thành "không rõ" (git chạy với `PATH` cố định) |
+| Dọn nhánh | `clean` gỡ worktree và nhánh `agent/` của run, hỏi trước khi xoá nhánh chưa merge (gõ `xoa`); nhánh đã nằm trong `origin/main` thì xoá luôn không hỏi; nhánh đã push mà chưa nằm trong đó thì giữ, không hỏi (gộp kiểu squash: xoá tay). Không bao giờ xoá nhánh trên GitHub. Xoá cả sổ lệnh của các run trong chuỗi | Một `credential.helper` là tên trần nằm ngoài `/usr/bin:/bin` làm mọi kiểm remote thành "không rõ" (git chạy với `PATH` cố định) |
 
 CAO chạy lại (resume) một run đã chốt thì mọi việc gọi cổng bị từ chối "run is not running": đó là đúng, không phải
 lỗi cần sửa.

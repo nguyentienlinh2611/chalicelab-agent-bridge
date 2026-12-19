@@ -2162,8 +2162,8 @@ def get_execution_evidence(*, run_id: str) -> dict:
     the user's account on the primary repository (repo; other repositories, project boards and gists are not
     checked) while the run was open, read at close with GET calls only; checked
     false means it could not be read and complete false that a list was cut, never that nothing was written;
-    issue_updated items are not writes), commands (the last 500 tool calls of the executor: command, file path or URL,
-    each cut to 300 characters (commands_summary_cut says when one was), with an error flag;
+    issue_updated items are not writes), commands (the last 500 tool calls of the executor: command, file path, URL,
+    or search text, each cut to 300 characters (commands_summary_cut says when one was), with an error flag;
     self-reported, read from the executor's own session transcript, which it could alter, with secrets masked; calls
     made inside the executor's subagents are included when their transcript files exist, and are still self-reported),
     commands_counts (calls per tool), commands_sessions (each transcript file read: its number, the number of its

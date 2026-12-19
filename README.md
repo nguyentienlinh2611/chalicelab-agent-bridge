@@ -168,7 +168,7 @@ MCP gateway (outside the sandbox, same machine)
 | Executor | Claude Code | Box mode: read and write one workspace, run commands there (host mode: see [Host mode](#host-mode-stage-2-the-executor-is-not-isolated)). Never runs with `--dangerously-skip-permissions`; the wrapper refuses that flag. |
 | Independent verifier | Codex | Read the workspace and run read-only commands. Cannot write the repository. |
 | Runtime | AWS CAO | Sessions, the workflow ledger, plan approval. Installed at a pinned commit, not forked. |
-| Approver | A human, with a button in their own Telegram bot or at the machine | Approve each plan. A run never merges or deploys: the human merges on GitHub. A `host` run may push its own branch and open a pull request only at delivery level `pr`, which the operator turns on per workspace. |
+| Approver | A human, with a button in their own Telegram bot or at the machine | Approve each plan. No run is allowed to merge or deploy: the human merges on GitHub (on a `host` workspace this is an instruction plus a check at close, not a wall). A `host` run may push its own branch and open a pull request only at delivery level `pr`, which the operator turns on per workspace. |
 
 ### The tools ChatGPT gets
 
@@ -291,17 +291,20 @@ What finalizing a run reports (`finish`, at the end of the run and at the machin
 origin (expected at level `pr`), and:
 
 - **Two broken rules, looked for by code at both levels** (`violations`): a pull request of the run's branch is merged, or
-  is open with auto-merge enabled; or the head of origin's `main` is now a commit of the run. Either one puts a warning
-  in the result, sends you a Telegram message "CẢNH BÁO" and holds the workspace's next host run until you run `finish`.
+  is open with auto-merge enabled; or the head of origin's `main` is now a commit that the run's branch has or had. Either
+  one puts a warning in the result and holds the workspace's next host run until you run `finish`. If Telegram is
+  enrolled, you also get a message "CẢNH BÁO" when the run is closed; if it could not be sent, it is tried again the next time
+  the result is read, until you run `finish`.
   It is found after the fact and nothing is undone. Not seen: merging a pull request from any other branch, anything on another
-  repository, a push to another branch, a run commit on `main` under a later commit, a merge after the run closed. Your
+  repository, a push to another branch, a run commit on `main` under a later commit, a commit on `main` that was made
+  outside the run's branch (a merge made on another local branch, for example), a merge after the run closed. Your
   own merge of the run's pull request while the run is open also shows. A check that could not be made is reported as
   not checked, never as clean.
 - **GitHub activity on the run's primary repository** (`github_writes_seen`): pull requests, issues, comments and push
   events by your account while the run was open, read with GET calls. It blocks nothing, can be late or incomplete,
   includes what you did yourself, and leaves out other repositories, project boards and gists.
 - **The executor's commands** (`commands` in `get_execution_evidence`): **ChatGPT receives the last 500 tool calls** of
-  the run (command, file path or URL, cut at 300 characters, with an error flag; no output). They come from the
+  the run (command, file path, URL, or search text, cut at 300 characters, with an error flag; no output). They come from the
   executor's own session transcript, which it can edit. Secrets are masked on a best-effort basis: **a short password
   typed on a command line can reach ChatGPT.** Known to slip through: `gh secret set NAME --body=…`, `docker login -p …`
   behind `ssh` or `timeout`, a quoted value that starts with a space or `;`, and a secret with no credential name beside
@@ -326,7 +329,8 @@ Other behaviour to know:
   `refs/remotes/origin/*`, so that run reads as "source changed" and needs `finish`.
 - **After upgrading the bridge**, with no run active: run `hostexec_units.py install`, `sh deploy/setup.sh` (profiles) and
   the workflow script's `PUT` again, then restart the sandbox and the tunnel. A run recorded before the upgrade of
-  18 December 2026 and closed after it reads "gitdir changed" and asks for `finish` once; nothing is wrong with it.
+  18 December 2026 and closed after it reads "gitdir changed" and asks for `finish` once. Its push
+  and merge checks were not made, so look at its branch and pull requests on GitHub yourself first.
 - **Repository-local git config keys that name programs or redirect the remote** (`core.gitProxy`, `core.askPass`,
   `core.alternateRefsCommand`, any `url.*` including `url.*.insteadOf`, `credential.*`, `http.*`, `protocol.*`,
   `remote.origin.{vcs,proxy,proxyAuthMethod,receivepack}`) make the gateway's fetch refuse until you remove them.
@@ -335,8 +339,9 @@ Other behaviour to know:
   continuation. Not pinned (known gap): tracked agent files marked `skip-worktree` or `assume-unchanged`, and
   `CLAUDE*.md` files in the run directory outside the worktree. Changes to the global `~/.claude/CLAUDE.md` or
   `~/.claude/settings.json` are not reported.
-- **`clean` never deletes a pushed branch**, so after a run at level `pr` you delete `agent/<run id>` by hand once it is
-  merged. A branch that was squash-merged and then deleted on origin still counts as pushed. A
+- **`clean` never deletes a branch on GitHub, and keeps a pushed local branch that is not in `origin/main`**: after a
+  merge commit, `git fetch` and then `clean` removes the local branch; after a squash merge delete it by hand. Delete the
+  branch on GitHub yourself. A
   `credential.helper` given as a bare name that lives outside `/usr/bin:/bin` makes every remote check "unknown" (git runs with a fixed `PATH`).
 - **A process that leaves the gate's unit through `systemd-run --user`** (or a Docker container) is out of the gate's
   reach; the gate kills its own process group and cgroup only.
@@ -388,11 +393,15 @@ Then restart the sandbox (it pins the new workspace's `.codex`/`.agents` and mou
 tool schema changed (`deliver`, `repo`, `ref`). Keep `"write": false` until you have read this section; turning it on
 is your decision. Each run creates `~/Documents/chalicelab-runs/<chain>/<repo>/`, a worktree on `agent/<run id>`.
 
-**Turning on level `pr`:** edit `"max_deliver": "pr"` for that workspace in `gateway.json` yourself and restart the tunnel
-(which restarts the gateway). An agent never does this. From then on every new run of the workspace gets level `pr`
+**Turning on level `pr`:** edit `"max_deliver": "pr"` for that workspace in `gateway.json` yourself. It takes
+effect at the next call; no restart is needed. An agent never does this. From then on every new run of the workspace
+gets level `pr`
 unless it asks for `branch`; the approval message prints the level ("Mức giao: …") before you press the button, and a
 continuation keeps the level of its first run. On a public repository a push publishes whatever the executor committed.
-`"merge"` is refused.
+To turn it back, set `"branch"`: a run that was already approved keeps its level, and a chain of level `pr` can then no
+longer be continued. `"merge"` or an unknown value makes every start on that workspace refused; a file that is not valid
+JSON makes every tool that reads it answer with an internal error. With either, the gateway does not start again until
+you repair the file.
 
 Commands at the machine:
 
