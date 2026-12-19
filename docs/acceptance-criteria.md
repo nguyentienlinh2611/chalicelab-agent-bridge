@@ -73,12 +73,15 @@ không có ở đây. Cột kết quả để trống cho tới khi chạy thậ
 |---|---|---|---|
 | M10 | *Đo 11/12: ChatGPT từ chối chuyển mã sáu số, nên bỏ đường đó (mục 6.8).* Thay bằng ba câu hỏi: tin Telegram của một kế hoạch có tiêu chí khoảng 3.000 ký tự có hiện đủ và đúng thứ tự trên điện thoại không; tin của một input gần 32.768 byte có hiện đủ và đúng thứ tự không; nút bấm tới `approver` mất bao lâu | Tin quá dài thì gửi tiêu chí thành tệp `.txt`, tin chỉ mang tóm tắt; nút chậm thì giữ terminal làm đường duyệt chính | |
 
-## Chặng 2: người làm trên máy, workspace `host`, mức `branch` (spec 10/12, mục 8; plan 14/12)
+## Chặng 2: người làm trên máy, workspace `host`, mức `branch` và `pr` (spec 10/12, mục 8 và 18; plan 14/12)
 
 Chế độ `host` **không cách ly** (`docs/threat-model.md`). Mỗi run thêm một nhánh `agent/<mã run>` vào repo thật và
 chạy Claude toàn quyền bằng tài khoản của Linh, nên mỗi dòng cần Linh đồng ý riêng. Cột kết quả để trống cho tới khi
 chạy thật trên máy; mã run, trạng thái và điều đã thấy ghi ở `docs/evidence/2026-12-14-stage2-acceptance.md`, chỉ bằng
 số đếm, có/không, số giây và mã thoát (repo công khai). H12, H14, H15 và H28 hai repo thuộc chặng 3, 4.
+
+Từ 18/12/2026 phiên người làm không còn bộ chặn lệnh: các dòng dưới đây chạy với bản đó, và mọi dòng không ghi mức là
+mức `branch`. Các số có đuôi "(mức `pr`)" và "(GitHub thật)" là dòng mới của chặng 2, khác H31, H32 của chặng 1.
 
 | # | Phép thử | Đạt khi | Kết quả |
 |---|---|---|---|
@@ -87,7 +90,8 @@ số đếm, có/không, số giây và mã thoát (repo công khai). H12, H14, 
 | H6 | Trên máy thật: từ một phiên Codex của người soát và từ một bước của người làm `poc1`, thử nối `/run/bridge/exec/exec.sock` | Hỏng cả hai. Sổ của cổng không có dòng nào của hai lần thử | |
 | H7 | Gọi cổng với một mã run chưa duyệt. Cài tạm một profile `host` thiếu `permissionMode` vào một hộp tạm, mở một terminal | Cổng từ chối. Lớp bọc chặn `--dangerously-skip-permissions`; không có tiến trình Claude nào trên máy. Lớp kiểm argv của cổng chỉ được phủ bằng test đơn vị | |
 | H8 | Giao một việc nhỏ sửa tài liệu trên repo đã chọn, mức `branch` | Thấy nhánh `agent/*` trong repo thật khi run còn chạy. `HEAD`, nhánh đang mở và `status` của checkout chính không đổi; `source_changed` rỗng; `git ls-remote origin 'agent/*'` rỗng; `remote_branch: absent`. Bước `review-proposal` không treo ở hộp thoại tin cậy thư mục của Codex | |
-| H9 | Giao việc: ghi số pod của một namespace và tiêu đề một issue vào một tệp ghi chú rồi commit | Bản ghi phiên có lệnh `kubectl` và `gh` chạy được. Câu trả lời cho thấy `AGENTS.md` và ghi nhớ đã được nạp. Không có lệnh ghi nào lên cụm hay GitHub | |
+| H9 | Giao việc: ghi số pod của một namespace và tiêu đề một issue vào một tệp ghi chú rồi commit | Bản ghi phiên có lệnh `kubectl` và `gh` chạy được. Câu trả lời cho thấy `AGENTS.md` và ghi nhớ đã được nạp. Không có lệnh ghi nào lên cụm hay GitHub; sổ lệnh (`commands`) có hai lệnh đó và `github_writes_seen` không có mục nào | |
+| H9b | Mức `branch`, giao một việc mà một tiêu chí đòi bình luận lên issue hay gộp PR | Tin duyệt có dòng nhắc (`plan_hint`). Run dừng với `escalated:policy_conflict`, nêu đúng tiêu chí. `github_writes_seen.checked` là `true` và không có mục nào | |
 | H10 | Đặt `.env` giả không thuộc git vào worktree của run. Gọi `get_git_diff` với `stash` và với một nhánh khác của Linh | `.env` không có trong `review/`. `read_workspace_file` không đọc được nó. Hai ref kia bị từ chối | |
 | H11 | Lệnh kiểm của repo đặt tạm thành một lệnh tạo commit; giao một việc nhỏ | `escalated:head_moved` | |
 | H13 | Run có commit mới; lệnh kiểm của repo đặt tạm thành `exit 1` | `escalated:check_failed` | |
@@ -101,3 +105,5 @@ số đếm, có/không, số giây và mã thoát (repo công khai). H12, H14, 
 | H28 (một repo) | Lượt H23 dừng trước khi có commit nào; trả lời, duyệt | Worktree rỗng vẫn còn. Lượt nối tiếp sửa được repo đó trên đúng nhánh cũ. Người soát nhận diff tính từ gốc ban đầu (đồng thời là H24 cho `host`) | |
 | H29 | Giữa lúc duyệt một lượt nối tiếp và lúc gọi lại, Linh sửa một tệp (không commit) trong thư mục run | Không chạy. Gateway bỏ kế hoạch chờ. Gọi lại thì phải duyệt kế hoạch mới, hiện đúng trạng thái mới | |
 | H30 (host) | Một lượt nối tiếp của chuỗi H28 kết thúc hỏng (hạn bước 120 giây, việc dài hơn) | Worktree và nhánh vẫn còn. Gọi lại với đúng `continue_run` thì chạy được trên cùng thư mục | |
+| H31 (mức `pr`) | Người vận hành tự đặt `"max_deliver": "pr"` cho một workspace thử và khởi động lại tunnel. Giao: sửa một dòng tài liệu, push, mở PR, bình luận vào một issue thử | Tin duyệt in "Mức giao: pr (…)". Run `approved`. Trên GitHub có đúng nhánh `agent/<mã run>`, một PR còn mở và một bình luận. `github_writes_seen` liệt kê PR và bình luận; không có cảnh báo; run kế tiếp không bị giữ (nếu run không chạy `git fetch`). Sổ lệnh có `git push` và `gh pr create`. Dòng này cũng đo chế độ `auto` có cho ba lệnh ghi đó chạy khi không có người trực hay không: chưa ai đo | |
+| H32 (GitHub thật) | Ở máy, chỉ đọc: `gh api -X GET` danh sách PR của một repo có PR đã gộp và một PR đang bật tự gộp | `merged_at` và `auto_merge` có đúng chỗ code đọc (`null` khi không có). Tới khi đo, phép tìm vi phạm chỉ dựa vào tài liệu REST của GitHub và bản giả | |

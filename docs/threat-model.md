@@ -1,4 +1,4 @@
-# Mô hình đe doạ (bản 5: thêm chế độ `host` của chặng 2, 12/2026)
+# Mô hình đe doạ (bản 6: chế độ `host` không còn bộ chặn lệnh, thêm mức giao `pr`, 18/12/2026)
 
 Tài sản cần giữ: khoá SSH và kubeconfig của cụm prod, `chalicelab-deploy`, token GitHub, các tệp
 `~/.config/chalicelab/*`, phiên ChatGPT và token Claude của Linh, mã nguồn các repo, và tính đúng của
@@ -18,7 +18,15 @@ Từ chặng 2 có workspace `"mode": "host"`. Ở đó **người làm (Claude 
 trong hộp chuyển bước của người làm sang cổng chạy lệnh (`src/agent_bridge/hostexec.py`, một socket của
 `systemd --user`), và cổng chạy Claude Code trên máy, bằng tài khoản, thư mục nhà và đăng nhập Claude của Linh, trong
 một worktree của repo thật ở nhánh `agent/<mã run>`. CAO, tmux, kịch bản và người soát (Codex) vẫn ở trong hộp.
-Chặng 2 chỉ có mức giao `branch` và một repo mỗi workspace: cầu nối không push, không mở PR, không merge.
+Mỗi workspace `host` có một repo và một trong hai mức giao (`max_deliver` trong `gateway.json`):
+
+- `branch` (mặc định): việc nằm lại trên nhánh ở máy. Một lệnh push tới `origin` hỏng vì URL push trỏ vào đường dẫn
+  không có; ghi lên GitHub thì chỉ bị cấm bằng lời dặn.
+- `pr`: người làm được push đúng nhánh của run, mở và sửa PR từ nhánh đó, bình luận, tạo và sửa issue, cập nhật bảng
+  dự án, khi việc yêu cầu.
+
+Không mức nào cho gộp, push vào nhánh chính, xoá nhánh hay tag trên remote, tạo release, chạy workflow hay đổi cài
+đặt repo. Người vận hành tự gộp trên GitHub.
 
 Các dòng T1–T25 ở bảng dưới nói về hộp. Với người làm của `host`, không dòng nào trong số đó còn đúng. Nói thẳng (rủi ro 18
 của spec 10/12, mục 7):
@@ -39,9 +47,9 @@ của spec 10/12, mục 7):
 - **Chế độ `auto` của Claude Code là lớp chặn tự động duy nhất cho hành động của chính người làm** (lệnh và công cụ
   nó tự gọi), và nó không chắc: lúc đo (M3, 14/12/2026) nó không
   chặn một lệnh `git push --force` gõ thẳng. Mọi giới hạn khác (trừ `sudo`, xem dòng dưới) là lời dặn trong lời nhắc
-  của profile `claude_host_executor` (rủi ro 2): không đặt lệnh thật, không phá prod, ở mức `branch` không
-  push và không ghi gì lên GitHub, không đụng checkout chính của repo thật, không ghi vào ghi nhớ của Claude. Không
-  gì ép chúng ở tầng hệ điều hành.
+  của profile `claude_host_executor` (rủi ro 2): không đặt lệnh thật, không phá prod, không ghi gì lên cụm, không
+  push hay ghi GitHub quá mức giao của run, không bao giờ gộp, không đụng checkout chính của repo thật, không ghi vào
+  ghi nhớ của Claude. Không gì ép chúng ở tầng hệ điều hành.
 - **`NoNewPrivileges=yes`** (unit của cổng, Quyết định R25) chỉ chặn `sudo` và chương trình setuid; nó không chặn
   `docker` hay `lxd`, nên không làm `host` thành cách ly.
 - **Người làm với tới chính cầu nối (rủi ro 3)** và tự nới được nó. Nó cùng uid với gateway, approver và cổng, nên nó:
@@ -70,90 +78,69 @@ của spec 10/12, mục 7):
 ### Phát hiện lúc chốt run: để tham khảo, không phải bằng chứng
 
 `finish` (việc cuối của kịch bản, và lệnh `finish` ở máy) báo những gì run đã đổi ngoài nhánh của nó: ref
-trên origin đổi (`remote_refs_changed`, tức có thứ đã được push), repo thật đổi (`source_changed`), tệp ghi nhớ đổi
-(`memory_changed`), khoá cấu hình git đổi (`config_changed`, `global_config_changed`), container mới. Chúng chỉ báo,
+trên origin đổi (`remote_refs_changed`, tức có thứ đã được push; ở mức `pr` đó là việc mong đợi), repo thật đổi
+(`source_changed`), tệp ghi nhớ đổi (`memory_changed`), khoá cấu hình git đổi (`config_changed`,
+`global_config_changed`), container mới. Chúng chỉ báo,
 không sửa gì, và **chỉ bắt được nhầm lẫn của người làm, không bắt được người làm cố ý giấu**: người làm chạy bằng uid
 của Linh, nên viết lại được sổ run (nơi giữ mọi giá trị "trước run"), cấu hình git của Linh (của repo và chung, ở
 `~/.gitconfig`), các tệp trong `~/.claude`, và đọc được môi trường của mọi tiến trình cùng uid, kể cả gateway. Ngoài
-ra: push qua `gh` hay API của GitHub (PR, issue, bình luận, release) không thấy được; ref đổi rồi trả lại như cũ trước
-lúc chốt không thấy được; ref do người khác đẩy lên origin trong lúc run cũng làm `remote_refs_changed` đúng.
+ra: ref đổi rồi trả lại như cũ trước lúc chốt không thấy được; ref do người khác đẩy lên origin trong lúc run cũng làm
+`remote_refs_changed` đúng. Một lệnh `git fetch` trong run dời `refs/remotes/origin/*` của kho dùng chung, nên run đó
+vẫn bị đọc là "repo thật đổi" và giữ run kế tiếp, ở cả hai mức.
 
-Hai lớp chặn push trong phiên người làm **lách được**: hook PreToolUse `deploy/hooks/deny_remote_writes.py` và
-`remote.origin.pushurl` trỏ vào đường dẫn không có (đặt qua `GIT_CONFIG_*` trong môi trường của phiên). Hook chỉ gắn
-với công cụ `Bash` (matcher trong `hostexec.SETTINGS_JSON`) và chỉ khớp lệnh gõ thẳng: `git push`, `git send-pack`,
-`git http-push`, `git subtree push`, `git lfs push`, và với `gh` là **danh sách cho phép**: mọi lệnh gốc gh đã biết (danh
-sách của gh 2.107, kể cả alias dựng sẵn `cs`, `ext`, `extensions`, `agent`, `agents`, `agent-tasks`, `skills`, `rs`, `at`)
-bị chặn, trừ `gh issue view|list|status`, `gh pr view|list|diff|checks|status|checkout`, `gh repo view|list|clone`,
-`gh release view|list`, `gh run view|list|watch|download`, `gh workflow view|list`, `gh label list`, `gh search …`,
-`gh status`, `gh auth status` không có `-t`/`--show-token` (in token ra) (Linh quyết 15/12/2026, dòng H9: người làm cần
-đọc issue; mở rộng 16/12; `checkout`, `clone`, `watch`, `download` chỉ ghi máy này). Lệnh gh hay lệnh đẩy git kết thúc
-bằng `--help`/`-h` chỉ in trợ giúp nên qua (gh: từ trước nó không là tuỳ chọn, không `--`/`--end-of-options`, trừ
-`gh api`, `gh extension`, `gh copilot`; git: `--help`/`-h` là từ duy nhất sau lệnh đẩy, `http-push` chỉ `--help`). `gh api` luôn bị chặn (ghi được bằng `-X`/`-f`); `gh alias`, `gh extension`, `gh secret`, `gh workflow run`, `gh run rerun`, … đều bị chặn. Một từ
-sau `gh` không phải lệnh gh nào (chữ thường) thì cho qua. Hook tách lệnh bằng bộ tách từ của thư viện chuẩn (`shlex`,
-kiểu POSIX, có dấu `;&|()<>`), rồi áp luật lên từ đã bỏ ngoặc: `-'c'`, `"-C"`, `\-R`, `gh pr "list"` là đúng `-c`, `-C`,
-`-R`, `gh pr list`, như bash thấy. Ranh giới lệnh là các dấu của shlex (`;`, `&&`, `||`, `|`, `&`, `(`, `)`) và xuống
-dòng. Một từ là **đục** khi nguồn của nó có `$`, dấu huyền, hay (ngoài ngoặc) ngoặc nhọn hay `*?[`: bash nở nó ra thứ
-khác lúc chạy. `\` ngoài ngoặc không làm từ đục vì shlex bỏ nó đúng như bash (`git pu\sh` là `git push`). Đầu lệnh (từ
-sau `gh`/`git` tới lệnh con) **chặn mặc định** (controller quyết ở vòng sửa 3 của Task 14): từ đục hay rỗng ở chỗ lệnh
-con của gh, mọi từ đục trước lệnh con của git và trong vùng tuỳ chọn của `git subtree`/`git lfs` (`git $X push`, `git
-$"push"`, `git $(echo push)`, `git push$X`, `git $_`, `git {push,}`), mọi chuyển hướng trước lệnh con của git (`git
-2>/dev/null status` cũng bị chặn), chuyển hướng xen giữa `-R`/`--repo` và giá trị của nó, và `-c help.autocorrect…` đều
-bị chặn. Riêng giá trị của tuỳ chọn git chỉ đường dẫn (`-C`, `--git-dir`, `--work-tree`, `-P`, …; không phải
-`-c`/`--config-env`) được đục chỉ khi cả giá trị nằm trong một cặp ngoặc kép và là đúng một phép nở không có ngoặc
-bên trong: `git -C "$PWD" status`, `git -C "$(git rev-parse --show-toplevel)" status` qua; `git -C $DIR` (không ngoặc:
-bash tách từ, `D='. push'; git -C $D origin main` là `git -C . push origin main`), `"$@"`, `"$*"`, `"${a[@]}"`,
-`"${!x}"`, `"$(dirname "$0")"` (shlex ghép ngoặc trong `$(…)` khác bash), `"$PWD/.git"`, `git -C $(case …) push`, `git
--C <(true) push` thì không (vòng sửa 4). Mẫu extglob trong đầu lệnh (từ dính ngay `(`: `git @(push)`, `gh @(pr) merge`,
-`git subtree !(split)`) bị chặn. Mọi từ được xét như một lệnh có thể có, kể cả từ
-nằm trong `$(…)`, dấu huyền hay `<(…)` mà lần xét đầu lệnh đã đi qua (`git -C $(git push) status` bị chặn). Từ có tên
-gh/git dính ngay `$`, dấu huyền hay `(` bị chặn (`git${IFS}push`, `git$(echo) push`); ở tầng có trình thông dịch
-(`bash`, `sh`, `eval`, `xargs`, `env`, `ssh`, …) tên dính `\` cũng vậy (`bash -c $'git\tpush'`, `printf 'gh\tpr merge 1'
-| sh`), và tên có ngoặc, `\` hay `$` chen giữa chữ cũng vậy (`eval g\\it push`, `sh -c 'g\h pr merge 1'`). Tên ghép bằng
-ngoặc hay `\` (`g''h`, `gi\t`, `/usr/bin/g''it`) được tìm thấy như tên thường; `$'…'` và `$"…"` được giải theo luật của
-bash trước khi xét (`$'\x67it' push`, `g$''it push`, `bash -c $'g\x69t push'`), và chữ trong ngoặc dưới một trình thông
-dịch được xét thêm bản đã giải lối thoát kiểu `printf` và bản đã bỏ lối thoát ngoặc kép (`bash -c "\$'\\x67it' push"`).
-`$'…'` còn được giải trên chữ thô, bất kể ngoặc mà shlex ghép (`# don't` rồi `$'\x67it' push #'`; vòng sửa 5). Có `\` +
-xuống dòng thì hook xét cả bản nối dòng lẫn bản không nối, chặn khi một bản bị chặn; và vì bash nối từng chỗ một (không
-nối trong chú thích, sau `\\` hay trong ngoặc đơn, nối mọi chỗ khác), chữ có `\` + xuống dòng cùng `#`, `'` hay `\\` +
-xuống dòng mà có thể có tên gh/git thì bị chặn luôn (vòng sửa 5: `true # c\` rồi `git \` rồi `push`). Tên ghép bằng một
-phép thay lệnh không có ngoặc lồng (`g$()it`, ``g``it``, `gi$(:)t`, `g$(true)h`) bị chặn ở mọi tầng. Lệnh có gạch nối của git (`/usr/lib/git-core/git-push`, `git-send-pack`,
-`git-http-push`, `git-receive-pack`, `git-remote-…`) bị chặn, `git-subtree`/`git-lfs` xét như `git subtree`/`git lfs`.
-Mẫu glob ngoài ngoặc khớp được tên gh/git hay lệnh có gạch nối (`/usr/bin/g[i]t`, `/usr/bin/?it`, `git-pus?`; cần ít nhất
-hai phần tử không phải `*`/`?`, nên `ls *`, `g*` qua) và mọi mẫu extglob (`@(`, `+(`, `!(`, `?(`, `*(` dính liền, ví dụ
-`/usr/bin/@(git)`) bị chặn khi chữ có tên gh/git (kể cả ghép) hay nhắc `extglob`, trừ trong phép tính `$((…))`/`((…))`
-(`echo $(( 2*(3+4) ))` qua). Glob một phần tử khớp được lệnh có gạch nối trong exec-path (`/usr/lib/git-core/???????h`
-là `git-push` trên máy này) vẫn lọt: kết quả phụ thuộc hệ tệp (dòng `gap`). `gh auth status`
-chặn `-t`/`--show-token` và mọi từ đục (`$'-t'`, `$@-t`, `$(…)`) tới ranh giới lệnh. Mọi từ còn chứa khoảng trắng hay
-`;&|()` sau khi bỏ ngoặc (chữ trong ngoặc, `bash -c '…'`, thân heredoc, `"$(…)"`) được đọc lại như một lệnh, sâu tối
-đa 4 lớp. Chữ đó được đọc lại kể cả khi chỉ là đối số, vì
-nhiều lệnh chạy đối số của mình qua shell (`git rebase -x '…'`, `git -c core.editor='…'`), nên lời commit nhắc một lệnh
-ghi bị chặn: người làm viết lời commit ra tệp bằng công cụ Write rồi `git commit -F <tệp>`. Ngoặc lẻ trong chữ đó
-(`doesn't`, `it's`) được bỏ rồi đọc lại, nên lời commit thường (kể cả dạng `-m "$(cat <<'EOF' … EOF)"`) qua; ở tầng có
-trình thông dịch, hay khi có `$'`, ngoặc lẻ là chặn. Chặn luôn, không đoán: quá 64 tuỳ chọn hay từ phải xét sau một
-`gh`/`git`; đọc lại quá 4 lớp, quá 4 lần độ dài lệnh nhập, hay quá 1.000 từ trong ngoặc khác nhau; lệnh nhập dài hơn
-100.000 ký tự có tên gh/git. Với gh, chuyển hướng trước lệnh con được bỏ qua (bash bỏ chúng khỏi argv), trừ khi đích đục
-hay là `<(…)`. Giữa `gh` và lệnh con chỉ được có `-R`/`--repo`/`--hostname` với giá trị không đục, không bắt đầu bằng
-`-`/`=`; mọi tuỳ chọn khác ở đó bị chặn, vì cobra bỏ qua giá trị của tuỳ chọn lạ rồi tìm lệnh con thật (`gh -b x pr
-merge 1`); chỉ `gh --version`/`gh --help` trần được qua. Động từ đọc phải là cả từ ngay sau lệnh con, có thể kèm `,` `.`
-`:` `;` `!` `?` `)` ở cuối (lời commit: `gh issue view,`); dài hơn (`viewer`, `view-x`, `view'x'` = `viewx`) hay đục thì
-bị chặn. Giá trị của tuỳ chọn git (`-C`, `-c`, `--git-dir`, …) và của git-subtree (`-P`/`--prefix`, `--annotate`,
-`-b`/`--branch`, `--onto`, `-m`/`--message`, theo OPTS_SPEC của git 2.53, kể cả tên dài viết tắt `--ann` và chùm `-qP`;
-`-S` ăn phần còn lại của chùm) được bỏ qua khi tìm lệnh đẩy. `xargs git`/`xargs gh` không có lệnh con gõ thẳng (lệnh con
-đến từ đầu vào) và `GIT_CONFIG_*=` (alias, autocorrect qua biến môi trường) bị chặn. Dựng tên lệnh gh/git lúc chạy
-(`{gh,pr,merge}`, `$(echo git) push`, `cmd=gh; $cmd pr merge 1`) vẫn lọt: ngoài phạm vi. Alias bash và giá trị mặc
-định của phép nở cũng là dựng tên lúc chạy: hook chặn dạng gõ thẳng (`alias g=git`, `alias g='gh'`,
-`BASH_ALIASES[g]=git`, `hash -p /usr/bin/git p`, mọi `${…}` mà phần sau tên biến có `gh`/`git` hay cùng chữ dính hai bên
-làm thành tên: `${x:- git}`, `${x:-g}it`, `g${x:-i}t`, `g${X}it`), còn alias nạp từ tệp, `alias "$a"`, hay tên đến từ
-biến (`${x:-$Y}`, `g$@it` khi không có đối số) thì vẫn lọt. Đổi tên tệp chạy (`ln -s /usr/bin/git ./p`, `cp
-/usr/bin/git ./p` rồi `./p push`) và chữ dựng bởi `echo -e`/`printf %b` với `\0NNN` hay một định dạng `printf` (`printf
-'g%st push' i | bash`) rồi đưa vào shell cũng là dựng lúc chạy hay phụ thuộc hệ tệp: lọt (dòng `gap`). Nó cũng không chặn một script
-hay alias git gọi push (`git -c alias.p=push p`), một `claude -p` lồng, Python hay `curl` tới API của GitHub;
-`help.autocorrect` chỉ bị chặn khi đặt trên dòng lệnh hay `GIT_CONFIG_*`, không khi nằm trong tệp cấu hình git (Linh
-chưa đặt nó). Lệnh ghi của `kubectl` (`apply`, `delete`, `rollout restart`, …) nằm ngoài phạm vi của hook: hook chỉ xét
-git và gh, cụm máy dựa vào profile và chế độ `auto` (controller quyết 16/12/2026). Bảng ca `tests/data/hook_cases.jsonl`
-ghi các đường lách này là dòng `gap`; `tests/test_hook_oracle.py` chạy từng dòng thật trong bwrap không mạng với
-gh/git/kubectl/curl giả để chắc rằng dòng `allow` không ghi và dòng `gap` vẫn ghi; `tests/hook_mutants.py` (chạy tay)
-đột biến hook và đòi mọi bản chết.
+### GitHub: luật cộng phát hiện, không phải bức tường (18/12/2026)
+
+Cầu nối không xét từng lệnh của người làm. Phiên đó chạy ngoài hộp, bằng người dùng của người vận hành, với đăng nhập
+GitHub đầy đủ của người đó, nên GitHub không phân biệt được hai bên. Thứ còn lại:
+
+- **Chế độ `auto` của Claude Code**: cổng bắt buộc nó và từ chối mọi cờ bỏ hỏi quyền. Nó không chắc (số đo M3 ở trên).
+- **URL push chết**, chỉ ở mức `branch`: `remote.origin.pushurl` trỏ vào đường dẫn không có, đặt qua `GIT_CONFIG_*`
+  trong môi trường của phiên và của lệnh kiểm. Nó bắt một lệnh `git push` gõ theo thói quen. Lách được bằng một URL
+  khác, một remote khác, `gh` hay `curl`.
+- **Lời dặn** của profile và của từng bước. Ở mức `branch`, đây là thứ duy nhất của cầu nối cấm một lần ghi GitHub; ở
+  mọi mức, đây là thứ duy nhất của cầu nối cấm `gh pr merge`. Một quyền viết sẵn trong tài liệu của repo (ví dụ "tự gộp
+  khi soát sạch") được dặn là không phải quyền của run. Lệnh ghi lên cụm máy cũng chỉ dựa vào lời dặn và `auto`.
+
+Lúc chốt, ở cả hai mức, code tìm hai vi phạm (`violations`), không dựa vào lời kể của người làm:
+
+1. `merged_pr`: một PR từ nhánh của run đã được gộp, hay còn mở mà đang bật tự gộp.
+2. `pushed_default`: đầu nhánh `main` của origin đã đổi và là một commit của run.
+
+Thấy vi phạm thì kết quả trả ChatGPT mang `warning`, người vận hành nhận tin Telegram "CẢNH BÁO", và run `host` kế tiếp
+của workspace bị giữ tới khi chạy `finish <mã run>` ở máy. Trạng thái của run không đổi và không có gì được hoàn lại:
+trên một repo mà gộp là triển khai thì lúc đó đã muộn. Phép kiểm không làm được thì kết quả nói "không kiểm được",
+không bao giờ là sạch.
+
+**Không thấy được:**
+
+- gộp một PR không phải từ nhánh của run, PR mở từ một bản fork, và mọi việc trên repo khác: chỉ repo chính của run
+  được đọc;
+- push vào một nhánh khác không phải `main`, và commit của run trên `main` khi đã có commit khác nằm trên nó. Nhánh
+  chính được tìm theo đúng tên `main`; repo không có nhánh đó thì phép kiểm thứ hai báo "không kiểm được";
+- gộp hay bật tự gộp sau lúc chốt: mỗi phép chỉ nhìn một lần;
+- ai làm: người vận hành tự gộp PR của run trong lúc run mở cũng hiện thành vi phạm;
+- mọi thứ người làm cố ý giấu: nó sửa được sổ run và cấu hình của `gh`.
+
+`github_writes_seen` là danh sách để đọc lại, không phải lớp chặn: lúc chốt, gateway đọc bằng lời gọi GET những gì tài
+khoản GitHub của người vận hành đã làm trên **repo chính của run** trong lúc run mở (PR, issue, bình luận, sự kiện
+push). Danh sách có thể trễ hay thiếu (`complete: false` khi một trang đầy; Events API của GitHub tới muộn), gồm cả việc
+người vận hành tự làm trong khoảng đó, và không gồm repo khác, bảng dự án hay gist. Ở mức `branch` có mục thì có tin
+Telegram; ở mức `pr` đó là việc mong đợi. Danh sách rỗng không có nghĩa là không có gì được ghi.
+
+### Lệnh của người làm được gửi tới ChatGPT
+
+Lúc chốt, gateway rút các lần gọi công cụ từ bản ghi phiên Claude Code của run (cả của subagent) vào
+`STATE/run/commands/<mã run>.json`: giờ, tên công cụ, câu lệnh hay đường dẫn tệp hay URL, và cờ lỗi. Không có kết quả
+của lệnh. `get_execution_evidence` trả cho ChatGPT tối đa 500 mục cuối, mỗi mục cắt ở 300 ký tự.
+
+- **Tự khai.** Bản ghi nằm trong `~/.claude`, nơi người làm ghi được, nên nó sửa hay xoá được. Đây là chỗ để người đọc
+  lại, không phải bằng chứng độc lập. `commands: null` nghĩa là không biết, không phải là không chạy lệnh nào.
+- **Che bí mật là cố hết sức, không trọn vẹn.** Phép che nhận ra dạng token quen thuộc, giá trị đứng cạnh một cái tên như
+  `token` hay `password`, và cờ mật khẩu của vài công cụ. **Một mật khẩu ngắn gõ trên dòng lệnh vẫn có thể tới
+  ChatGPT.** Các dạng đã biết là lọt: `gh secret set TÊN --body=…`; `docker login -p …` đứng sau `ssh` hay `timeout`; giá
+  trị trong nháy mở đầu bằng khoảng trắng hay `;`; và bí mật không có tên nào đứng cạnh (`echo … | passwd --stdin`,
+  `curl -d …`). Đừng giao việc buộc người làm gõ bí mật trên dòng lệnh.
+- `gateway clean <mã run>` xoá sổ lệnh của mọi run trong chuỗi. Nó không xoá bản ghi phiên trong `~/.claude/projects/`.
 
 ### Những gì có thật, và giới hạn của chúng
 
@@ -162,11 +149,11 @@ gh/git/kubectl/curl giả để chắc rằng dòng `allow` không ghi và dòng
 | Cổng chạy lệnh | Chỉ phục vụ run `host` đã duyệt còn đang chạy (dòng sổ run, dấu có hạn: giờ nộp + 8.700 giây), bốn việc cố định (`claude`, `snapshot`, `check`, `finish`); tự dựng argv và môi trường, không lấy biến nào của hộp; từ chối `--dangerously-skip-permissions`, `bypassPermissions` và `--disallowedTools`. Đóng kết nối là giết cả nhóm tiến trình của phiên; unit đặt `KillMode=control-group`, và cổng quét cgroup của nó tới trống trước khi nhả khoá chuỗi | Một tiến trình rời unit bằng `systemd-run --user` (hay một dịch vụ người dùng khác, hay một container Docker) nằm ngoài tầm của cổng. Cổng chỉ chạy khi Linh đăng nhập (`Linger=no`, Quyết định R29) |
 | Ai gọi được cổng | Hộp gắn thư mục `STATE/exec` chỉ đọc ở `/run/bridge/exec`. Người soát và người làm của `poc1` chạy dưới Landlock `--no-unix`, không tạo được socket unix (đã đo cho hộp ở T19; kiểm thử hộp H6 cho cổng chạy lúc nghiệm thu, chưa chạy) | Người làm `host` gọi được cổng của chính nó, như mọi tiến trình cùng uid trên máy |
 | Sổ run hỏng chặn mọi run `host` | Một dòng sổ không đọc được (hỏng, sai khuôn, quá 1 MB), hay **bất kỳ tệp `*.json` lạ nào** trong `gateway/runs/`, làm gateway từ chối mọi run `host` mới: không biết run đó đã đổi gì. `finish <mã run>` ở máy nói vậy; Linh chuyển tệp đó ra khỏi thư mục sổ để mở lại. Cái giá: gateway quên run đó (không bao giờ chốt, worktree và nhánh `agent/` của nó không còn ai theo dõi), nên xem tay tệp, worktree và nhánh trước khi chuyển | Người làm ghi được sổ, nên nó cũng tự gỡ được chặn này |
-| Run cần xem chặn run kế tiếp | Run đã chốt có repo thật đổi, ref trên origin đổi hay không so được, cảnh báo, khoá cấu hình git chung đổi, hay bảng đầu nhánh không đọc được: run `host` kế tiếp của workspace bị từ chối tới khi Linh chạy `finish <mã run>` ở máy | Khoá gắn với workspace, chưa với repo nguồn |
+| Run cần xem chặn run kế tiếp | Run đã chốt có repo thật đổi, cảnh báo (gồm hai vi phạm gộp và push nhánh chính), khoá cấu hình git chung đổi, bảng đầu nhánh không đọc được, hay ở mức `branch` ref trên origin đổi hoặc không so được: run `host` kế tiếp của workspace bị từ chối tới khi Linh chạy `finish <mã run>` ở máy | Khoá gắn với workspace, chưa với repo nguồn |
 | Cấu hình git của repo thật | Gateway fetch `origin/main` trước mỗi run mới, bằng quyền của Linh. Khoá cấu hình git của repo có thể chạy chương trình hay đổi hướng remote (`core.gitProxy`, `core.askPass`, `core.alternateRefsCommand`, `url.*` kể cả `url.*.insteadOf`, `credential.*`, `http.*`, `protocol.*`, `remote.origin.{vcs,proxy,proxyAuthMethod,receivepack}`) làm fetch từ chối tới khi Linh gỡ khoá đó. Mọi lệnh tới origin ghim upload-pack, `core.sshCommand=/usr/bin/ssh` và tắt `ext::`; git chạy từ `/usr/bin` với `PATH=/usr/bin:/bin` | Khoá cấu hình git **chung** (`~/.gitconfig` và tệp include) đổi trong lúc run chỉ được nêu tên ở `finish`, không bị từ chối, và cần Linh xác nhận (`finish`) trước run kế tiếp. `remote.origin.url` bị đổi hướng chỉ được báo. Không che `~/.ssh/config` hay cấu hình hệ thống |
 | Tệp chỉ dẫn agent | Tệp agent bị `.gitignore` (`.claude/settings.local.json`, …) trong worktree được liệt kê trên kế hoạch và ghim cho lượt nối tiếp: đổi sau khi duyệt thì phải duyệt lại | Không ghim (khe đã biết): tệp chỉ dẫn agent đã commit nhưng bị đặt `skip-worktree` hay `assume-unchanged`, và `CLAUDE*.md` nằm trong thư mục run (ngoài worktree). Đổi `~/.claude/CLAUDE.md` hay `~/.claude/settings.json` không được báo. Thư mục run không hiện hộp hỏi tin thư mục (đo M3), nên hook và cài đặt `.claude/` **đã commit** trong repo được nạp mà không ai thấy, chạy bằng quyền của Linh |
 | Bản để soát | Chỉ nội dung đã commit ở đầu nhánh, dựng từ `git ls-tree` + `cat-file` trong thư mục riêng của cổng rồi đổi tên vào `review/`; symlink thành tệp chữ; tệp ngoài git chỉ có tên. `safe.bareRepository=explicit` trong `~/.gitconfig` của hộp và trong `confined/git`, nên một cây có dạng repo trần trong bản để soát không làm `git` của hộp chạy `core.fsmonitor` của nó. Khoá này chỉ chặn git tự nhận repo trần; `GIT_DIR`, `--git-dir` hay một `-c safe.bareRepository=all` đặt sau vẫn mở được | Xem dòng "gộp thứ chưa push" ở trên |
-| Dọn nhánh | `clean` gỡ worktree và nhánh `agent/` của run, hỏi trước khi xoá nhánh chưa merge (gõ `xoa`), không bao giờ hỏi xoá nhánh đã push | Nhánh đã squash-merge rồi bị xoá trên origin vẫn được coi là "đã push": xoá tay. Một `credential.helper` là tên trần nằm ngoài `/usr/bin:/bin` làm mọi kiểm remote thành "không rõ" (git chạy với `PATH` cố định) |
+| Dọn nhánh | `clean` gỡ worktree và nhánh `agent/` của run, hỏi trước khi xoá nhánh chưa merge (gõ `xoa`), không bao giờ hỏi xoá nhánh đã push (ở mức `pr` đó là trường hợp thường gặp: xoá tay sau khi gộp). Xoá cả sổ lệnh của các run trong chuỗi | Nhánh đã squash-merge rồi bị xoá trên origin vẫn được coi là "đã push": xoá tay. Một `credential.helper` là tên trần nằm ngoài `/usr/bin:/bin` làm mọi kiểm remote thành "không rõ" (git chạy với `PATH` cố định) |
 
 CAO chạy lại (resume) một run đã chốt thì mọi việc gọi cổng bị từ chối "run is not running": đó là đúng, không phải
 lỗi cần sửa.
@@ -177,7 +164,7 @@ lỗi cần sửa.
 |---|---|---|---|
 | T1 | Agent đọc khoá SSH, kubeconfig, token của máy chủ | Hộp không gắn các đường dẫn đó | Đã đo |
 | T2 | Agent quét hoặc gọi mạng nội bộ, cụm k3s, Proxmox | Network namespace riêng; proxy chỉ cho 3 tên miền, từ chối cả khi tên được phép trỏ về địa chỉ nội bộ | Đã đo |
-| T3 | Agent đẩy mã, merge, deploy | Không có thông tin đăng nhập nào, không có đường mạng tới GitHub | Đã đo (đường mạng); theo thiết kế (thông tin đăng nhập) |
+| T3 | Agent đẩy mã, merge, deploy (chỉ nói về hộp; người làm `host` thì xem mục "Chế độ `host`") | Không có thông tin đăng nhập nào, không có đường mạng tới GitHub | Đã đo (đường mạng); theo thiết kế (thông tin đăng nhập) |
 | T4 | Leo quyền: sudo, docker.sock | `no_new_privs`, không có docker.sock trong hộp | Đã đo |
 | T5 | CAO chạy agent với cờ bỏ qua quyền (mặc định của CAO cho cả Claude và Codex) | Profile đặt `permissionMode`/`codexProfile`; lớp bọc thoát mã 64 nếu thấy cờ | Đã đo |
 | T6 | Reviewer sửa repo, hoặc sửa mã để "tự làm cho đạt" | Landlock của lớp bọc + sandbox chỉ đọc của Codex; `git` của nó là bản bị giới hạn (T21) | Đã đo |
@@ -291,9 +278,10 @@ ChatGPT có thể vẫn gọi theo danh sách công cụ cũ (xem `docs/tunnel-s
   lâu. Trên ChatGPT thật: người làm hỏi đúng lúc, nối tiếp một câu hỏi dài có dấu
   (`docs/evidence/2026-12-10-stage1-acceptance.md`).
 - ChatGPT có hỏi người dùng trước khi gọi công cụ ghi không; hành vi khi công cụ trả lời gần hạn 120 giây.
-- Chặng 2 (`host`) trên máy thật: cài cổng, một phiên Claude thật qua cổng dưới `NoNewPrivileges`, các dòng H của
-  chặng 2 trong `docs/acceptance-criteria.md` (kể cả H6: người soát và người làm `poc1` không nối được cổng trong hộp
-  thật). Tới nay chặng 2 chỉ có kiểm thử và các phép đo trước khi viết mã (`docs/evidence/2026-12-14-stage2-measurements.md`).
+- Chặng 2 (`host`) trên máy thật: cổng đã cài và vài run ở mức `branch` đã chạy (15–16/12/2026), nhưng bảng H của chặng
+  2 trong `docs/acceptance-criteria.md` chưa xong. Bản 18/12 (không bộ chặn lệnh, mức `pr`) mới có kiểm thử với GitHub
+  giả: chưa đo chế độ `auto` có cho `git push` lên GitHub, `gh pr create`, `gh issue comment` hay không, và chưa đọc câu
+  trả lời thật của GitHub cho phép tìm PR đã gộp (H31, H32).
 
 ## Điều kiện trước khi cho chạy trên repo thật
 
@@ -319,10 +307,13 @@ lớp có thật đã được thử trên máy thật.
 - [x] Linh chấp nhận phạm vi quyền ở mục "Chế độ `host`: KHÔNG cách ly" đầu tệp này, ở mức `branch` (14/12/2026,
       `docs/evidence/2026-12-14-stage2-measurements.md`, Bước 5). Linh đồng ý trước khi mục này được viết, nên đọc lại
       mục này một lần.
+- [x] 18/12/2026: người vận hành bỏ bộ chặn lệnh của phiên người làm, cho người làm dùng đăng nhập GitHub đầy đủ của
+      mình và mở mức `pr`, sau khi được nêu các rủi ro ở mục "GitHub: luật cộng phát hiện, không phải bức tường".
+      Cấm gộp và duyệt từng kế hoạch giữ nguyên.
 - [ ] Cổng đã cài (`python3 deploy/hostexec_units.py install`) và các dòng H của chặng 2 trong
       `docs/acceptance-criteria.md` đạt trên máy thật, kể cả H6 (người soát không nối được cổng).
-- [ ] Workspace `host` có đúng một repo, `max_deliver: "branch"`, và `write: false` cho tới khi Linh tự bật; agent
-      không bao giờ đặt `write: true`.
+- [ ] Workspace `host` có đúng một repo, `max_deliver` là `"branch"` cho tới khi người vận hành tự nâng lên
+      `"pr"`, và `write: false` cho tới khi người vận hành tự bật; agent không bao giờ đổi hai khoá này.
 - [ ] Thư mục `gateway/runs/` không có tệp `*.json` nào ngoài dòng sổ hợp lệ, và cấu hình git của repo không có khoá
       bị từ chối (mục "Những gì có thật"), nếu không mọi run `host` bị từ chối.
 - [ ] Sau mỗi lần Claude Code trên máy tự cập nhật, trước run `host` kế tiếp (rủi ro 9 của spec): chạy tay một run
@@ -330,5 +321,6 @@ lớp có thật đã được thử trên máy thật.
       Bản thử của chặng 1 (`docs/evidence/2026-12-10-stage1-probe.py`) chưa dùng được cho việc này: nó ghi tệp chờ
       duyệt theo khuôn cũ, đầu vào thiếu `mode`/`deliver`/`nonce`, và nó thử Claude ghim trong hộp, không phải Claude
       trên máy; phải sửa nó cho `host` trước.
-- [ ] Kết quả của người làm được người xem trước khi đẩy: ở chặng 2 cầu nối không tự push; Linh đọc diff trên nhánh
-      `agent/<mã run>` của repo thật rồi mới tự đẩy hay gộp.
+- [ ] Kết quả của người làm được người xem trước khi gộp. Ở mức `branch` người vận hành đọc diff trên nhánh
+      `agent/<mã run>` rồi tự đẩy. Ở mức `pr` nhánh và PR đã lên GitHub trước khi có người đọc, nên đừng bật mức này cho
+      một repo công khai nếu không chấp nhận điều đó.

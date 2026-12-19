@@ -114,7 +114,8 @@ Hai điều cần biết:
    quyết định chờ Linh (mục 6).
 2. Route duyệt là HTTP và API không có xác thực, nên một agent trong hộp gọi được nó. Cổng này chặn nhầm
    lẫn, không chặn được agent cố ý. Thứ chặn push/merge/deploy thật sự là hộp: không khoá SSH, không
-   token GitHub, không đường mạng tới GitHub hay mạng nội bộ.
+   token GitHub, không đường mạng tới GitHub hay mạng nội bộ. Điều đó không áp cho người làm ở workspace `host`: nó
+   chạy ngoài hộp với đăng nhập GitHub của người vận hành, và không gì chặn cứng nó (`docs/threat-model.md`).
 
 ## 4. Ranh giới (CAO không cung cấp, ta tự dựng)
 
