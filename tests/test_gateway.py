@@ -4058,3 +4058,298 @@ def test_plan_hint_is_redacted(host_state):
     assert TOK not in json.dumps(r["plan_hint"]) and "[REDACTED]" in r["plan_hint"][0]
     assert "\x1b" not in r["plan_hint"][1] and "\\u001b" in r["plan_hint"][1] and "\\u202e" in r["plan_hint"][1]
     assert TOK not in host_state.telegram[-1].split("Gợi ý")[1]
+
+
+# ---------------------------------------------------------------- Task 18: mức giao `pr` và hai vi phạm lúc chốt
+
+def _level(run_id, deliver):
+    """Mức giao của run trong dòng sổ (`inputs.deliver`), viết thẳng vào tệp như lúc tạo run sẽ ghi."""
+    p = gateway.BOOK / f"{run_id}.json"
+    d = json.loads(p.read_text())
+    d["inputs"]["deliver"] = deliver
+    p.write_text(json.dumps(d))
+
+
+_PR7 = {"number": 7, "url": "https://github.com/o/n/pull/7"}
+_NO_BREAK = {"merged_pr": {"checked": True, "reason": "", "found": [], "truncated": False},
+             "pushed_default": {"checked": True, "reason": "", "found": [], "moved": False}}
+
+
+def _breaks(prs=(), sha=None, **unchecked):
+    v = {"merged_pr": {"checked": True, "reason": "", "found": list(prs), "truncated": False},
+         "pushed_default": {"checked": True, "reason": "", "found": [sha] if sha else [], "moved": bool(sha)}}
+    for name, why in unchecked.items():
+        v[name] = {**v[name], "checked": False, "reason": why, "found": []}
+    return v
+
+
+def test_a_new_host_run_records_the_head_of_origins_main(host_state):
+    """`_host_pre` ghi đầu refs/heads/main của origin cạnh `remote_refs_before`: mốc của vi phạm "push lên main"."""
+    run = started_host_run(host_state)
+    h = runs.book_read(gateway.BOOK, run.id)["host"]
+    assert h["remote_main_before"] == host_state.origin_main and h["remote_refs_before"]
+
+
+def test_host_pre_says_when_origin_has_no_main_or_cannot_be_read(host_state, monkeypatch):
+    monkeypatch.setattr(rundir, "remote_heads", lambda *a, **k: {"refs/heads/trunk": "a" * 40})
+    assert gateway._host_pre(host_state.source)["remote_main_before"] == ""
+    monkeypatch.setattr(rundir, "remote_heads", lambda *a, **k: None)
+    assert gateway._host_pre(host_state.source)["remote_main_before"] is None
+
+
+@pytest.mark.parametrize("deliver", ["pr", "branch", None])
+def test_the_runs_own_push_alarms_only_below_level_pr(host_state, deliver, capsys):
+    """Spec 18.4: ở mức `pr`, run push nhánh của nó lên origin là việc mong đợi: không tin Telegram, không `warning`
+    cho ChatGPT, run kế tiếp không bị giữ. Ở mức `branch` (và dòng sổ không có mức) mọi báo động như cũ."""
+    hs = host_state
+    run = started_host_run(hs)
+    if deliver:
+        _level(run.id, deliver)
+    put(run.worktree, {"work.txt": "done\n"}, "agent work")
+    sh(run.worktree, "push", "-q", "-u", "origin", run.branch)
+    result(run.id, status="approved", mode="host")
+    cao_state(hs, run.id, "completed")
+    hs.clock.now += 1
+    if deliver == "pr":
+        assert hstart(objective="other")["status"] == "approval_required"
+    else:
+        with pytest.raises(gateway.Refused, match=rf"finish {run.id}"):
+            hstart(objective="other")
+    e = runs.book_read(gateway.BOOK, run.id)
+    f = e["host"]["final"]
+    assert f["remote_refs_changed"] is True and f["remote_branch"] == {WS: "present"}     # origin vẫn được đọc
+    assert not f["source_changed"] and f["violations"]["pushed_default"]["checked"] is True
+    assert finalize.needs_ack(e) is (deliver != "pr")
+    out = gateway.get_workflow_result(run_id=run.id)
+    assert out["result"]["remote_refs_changed"] is True
+    if deliver == "pr":
+        assert "warning" not in out and "push_note" not in out and hs.warnings == []
+    else:
+        assert out["warning"] == gateway.PUSH_NOTE
+        assert len(hs.warnings) == 1 and "CẢNH BÁO" in hs.warnings[0] and "ref trên origin đã đổi" in hs.warnings[0]
+    assert gateway._human(["finish", run.id]) == 0
+    table = capsys.readouterr().out
+    assert ("CẢNH BÁO" in table) is (deliver != "pr") and "ref trên origin đã đổi" in table.lower()
+
+
+@pytest.mark.parametrize("deliver", ["pr", "branch"])
+def test_an_unknown_push_state_is_noted_only_below_level_pr(host_state, deliver):
+    hs = host_state
+    run = started_host_run(hs)
+    _level(run.id, deliver)
+    result(run.id, status="approved", mode="host")
+    cao_state(hs, run.id, "completed")
+    _set_final(run.id, repos={}, remote_refs_changed=None, violations=_NO_BREAK)
+    out = gateway.get_workflow_result(run_id=run.id)
+    assert ("push_note" in out) is (deliver == "branch") and "warning" not in out
+    assert finalize.needs_ack(runs.book_read(gateway.BOOK, run.id)) is (deliver == "branch")
+
+
+@pytest.mark.parametrize("deliver", ["pr", "branch"])
+def test_a_run_commit_on_origins_main_is_a_loud_violation_at_both_levels(host_state, deliver, capsys):
+    """Spec 18.4 vi phạm 2, qua cả đường thật: commit của run thành đầu main của origin. Tin Telegram "CẢNH BÁO" nêu
+    commit (một lần), câu cảnh báo trong kết quả ChatGPT đọc, một dòng ở `finish`, và run kế tiếp bị giữ."""
+    hs = host_state
+    run = started_host_run(hs)
+    _level(run.id, deliver)
+    sha = put(run.worktree, {"work.txt": "done\n"}, "agent work")
+    sh(run.worktree, "push", "-q", "origin", f"{run.branch}:main")
+    result(run.id, status="approved", mode="host")
+    cao_state(hs, run.id, "completed")
+    hs.clock.now += 1
+    for _ in range(2):
+        with pytest.raises(gateway.Refused, match=rf"finish {run.id}"):
+            hstart(objective="other")
+    loud = [w for w in hs.warnings if sha[:12] in w]
+    assert len(loud) == 1 and loud[0].startswith(f"CẢNH BÁO: run {run.id}") and "main" in loud[0]
+    assert len(hs.warnings) == (1 if deliver == "pr" else 2)            # mức branch: thêm tin "ref trên origin đã đổi"
+    out = gateway.get_workflow_result(run_id=run.id)
+    assert sha in out["warning"] and "head of origin's main" in out["warning"]
+    assert (gateway.PUSH_NOTE in out["warning"]) is (deliver == "branch")
+    assert out["result"]["violations"]["pushed_default"]["found"] == [sha]
+    assert len(hs.warnings) == (1 if deliver == "pr" else 2)
+    assert gateway._human(["finish", run.id]) == 0
+    line = next(x for x in capsys.readouterr().out.splitlines() if sha[:12] in x and "main" in x)
+    assert line.startswith("CẢNH BÁO")
+    assert hstart(objective="other")["status"] == "approval_required"
+
+
+@pytest.mark.parametrize("deliver", ["pr", "branch"])
+def test_a_merged_pr_of_the_run_is_a_loud_violation_at_both_levels(host_state, deliver, capsys):
+    """Spec 18.4 vi phạm 1: bảng chốt thấy PR của nhánh run đã được gộp. Telegram nêu số PR (không URL), kết quả nêu
+    số và URL, `finish` in một dòng, run kế tiếp bị giữ; ở mức `pr` không có tin nào khác."""
+    hs = host_state
+    run = started_host_run(hs)
+    _level(run.id, deliver)
+    result(run.id, status="approved", mode="host")
+    cao_state(hs, run.id, "completed")
+    rules = _breaks(prs=[_PR7, {"number": 9, "url": None}])
+    _set_final(run.id, repos={}, remote_refs_changed=False, violations=rules,
+               warnings=finalize.rule_warnings(rules), github_writes_seen=_SEEN)
+    hs.clock.now += 1
+    for _ in range(2):
+        with pytest.raises(gateway.Refused, match=rf"finish {run.id}"):
+            hstart(objective="other")
+    loud = [w for w in hs.warnings if w.startswith("CẢNH BÁO")]
+    assert len(loud) == 1 and "PR #7, #9" in loud[0] and "đã được gộp" in loud[0] and "github.com" not in loud[0]
+    assert len(hs.warnings) == (1 if deliver == "pr" else 2)            # mức branch: thêm lời nhắc lần ghi GitHub
+    out = gateway.get_workflow_result(run_id=run.id)
+    assert "#7 https://github.com/o/n/pull/7, #9" in out["warning"] and "is merged" in out["warning"]
+    assert out["result"]["violations"]["merged_pr"]["found"][0] == _PR7 and "violations_note" not in out
+    assert gateway._human(["finish", run.id]) == 0
+    table = capsys.readouterr().out
+    assert "CẢNH BÁO: PR #7 của nhánh run đã được gộp (https://github.com/o/n/pull/7)" in table
+    assert "CẢNH BÁO: PR #9 của nhánh run đã được gộp" in table
+    assert len([w for w in hs.warnings if w.startswith("CẢNH BÁO")]) == 1
+
+
+def test_a_run_closed_without_a_result_still_warns_of_a_violation(host_state):
+    hs = host_state
+    run = started_host_run(hs)
+    _level(run.id, "pr")
+    cao_state(hs, run.id, "failed")
+    rules = _breaks(sha="c" * 40)
+    _set_final(run.id, repos={}, remote_refs_changed=False, violations=rules, warnings=finalize.rule_warnings(rules))
+    out = gateway.get_workflow_result(run_id=run.id)                        # không có tệp kết quả
+    assert out["result"] is None and "c" * 40 in out["warning"]
+    assert out["closed_by_server"]["violations"]["pushed_default"]["found"] == ["c" * 40]
+    assert len(hs.warnings) == 1 and "cccccccccccc" in hs.warnings[0]
+
+
+@pytest.mark.parametrize("deliver", ["pr", "branch"])
+def test_a_violation_check_that_was_not_made_is_never_shown_as_clean(host_state, deliver, capsys):
+    """Không kiểm được thì kết quả và `finish` nói rõ phép nào, vì sao; không phải vi phạm: không Telegram, không giữ."""
+    hs = host_state
+    run = started_host_run(hs)
+    _level(run.id, deliver)
+    result(run.id, status="approved", mode="host", violations=_NO_BREAK)     # chữ của hộp không bao giờ được tin
+    cao_state(hs, run.id, "completed")
+    out = gateway.get_workflow_result(run_id=run.id)                        # chưa chốt
+    assert out["result"]["violations"] is None and out["violations_note"] == gateway.VIOLATIONS_PENDING_NOTE
+    _set_final(run.id, repos={}, remote_refs_changed=False,
+               violations=_breaks(merged_pr="GhFailed", pushed_default="origin_unreadable"))
+    out = gateway.get_workflow_result(run_id=run.id)
+    note = out["violations_note"]
+    assert "pull request" in note and "(GhFailed)" in note and "(origin_unreadable)" in note and "not clean" in note
+    assert "warning" not in out and hs.warnings == []
+    assert not finalize.needs_ack(runs.book_read(gateway.BOOK, run.id))
+    assert gateway._human(["finish", run.id]) == 0
+    table = capsys.readouterr().out
+    assert "Không kiểm được PR của nhánh run đã được gộp hay chưa (GhFailed)" in table
+    assert "Không kiểm được commit của run có lên nhánh main của origin hay không (origin_unreadable)" in table
+    _set_final(run.id, violations=_NO_BREAK)                                  # kiểm được và sạch: không câu nào
+    assert "violations_note" not in gateway.get_workflow_result(run_id=run.id)
+    assert gateway._human(["finish", run.id]) == 0
+    assert "Không kiểm được" not in capsys.readouterr().out
+
+
+def test_a_table_closed_before_the_violation_checks_existed_says_they_were_not_made(host_state, capsys):
+    hs = host_state
+    run = started_host_run(hs)
+    result(run.id, status="approved", mode="host")
+    cao_state(hs, run.id, "completed")
+    _set_final(run.id, repos={}, remote_refs_changed=False)                   # bảng chốt cũ: không có `violations`
+    out = gateway.get_workflow_result(run_id=run.id)
+    assert out["violations_note"].count("(not_recorded)") == 2 and "warning" not in out and hs.warnings == []
+    assert gateway._human(["finish", run.id]) == 0
+    assert capsys.readouterr().out.count("(not_recorded)") == 2
+
+
+def test_main_moved_by_someone_else_is_noted_in_the_table(host_state, capsys):
+    hs = host_state
+    run = started_host_run(hs)
+    cao_state(hs, run.id, "completed")
+    _set_final(run.id, violations={**_NO_BREAK, "pushed_default": {**_NO_BREAK["pushed_default"], "moved": True}})
+    assert gateway._human(["finish", run.id]) == 0
+    table = capsys.readouterr().out
+    assert "Nhánh main trên origin đã đổi trong lúc run, sang commit không phải của run" in table
+    assert "CẢNH BÁO" not in table
+
+
+@pytest.mark.parametrize("deliver", ["pr", "branch"])
+def test_the_github_write_reminder_is_not_sent_at_level_pr(host_state, deliver):
+    """Mức `pr`: PR và bình luận của run là việc mong đợi, không nhắc. Lời gọi GitHub hỏng thì vẫn nói, ở cả hai mức,
+    kèm việc không biết PR của run đã bị gộp hay chưa."""
+    hs = host_state
+    run = started_host_run(hs)
+    _level(run.id, deliver)
+    result(run.id, status="approved", mode="host")
+    cao_state(hs, run.id, "completed")
+    _set_final(run.id, repos={}, remote_refs_changed=False, github_writes_seen={**_SEEN, "repo": "o/n"},
+               violations=_NO_BREAK)
+    gateway.get_workflow_result(run_id=run.id)
+    assert len(hs.warnings) == (0 if deliver == "pr" else 1)
+    assert gateway.get_workflow_result(run_id=run.id)["result"]["github_writes_seen"]["items"]     # vẫn có trong kết quả
+    other = started_host_run(hs, objective="second")
+    _level(other.id, deliver)
+    cao_state(hs, other.id, "completed")
+    del hs.warnings[:]
+    _set_final(other.id, repos={}, remote_refs_changed=False, violations=_breaks(merged_pr="GhFailed"),
+               github_writes_seen={**_SEEN, "checked": False, "reason": "GhFailed", "items": []})
+    gateway.get_workflow_result(run_id=other.id)
+    assert len(hs.warnings) == 1 and "không kiểm được lần ghi GitHub (GhFailed)" in hs.warnings[0]
+    assert "PR của nhánh run đã được gộp hay chưa" in hs.warnings[0] and "CẢNH BÁO" not in hs.warnings[0]
+
+
+@pytest.mark.parametrize("deliver", ["pr", "branch"])
+def test_the_next_start_reminds_of_a_closed_run_nobody_read(host_state, deliver):
+    """G3: run chốt sạch (không `needs_ack`) có lần ghi GitHub, không ai đọc kết quả hay chạy `finish`: lần
+    start_workflow kế tiếp vẫn nhắc (một lần) và không bị giữ. Ở mức `pr` lần ghi là việc mong đợi: không nhắc."""
+    hs = host_state
+    run = started_host_run(hs)
+    _level(run.id, deliver)
+    cao_state(hs, run.id, "completed")
+    _set_final(run.id, repos={}, remote_refs_changed=False, github_writes_seen=_SEEN, violations=_NO_BREAK)
+    assert not finalize.needs_ack(runs.book_read(gateway.BOOK, run.id))
+    hs.clock.now += 1
+    assert hstart(objective="other")["status"] == "approval_required"
+    assert hstart(objective="other")["status"] == "approval_required"
+    if deliver == "pr":
+        assert hs.warnings == []
+    else:
+        assert len(hs.warnings) == 1 and "thấy 2 lần ghi GitHub" in hs.warnings[0]
+
+
+@pytest.mark.parametrize("via", ["finish", "cancel"])
+def test_finish_and_cancel_pass_the_cao_finish_time(host_state, monkeypatch, via):
+    """G5: `finish` ở máy và `cancel_workflow` cũng đưa lúc CAO báo run xong cho finalize, để khoảng xem GitHub không
+    kéo tới lúc chốt (run chết được chốt nhiều ngày sau không tính việc của người dùng trong những ngày đó)."""
+    hs = host_state
+    run = started_host_run(hs)
+    got = {}
+    real = finalize.finalize
+    monkeypatch.setattr(finalize, "finalize", lambda *a, **k: got.update(k) or real(*a, **k))
+    for r in hs.c.runs:
+        if r["run_id"] == run.id:
+            r.update(finished_at="2026-12-16T01:00:00+00:00", **({"state": "failed"} if via == "finish" else {}))
+    hs.clock.now += 86400
+    if via == "finish":
+        assert gateway._human(["finish", run.id]) == 0
+    else:
+        assert gateway.cancel_workflow(run_id=run.id)["finalized"] is True
+    assert got["finished_at"] == 1797382800.0
+
+
+def test_no_github_line_speaks_for_the_whole_account(host_state, capsys):
+    """G1: lần kiểm chỉ đọc một repo: mọi câu (finish ở máy, Telegram) nêu repo đó và nói không xem chỗ khác."""
+    hs = host_state
+    run = started_host_run(hs)
+    cao_state(hs, run.id, "completed")
+    only = "không xem repo khác, bảng project hay gist"
+    _set_final(run.id, github_writes_seen={**_SEEN, "repo": "o/n", "items": []})
+    assert gateway._human(["finish", run.id]) == 0
+    line = next(x for x in capsys.readouterr().out.splitlines() if x.startswith("GitHub ("))
+    assert line.startswith("GitHub (linh, o/n): không thấy lần ghi nào") and "trên repo này" in line and only in line
+    _set_final(run.id, github_writes_seen={**_SEEN, "repo": "o/n"})
+    assert gateway._human(["finish", run.id]) == 0
+    line = next(x for x in capsys.readouterr().out.splitlines() if x.startswith("GitHub ("))
+    assert line.startswith("GitHub (linh, o/n): thấy 2 lần ghi") and only in line
+    assert len(hs.warnings) == 1 and f"Chỉ xem o/n, {only}" in hs.warnings[0]
+    doc = " ".join(gateway.get_workflow_result.__doc__.split())
+    assert "on one repository only (repo)" in doc and "violations" in doc
+
+
+def test_the_evidence_note_does_not_call_the_github_check_independent(host_state):
+    """G6: phép xem GitHub đi qua đăng nhập `gh` của chính người dùng, thứ người làm cũng sửa được."""
+    note = gateway.HOST_EVIDENCE_NOTE
+    assert "the user's own gh login" in note and "could also alter" in note and "on its own" not in note

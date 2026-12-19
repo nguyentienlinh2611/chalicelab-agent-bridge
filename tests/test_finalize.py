@@ -2026,3 +2026,6 @@ def test_rule_breaks_reads_a_damaged_table_without_trusting_it():
     prs, sha, unchecked = finalize.rule_breaks(odd)
     assert prs == [{"number": 7, "url": "https://github.com/o/n/pull/7"}, {"number": 9, "url": None}]
     assert sha == "a" * 40 and unchecked == {}
+    # bảng chốt trước khi có hai phép kiểm (không có khoá `violations`): nói là chưa ghi, không phải hỏng
+    assert finalize.rule_breaks({"repos": {}})[2] == {"merged_pr": "not_recorded", "pushed_default": "not_recorded"}
+    assert finalize.rule_breaks({"violations": None})[2] == {"merged_pr": "unreadable", "pushed_default": "unreadable"}

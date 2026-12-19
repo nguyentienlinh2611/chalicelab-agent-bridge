@@ -724,8 +724,10 @@ def _pushed_default(host: dict, primary: Path, remote_ok: bool, empty: bool, env
 def rule_breaks(final: object) -> tuple[list[dict], str | None, dict[str, str]]:
     """(PR đã gộp [{number, url}], SHA của commit của run trên main hay None, {phép kiểm không làm được: lý do}) đọc
     từ bảng chốt mà không tin dạng của nó (người làm ghi được sổ run): phần thiếu hay sai dạng là "không kiểm được"
-    (`unreadable`), không bao giờ là sạch."""
+    (`unreadable`), không bao giờ là sạch. Bảng chốt không có `violations` (chốt trước khi có hai phép kiểm này, hay
+    chốt lỗi) là `not_recorded`."""
     v = final.get("violations") if isinstance(final, dict) else None
+    missing = "unreadable" if isinstance(final, dict) and "violations" in final else "not_recorded"
     v = v if isinstance(v, dict) else {}
     unchecked: dict[str, str] = {}
 
@@ -735,7 +737,7 @@ def rule_breaks(final: object) -> tuple[list[dict], str | None, dict[str, str]]:
             return part["found"]
         reason = part.get("reason") if isinstance(part, dict) else None
         unchecked[name] = reason if isinstance(reason, str) and reason and part.get("checked") is False \
-            else "unreadable"
+            else missing
         return []
     raw = found("merged_pr")
     prs = [{"number": x["number"], "url": _url(x.get("url"))} for x in raw
@@ -749,7 +751,8 @@ def rule_breaks(final: object) -> tuple[list[dict], str | None, dict[str, str]]:
     return prs, sha, unchecked
 
 
-def _rule_warnings(rules: dict) -> list[str]:
+def rule_warnings(rules: object) -> list[str]:
+    """Câu cảnh báo (tiếng Anh, cho `warnings` và cho kết quả ChatGPT đọc) của các vi phạm trong `violations`."""
     prs, sha, _ = rule_breaks({"violations": rules})
     shown = ", ".join(f"#{x['number']}" + (f" {x['url']}" if x["url"] else "") for x in prs)
     return ([MERGED_WARNING.format(prs=shown)] if prs else []) + ([DEFAULT_WARNING.format(sha=sha)] if sha else [])
@@ -850,7 +853,7 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
             "kept_reason": reason,
             # mức `pr`: nhánh của run trên origin là việc mong đợi, không cảnh báo (spec 18.4); vi phạm thì luôn có
             "warnings": ([PUSH_WARNING] if pushed and not level_pr(entry) else [])
-            + ([] if remote_ok else [REMOTE_SKIPPED]) + _rule_warnings(rules),
+            + ([] if remote_ok else [REMOTE_SKIPPED]) + rule_warnings(rules),
         }
         with runs.lock(book):
             again = runs.book_read(book, run_id)
