@@ -3888,6 +3888,11 @@ ASK_WRITE = [      # đòi push hay ghi GitHub: gợi ý ở mức branch, khôn
     "Push the run branch when the tests pass.",
     "Comment on the issue with the test output.",
     "Bình luận vào issue kết quả chạy test.",
+    # push và mở PR vào main trong một dòng (GW-1): "into main" thuộc về PR, không phải về push
+    "Push the branch and open a pull request into main.",
+    "Push nhánh của run và mở PR vào main",
+    "git push -u origin HEAD, then gh pr create --base main",
+    "Run git push and open a PR with base main",
 ]
 ASK_MERGE = [      # đòi gộp hay push vào nhánh chính: gợi ý ở mọi mức
     "gh pr merge 12 --squash",
@@ -3896,9 +3901,13 @@ ASK_MERGE = [      # đòi gộp hay push vào nhánh chính: gợi ý ở mọi
     "Merge the PR when the review is clean.",
     "The pull request is merged.",
     "merge the branch into main",
+    "Use gh, then merge with gh into main",
     "git push origin main",
     "git push -u origin HEAD:refs/heads/master",
     "Push the fix to the default branch.",
+    "Push the PR branch to main",
+    "Push nhánh PR lên main",
+    "open a PR, then git push origin main",
     "Gộp PR sau khi review sạch.",
     "Tự gộp khi CI xanh.",
     "gộp nhánh vào nhánh chính",
@@ -4047,6 +4056,18 @@ def test_plan_hint_is_vietnamese_in_telegram_and_english_for_chatgpt(host_state)
         'dòng 10 của tiêu chí có vẻ đòi push hay ghi lên GitHub ("git push"), nhưng run này chạy ở mức giao branch; '
         "nhờ ChatGPT bỏ dòng này, hoặc lập lại kế hoạch với mức giao pr")
     assert gateway._hint_vi("a line it does not know") == "a line it does not know"
+
+
+def test_a_push_and_a_pr_into_main_is_never_called_a_merge(host_state):
+    """GW-1 đi tới ChatGPT và tới tin Telegram: ở mức `pr` không gợi ý gì; ở mức `branch` lời khuyên là về push, không
+    phải "run không bao giờ được gộp"."""
+    line = "Push the branch and open a pull request into main."
+    r = hstart(criteria=line)
+    assert r["plan_hint"] == [WRITE_HINT.format("open a pull request")]
+    assert 'đòi push hay ghi lên GitHub ("open a pull request")' in host_state.telegram[-1]
+    assert "có vẻ đòi gộp" not in host_state.telegram[-1]
+    set_workspaces(host_state, cl=host_cfg(host_state.source, max_deliver="pr", write=True))
+    assert hstart(criteria=line)["plan_hint"] == [] and "Gợi ý" not in host_state.telegram[-1]
 
 
 def test_policy_conflict_closes_the_chains_earlier_question(state, clock):

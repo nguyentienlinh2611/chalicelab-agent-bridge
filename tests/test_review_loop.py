@@ -1585,6 +1585,13 @@ def test_a_none_conflict_hides_neither_a_real_conflict_nor_a_question(wf, monkey
         out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", reply], inputs=HOST, gate=gate_ok())
         assert (out["status"], out["conflict"]) == ("escalated:policy_conflict", CONFLICT_TEXT), reply
     assert wf.any_marker(f"{PC}: none\n\n{PC}: None.", wf.CONFLICT) is None
+    # người làm (RL-1): xung đột thật rồi một hay nhiều đoạn "none" ở cuối vẫn là xung đột thật
+    for step, tail in (("propose", f"{PC}: none"), ("implement-1", f"{PC}: none"),
+                       ("implement-1", f"{PC}: none\n\n{PC}: None.")):
+        out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE"] * 2, inputs=HOST, gate=gate_ok(),
+                     executor={step: f"Plan.\n\n{real}\n\n{tail}" + RAW_TAIL})
+        assert (out["status"], out.get("conflict"), out.get("conflict_by")) == (
+            "escalated:policy_conflict", CONFLICT_TEXT, "executor"), (step, tail)
     # người làm: câu hỏi rồi đoạn "none" ở cuối vẫn là câu hỏi (đoạn "none" coi như không có), không bị nuốt mất
     asked = f"Plan.\n\nNEEDS_INPUT: {Q}\n\n{PC}: none" + RAW_TAIL
     out, calls = run(wf, monkeypatch, [], inputs=HOST, gate=gate_ok(), executor={"propose": asked})
@@ -1594,6 +1601,17 @@ def test_a_none_conflict_hides_neither_a_real_conflict_nor_a_question(wf, monkey
     out, _ = run(wf, monkeypatch, [], inputs=HOST, gate=gate_ok(),
                  executor={"propose": f"Plan.\n\n{PC}: none\n\nNEEDS_INPUT: {Q}"})
     assert out["status"] == "escalated:needs_input"
+
+
+def test_a_verdict_line_right_under_the_conflict_marker_is_not_its_text(wf, monkeypatch):
+    """RL-2: không có dòng trống giữa dấu và VERDICT thì đoạn là `none VERDICT: APPROVE`; dòng VERDICT không phải chữ của
+    xung đột. Xung đột thật sát dòng VERDICT vẫn là xung đột."""
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", f"All fine.\n\n{PC}: none\nVERDICT: APPROVE"],
+                 inputs=HOST, gate=gate_ok())
+    assert out["status"] == "approved" and "conflict" not in out
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", f"Hm.\n\n{PC}: {CONFLICT_TEXT}\nVERDICT: APPROVE"],
+                 inputs=HOST, gate=gate_ok())
+    assert (out["status"], out["conflict"]) == ("escalated:policy_conflict", CONFLICT_TEXT)
 
 
 def test_none_rule_is_the_one_of_the_operator_notes(wf):

@@ -116,6 +116,19 @@ def test_install_removes_a_leftover_hook_copy(host, tmp_path, left):
     assert (host.units / SOCKET).exists() and any(" enable " in c for c in host.calls())
 
 
+def test_install_never_follows_a_symlinked_leftover_folder(host, tmp_path):
+    """HU-1: thư mục của tệp cũ là symlink thì không xoá gì qua nó, và cài đặt vẫn xong."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / host.old_hook.name).write_text("mine\n")
+    host.old_hook.parent.parent.mkdir(parents=True, exist_ok=True)
+    host.old_hook.parent.symlink_to(elsewhere, target_is_directory=True)
+    r = host.run("install")
+    assert r.returncode == 0, r.stderr
+    assert (elsewhere / host.old_hook.name).read_text() == "mine\n" and "Đã xoá" not in r.stdout
+    assert host.old_hook.parent.is_symlink() and (host.units / SOCKET).exists()
+
+
 def test_install_goes_on_when_the_leftover_cannot_be_removed(host):
     host.old_hook.mkdir(parents=True)                           # một thư mục ở chỗ tệp: không xoá, không dừng cài
     (host.old_hook / "x").write_text("x")

@@ -78,7 +78,10 @@ def _open_dir(path: Path, mode: int) -> int:
 
 def remove_leftover() -> None:
     """Xoá `LEFTOVER` nếu còn, rồi thư mục của nó nếu rỗng. Symlink ở chỗ tệp thì chỉ gỡ symlink. Không xoá được thì
-    báo và cài tiếp: không còn gì đọc tệp đó."""
+    báo và cài tiếp: không còn gì đọc tệp đó. Thư mục của nó là symlink thì không đụng gì: bản cài cũ không bao giờ
+    tạo symlink ở đó, và xoá qua nó là xoá tệp ở nơi khác."""
+    if LEFTOVER.parent.is_symlink():
+        return
     try:
         LEFTOVER.unlink()
         print(f"Đã xoá bộ chặn lệnh của bản cài cũ: {LEFTOVER}")

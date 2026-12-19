@@ -232,10 +232,12 @@ def is_none(text: str) -> bool:
 def any_marker(text: str | None, rx: re.Pattern) -> str | None:
     """Chữ của đoạn CUỐI CÙNG trong các đoạn mở bằng dấu `rx`, ở bất kỳ đâu trong câu trả lời, hoặc None. Cho người
     soát: một đoạn xung đột có dòng VERDICT theo sau vẫn là xung đột (đóng chặt, không bao giờ thành approved). Đoạn
-    chỉ mang chữ `none` (`is_none`) bị bỏ qua như đoạn trơn: nó không là xung đột và không che một đoạn thật."""
+    chỉ mang chữ `none` (`is_none`) bị bỏ qua như đoạn trơn: nó không là xung đột và không che một đoạn thật. Dòng
+    VERDICT viết sát dưới dấu không phải chữ của đoạn."""
     rows = _rows(text)
     for k in reversed(_hits(rows, rx)):
-        s = normalise(" ".join([rx.match(rows[k]).group(1), *rows[k + 1:_end(rows, k)]]))
+        s = normalise(" ".join([rx.match(rows[k]).group(1),
+                                *(r for r in rows[k + 1:_end(rows, k)] if not VERDICT.match(r))]))
         if s and not is_none(s):
             return s
     return None
@@ -732,9 +734,11 @@ def host_main(i: dict) -> None:
         """Bước người làm: ghi chú, rồi dấu ở đoạn cuối. Câu hỏi và xung đột cùng có (một đoạn chứa cả hai dấu): dấu ở
         hàng sau thắng, nên không bao giờ ra hai trạng thái."""
         notes.extend((at, p) for p in paragraphs(out.output, NOTES_MARKER))
-        q, c = marker_at(out.output, ASK), marker_at(out.output, CONFLICT)
-        if c and is_none(c[1]):   # đoạn xung đột chỉ mang chữ `none`: không phải xung đột; xét câu hỏi như thể không
-            q, c = marker_at("\n".join((out.output or "").split("\n")[:c[0]]), ASK), None      # có đoạn đó
+        text = out.output or ""
+        q, c = marker_at(text, ASK), marker_at(text, CONFLICT)
+        while c and is_none(c[1]):      # đoạn xung đột chỉ mang chữ `none`: xét lại như thể không có đoạn đó, nên nó
+            text = "\n".join(text.split("\n")[:c[0]])       # không che câu hỏi hay xung đột thật viết trước nó
+            q, c = marker_at(text, ASK), marker_at(text, CONFLICT)
         if c and not (q and q[0] > c[0]):
             raise Halt("escalated:policy_conflict", conflict=c[1], conflict_at_step=at, conflict_by="executor")
         if q:

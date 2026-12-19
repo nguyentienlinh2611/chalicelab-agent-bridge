@@ -108,13 +108,17 @@ HINT_MAX = 10
 _MERGE = r"\b(?:merg(?:e[sd]?|ing)|gộp)\b(?![-_])"
 _PR = r"\b(?:pull\s+requests?|PRs?)\b"
 _MAIN = r"(?:main|master|default\s+branch|nhánh\s+chính)\b"
+# Khoảng giữa chữ "push" và nhánh chính không đi qua một PR hay một lệnh `gh`: ở "push the branch and open a PR into
+# main" thì "into main" thuộc về PR, việc mà mức `pr` cho. "PR branch" / "nhánh PR" là một nhánh, vẫn đi qua được.
+_NOT_A_PR = r"(?!(?<!nhánh )" + _PR + r"(?!\s+branch)|\bgh\b)"
 HINT_NEVER_PATTERNS = tuple(re.compile(x, re.IGNORECASE) for x in (
     r"\bgh\s+pr\s+merge\b",
     r"\bauto[- ]?merge|(?<![\w-])--auto(?![\w-])|\btự\s+(?:động\s+)?gộp\b",
     _MERGE + r"[^.;\n]{0,60}?" + _PR,
     _PR + r"[^.;\n]{0,60}?\b(?:merged|gộp)\b",
-    r"(?:" + _MERGE + r"|\bpush\w*)[^.;\n]{0,60}?\b(?:(?:in)?to|vào|lên)\s+(?:the\s+)?(?:origin[\s/]+)?" + _MAIN,
-    r"\bgit\s+push\b[^.;\n|&]{0,60}?\s(?:\S+:)?(?:refs/heads/)?(?:main|master)\b",
+    r"(?:" + _MERGE + r"[^.;\n]{0,60}?|\bpush\w*(?:" + _NOT_A_PR + r"[^.;\n]){0,60}?)"
+    r"\b(?:(?:in)?to|vào|lên)\s+(?:the\s+)?(?:origin[\s/]+)?" + _MAIN,
+    r"\bgit\s+push\b(?:" + _NOT_A_PR + r"[^.;\n|&]){0,60}?\s(?:\S+:)?(?:refs/heads/)?(?:main|master)\b",
 ))
 HINT_WRITE_PATTERNS = tuple(re.compile(x, re.IGNORECASE) for x in (
     r"\bgit\s+push\b",
