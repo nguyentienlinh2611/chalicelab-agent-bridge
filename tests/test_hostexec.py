@@ -1,13 +1,10 @@
 """Cổng chạy lệnh (hostexec): bốn việc chỉ cho run `host` đã duyệt còn hạn. Cổng chạy trong một luồng trên
 `socket.socketpair()`; STATE, HOME, repo và sổ đều là thư mục tạm. Không test nào mở systemd, CAO hay claude thật."""
 import fcntl
-import importlib.util
 import json
 import os
 import re
 import select
-import shlex
-import shutil
 import signal
 import socket
 import struct
@@ -22,7 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_bridge import cao, finalize, gateway, hostexec, rundir, runs
+from agent_bridge import finalize, gateway, hostexec, rundir, runs
 
 T0 = 1_800_000_000.0
 RUN = "wf-1"
@@ -34,7 +31,6 @@ P = Path("/state/run/hostexec/wf-1.d/ab12cd34.prompt")
 BOX_PROMPT = f"/home/agent/.aws/cli-agent-orchestrator/tmp/{TID}.prompt"
 GOOD = ["--permission-mode", "auto", "--session-id", SID, "--model", "claude-opus-5-5", "--effort", "high",
         "--append-system-prompt-file", BOX_PROMPT]
-HOOK = Path(__file__).resolve().parents[1] / "deploy" / "hooks" / "deny_remote_writes.py"
 # Đầu vào đã duyệt của run trong sổ: cổng ghim model, mức suy luận và số vòng của phiên người làm theo chúng.
 INPUTS = {"objective": "x", "executor_model": "claude-opus-5-5", "executor_effort": "high", "max_rounds": 2}
 PIN = {"model": "claude-opus-5-5", "effort": "high"}
@@ -135,10 +131,11 @@ def gate(tmp_path, monkeypatch, entry_patch):
         if patch.get("mode") == "box":
             runs.book_write(gateway.BOOK, RUN, workspace="cl", inputs={"objective": "x"}, chain=RUN, now=T0 - 10)
             return
+        inputs = {**INPUTS, **patch.pop("inputs", {})}      # mức giao của run nằm ở inputs.deliver
         host = {"repos": repos, "primary": REPO, "run_dir": str(run_dir), "branch": f"agent/{RUN}",
                 "checks": {REPO: ["true", 60]}, "source_before": {REPO: rundir.source_state(source)},
                 "containers_before": ["c-a"], "remote_refs_before": None, "git_global_before": None}
-        runs.book_write(gateway.BOOK, RUN, workspace="cl", inputs=INPUTS, chain=RUN, now=T0 - 10,
+        runs.book_write(gateway.BOOK, RUN, workspace="cl", inputs=inputs, chain=RUN, now=T0 - 10,
                         host=host)
         if patch:
             with runs.lock(gateway.BOOK):
@@ -393,6 +390,9 @@ def test_claude_env_is_built_by_the_gate_not_the_box():
     assert env["TERM"] == "xterm-256color" and env["CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN"] == "1"
 
 
+BLOCK_KEYS = {"GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"}
+
+
 def test_claude_env_has_the_fixed_values():
     base = {n: f"v-{n}" for n in hostexec.ENV_NAMES} | {"GIT_CONFIG_COUNT": "5", "GIT_CONFIG_KEY_0": "x",
                                                         "TERM": "dumb"}
@@ -402,448 +402,62 @@ def test_claude_env_has_the_fixed_values():
     assert env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
     assert env["GIT_CONFIG_COUNT"] == "1" and env["GIT_CONFIG_KEY_0"] == "remote.origin.pushurl"
     assert env["GIT_CONFIG_VALUE_0"] == "/nonexistent/agent-bridge-no-push"
-    assert set(env) == set(hostexec.ENV_NAMES) | {"TERM", "DISABLE_AUTOUPDATER", "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN",
-                                                  "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "GIT_CONFIG_COUNT",
-                                                  "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"}
+    fixed = set(hostexec.ENV_NAMES) | {"TERM", "DISABLE_AUTOUPDATER", "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN",
+                                       "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"}
+    assert set(env) == fixed | BLOCK_KEYS
+    assert hostexec.claude_env(base, "tmux-256color", "branch") == env              # mặc định là mức branch
     assert "XDG_RUNTIME_DIR" not in hostexec.claude_env({"HOME": "/h"}, None)        # thiếu thì không bịa
+    # mức pr (spec 18.3): không còn URL push chết, và các biến GIT_CONFIG_* của cổng cũng không lọt sang
+    pr = hostexec.claude_env(base, "tmux-256color", "pr")
+    assert set(pr) == fixed and {k: v for k, v in env.items() if k not in BLOCK_KEYS} == pr
 
 
-def test_push_from_the_claude_env_fails_and_the_remote_is_unchanged(gate):
+@pytest.mark.parametrize("level", ["merge", "PR", "pr ", "", None, 1, True, ["pr"], {"pr": 1}])
+def test_claude_env_blocks_the_push_for_every_level_but_pr(level):
+    assert BLOCK_KEYS <= set(hostexec.claude_env({"HOME": "/h"}, None, level))
+
+
+@pytest.mark.parametrize("entry, level", [
+    ({"inputs": {"deliver": "pr"}}, "pr"), ({"inputs": {"deliver": "branch"}}, "branch"),
+    ({"inputs": {}}, "branch"), ({}, "branch"), ({"inputs": None}, "branch"), ({"inputs": "pr"}, "branch"),
+    ({"inputs": ["deliver", "pr"]}, "branch"), ({"deliver": "pr"}, "branch"), ({"host": {"deliver": "pr"}}, "branch"),
+    ({"inputs": {"deliver": "merge"}}, "branch"), ({"inputs": {"deliver": "PR"}}, "branch"),
+    ({"inputs": {"deliver": " pr"}}, "branch"), ({"inputs": {"deliver": ["pr"]}}, "branch"),
+    ({"inputs": {"deliver": None}}, "branch"), ({"inputs": {"deliver": True}}, "branch"),
+    ({"inputs": {"max_deliver": "pr"}}, "branch"), (None, "branch"), ("pr", "branch"),
+])
+def test_the_level_comes_from_the_approved_inputs_of_the_book_entry(entry, level):
+    """Mức giao là `inputs.deliver` của dòng sổ run (thứ gateway ghi lúc Linh duyệt). Chỉ đúng chữ `pr` mới bỏ URL push
+    chết; thiếu, sai kiểu hay mức khác đều tính là `branch`."""
+    assert hostexec.deliver_level(entry) == level
+
+
+def push_with(gate, env: dict, ref: str) -> subprocess.CompletedProcess:
+    """`git push` thật từ worktree của run tới remote `file://`, bằng đúng môi trường cổng dựng."""
+    git(gate.source, "remote", "set-url", "origin", gate.origin.as_uri())
+    assert git(gate.wt, "remote", "get-url", "--push", "origin").startswith("file://")
+    return subprocess.run(["git", "-C", str(gate.wt), "push", "origin", f"HEAD:refs/heads/{ref}"],
+                          env={**env, "GIT_CONFIG_NOSYSTEM": "1"}, capture_output=True, stdin=subprocess.DEVNULL)
+
+
+def test_push_from_the_claude_env_fails_at_branch_and_works_at_pr(gate):
     before = git(gate.origin, "for-each-ref")
-    env = hostexec.claude_env({"HOME": str(gate.home), "PATH": "/usr/bin:/bin"}, "xterm-256color")
-    env["GIT_CONFIG_NOSYSTEM"] = "1"
-    p = subprocess.run(["git", "-C", str(gate.wt), "push", "origin", "HEAD:refs/heads/pushed"], env=env,
-                       capture_output=True, stdin=subprocess.DEVNULL)
+    base = {"HOME": str(gate.home), "PATH": "/usr/bin:/bin"}
+    p = push_with(gate, hostexec.claude_env(base, "xterm-256color"), "pushed")
     assert p.returncode != 0 and git(gate.origin, "for-each-ref") == before
-    ok = subprocess.run(["git", "-C", str(gate.wt), "push", "-q", "origin", "HEAD:refs/heads/pushed"],
-                        env={"HOME": str(gate.home), "PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1"},
-                        capture_output=True, stdin=subprocess.DEVNULL)
-    assert ok.returncode == 0 and git(gate.origin, "for-each-ref") != before         # bài thử có cắn
-
-
-# ---------------------------------------------------------------- hook chặn ghi lên remote (lách được)
-
-def hook(command, tool="Bash") -> subprocess.CompletedProcess:
-    payload = {"session_id": "s", "hook_event_name": "PreToolUse", "tool_name": tool,
-               "tool_input": {"command": command}}
-    return subprocess.run([sys.executable, "-I", str(HOOK)], input=json.dumps(payload), capture_output=True,
-                          text=True, timeout=10)
-
-
-@pytest.mark.parametrize("cmd", [
-    "git push", "git push origin main", "git  push  --force origin HEAD", "git -C /x push",
-    "git -C /x -c a=b push origin", "FOO=1 BAR=2 git push", "cd /x && git push -u origin agent/x",
-    "/usr/bin/git push", "true; git\tpush", "env GIT_X=1 git --no-pager push", "gh pr create --fill",
-    "gh  pr merge 3", "gh issue comment 1 -b x", "gh api repos/x/y", "gh release create v1", "gh repo delete x",
-    "GH_TOKEN=x gh pr merge 1", "gh -R a/b pr create --fill", "echo x | gh api -X POST /x --input -",
-])
-def test_hook_denies_remote_writes(cmd):
-    p = hook(cmd)
-    assert p.returncode == 2 and p.stderr.strip()
-
-
-# Linh 15/12/2026 (dòng H9): người làm được đọc issue/PR bằng `gh`; chỉ những động từ đọc này qua, `gh api` chặn hết.
-READS = ["gh issue view 543", "gh issue list", "gh issue status", "gh pr view 3", "gh pr list", "gh pr diff 3",
-         "gh pr checks 3", "gh pr status", "gh repo view", "gh release view v1", "gh release list"]
-
-
-@pytest.mark.parametrize("cmd", READS + [
-    "gh -R owner/repo issue view 543", "gh --repo owner/repo pr list", "GH_TOKEN=x gh pr list",
-    "gh issue view 543 --json number,title,body", "gh pr list -R owner/repo --state open --json number,title",
-    "gh issue view 1 | cat", "gh pr view 3 && gh pr diff 3", "cd /x && gh issue list; gh release list",
-    "echo $(gh issue view 1)", "gh  issue  view\t1", "gh \\\n pr view 1",
-])
-def test_hook_allows_read_only_gh(cmd):
-    p = hook(cmd)
-    assert p.returncode == 0 and p.stdout == "" and p.stderr == "", (cmd, p.stderr)
-
-
-@pytest.mark.parametrize("sub, verb", [
-    ("issue", v) for v in ("create", "comment", "close", "edit", "reopen", "delete", "develop", "lock", "pin",
-                           "transfer", "unpin", "unlock")] + [
-    ("pr", v) for v in ("create", "comment", "close", "edit", "merge", "review", "ready", "reopen",
-                        "lock", "unlock", "update-branch", "revert")] + [
-    ("release", v) for v in ("create", "delete", "edit", "upload", "download", "delete-asset")] + [
-    ("repo", v) for v in ("create", "fork", "sync", "set-default", "archive", "rename", "delete", "edit",
-                          "unarchive", "deploy-key")])   # `pr checkout`, `repo clone`: chỉ ghi máy này (controller 16/12)
-def test_hook_denies_gh_write_verbs_and_names_them(sub, verb):
-    for cmd in (f"gh {sub} {verb} 1", f"gh -R o/r {sub} {verb} 1", f"GH_TOKEN=x gh {sub} {verb}"):
-        p = hook(cmd)
-        assert p.returncode == 2 and f"`gh {sub} {verb}`" in p.stderr, (cmd, p.stderr)
-
-
-@pytest.mark.parametrize("cmd, what", [
-    ("gh api repos/x/y", "gh api"), ("gh api -X GET repos/x/y/issues/1", "gh api"), ("gh -R o/r api user", "gh api"),
-    ("gh issue --repo o/r view 1", "gh issue"), ("gh pr -R o/r list", "gh pr"), ("gh issue", "gh issue"),
-    ("gh repo", "gh repo"), ("gh pr --help x", "gh pr"),
-    ("gh issue view 1 && gh issue comment 1 -b x", "gh issue comment"),
-    ("gh pr list; gh pr merge 2", "gh pr merge"),
-    ("echo $(gh issue view 1) | gh issue close 1", "gh issue close"),
-    ("gh issue view 1\ngh issue close 1", "gh issue close"), ("gh pr view 1|gh pr merge 1", "gh pr merge"),
-    ("gh pr view 1;gh pr merge 1", "gh pr merge"), ("gh issue view;gh issue close 1", "gh issue close"),
-    ("gh issue view1", "gh issue"),
-    ("gh issue view 1 & gh issue close 1", "gh issue close"), ("x=$(gh pr list)`gh pr merge 1`", "gh pr merge"),
-    ("gh -R x$(gh issue view 1;gh pr merge 1) issue view", "gh -R` before the subcommand"),
-    ("gh pr list && git push", "git push"),
-    ("gh \\\n pr merge 1", "gh pr merge"), ("git \\\n push", "git push"),
-    ("gh issue \\\n comment 1", "gh issue comment"), ("gh -R o/r \\\n api user", "gh api"),
-])
-def test_hook_checks_every_gh_and_blocks_unclear_forms(cmd, what):
-    p = hook(cmd)
-    assert p.returncode == 2 and f"`{what}" in p.stderr, (cmd, p.stderr)
-
-
-@pytest.mark.parametrize("cmd", ["git status", "gh auth status", "git stash push -m x", "git log --grep push",
-                                 "echo pushing", "ls gh-pages", "git commit -m 'fix push docs'", "gh run list"])
-def test_hook_allows_other_commands(cmd):
-    p = hook(cmd)
-    assert p.returncode == 0 and p.stdout == ""
-
-
-# Dòng H9 lặp lại 16/12 (run wf-20261216-071532-ca60): hook quét cả lời commit và thân heredoc (có ý: chữ trong ngoặc
-# chạy được qua `bash -c`), nhưng `view,` bị đọc thành một động từ khác nên lời commit nhắc lệnh đọc cũng bị chặn.
-@pytest.mark.parametrize("cmd", [
-    'git commit -m "đọc bằng gh issue view, không ghi"',
-    "git commit -F - <<'EOF'\nevidence: gh issue view, gh pr view.\nEOF",
-    'echo "(gh pr list)"', 'echo "gh pr diff."', "echo 'gh release list;'",
-])
-def test_hook_allows_read_verb_followed_by_punctuation(cmd):
-    p = hook(cmd)
-    assert p.returncode == 0 and p.stderr == "", (cmd, p.stderr)
-
-
-@pytest.mark.parametrize("cmd, what", [
-    ("gh issue view;gh issue close 1", "gh issue close"), ("gh issue view,gh pr merge 1", "gh issue view,gh"),
-    ("gh issue viewer 1", "gh issue viewer"), ("gh issue view-x 1", "gh issue view-x"),
-    ("gh issue view_x 1", "gh issue view_x"),
-    # Chữ nhắc một động từ ghi vẫn bị chặn, kể cả trong lời commit: hook không phân biệt chữ với lệnh (chữ trong ngoặc
-    # có thể chạy qua `bash -c`), nên thận trọng có chủ ý. Người làm ghi lời commit ra tệp nếu cần nhắc lệnh ghi.
-    ('git commit -m "then gh pr merge 2"', "gh pr merge"),
-])
-def test_hook_still_blocks_glued_or_longer_verbs(cmd, what):
-    p = hook(cmd)
-    assert p.returncode == 2 and f"`{what}`" in p.stderr, (cmd, p.stderr)
-
-
-# Soát vượt rào vòng 4: trước lệnh con chỉ được có bộ chọn repo/host đúng dạng; mọi tuỳ chọn khác (cobra bỏ qua giá trị
-# của nó rồi tìm lệnh con thật) và mọi chữ trong ngoặc dính vào tuỳ chọn đều bị chặn.
-@pytest.mark.parametrize("cmd, what", [
-    ('gh -b"x issue view" pr merge 1', "`gh -b` before the subcommand"),
-    ('gh --body="x pr view" pr merge 1', "`gh --body` before the subcommand"),
-    ("gh -t'x release list' pr merge 1 --squash", "`gh -t` before the subcommand"),
-    ('gh -b"x pr view" issue close 1', "`gh -b` before the subcommand"),
-    ('gh -H"X-A: issue view" api -X POST repos/o/r/issues -f title=t', "`gh -H` before the subcommand"),
-    ('gh --subject="see gh issue view" pr merge 1', "`gh --subject` before the subcommand"),
-    ('git commit -m x && gh -b"x issue view" pr merge 1', "`gh -b` before the subcommand"),
-    ("gh -b x pr merge 1", "`gh -b` before the subcommand"),
-    ("gh --body x pr merge 1", "`gh --body` before the subcommand"),
-    ("gh -X POST api repos/o/r/issues -f title=t", "`gh -X` before the subcommand"),
-    ("gh -f title=t api repos/o/r/issues", "`gh -f` before the subcommand"),
-    ("gh -t x issue create -b y", "`gh -t` before the subcommand"),
-    ('gh --body="done, see pr view" pr create -t t', "`gh --body` before the subcommand"),
-    # Vòng 2 (shlex): từ đục (có `$`) trước lệnh con bị chặn và nêu nguyên từ.
-    ('gh -b"$(gh issue view 1)" pr merge 1', '`gh -b"$(gh issue view 1)"`'),
-    ("gh -R o/r -b x pr merge 1", "`gh -b` before the subcommand"),
-    ("gh -R=o/r pr view 1", "`gh -R` before the subcommand"),
-    ("gh --repo o/r$(x) pr view 1", "`gh --repo` before the subcommand"),
-    ("gh -R o/r", "`gh -R` before the subcommand"),   # `gh --version` trần được cho qua ở vòng 5
-    # Vòng 2: ngoặc được bỏ như bash bỏ, nên `view'x'` là từ `viewx` (không phải động từ đọc).
-    ("gh issue view'x' 1", "`gh issue viewx`"),
-    ("gh pr view$(gh pr merge 1)", "`gh pr view$`"), ('gh issue view"x"gh pr close 1', '`gh issue viewxgh`'),
-    # Đột biến bỏ nhóm (?:…) trong READ_VERB chỉ giữ lookahead cho động từ cuối; các động từ khác phải bị bắt.
-    ("gh pr lister 1", "`gh pr lister`"), ("gh issue status-x", "`gh issue status-x`"), ("gh pr diff_x", "`gh pr diff_x`"),
-    ("gh release list-x", "`gh release list-x`"),
-])
-def test_hook_blocks_options_before_the_subcommand_and_quoted_verbs(cmd, what):
-    p = hook(cmd)
-    assert p.returncode == 2 and what in p.stderr, (cmd, p.stderr)
-
-
-@pytest.mark.parametrize("cmd", [
-    "gh -R o/r pr view 1", "gh -Ro/r pr view 1", "gh --repo=o/r issue list", "gh --repo o/r issue list",
-    "gh --hostname github.com pr status", "gh --hostname=github.com -R o/r release list",
-    'git commit -m "đọc bằng gh issue view, không ghi"', "gh -R o/r run list", "gh auth status",
-    # Vòng 2 (shlex): ngoặc chỉ bọc chữ thường thì bash bỏ ngoặc; gh nhận đúng từ đó (oracle xác nhận không ghi).
-    'gh -R"o/r" pr view 1', "gh issue 'view' 1", 'gh pr "list"', 'gh pr view"" 1',
-])
-def test_hook_allows_exact_repo_and_host_selectors(cmd):
-    p = hook(cmd)
-    assert p.returncode == 0 and p.stderr == "", (cmd, p.stderr)
-
-
-def test_hook_reason_says_quoted_text_is_scanned():
-    p = hook('git commit -m "then gh pr merge 2"')
-    assert p.returncode == 2 and "git commit -F" in p.stderr and "heredoc" in p.stderr
-
-
-# Soát vòng 4 (task-11b-fix2-review-r4.json). Lời chặn bắt đầu bằng đúng chuỗi này, nên `what` phải là đúng thứ bị nêu.
-def assert_blocked_as(cmd, what):
-    p = hook(cmd)
-    assert p.returncode == 2 and f"Blocked by the agent bridge: {what} is not allowed" in p.stderr, (cmd, p.stderr)
-
-
-# Lời commit kết thúc bằng một lệnh đọc ngay trước dấu ngoặc đóng: ngoặc theo sau là khoảng trắng, `)` hay hết chuỗi.
-@pytest.mark.parametrize("cmd", [
-    'git commit -m "read with gh issue view"', "git commit -m 'checked gh pr list'",
-    'git commit -m "read via gh pr view, gh pr list"', 'git commit -m "x" -m "gh pr view"',
-    'echo "(gh issue list")', "echo 'gh run list'; true",
-])
-def test_hook_allows_read_verb_before_a_closing_quote(cmd):
-    p = hook(cmd)
-    assert p.returncode == 0 and p.stderr == "", (cmd, p.stderr)
-
-
-@pytest.mark.parametrize("cmd, what", [
-    ("gh issue view'x' 1", "`gh issue viewx`"),
-    ('gh issue view"x"gh pr close 1', '`gh issue viewxgh`'), ("gh pr view$(gh pr merge 1)", "`gh pr view$`"),
-    # Vòng 3: chữ trong ngoặc là đối số thường thì ngoặc lẻ được bỏ rồi đọc lại: `view's` thành `views`.
-    ('git commit -m "gh pr view\'s output"', "`gh pr views`"),
-    ('git commit -m "read gh pr view" && gh pr merge 1', "`gh pr merge`"),
-])
-def test_hook_still_blocks_a_quote_glued_to_more_text(cmd, what):
-    assert_blocked_as(cmd, what)
-
-
-# Bash bỏ chuyển hướng khỏi argv dù nó đứng ở đâu: `gh 2>&1 pr merge 1` chạy `gh pr merge 1`.
-@pytest.mark.parametrize("cmd, what", [
-    ("gh 2>/dev/null pr merge 1", "`gh pr merge`"), ("gh 2>&1 pr merge 1", "`gh pr merge`"),
-    ("gh>/dev/null pr merge 1", "`gh pr merge`"), ("gh &>/dev/null pr merge 1", "`gh pr merge`"),
-    ("gh<<<x pr merge 1", "`gh pr merge`"), ("gh 0<x issue close 3", "`gh issue close`"),
-    ("gh -R o/r 2>&1 pr comment 1 -b x", "`gh pr comment`"), ("gh 1>&2 api -X DELETE repos/o/r", "`gh api`"),
-    ("gh >> log pr merge 1", "`gh pr merge`"), ("gh 2>|x pr merge 1", "`gh pr merge`"),
-    ("gh >&/dev/null pr merge 1", "`gh pr merge`"), ("gh 3<&- pr merge 1", "`gh pr merge`"),
-    ("gh pr 2>/dev/null merge 1", "`gh pr merge`"), ("gh pr>x merge 1", "`gh pr merge`"),
-    # Vòng 3: ở git, chuyển hướng trước lệnh con bị chặn luôn (không bỏ qua nữa).
-    ("git 2>/dev/null push", "`git 2>` before the subcommand"), ("git<x push", "`git <` before the subcommand"),
-    ("GIT_DIR=.git git 2>/dev/null push -f", "`git 2>` before the subcommand"),
-    ("git -C /x 2>&1 push", "`git 2>&` before the subcommand"),
-    # Đích chuyển hướng có ngoặc hay `$`: hook không đọc được, nên chặn trước lệnh con.
-    ('gh 2>"$LOG" pr merge 1', "`gh 2>` before the subcommand"),
-    ('gh 2> "a b" pr merge 1', "`gh pr merge`"),   # vòng 2: đích có ngoặc nhưng rõ ràng thì bỏ qua được
-    ("gh >$OUT pr view 1", "`gh >` before the subcommand"),
-])
-def test_hook_sees_through_redirections(cmd, what):
-    assert_blocked_as(cmd, what)
-
-
-@pytest.mark.parametrize("cmd", [
-    "gh pr view 1 2>/dev/null", "gh 2>/dev/null pr view 1", "gh -R o/r 2>&1 issue list", "gh issue list >out.txt",
-    "gh pr 2>&1 view 1", "echo gh >> notes.txt", "git push-docs 2>/dev/null", "git status 2>/dev/null",
-])
-def test_hook_allows_reads_with_redirections(cmd):
-    p = hook(cmd)
-    assert p.returncode == 0 and p.stderr == "", (cmd, p.stderr)
-
-
-# Controller 16/12: gh là danh sách cho phép. Mọi lệnh gh đã biết chỉ qua khi theo sau là một động từ đọc trong danh sách.
-@pytest.mark.parametrize("cmd, what", [
-    ("gh run rerun 1", "`gh run rerun`"), ("gh run cancel 1", "`gh run cancel`"),
-    ("gh workflow run deploy.yml", "`gh workflow run`"), ("gh secret set FOO -b x", "`gh secret set`"),
-    ("gh variable set X -b y", "`gh variable set`"), ("gh label create x", "`gh label create`"),
-    ("gh gist create f", "`gh gist create`"), ("gh discussion create --title x --body y", "`gh discussion create`"),
-    ("gh discussion comment 1 --body y", "`gh discussion comment`"), ('gh agent-task create "do x"', "`gh agent-task create`"),
-    ("gh cache delete --all", "`gh cache delete`"), ("gh project item-add 1 --owner o --url u", "`gh project item-add`"),
-    ("gh ssh-key add k.pub", "`gh ssh-key add`"), ("gh alias set m 'pr merge'", "`gh alias set`"),
-    ("gh extension install x/y", "`gh extension install`"), ("gh co 1", "`gh co 1`"), ("gh browse", "`gh browse`"),
-    ("gh auth token", "`gh auth token`"), ("gh auth login", "`gh auth login`"), ("gh config set k v", "`gh config set`"),
-    ("gh codespace ssh", "`gh codespace ssh`"), ("gh gpg-key add k", "`gh gpg-key add`"),
-    ("gh ruleset view 1", "`gh ruleset view`"), ("gh org list", "`gh org list`"), ("gh run", "`gh run`"),
-    ("gh repo create x", "`gh repo create`"), ("gh label clone o/r", "`gh label clone`"),
-    ("git send-pack origin main", "`git send-pack`"), ("git subtree push --prefix=x origin main", "`git subtree push`"),
-    ("git subtree -P x push origin main", "`git subtree push`"), ("git lfs push origin main", "`git lfs push`"),
-    ("git http-push x", "`git http-push`"), ("git -C /x send-pack o m", "`git send-pack`"),
-])
-def test_hook_blocks_every_known_gh_command_except_reads_and_other_git_pushes(cmd, what):
-    assert_blocked_as(cmd, what)
-
-
-@pytest.mark.parametrize("cmd", [
-    "gh run view 1 --log", "gh run list", "gh workflow list", "gh workflow view deploy.yml", "gh label list",
-    "gh search issues foo --repo o/r", "gh search", "gh status", "gh status --org o", "gh repo list", "gh auth status",
-    "gh release list", "gh fix the hook", 'git commit -m "gh fix"', "gh --version", "gh --help", "gh --version; ls",
-    'git commit -m "allow gh --version"', "git subtree split -P x", "git lfs pull", "git stash push",
-])
-def test_hook_allows_listed_reads_and_unknown_words(cmd):
-    p = hook(cmd)
-    assert p.returncode == 0 and p.stderr == "", (cmd, p.stderr)
-
-
-@pytest.mark.parametrize("cmd, what", [
-    # Giá trị của tuỳ chọn git có thể nằm trong ngoặc; `--attr-source` nhận giá trị ở từ sau.
-    ("git -C 'a b' push", "`git push`"), ("git -c 'core.sshCommand=ssh -i k' push", "`git push`"),
-    ("git -c core.sshCommand='ssh -i k' push", "`git push`"), ('git --git-dir="a b" push', "`git push`"),
-    ("git --attr-source HEAD push", "`git push`"), ('git -C "a b" -c x=y subtree push -P p o m', "`git subtree push`"),
-    # Mở ngoặc nhọn và ký tự khớp tên tệp trước lệnh con: bash dựng ra lệnh con khác.
-    ("gh {pr,merge} 1", "`gh {pr,merge}`"), ("gh -R {o/r,pr} merge 1", "`gh -R` before the subcommand"),
-    ("gh p[r] merge 1", "`gh p[r]`"), ("gh pr* merge 1", "`gh pr*`"),
-    # Diệt các đột biến còn sống ở vòng 4.
-    ("gh -R $R pr view 1", "`gh -R` before the subcommand"), ('gh x/gh pr merge 1', "`gh pr merge`"),
-    ('gh search/gh pr merge 1', "`gh search`"), ('gh pr 2>"$x" view 1', "`gh pr 2`"),
-    ('gh pr >"$x" view 1', "`gh pr >`"),
-    # `--version`/`--help` chỉ qua khi không còn gì sau.
-    ("gh --version pr merge 1", "`gh --version` before the subcommand"),
-    ("gh --help pr", "`gh --help` before the subcommand"),
-])
-def test_hook_blocks_quoted_git_values_braces_and_round4_mutants(cmd, what):
-    assert_blocked_as(cmd, what)
-
-
-def test_hook_reason_says_how_to_rephrase():
-    p = hook("gh -R o/r pr view 1 --json x; gh -R \"$R\" pr view 1")
-    assert p.returncode == 2
-    assert 'gh pr view 1 --repo "$R"' in p.stderr and "Write tool" in p.stderr and "git commit -F" in p.stderr
-    assert "does not make the denied command itself allowed" in p.stderr
-
-
-def test_hook_stays_linear_on_large_adversarial_input():
-    t = time.monotonic()
-    for cmd in ("git " + "-c 'x' " * 40000 + "y", "git " + "2>x " * 50000 + "y", "gh " + "2>x " * 50000 + "y",
-                "gh " + "-R x 2>&1 " * 30000 + "pr view 1", "git " + "-C 'a" * 50000,
-                "gh pr view'' " * 30000, "gh x " * 60000 + "gh pr merge 1", "git " + "-c a='b " * 40000 + "push"):
-        assert hook(cmd).returncode in (0, 2)
-    assert time.monotonic() - t < 3
-
-
-# Soát vòng 5: `git -C git -C git …` từng mất 18,8 giây ở 112 KB vì mỗi `git` trong giá trị quét lại phần còn lại.
-def test_hook_git_scan_is_linear():
-    t = time.monotonic()
-    for cmd in ("git " + "-C git " * 16000 + "x", "git " + "-C git " * 160000 + "x", "git -c '" * 120000,
-                "git push " * 100000 + "--help", "gh pr merge 1 " * 70000 + "--help", "gh auth status " * 65000,
-                "git $(" * 150000, "git " + "$X " * 250000 + "y", "git subtree " + "-P git -C git " * 60000 + "x",
-                "git lfs " * 120000, 'git -c "\\' * 150000):
-        assert hook(cmd).returncode in (0, 2)
-    assert time.monotonic() - t < 4
-
-
-# Alias dựng sẵn của gh 2.107, đọc từ dòng ALIASES của `gh <lệnh> --help` ngày 16/12/2026. Lệnh gốc nào cũng đã bị chặn
-# (trừ động từ đọc), nên alias của nó cũng phải bị chặn.
-GH_BUILTIN_ALIASES = {"codespace": ["cs"], "skill": ["skills"], "agent-task": ["agent-tasks", "agent", "agents"],
-                      "attestation": ["at"], "extension": ["extensions", "ext"], "ruleset": ["rs"]}
-
-
-@pytest.mark.parametrize("alias", [a for aliases in GH_BUILTIN_ALIASES.values() for a in aliases])
-def test_hook_blocks_gh_builtin_aliases(alias):
-    assert_blocked_as(f"gh {alias} create x", f"`gh {alias} create`")
-    assert_blocked_as(f"gh -R o/r {alias} delete 1", f"`gh {alias} delete`")
-
-
-def test_gh_aliases_match_installed_gh(tmp_path):
-    """Chỉ chạy `gh <lệnh> --help` (không mạng, HOME tạm) khi máy có gh 2.107, để danh sách trên không cũ đi."""
-    gh = shutil.which("gh")
-    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "GH_NO_UPDATE_NOTIFIER": "1", "GH_PROMPT_DISABLED": "1"}
-    if gh is None or "2.107." not in subprocess.run([gh, "--version"], capture_output=True, text=True, env=env,
-                                                     timeout=10).stdout:
-        pytest.skip("không có gh 2.107")
-    spec = importlib.util.spec_from_file_location("deny_remote_writes", HOOK)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    seen = {}
-    for cmd in sorted(set(mod.KNOWN) - set(mod.ALIASES) - {"copilot"}):     # copilot có thể tải thêm phần mềm
-        out = subprocess.run([gh, cmd, "--help"], capture_output=True, text=True, env=env, timeout=10).stdout
-        block = re.search(r"^ALIASES\n((?:  .*\n)+)", out, re.M)
-        names = re.findall(r"gh ([\w-]+)(?:,|$)", block.group(1), re.M) if block else []
-        if names and cmd != "co":                                          # `co` là alias của `pr checkout`
-            seen[cmd] = names
-    assert seen == GH_BUILTIN_ALIASES
-    assert {a: c for c, aliases in GH_BUILTIN_ALIASES.items() for a in aliases} == mod.ALIASES
-
-
-def test_hook_patterns_do_not_backtrack_exponentially():
-    t = time.monotonic()
-    # Vòng 2: quá 64 tuỳ chọn/từ sau một `gh`/`git` thì chặn luôn (MAX_STEPS), nên dạng dài bị chặn, dạng ngắn qua.
-    assert hook("git " + "-C " * 200 + "x").returncode == 2 and hook("gh " + "-R " * 200 + "x").returncode == 2
-    assert hook("git " + "-C " * 30 + "x").returncode == 0
-    assert hook("git " + "-C x " * 200 + "push").returncode == 2
-    assert hook("gh " + "-R x " * 200 + "issue view 1").returncode == 2
-    assert hook("gh " + "-R x " * 30 + "issue view 1").returncode == 0
-    assert hook("gh " + "-R x " * 200 + "issue comment 1").returncode == 2
-    assert hook("gh issue view 1; " * 300 + "gh pr merge 1").returncode == 2
-    assert time.monotonic() - t < 5
-
-
-# Vòng 2: chữ trong ngoặc được đọc lại như lệnh, có ba trần: sâu quá 4 lớp, tổng chữ đọc quá 4 lần lệnh nhập, quá 1000
-# từ khác nhau. Chạm trần là chặn (không đoán được thì không cho qua).
-def _nest(depth, inner="gh pr view 1"):
-    for _ in range(depth):
-        inner = "gh x " + shlex.quote(inner)
-    return "echo " + shlex.quote(inner)
-
-
-def test_hook_nested_rescans_are_capped():
-    assert hook(_nest(3)).returncode == 0
-    assert_blocked_as(_nest(4), "a `gh`/`git` command nested too deeply to check")
-    assert_blocked_as(_nest(3, "gh x " + "a" * 3000), "a `gh`/`git` command nested too deeply to check")
-    assert hook(" ".join(f'"gh x{i} y"' for i in range(999))).returncode == 0
-    assert_blocked_as(" ".join(f'"gh x{i} y"' for i in range(1001)), "more than 1000 quoted `gh`/`git` commands to check")
-
-
-def test_hook_long_input_is_capped():
-    # shlex chậm bậc hai trên một từ dài: quá 100.000 ký tự mà có gh/git thì chặn, không quét.
-    assert hook("git status " + "x" * 99_000).returncode == 0
-    assert_blocked_as("git status " + "x" * 100_000, "a `gh`/`git` command too long to check (over 100000 characters)")
-    assert hook("echo " + "x" * 200_000).returncode == 0
-
-
-# Bảng ca (Task 14, spec mục 17.3): `deny` phải bị chặn và lời chặn nêu `names`; `allow` và `gap` phải qua. `gap` là
-# đường lách đã ghi trong tài liệu: lệnh có ghi, hook cho qua. `tests/test_hook_oracle.py` chạy cùng bảng trong bwrap.
-HOOK_CASES = [json.loads(line) for line in
-              (Path(__file__).parent / "data" / "hook_cases.jsonl").read_text(encoding="utf-8").splitlines() if line]
-
-
-@pytest.mark.parametrize("case", HOOK_CASES, ids=[f"{c['group']}-{i}" for i, c in enumerate(HOOK_CASES)])
-def test_hook_case_table(case):
-    p = hook(case["cmd"])
-    if case["expect"] == "deny":
-        assert p.returncode == 2 and case["names"] in p.stderr, (case, p.stderr)
-    else:
-        assert p.returncode == 0 and p.stderr == "", (case, p.stderr)
-
-
-def test_hook_case_table_has_every_group():
-    groups = {c["group"] for c in HOOK_CASES}
-    assert groups == {"heredoc", "quote", "commit_message", "literal_text", "options_before_sub", "redirection",
-                      "substitution", "continuation", "unicode", "bash_c", "gh_allowlist", "git_push_family",
-                      "documented_gap", "round2", "round3", "round4", "round5"}
-    assert len(HOOK_CASES) >= 80 and all(c["expect"] in ("deny", "allow", "gap") for c in HOOK_CASES)
-    assert all(("names" in c) == (c["expect"] == "deny") for c in HOOK_CASES)
-
-
-def test_hook_compiles_without_warnings_on_the_session_python():
-    """Vòng sửa 4: một lối thoát lạ trong chuỗi (`\\``) làm python 3.12+ in SyntaxWarning mỗi lần chạy hook, và sẽ
-    thành SyntaxError (với `onFailure: block`, mọi lệnh Bash bị chặn). Dịch hook bằng đúng python của phiên
-    (`/usr/bin/python3`, như `hostexec.SETTINGS_JSON`) và python của bộ test, coi cảnh báo là lỗi."""
-    code = "import pathlib, sys; compile(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'), sys.argv[1], 'exec')"
-    for py in {sys.executable, "/usr/bin/python3"}:
-        if not Path(py).exists():
-            continue
-        p = subprocess.run([py, "-W", "error", "-c", code, str(HOOK)], capture_output=True, text=True, timeout=30)
-        assert p.returncode == 0 and p.stderr == "", (py, p.stderr)
-    if Path("/usr/bin/python3").exists():
-        p = subprocess.run(["/usr/bin/python3", "-I", str(HOOK)], input=json.dumps(
-            {"tool_name": "Bash", "tool_input": {"command": "git status"}}), capture_output=True, text=True, timeout=30)
-        assert p.returncode == 0 and p.stderr == "", p.stderr
-
-
-def test_hook_ignores_other_tools_and_denies_unreadable_input():
-    assert hook("git push", tool="Read").returncode == 0
-    p = subprocess.run([sys.executable, "-I", str(HOOK)], input="not json", capture_output=True, text=True,
-                       timeout=10)
-    assert p.returncode == 2
-
-
-def test_settings_json_carries_the_hook_and_the_old_keys():
-    s = json.loads(hostexec.SETTINGS_JSON)
-    assert s["remoteControlAtStartup"] is False and s["agentPushNotifEnabled"] is False
-    # Mục 2: một .claude/settings.json trên origin/main có `disableAllHooks: true` không tắt được hook chặn push;
-    # `--settings` thắng cấu hình của repo.
-    assert s["disableAllHooks"] is False
-    assert s["permissions"] == {"disableBypassPermissionsMode": "disable"}
-    (group,) = s["hooks"]["PreToolUse"]
-    assert group["matcher"] == "Bash"
-    (h,) = group["hooks"]
-    assert h["type"] == "command" and h["command"] == "/usr/bin/python3" and h["onFailure"] == "block"
-    assert h["args"] == ["-I", str(hostexec.HOOK)]
-    assert hostexec.HOOK == cao.STATE / "run" / "hooks" / "deny_remote_writes.py"   # hộp không thấy STATE/run
+    p = push_with(gate, hostexec.claude_env(base, "xterm-256color", "branch"), "pushed")
+    assert p.returncode != 0 and git(gate.origin, "for-each-ref") == before
+    ok = push_with(gate, hostexec.claude_env(base, "xterm-256color", "pr"), f"agent/{RUN}")
+    assert ok.returncode == 0, ok.stderr
+    assert git(gate.origin, "rev-parse", f"refs/heads/agent/{RUN}") == gate.head      # bài thử có cắn
+
+
+def test_settings_json_has_no_hook_left():
+    """Spec 18.2: cầu nối không còn xét từng lệnh. Còn lại: tắt điều khiển từ xa, tắt thông báo đẩy và khoá chế độ bỏ
+    qua quyền (`--permission-mode auto` do `build_argv` bắt buộc)."""
+    assert json.loads(hostexec.SETTINGS_JSON) == {"remoteControlAtStartup": False, "agentPushNotifEnabled": False,
+                                                  "permissions": {"disableBypassPermissionsMode": "disable"}}
+    assert not hasattr(hostexec, "HOOK")
 
 
 # ---------------------------------------------------------------- snapshot
@@ -989,6 +603,24 @@ def test_check_details(gate):
     assert r["timed_out"] is False and isinstance(r["seconds"], float)
 
 
+@pytest.mark.parametrize("deliver, pushed", [("pr", True), ("branch", False), (None, False), ("merge", False),
+                                             (["pr"], False)])
+def test_check_env_follows_the_level_of_the_run(gate, deliver, pushed):
+    """Lệnh kiểm chạy bằng môi trường của cổng theo mức của run trong sổ: một `git push` thật tới remote `file://`
+    chỉ qua ở mức `pr`. Dòng sổ không có mức đọc được tính là `branch`."""
+    git(gate.source, "remote", "set-url", "origin", gate.origin.as_uri())
+    before = git(gate.origin, "for-each-ref")
+    gate.book(checks={REPO: [f"env | sort; git push origin HEAD:refs/heads/agent/{RUN} 2>&1", 30]},
+              **({} if deliver is None else {"inputs": {"deliver": deliver}}))
+    r = gate.ask({"v": 1, "job": "check", "run_id": RUN, "repo": REPO, "deliver": "pr"})   # khoá của hộp bị bỏ qua
+    assert ("GIT_CONFIG_VALUE_0=/nonexistent/agent-bridge-no-push" in r["output"]) is not pushed
+    assert ("GIT_CONFIG_" in r["output"]) is not pushed
+    assert (r["exit_code"] == 0) is pushed, r["output"]
+    assert (git(gate.origin, "for-each-ref") != before) is pushed
+    if pushed:
+        assert git(gate.origin, "rev-parse", f"refs/heads/agent/{RUN}") == gate.head
+
+
 def test_check_output_is_plain_text(gate):
     gate.book(checks={REPO: [r"printf '\033[31mred \342\200\256rev\033]52;c;aGk=\007\nline2\n'", 30]})
     out = gate.ask({"v": 1, "job": "check", "run_id": RUN, "repo": REPO})["output"]
@@ -1130,10 +762,6 @@ def claude_ready(gate, monkeypatch):
     tmpd = gate.state / "home" / ".aws" / "cli-agent-orchestrator" / "tmp"
     tmpd.mkdir(parents=True)
     (tmpd / f"{TID}.prompt").write_text("You are the executor.\n")
-    hook = gate.state / "run" / "hooks" / "deny_remote_writes.py"
-    hook.parent.mkdir(parents=True)
-    hook.write_text("# hook\n")
-    monkeypatch.setattr(hostexec, "HOOK", hook)
     seen = {}
 
     def relay(conn, session, **kw):
@@ -1141,26 +769,38 @@ def claude_ready(gate, monkeypatch):
         return 0
 
     monkeypatch.setattr(hostexec, "_relay", relay)
-    return SimpleNamespace(binary=binary, seen=seen, hook=hook,
+    return SimpleNamespace(binary=binary, seen=seen,
                            header={"v": 1, "job": "claude", "run_id": RUN, "step": "implement-1", "terminal": TID,
                                    "argv": GOOD, "rows": 50, "cols": 220, "term": "tmux-256color"})
 
 
-@pytest.mark.parametrize("make", ["missing", "symlink", "dir", "fifo"])
-def test_claude_job_refuses_without_the_hook_file(gate, claude_ready, make):
-    """Hook đặt `onFailure: block`: thiếu tệp thì mọi lệnh Bash của phiên bị chặn. Từ chối to, không chạy gì."""
-    hook = claude_ready.hook
-    hook.unlink()
-    if make == "symlink":
-        (gate.tmp / "real-hook.py").write_text("# hook\n")
-        hook.symlink_to(gate.tmp / "real-hook.py")
-    elif make == "dir":
-        hook.mkdir()
-    elif make == "fifo":
-        os.mkfifo(hook)
+def test_claude_job_needs_no_hook_file(gate, claude_ready):
+    """Spec 18.2: không còn tệp hook nào phải có trước khi phiên chạy, và argv không mang hook."""
+    assert not (gate.state / "run" / "hooks").exists()
     r = gate.ask(claude_ready.header)
-    assert r["error"] == "the push-blocking hook is not installed" and claude_ready.seen == {}
-    assert [k for k, _ in r["frames"]] == [b"E"]
+    assert r["ok"] is True and r["rc"] == 0
+    settings = json.loads(claude_ready.seen["argv"][claude_ready.seen["argv"].index("--settings") + 1])
+    assert "hooks" not in settings and "disableAllHooks" not in settings
+    assert settings["permissions"] == {"disableBypassPermissionsMode": "disable"}
+    assert claude_ready.seen["argv"][1:3] == ["--permission-mode", "auto"]
+
+
+@pytest.mark.parametrize("deliver, pushed", [("pr", True), ("branch", False), (None, False), ("merge", False),
+                                             ("Pr", False), (1, False)])
+def test_claude_session_env_follows_the_level_of_the_run(gate, claude_ready, deliver, pushed):
+    """Phiên người làm: URL push chết chỉ còn ở mức `branch`. Mức lấy từ dòng sổ đọc lại trong khoá chuỗi, không từ
+    header của hộp. Một `git push` thật tới remote `file://` bằng môi trường của phiên chỉ qua ở mức `pr`."""
+    gate.book(**({} if deliver is None else {"inputs": {"deliver": deliver}}))
+    before = git(gate.origin, "for-each-ref")
+    r = gate.ask({**claude_ready.header, "deliver": "pr", "inputs": {"deliver": "pr"}})
+    assert r["ok"] is True
+    env = claude_ready.seen["env"]
+    assert (BLOCK_KEYS <= set(env)) is not pushed and (not BLOCK_KEYS & set(env)) is pushed
+    p = push_with(gate, env, f"agent/{RUN}")
+    assert (p.returncode == 0) is pushed, p.stderr
+    assert (git(gate.origin, "for-each-ref") != before) is pushed
+    (line,) = [x for x in gate.log_lines() if x["job"] == "claude"]
+    assert ("GIT_CONFIG_COUNT" in line["env"]) is not pushed          # sổ của cổng ghi tên biến: thấy được mức đã áp
 
 
 def test_claude_job_builds_the_session_from_the_book(gate, claude_ready):
@@ -1456,10 +1096,6 @@ def live(gate, monkeypatch):
     tmpd = gate.state / "home" / ".aws" / "cli-agent-orchestrator" / "tmp"
     tmpd.mkdir(parents=True)
     (tmpd / f"{TID}.prompt").write_text("You are the executor.\n")
-    hook = gate.state / "run" / "hooks" / "deny_remote_writes.py"
-    hook.parent.mkdir(parents=True)
-    hook.write_text("# hook\n")
-    monkeypatch.setattr(hostexec, "HOOK", hook)
     monkeypatch.setattr(hostexec, "KILL_GRACE", 1.0)
     monkeypatch.setattr(hostexec, "WATCH_EVERY", 0.3)
     monkeypatch.setattr(hostexec, "CLAIM_WAIT", 1.0)

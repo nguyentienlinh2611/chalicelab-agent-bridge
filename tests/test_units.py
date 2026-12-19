@@ -14,19 +14,21 @@ SCRIPT = REPO / "deploy" / "hostexec_units.py"
 SOCKET = "agent-bridge-exec.socket"
 SERVICE = "agent-bridge-exec@.service"
 
-# systemctl giả: ghi argv, và lúc gọi thì tệp unit và hook đã có chưa (để kiểm thứ tự). `list-units` in nội dung của
+# systemctl giả: ghi argv, và lúc gọi thì tệp unit đã có chưa (để kiểm thứ tự). `list-units` in nội dung của
 # FAKE_LIST nếu có (giả một phiên còn chạy). sudo và loginctl giả: chỉ ghi lại, test đòi không bao giờ bị gọi.
 FAKE_SYSTEMCTL = """#!/bin/sh
 u="$HOME/.config/systemd/user/agent-bridge-exec@.service"
-h="$BRIDGE_STATE/run/hooks/deny_remote_writes.py"
-printf '%s|units=%s|hook=%s\\n' "$*" "$([ -e "$u" ] && echo 1 || echo 0)" "$([ -f "$h" ] && echo 1 || echo 0)" >> "$FAKE_LOG"
+printf '%s|units=%s\\n' "$*" "$([ -e "$u" ] && echo 1 || echo 0)" >> "$FAKE_LOG"
 case "$*" in *list-units*) [ -f "$FAKE_LIST" ] && cat "$FAKE_LIST";; esac
 exit 0
 """
 FAKE_OTHER = """#!/bin/sh
-echo "$(basename "$0") $*|units=x|hook=x" >> "$FAKE_LOG"
+echo "$(basename "$0") $*|units=x" >> "$FAKE_LOG"
 exit 0
 """
+# Bản hook mà các bản cài trước 18/12/2026 để lại (spec 18.2). Tên viết rời: cả repo chỉ còn một dòng mang tên này,
+# là dòng xoá bản cũ trong deploy/hostexec_units.py.
+OLD_HOOK = "deny_remote" + "_writes.py"
 
 
 @pytest.fixture
@@ -50,7 +52,7 @@ def host(tmp_path):
 
     units = home / ".config" / "systemd" / "user"
     return type("Host", (), {"run": staticmethod(run), "calls": staticmethod(calls), "units": units, "state": state,
-                             "list": tmp_path / "list.txt", "hook": state / "run" / "hooks" / "deny_remote_writes.py"})
+                             "list": tmp_path / "list.txt", "old_hook": state / "run" / "hooks" / OLD_HOOK})
 
 
 def directives(text: str) -> dict[str, list[str]]:
@@ -83,25 +85,44 @@ def test_units_render_with_socket_activation_and_cgroup_kill(host):
     assert not any(c.startswith(("sudo", "loginctl")) for c in host.calls())
 
 
-def test_install_puts_the_hook_in_place_before_enabling_the_socket(host):
+def test_install_adds_no_command_filter(host):
+    """Spec 18.2: cầu nối không còn cài hook nào. Cài trên máy sạch không tạo thư mục hook và không nhắc tới nó. (Tên
+    test không mang chữ "hook": đường dẫn tạm của pytest lấy tên test, và nó được in ra.)"""
     r = host.run("install")
     assert r.returncode == 0, r.stderr
-    src = (REPO / "deploy" / "hooks" / "deny_remote_writes.py").read_bytes()
-    assert host.hook.read_bytes() == src and stat.S_ISREG(host.hook.lstat().st_mode)
-    assert stat.S_IMODE(host.hook.stat().st_mode) & 0o077 == 0
-    assert stat.S_IMODE(host.hook.parent.stat().st_mode) == 0o700
-    enable = [c for c in host.calls() if " enable " in c]
-    assert enable and enable[0].endswith("hook=1")              # hook có trước khi socket bật
-    assert not list(host.hook.parent.glob(".*"))                # không sót tệp tạm
+    assert not host.old_hook.parent.exists() and not (host.state / "run").exists()
+    assert "hook" not in (r.stdout + r.stderr).lower()
+    assert not (REPO / "deploy" / "hooks" / OLD_HOOK).exists()
 
 
-def test_install_replaces_a_hook_symlink_instead_of_writing_through_it(host, tmp_path):
+@pytest.mark.parametrize("left", ["file", "symlink", "with_other_file"])
+def test_install_removes_a_leftover_hook_copy(host, tmp_path, left):
     victim = tmp_path / "victim.txt"
     victim.write_text("keep")
-    host.hook.parent.mkdir(parents=True)
-    host.hook.symlink_to(victim)
-    assert host.run("install").returncode == 0
-    assert victim.read_text() == "keep" and not host.hook.is_symlink() and host.hook.is_file()
+    host.old_hook.parent.mkdir(parents=True, mode=0o700)
+    if left == "symlink":
+        host.old_hook.symlink_to(victim)                        # gỡ symlink, không đụng tệp nó trỏ tới
+    else:
+        host.old_hook.write_text("# old hook\n")
+    other = host.old_hook.parent / "mine.txt"
+    if left == "with_other_file":
+        other.write_text("x")
+    r = host.run("install")
+    assert r.returncode == 0, r.stderr
+    assert not host.old_hook.exists() and not host.old_hook.is_symlink() and victim.read_text() == "keep"
+    assert str(host.old_hook) in r.stdout                       # nói rõ đã xoá gì
+    # thư mục chỉ bị xoá khi rỗng: tệp khác của người vận hành ở đó còn nguyên
+    assert host.old_hook.parent.exists() is (left == "with_other_file")
+    assert other.exists() is (left == "with_other_file")
+    assert (host.units / SOCKET).exists() and any(" enable " in c for c in host.calls())
+
+
+def test_install_goes_on_when_the_leftover_cannot_be_removed(host):
+    host.old_hook.mkdir(parents=True)                           # một thư mục ở chỗ tệp: không xoá, không dừng cài
+    (host.old_hook / "x").write_text("x")
+    r = host.run("install")
+    assert r.returncode == 0, r.stderr
+    assert (host.old_hook / "x").exists() and (host.units / SOCKET).exists()
 
 
 def test_uninstall_stops_sessions_before_deleting_the_files(host):
@@ -112,10 +133,11 @@ def test_uninstall_stops_sessions_before_deleting_the_files(host):
     names = [c.split("|")[0] for c in calls]
     assert names == [f"--user disable --now {SOCKET}", "--user stop agent-bridge-exec@*.service",
                      "--user list-units agent-bridge-exec@* --no-legend", "--user daemon-reload"]
-    assert all(c.endswith("units=1|hook=1") for c in calls[:3])     # tệp còn nguyên tới sau khi đã dừng và kiểm
+    assert all(c.endswith("units=1") for c in calls[:3])            # tệp còn nguyên tới sau khi đã dừng và kiểm
     assert calls[3].split("|")[1] == "units=0"
     assert not (host.units / SOCKET).exists() and not (host.units / SERVICE).exists()
     assert str(host.state / "run" / "hostexec") in r.stdout          # mục 15: thư mục riêng của cổng được nêu tên
+    assert "hook" not in r.stdout.lower()
 
 
 def test_uninstall_keeps_the_files_while_a_session_is_still_listed(host):
@@ -137,7 +159,9 @@ def test_install_refuses_paths_systemd_would_misread(host, tmp_path):
 
 
 def test_status_and_usage(host):
-    assert host.run("status").returncode == 0
-    assert host.run("bogus").returncode == 2
+    r = host.run("status")
+    assert r.returncode == 0 and "hook" not in r.stdout.lower()
+    usage = host.run("bogus")
+    assert usage.returncode == 2 and "hook" not in usage.stdout.lower()
     assert all(" enable " not in c and " stop " not in c for c in host.calls())
     assert not os.path.exists(host.units / SOCKET)

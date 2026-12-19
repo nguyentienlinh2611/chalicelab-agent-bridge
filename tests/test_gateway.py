@@ -27,7 +27,6 @@ TOOLS = {"list_workspaces": True, "ask_agent": False, "start_workflow": False, "
          "cancel_workflow": False, "get_git_diff": True, "read_workspace_file": True,
          "get_execution_evidence": True}  # tên → chỉ đọc?
 PLAN_ID = "plan-v2:" + "ab" * 32
-HOOK_SRC = Path(__file__).resolve().parents[1] / "deploy" / "hooks" / "deny_remote_writes.py"
 
 
 def git(repo, *args):
@@ -1778,7 +1777,10 @@ def set_workspaces(state, **extra):
     ({"mode": "lab"}, "mode must be box or host"),
     ({"mode": "host", "repos": {}}, "exactly one repo before stage 3"),
     ({"mode": "host", "repos": {"a": {}, "b": {}}}, "exactly one repo before stage 3"),
-    ({"mode": "host", "max_deliver": "pr", "repos": "<one>"}, "max_deliver pr is not available before stage 3"),
+    ({"mode": "host", "max_deliver": "merge", "repos": "<one>"}, "max_deliver merge is not available before stage 4"),
+    ({"mode": "host", "max_deliver": "yolo", "repos": "<one>"}, "max_deliver must be one of"),
+    ({"mode": "host", "max_deliver": ["pr"], "repos": "<one>"}, "max_deliver must be one of"),
+    ({"mode": "host", "max_deliver": "PR", "repos": "<one>"}, "max_deliver must be one of"),
     ({"mode": "host", "repos": {"x": {"source": "<repo elsewhere>"}}}, "repo name must equal the folder name"),
     ({"mode": "host", "repos": {"r": {"source": "/tmp/r"}}}, "source must be a git repository under ~/Documents"),
     ({"mode": "host", "repos": "<one>", "primary": "other"}, "primary must be one of the repos"),
@@ -1815,6 +1817,12 @@ def test_host_config_returns_the_checked_values(state, home_repo):
     cfg = gateway._host_config("cl", host_cfg(home_repo, check_timeout=120))
     assert cfg == {"primary": "r", "max_deliver": "branch", "default_rounds": 2,
                    "repos": {"r": {"source": home_repo, "check_cmd": "pytest -q", "check_timeout": 120}}}
+    # spec 18.3: `pr` là mức hợp lệ của một workspace; `merge` thì chưa (chặng 4)
+    assert gateway._host_config("cl", host_cfg(home_repo, check_timeout=120, max_deliver="pr")) == {**cfg, "max_deliver": "pr"}
+    set_workspaces(state, cl=host_cfg(home_repo, max_deliver="pr"))
+    gateway._check_config()
+    with pytest.raises(ValueError, match="max_deliver merge is not available before stage 4"):
+        gateway._host_config("cl", host_cfg(home_repo, max_deliver="merge"))
 
 
 def test_a_symlinked_runs_root_stops_the_gateway_only_with_a_host_workspace(state, home_repo, monkeypatch):
@@ -1918,9 +1926,6 @@ def host_state(state, clock, tmp_path, monkeypatch):
     monkeypatch.setattr(finalize, "CHAIN_LOCKS", state.root / "run" / "hostexec")
     monkeypatch.setattr(finalize, "GATE_LOG", state.root / "run" / "hostexec.log")
     monkeypatch.setattr(rundir, "containers", lambda: ["c-a"])
-    # gợi ý lúc lập kế hoạch (Task 12) nạp hook đã cài; test dùng bản trong repo, không bao giờ bản của máy thật
-    from agent_bridge import hostexec
-    monkeypatch.setattr(hostexec, "HOOK", HOOK_SRC)
     origin = tmp_path / "origin.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
     seed = tmp_path / "seed"
@@ -2316,13 +2321,14 @@ def test_host_continuation_any_open_chain(host_state):
 def test_deliver_above_max_and_box_deliver_are_refused(host_state):
     with pytest.raises(gateway.Refused, match="deliver pr exceeds max_deliver branch of workspace cl"):
         hstart(deliver="pr")
-    with pytest.raises(gateway.Refused, match="deliver merge exceeds max_deliver branch of workspace cl"):
+    with pytest.raises(gateway.Refused, match="deliver merge is not available before stage 4"):
         hstart(deliver="merge")
     with pytest.raises(gateway.Refused, match="deliver must be one of"):
         hstart(deliver="yolo")
     assert hstart(deliver="branch")["plan"]["deliver"] == "branch"
-    with pytest.raises(gateway.Refused, match="not available on box workspaces"):
-        start(deliver="pr")
+    for level in ("pr", "merge"):                   # hộp không đổi: chỉ `branch`
+        with pytest.raises(gateway.Refused, match=f"deliver {level} is not available on box workspaces"):
+            start(deliver=level)
     r = start(deliver="branch")
     assert r["plan"]["deliver"] == "" and r["plan"]["mode"] == "box" and r["plan"]["repos"] == []
     assert "deliver" not in waiting(r["plan_ref"])["inputs"] and "mode" not in waiting(r["plan_ref"])["inputs"]
@@ -2521,6 +2527,54 @@ def test_continuation_rechecks_current_config(host_state):
     cfg["workspaces"]["cl"]["repos"] = {WS: {"source": str(other), "check_cmd": "make test"}}
     (hs.root / "gateway.json").write_text(json.dumps(cfg))
     with pytest.raises(gateway.Refused, match="repositories of workspace cl changed since this chain started"):
+        hstart(continue_run=chain.id, answer="B")
+
+
+def test_host_run_at_level_pr(host_state, monkeypatch, capsys):
+    """Spec 18.3: workspace có `max_deliver: pr` thì run không nêu `deliver` chạy ở mức `pr`; tin duyệt và lệnh duyệt
+    in đúng mức; mức nằm trong input đã duyệt và trong dòng sổ, là thứ cổng đọc (`hostexec.deliver_level`)."""
+    from agent_bridge import hostexec
+    hs = host_state
+    set_workspaces(hs, cl=host_cfg(hs.source, max_deliver="pr", write=True))
+    assert {w["name"]: w for w in gateway.list_workspaces()["workspaces"]}["cl"]["max_deliver"] == "pr"
+    r = hstart()
+    assert r["status"] == "approval_required" and r["plan"]["deliver"] == "pr"
+    line = "Mức giao: pr (được push nhánh của run, mở PR, bình luận; không gộp)"
+    assert line + "\n" in hs.telegram[-1] and "không push" not in hs.telegram[-1]
+    assert waiting(r["plan_ref"])["inputs"]["deliver"] == "pr"
+    monkeypatch.setattr("builtins.input", lambda _: "no")
+    assert gateway._human(["approve", r["plan_ref"]]) == 1
+    assert line + "\n" in capsys.readouterr().out
+    with pytest.raises(gateway.Refused, match="deliver merge is not available before stage 4"):
+        hstart(deliver="merge")
+    low = hstart(objective="smaller", deliver="branch")           # hạ mức cho một run: được
+    assert low["plan"]["deliver"] == "branch" and "Mức giao: branch (không push)\n" in hs.telegram[-1]
+    assert waiting(low["plan_ref"])["inputs"]["deliver"] == "branch"
+    run = started_host_run(hs)
+    assert hs.attempts[-1]["inputs"]["deliver"] == "pr"
+    assert hostexec.deliver_level(runs.book_read(gateway.BOOK, run.id)) == "pr"
+
+
+def test_host_run_defaults_to_branch_when_the_workspace_says_nothing(host_state):
+    from agent_bridge import hostexec
+    run = started_host_run(host_state)
+    entry = runs.book_read(gateway.BOOK, run.id)
+    assert entry["inputs"]["deliver"] == "branch" and hostexec.deliver_level(entry) == "branch"
+
+
+def test_continuation_keeps_the_level_of_its_chain(host_state):
+    """Lượt nối tiếp giữ mức của run đầu chuỗi, kể cả khi workspace vừa được nâng lên `pr`; hạ workspace xuống dưới mức
+    của chuỗi thì bị từ chối (test_continuation_rechecks_current_config)."""
+    hs = host_state
+    chain = asked_host_run(hs)
+    hs.clock.now += 1
+    set_workspaces(hs, cl=host_cfg(hs.source, max_deliver="pr", write=True))
+    r = hstart(continue_run=chain.id, answer="A")
+    assert r["plan"]["deliver"] == "branch" and waiting(r["plan_ref"])["inputs"]["deliver"] == "branch"
+    row = json.loads((gateway.BOOK / f"{chain.id}.json").read_text())
+    row["inputs"]["deliver"] = "merge"
+    (gateway.BOOK / f"{chain.id}.json").write_text(json.dumps(row))
+    with pytest.raises(gateway.Refused, match="deliver merge is not available before stage 4"):
         hstart(continue_run=chain.id, answer="B")
 
 
@@ -3713,37 +3767,151 @@ def test_host_policy_conflict_cannot_be_continued(host_state):
         hstart(continue_run=run.id, answer="go ahead")
 
 
-def test_plan_hint_names_a_forbidden_command(host_state, monkeypatch):
+ASK_WRITE = [      # đòi push hay ghi GitHub: gợi ý ở mức branch, không gợi ý ở mức pr
+    "push it: git push origin HEAD",
+    "open the PR with gh pr create --fill",
+    "comment the result with gh issue comment 543",
+    "close it: gh issue close 12",
+    "gh pr edit 5 --title better",
+    "gh project item-add 1 --owner someone --url X",
+    "Open a pull request with the change.",
+    "create a draft pull request against main",
+    "Mở PR cho thay đổi này.",
+    "Push the run branch when the tests pass.",
+    "Comment on the issue with the test output.",
+    "Bình luận vào issue kết quả chạy test.",
+]
+ASK_MERGE = [      # đòi gộp hay push vào nhánh chính: gợi ý ở mọi mức
+    "gh pr merge 12 --squash",
+    "Enable auto-merge on the pull request.",
+    "pass --auto so it lands by itself",
+    "Merge the PR when the review is clean.",
+    "The pull request is merged.",
+    "merge the branch into main",
+    "git push origin main",
+    "git push -u origin HEAD:refs/heads/master",
+    "Push the fix to the default branch.",
+    "Gộp PR sau khi review sạch.",
+    "Tự gộp khi CI xanh.",
+    "gộp nhánh vào nhánh chính",
+]
+ASK_NOTHING = [    # không gợi ý ở mức nào
+    "1. Tests pass.",
+    "read issue 543 with gh issue view 543",
+    "gh pr view 12 --json state",
+    "gh pr list and gh pr diff are fine",
+    "gh project item-list 1",
+    "git fetch origin, then git merge-base HEAD origin/main",
+    "merge origin/main into the branch if it conflicts",
+    "the function merges two dicts into one",
+    "implement merge sort; mergesort.py passes",
+    "the push notification service is renamed",
+    "the PR template file is updated",
+    "the --auto-fix flag still works",
+    "Do not push the branch.",
+    "Never merge the pull request; the operator merges.",
+    "The PR must not be merged by the run.",
+    "Không push, không mở PR.",
+    "do not open a pull request",
+]
+WRITE_HINT = ('criterion 1 asks for a push or a GitHub write ("{}"), but this workspace delivers at level branch; ask '
+              "the operator to raise max_deliver to pr or drop this line")
+MERGE_HINT = ('criterion 1 asks for a merge or a push to the default branch ("{}"): merging is not part of a run, the '
+              "operator merges; drop this line")
+
+
+@pytest.mark.parametrize("line", ASK_WRITE)
+def test_plan_hint_for_a_push_or_a_github_write_only_at_level_branch(line):
+    assert len(ASK_WRITE) >= 6
+    [hint] = gateway._plan_hint("x", line, "branch")
+    assert hint.startswith("criterion 1 asks for a push or a GitHub write (") and hint.endswith(
+        "but this workspace delivers at level branch; ask the operator to raise max_deliver to pr or drop this line")
+    assert gateway._plan_hint("x", line, "pr", "pr") == []
+    assert gateway._plan_hint(line, "y", "branch")[0].startswith("objective line 1 asks for a push or a GitHub write")
+
+
+@pytest.mark.parametrize("line", ASK_MERGE)
+@pytest.mark.parametrize("level, top", [("branch", "branch"), ("branch", "pr"), ("pr", "pr")])
+def test_plan_hint_for_a_merge_at_every_level(line, level, top):
+    assert len(ASK_MERGE) >= 6
+    [hint] = gateway._plan_hint("x", line, level, top)
+    assert hint.startswith("criterion 1 asks for a merge or a push to the default branch (") and hint.endswith(
+        "): merging is not part of a run, the operator merges; drop this line")
+    assert "max_deliver" not in hint            # nâng mức không giúp gì: gộp không thuộc mức nào
+
+
+@pytest.mark.parametrize("line", ASK_NOTHING)
+@pytest.mark.parametrize("level, top", [("branch", "branch"), ("branch", "pr"), ("pr", "pr")])
+def test_plan_hint_stays_silent(line, level, top):
+    assert len(ASK_NOTHING) >= 6
+    assert gateway._plan_hint("x", line, level, top) == [] and gateway._plan_hint(line, "y", level, top) == []
+
+
+def test_plan_hint_wording_and_numbering():
+    assert gateway._plan_hint("x", "1. Tests pass.\ncomment the result with gh issue comment 543", "branch") == [
+        WRITE_HINT.format("gh issue comment").replace("criterion 1", "criterion 2")]
+    assert gateway._plan_hint("ship it\n\nthen gh pr merge 5", "y", "pr", "pr") == [
+        MERGE_HINT.format("gh pr merge").replace("criterion 1", "objective line 3")]
+    # workspace đã cho `pr` mà run này tự chọn `branch`: lời khuyên là đổi `deliver`, không phải nhờ nâng workspace
+    assert gateway._plan_hint("x", "git push origin HEAD", "branch", "pr") == [
+        'criterion 1 asks for a push or a GitHub write ("git push"), but this run delivers at level branch; start it '
+        "with deliver pr or drop this line"]
+    # một dòng, một gợi ý; gộp thắng: nâng mức không cho phép gộp
+    assert gateway._plan_hint("x", "open a PR, then merge the PR", "branch") == [MERGE_HINT.format("merge the PR")]
+    # phủ định chỉ che đúng vế của nó
+    assert gateway._plan_hint("x", "Do not merge the PR; open a pull request", "branch") == [
+        WRITE_HINT.format("open a pull request")]
+    assert gateway._plan_hint("x", "Do not merge the PR; open a pull request", "pr", "pr") == []
+    many = gateway._plan_hint("x", "\n".join(f"gh issue comment {n}" for n in range(15)), "branch")
+    assert len(many) == gateway.HINT_MAX + 1 and many[-1] == "and 5 more"
+    assert gateway._plan_hint("x", "\n".join(f"gh issue comment {n}" for n in range(gateway.HINT_MAX)), "branch")[-1] \
+        != "and 0 more"
+    # hộp không có luật giao; mức lạ không bao giờ được coi là `pr`
+    assert gateway._plan_hint("git push", "gh pr merge 1", None) == []
+    assert len(gateway._plan_hint("x", "git push origin HEAD", "merge")) == 1
+    assert not hasattr(gateway, "HINT_" + "UNCHECKED") and not hasattr(gateway, "_hook_denied")
+
+
+def test_plan_hint_is_pure_and_bounded():
+    """Không đọc tệp, không gọi lệnh: một dòng dài toàn chữ suýt khớp vẫn xong ngay."""
+    long = ("merge " * 900 + "x\n") + ("push " * 1000 + "\n") + ("open a " * 800)
+    t0 = time.monotonic()
+    assert gateway._plan_hint(long[:4000], long[:6000], "branch") == []
+    assert time.monotonic() - t0 < 2
+
+
+def test_plan_hint_reaches_the_plan(host_state):
     r = hstart(criteria="1. Tests pass.\ncomment the result with gh issue comment 543")
-    want = ["criterion 2 names a command this workspace forbids: `gh issue comment`"]
+    want = [WRITE_HINT.format("gh issue comment").replace("criterion 1", "criterion 2")]
     assert r["plan_hint"] == want and r["plan"]["plan_hint"] == want
-    r = hstart(objective="push it: git push origin x", criteria="y")
-    assert r["plan_hint"] == ["objective line 1 names a command this workspace forbids: `git push`"]
+    assert waiting(r["plan_ref"])["show"]["plan_hint"] == want
     r = hstart(criteria="read issue 543 with gh issue view")
     assert r["plan_hint"] == [] and r["plan"]["plan_hint"] == []
-    r = hstart(criteria="\n".join(f"gh issue comment {n}" for n in range(15)))
-    assert len(r["plan_hint"]) == gateway.HINT_MAX + 1 and r["plan_hint"][-1] == "and 5 more"
-    from agent_bridge import hostexec
-    monkeypatch.setattr(hostexec, "HOOK", hs_missing := HOOK_SRC.parent / "missing.py")
-    assert not hs_missing.exists()
-    assert hstart(criteria="gh issue comment 9")["plan_hint"] == [gateway.HINT_UNCHECKED]   # không nói "không có gì"
+    set_workspaces(host_state, cl=host_cfg(host_state.source, max_deliver="pr", write=True))
+    assert hstart(criteria="comment the result with gh issue comment 543")["plan_hint"] == []       # mức pr: được
+    assert hstart(criteria="gh pr merge 5")["plan_hint"] == [MERGE_HINT.format("gh pr merge")]
+    r = hstart(criteria="git push origin HEAD", deliver="branch")
+    assert "this run delivers at level branch; start it with deliver pr" in r["plan_hint"][0]
     # chỉ là gợi ý: lời giao gửi đi không đổi, không có trong input của run
     assert all("plan_hint" not in json.dumps(a["inputs"]) for a in host_state.attempts)
+    assert all("plan_hint" not in json.dumps(waiting(f.stem)["inputs"]) for f in gateway.PENDING.glob("*.json"))
 
 
 def test_plan_hint_is_empty_on_box(state):
     plans(state)
-    r = gateway.start_workflow(workspace="demo", objective="x", criteria="comment the result with gh issue comment 543")
+    r = gateway.start_workflow(workspace="demo", objective="x", criteria="comment the result with gh issue comment 543\n"
+                               "then gh pr merge 5")
     assert r["status"] == "approval_required" and r["plan_hint"] == [] and r["plan"]["plan_hint"] == []
 
 
 def test_plan_hint_reaches_telegram_plan_text(host_state):
     hstart(criteria="comment the result with gh issue comment 543")
     text = host_state.telegram[-1]
-    assert "criterion 1 names a command this workspace forbids: `gh issue comment`" in text
-    assert text.index("Tiêu chí nghiệm thu:") < text.index("criterion 1 names")
+    assert WRITE_HINT.format("gh issue comment") in text
+    assert text.index("Tiêu chí nghiệm thu:") < text.index("Gợi ý (không chặn)") < text.index("criterion 1 asks")
+    assert "policy_conflict" not in text and "không được chạy lệnh" not in text
     hstart(criteria="read issue 543 with gh issue view")
-    assert "names a command" not in host_state.telegram[-1] and "Gợi ý" not in host_state.telegram[-1]
+    assert "asks for" not in host_state.telegram[-1] and "Gợi ý" not in host_state.telegram[-1]
     old = {"workspace": "w", "mode": "box", "head": "h", "uncommitted_files": 0, "executor_model": "",
            "executor_effort": "", "reviewer_model": "", "reviewer_effort": "", "max_rounds": 1,
            "step_timeout_seconds": 1, "worst_case_minutes": 1, "continue_run": "", "abandons": "", "objective": "o",
@@ -3805,7 +3973,8 @@ def test_a_secret_split_by_a_screen_wrap_is_hidden(state):
 
 
 def test_plan_hint_is_redacted(host_state):
-    r = hstart(criteria=f"gh issue {TOK}\ngh issue \x1b[2J\u202ecomment")
+    r = hstart(criteria=f"merge {TOK} into the PR\nmerge \x1b[2J\u202e the PR")
+    assert len(r["plan_hint"]) == 2
     assert TOK not in json.dumps(r["plan_hint"]) and "[REDACTED]" in r["plan_hint"][0]
-    assert "\x1b" not in r["plan_hint"][1] and "\\u001b" in r["plan_hint"][1]
+    assert "\x1b" not in r["plan_hint"][1] and "\\u001b" in r["plan_hint"][1] and "\\u202e" in r["plan_hint"][1]
     assert TOK not in host_state.telegram[-1].split("Gợi ý")[1]

@@ -415,6 +415,9 @@ def test_script_and_gateway_agree_on_names(wf):
               "x" * 999 + " \u200b" + "y" * 50):
         assert wf.normalise(s) == runs.normalise(s)
     assert {"nonce", "base", "decisions", "continue_of"} <= set(wf.INPUTS)
+    # mức giao kịch bản nhận = các mức gateway mở (spec 18.3): `merge` chưa có trước chặng 4
+    assert tuple(wf.LEVEL_RULES) == options.DELIVER_LEVELS[:2] == ("branch", "pr")
+    assert set(wf.REVIEW_GITHUB) == set(wf.LEVEL_RULES)
 
 
 # ---------------------------------------------------------------- nhánh host: kịch bản gọi cổng, không gọi git
@@ -479,6 +482,10 @@ def test_host_result_shape(wf, monkeypatch):
     assert "sessions" not in keys and out["memory_changed"] == 0
     assert out["agent_instruction_files"] == [f"{WS}/AGENTS.md"] and out["source_changed"] == []
     assert out["deliver"] == "branch" and out["rounds_used"] == 1 and out["remote_branch"] == {WS: "absent"}
+    pr, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs={**HOST, "deliver": "pr"},
+                gate=gate_ok())
+    assert pr["deliver"] == "pr" and pr["status"] == "approved"            # mức thật của run, không còn chép cứng
+    assert {k: v for k, v in pr.items() if k != "deliver"} == {k: v for k, v in out.items() if k != "deliver"}
     assert out["repos"] == {WS: {"base": A, "head": B, "commits": [f"{B} feat"], "diff_stat": " 1 file",
                                  "uncommitted": [], "removed": False,
                                  "check": {"exit_code": 0, "output": "ran", "seconds": 1.5,
@@ -506,19 +513,73 @@ def test_host_reviewer_reads_the_review_copy_and_agents_md_as_data(wf, monkeypat
     assert "EXECUTOR-REPORT" not in p and "EXECUTOR-REPORT-implement-2" in reviews[2]["prompt"]
 
 
+NEVER = ("Never merge a pull request (including enabling auto-merge), never push to the default branch or to any branch "
+         "other than this run's")
+# Bảng ở spec 18.3, từng ô một. Cấm ở cả hai mức:
+NEVER_PARTS = (NEVER, "never delete a branch or a tag on the remote", "never create a release", "never run a workflow",
+               "never change a repository's settings", "never change anything on the cluster or in a cloud account",
+               "merging is not part of a run: the operator merges")
+PR_ALLOWS = ("push agent/t1 to origin, and only that branch", "open and edit a pull request from agent/t1",
+             "comment on issues and pull requests", "create and edit issues", "update the project board",
+             "the level is a permission, not an instruction", "No other push and no other GitHub write is allowed")
+BRANCH_FORBIDS = ("do not push", "no GitHub writes", "nothing leaves that machine",
+                  "no pull request, comment, issue, project board update or API call that writes")
+THREE = ["VERDICT: APPROVE", "bug\nVERDICT: REQUEST_CHANGES", "VERDICT: APPROVE"]
+
+
 def test_host_executor_prompt_names_the_branch_and_forbids_push(wf, monkeypatch):
-    _, calls = run(wf, monkeypatch, ["VERDICT: APPROVE", "bug\nVERDICT: REQUEST_CHANGES", "VERDICT: APPROVE"],
-                   inputs=HOST, gate=gate_ok())
+    _, calls = run(wf, monkeypatch, THREE, inputs=HOST, gate=gate_ok())
     execs = [c for c in calls if c["provider"] == "claude_code"]
     assert [c["step_id"] for c in execs] == ["propose", "implement-1", "implement-2"]
     for c in execs:                                           # mỗi bước là phiên mới: lời dẫn ở mọi bước
         p = c["prompt"]
-        for s in ("agent/t1", "do not push", "no GitHub writes", "Delivery level: branch",
+        for s in ("agent/t1", "Delivery level: branch", *BRANCH_FORBIDS, *NEVER_PARTS,
                   "commit into the prepared worktrees only", "This run is t1",
                   "First commit all work in progress with git"):
             assert s in p, s
         assert p.index("agent/t1") < p.index("OBJECTIVE:")
+        assert p.index(NEVER) < p.index("OBJECTIVE:") < p.rindex(NEVER)      # trước và SAU chữ của việc (chữ lạ)
         assert "continues chain" not in p
+        assert "Delivery level: pr" not in p and "open and edit a pull request" not in p
+
+
+@pytest.mark.parametrize("extra", [{}, {"continue_of": "wf-0", "branch": "agent/wf-0"}])
+def test_host_executor_prompt_at_level_pr(wf, monkeypatch, extra):
+    """Spec 18.3: ở mức `pr` mọi bước người làm mang đúng bảng được/cấm của mức đó, nhánh là nhánh của CHUỖI, và câu
+    cấm gộp vẫn có ở mọi bước."""
+    _, calls = run(wf, monkeypatch, THREE, inputs={**HOST, "deliver": "pr", **extra}, gate=gate_ok())
+    execs = [c for c in calls if c["provider"] == "claude_code"]
+    assert [c["step_id"] for c in execs] == ["propose", "implement-1", "implement-2"]
+    branch = extra.get("branch", "agent/t1")
+    for c in execs:
+        p = c["prompt"]
+        for s in ("Delivery level: pr", *(x.replace("agent/t1", branch) for x in PR_ALLOWS), *NEVER_PARTS):
+            assert s in p, s
+        assert p.index(NEVER) < p.index("OBJECTIVE:") < p.rindex(NEVER)
+        for s in ("Delivery level: branch", *BRANCH_FORBIDS):
+            assert s not in p, s
+
+
+def test_one_rules_text_feeds_the_lead_the_conflict_rule_and_the_review_policy(wf, monkeypatch):
+    """Luật giao viết một lần (`delivery_rules`): lời dẫn của người làm, luật xung đột và lời dặn người soát chép
+    nguyên đoạn đó, nên bốn chỗ không lệch nhau được. Không khuôn nào tự viết lại một phần của bảng."""
+    for level in ("branch", "pr"):
+        rules = wf.delivery_rules(level, "agent/t1")
+        assert rules == wf.LEVEL_RULES[level].format(branch="agent/t1") + " " + wf.NEVER_RULES
+        assert rules.startswith(f"Delivery level: {level}. ") and NEVER in rules
+        _, calls = run(wf, monkeypatch, THREE, inputs={**HOST, "deliver": level}, gate=gate_ok())
+        assert len(calls) == 6
+        for c in calls:
+            assert c["prompt"].count(rules) == (2 if c["provider"] == "claude_code" else 1), c["step_id"]
+            assert c["prompt"].count("Delivery level:") == c["prompt"].count(rules)
+    for template in (wf.HOST_LEAD, wf.CONFLICT_RULE, wf.REVIEW_POLICY):
+        assert "{rules}" in template
+        for word in ("merge", "push", "pull request", "GitHub", "release", "cluster", "cloud"):
+            assert word not in template.replace("{rules}", "").replace("{github}", ""), word
+    assert "{branch}" in wf.LEVEL_RULES["branch"] and "{branch}" in wf.LEVEL_RULES["pr"]
+    assert "{" not in wf.NEVER_RULES and "agent/" not in wf.NEVER_RULES
+    with pytest.raises(KeyError):
+        wf.delivery_rules("merge", "agent/t1")
 
 
 def test_host_head_moved_after_last_review_is_not_approved(wf, monkeypatch):     # H11
@@ -696,12 +757,18 @@ def test_host_finish_error_is_recorded_and_keeps_the_status(wf, monkeypatch):
     assert out["status"] == "escalated:no_verdict"             # trạng thái không phải approved giữ nguyên
 
 
-@pytest.mark.parametrize("deliver", ["pr", "merge", "", "Branch"])
-def test_host_refuses_deliver_other_than_branch(wf, monkeypatch, deliver):
+@pytest.mark.parametrize("deliver", ["merge", "", "Branch", "PR", "pr ", 1, None, ["pr"]])
+def test_host_refuses_deliver_other_than_branch_and_pr(wf, monkeypatch, deliver):
     seen = []
-    with pytest.raises(ValueError, match="is not available"):
+    with pytest.raises(ValueError, match="is not available; only branch and pr are"):
         run(wf, monkeypatch, [], inputs={**HOST, "deliver": deliver}, calls=seen, gate=gate_ok())
     assert seen == [] and wf.gate_calls == []
+
+
+def test_host_without_deliver_runs_at_branch(wf, monkeypatch):
+    out, calls = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"],
+                     inputs={k: v for k, v in HOST.items() if k != "deliver"}, gate=gate_ok())
+    assert out["deliver"] == "branch" and all("Delivery level: branch" in c["prompt"] for c in calls)
 
 
 @pytest.mark.parametrize("bad", [
@@ -1426,24 +1493,37 @@ def test_conflict_text_in_the_task_is_not_read(wf, monkeypatch):
     assert any(f"{PC}: x" in c["prompt"] for c in calls)                 # chữ của việc vẫn tới agent, nguyên văn
 
 
-def test_reviewer_is_told_the_delivery_level(wf, monkeypatch):
-    _, calls = run(wf, monkeypatch, ["VERDICT: APPROVE", "bug\nVERDICT: REQUEST_CHANGES", "VERDICT: APPROVE"],
-                   inputs=HOST, gate=gate_ok())
+@pytest.mark.parametrize("level", ["branch", "pr"])
+def test_reviewer_is_told_the_delivery_level(wf, monkeypatch, level):
+    _, calls = run(wf, monkeypatch, THREE, inputs={**HOST, "deliver": level}, gate=gate_ok())
     reviews = [c for c in calls if c["provider"] == "codex"]
     execs = [c for c in calls if c["provider"] == "claude_code"]
     assert [c["step_id"] for c in reviews] == ["review-proposal", "review-1", "review-2"]
-    assert all(wf.REVIEW_POLICY in c["prompt"] for c in reviews)
-    assert all(c["prompt"].endswith(wf.ASK_RULE + wf.CONFLICT_RULE) for c in execs) and len(execs) == 3
+    rules = wf.delivery_rules(level, "agent/t1")
+    policy = wf.REVIEW_POLICY.format(rules=rules, github=wf.REVIEW_GITHUB[level])
+    conflict_rule = wf.CONFLICT_RULE.format(rules=rules)
+    assert all(c["prompt"].endswith(policy) for c in reviews)
+    assert all(c["prompt"].endswith(wf.ASK_RULE + conflict_rule) for c in execs) and len(execs) == 3
     assert not [c for c in calls if f"{PC}:" in c["prompt"]]
-    for s in ("Delivery level: branch", "do not push", "comment", "pull request", "release", "cluster", "cloud",
+    for s in (f"Delivery level: {level}", *NEVER_PARTS, "They bind the executor",
               "instead of the VERDICT line", "the words POLICY underscore CONFLICT followed by a colon",
-              "never APPROVE because of it", "replaces the VERDICT line your profile asks for"):
-        assert s in wf.REVIEW_POLICY, s
-    assert "unmet" not in wf.REVIEW_POLICY
+              "never APPROVE because of it", "replaces the VERDICT line your profile asks for",
+              "when there is no conflict, omit that paragraph"):
+        assert s in policy, s
+    for s in (BRANCH_FORBIDS if level == "branch" else PR_ALLOWS):
+        assert s in policy, s
+    assert "unmet" not in policy
+    # mức pr (spec 18.3): người soát không thấy GitHub, và không chấm trượt một tiêu chí chỉ vì thế
+    for s in ("You cannot reach GitHub from here", "do not fail it only because you cannot check it",
+              "cannot be checked here"):
+        assert (s in policy) is (level == "pr"), s
     for s in ("the words POLICY underscore CONFLICT followed by a colon", "do not ask for permission",
-              "commit any work in progress"):
-        assert s in wf.CONFLICT_RULE, s
-    assert "the rest of the work" not in wf.CONFLICT_RULE      # bước propose không được sửa tệp
+              "commit any work in progress", "when there is no conflict, omit that paragraph", *NEVER_PARTS):
+        assert s in conflict_rule, s
+    assert "the rest of the work" not in conflict_rule      # bước propose không được sửa tệp
+
+
+def test_box_prompts_and_profiles_carry_no_delivery_rules(wf, monkeypatch):
     # box dùng chung profile người soát: dòng VERDICT bắt buộc không có ngoại lệ nào ở đó (ngoại lệ ở REVIEW_POLICY)
     assert ("- Your reply MUST end with exactly one line of the form `VERDICT: APPROVE` or `VERDICT: REQUEST_CHANGES`. "
             "Use APPROVE only") in (SCRIPT.parents[1] / "profiles" / "codex_reviewer.md").read_text()
@@ -1451,9 +1531,76 @@ def test_reviewer_is_told_the_delivery_level(wf, monkeypatch):
     for name in ("claude_host_executor.md", "codex_reviewer.md", "claude_executor.md"):
         assert f"{PC}:" not in (profiles / name).read_text()
     assert "outrank a criterion that requires a forbidden action" in (profiles / "codex_reviewer.md").read_text()
-    # box không đổi ở Task này: không lời giao nào của box nhắc mức giao hay dấu xung đột
-    _, calls = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"])
-    assert not [c for c in calls if wf.CONFLICT_RULE in c["prompt"] or wf.REVIEW_POLICY in c["prompt"]]
+    # box không đổi: không lời giao nào của box nhắc mức giao hay dấu xung đột, kể cả khi input mang `deliver`
+    for inputs in (None, {"deliver": "pr"}):
+        _, calls = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=inputs)
+        assert len(calls) == 4
+        for c in calls:
+            for s in ("Delivery level", "DELIVERY RULES", "POLICY underscore CONFLICT", NEVER, "pull request"):
+                assert s not in c["prompt"], s
+
+
+# ---------------------------------------------------------------- G4: dấu xung đột chỉ mang chữ "none"
+
+NONE_SPELLINGS = ["none", "None.", "NONE", "`none`", "**none**", "_None_.", " none  "]
+
+
+@pytest.mark.parametrize("word", NONE_SPELLINGS)
+def test_reviewer_none_conflict_is_no_conflict(wf, monkeypatch, word):
+    """G4: người soát kết bằng dấu xung đột chỉ mang chữ `none` (cùng phép cắt như `collect_notes`) rồi dòng VERDICT.
+    Trước đây run dừng `escalated:policy_conflict` với xung đột "none"."""
+    reply = f"All fine.\n\n{PC}: {word}\n\nVERDICT: APPROVE"
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", reply], inputs=HOST, gate=gate_ok())
+    assert out["status"] == "approved" and "conflict" not in out
+    assert out["log"][-1] == {"step": "review-1", "heads": {WS: B}, "verdict": "APPROVE"}
+    out, _ = run(wf, monkeypatch, [f"Plan is fine.\n\n{PC}: {word}", "VERDICT: APPROVE"], inputs=HOST, gate=gate_ok())
+    assert out["status"] == "approved"                        # ở bước soát kế hoạch: không có VERDICT = góp ý, như cũ
+
+
+@pytest.mark.parametrize("word", NONE_SPELLINGS)
+def test_executor_none_conflict_is_no_conflict(wf, monkeypatch, word):
+    """G4: người làm kết bằng đoạn xung đột chỉ mang chữ `none`. Run chạy tiếp như không có đoạn đó."""
+    for step in ("propose", "implement-1"):
+        out, calls = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST, gate=gate_ok(),
+                         executor={step: f"OPERATOR_NOTES: none\n\nDone.\n\n{PC}: {word}" + RAW_TAIL})
+        assert out["status"] == "approved" and "conflict" not in out and "question" not in out, step
+        assert [c["step_id"] for c in calls] == ["propose", "review-proposal", "implement-1", "review-1"]
+
+
+@pytest.mark.parametrize("text", ["none of the criteria needs a forbidden action", "none, but criterion 2 asks for a merge",
+                                  "no", "n/a", "nothing", "none none", "none; criterion 3", "- none", "(none)"])
+def test_any_other_conflict_text_is_still_a_conflict(wf, monkeypatch, text):
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", f"All fine.\n\n{PC}: {text}\n\nVERDICT: APPROVE"],
+                 inputs=HOST, gate=gate_ok())
+    assert (out["status"], out["conflict_by"]) == ("escalated:policy_conflict", "reviewer"), text
+    out, _ = run(wf, monkeypatch, [], inputs=HOST, gate=gate_ok(), executor={"propose": f"Plan.\n\n{PC}: {text}"})
+    assert (out["status"], out["conflict_by"]) == ("escalated:policy_conflict", "executor"), text
+    assert out["conflict"] == wf.normalise(text)
+
+
+def test_a_none_conflict_hides_neither_a_real_conflict_nor_a_question(wf, monkeypatch):
+    real = f"{PC}: {CONFLICT_TEXT}"
+    # người soát, đóng chặt: một đoạn xung đột thật ở bất kỳ đâu vẫn thắng, dù sau nó có đoạn "none" và dòng VERDICT
+    for reply in (f"{real}\n\n{PC}: none\n\nVERDICT: APPROVE", f"{PC}: none\n\n{real}\n\nVERDICT: APPROVE"):
+        out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", reply], inputs=HOST, gate=gate_ok())
+        assert (out["status"], out["conflict"]) == ("escalated:policy_conflict", CONFLICT_TEXT), reply
+    assert wf.any_marker(f"{PC}: none\n\n{PC}: None.", wf.CONFLICT) is None
+    # người làm: câu hỏi rồi đoạn "none" ở cuối vẫn là câu hỏi (đoạn "none" coi như không có), không bị nuốt mất
+    asked = f"Plan.\n\nNEEDS_INPUT: {Q}\n\n{PC}: none" + RAW_TAIL
+    out, calls = run(wf, monkeypatch, [], inputs=HOST, gate=gate_ok(), executor={"propose": asked})
+    assert (out["status"], out["question"]) == ("escalated:needs_input", Q) and "conflict" not in out
+    assert [c["step_id"] for c in calls] == ["propose"]
+    # và đoạn "none" đứng trước câu hỏi: câu hỏi vẫn là đoạn cuối, như cũ
+    out, _ = run(wf, monkeypatch, [], inputs=HOST, gate=gate_ok(),
+                 executor={"propose": f"Plan.\n\n{PC}: none\n\nNEEDS_INPUT: {Q}"})
+    assert out["status"] == "escalated:needs_input"
+
+
+def test_none_rule_is_the_one_of_the_operator_notes(wf):
+    for word in NONE_SPELLINGS:
+        assert wf.is_none(word) and wf.collect_notes([("propose", word)]) == ""
+    for text in ("none of them", "no", "", "nonee", "non e"):
+        assert not wf.is_none(text)
 
 
 @pytest.mark.parametrize("text", [

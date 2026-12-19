@@ -22,7 +22,7 @@ RUN_CEILING_SECONDS = 8400  # CAO giết kịch bản ở 8.700 giây; chừa 30
 DEFAULT_ROUNDS = 3
 COOLDOWN_SECONDS = 120  # kịch bản đóng terminal của bước quá hạn ngay (13/12); khoảng nghỉ này chỉ phòng khi việc đóng hỏng
 # Chế độ `host` (chặng 2): người làm chạy trên máy, trên một nhánh của repo thật.
-DELIVER_LEVELS = ("branch", "pr", "merge")  # mức giao; chặng 2 chỉ cho `branch`
+DELIVER_LEVELS = ("branch", "pr", "merge")  # mức giao; `branch` và `pr` dùng được (spec 18.3), `merge` chờ chặng 4
 HOST_DEFAULT_ROUNDS = 2
 CHECK_TIMEOUT_DEFAULT = 300  # giây, lệnh kiểm của một repo khi cấu hình không đặt
 CHECK_TIMEOUT_MAX = 1800

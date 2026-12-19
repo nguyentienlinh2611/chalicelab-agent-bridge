@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import contextlib
 import functools
-import importlib.util
 import json
 import math
 import os
@@ -88,11 +87,34 @@ POLICY_NOTE = ("The run stopped because the work conflicts with the delivery rul
                "needed, then start a new run. A continuation cannot change the criteria, so this run cannot be "
                "continued.")
 CONFLICT_BY = ("executor", "reviewer")
-HINT = "{what} names a command this workspace forbids: {token}"
+# Gợi ý lúc lập kế hoạch (spec 18.3): vài mẫu chữ theo mức giao, không phân tích lệnh. Mỗi dòng của lời giao nhiều
+# nhất một gợi ý; nhóm "không mức nào cho" xét trước, vì nâng mức không cho phép gộp.
+HINT_LEVEL = ('{what} asks for a push or a GitHub write ("{token}"), but this workspace delivers at level branch; ask '
+              "the operator to raise max_deliver to pr or drop this line")
+HINT_RUN = ('{what} asks for a push or a GitHub write ("{token}"), but this run delivers at level branch; start it '
+            "with deliver pr or drop this line")
+HINT_NEVER = ('{what} asks for a merge or a push to the default branch ("{token}"): merging is not part of a run, the '
+              "operator merges; drop this line")
 HINT_MAX = 10
-HINT_UNCHECKED = ("the server could not load its push-blocking hook, so the task text was not checked for forbidden "
-                  "commands")
-HOOK_MAX = 1 << 20
+_MERGE = r"\b(?:merg(?:e[sd]?|ing)|gộp)\b(?![-_])"
+_PR = r"\b(?:pull\s+requests?|PRs?)\b"
+_MAIN = r"(?:main|master|default\s+branch|nhánh\s+chính)\b"
+HINT_NEVER_PATTERNS = tuple(re.compile(x, re.IGNORECASE) for x in (
+    r"\bgh\s+pr\s+merge\b",
+    r"\bauto[- ]?merge|(?<![\w-])--auto(?![\w-])|\btự\s+(?:động\s+)?gộp\b",
+    _MERGE + r"[^.;\n]{0,60}?" + _PR,
+    _PR + r"[^.;\n]{0,60}?\b(?:merged|gộp)\b",
+    r"(?:" + _MERGE + r"|\bpush\w*)[^.;\n]{0,60}?\b(?:(?:in)?to|vào|lên)\s+(?:the\s+)?(?:origin[\s/]+)?" + _MAIN,
+    r"\bgit\s+push\b[^.;\n|&]{0,60}?\s(?:\S+:)?(?:refs/heads/)?(?:main|master)\b",
+))
+HINT_WRITE_PATTERNS = tuple(re.compile(x, re.IGNORECASE) for x in (
+    r"\bgit\s+push\b",
+    r"\bgh\s+(?:(?:pr|issue)\s+(?:create|edit|comment|review|close|reopen|ready)|project\s+item-(?:add|create|edit))\b",
+    r"\b(?:open|create|raise|submit|mở|tạo)\w*\s+(?:(?:an?|the|một)\s+)?(?:draft\s+)?" + _PR,
+    r"\bpush\w*\b[^.;\n]{0,30}?\b(?:branch|nhánh|origin|remote|github)\b",
+    r"\b(?:comment|bình\s+luận)\w*\s+(?:on|in|vào|trên|lên)\s+(?:(?:an?|the|that|this)\s+)?(?:issue|pull\s+request|PR)\b",
+))
+HINT_NOT = re.compile(r"\b(?:not|never|no|without|\w+n't|không|đừng|chưa|cấm)\b", re.IGNORECASE)
 STEP = re.compile(r"[a-z0-9-]{1,40}")   # tên bước do kịch bản trong hộp ghi: kiểm trước khi thành một phần của URL
 SCREEN_LINES = 40
 NO_SCREEN = ("the screen of the timed-out step could not be read and the orchestrator has no readable transcript "
@@ -258,8 +280,8 @@ def _host_config(name: str, cfg: dict) -> dict:
     deliver = cfg.get("max_deliver", "branch")
     if deliver not in options.DELIVER_LEVELS:
         raise ValueError(f"max_deliver must be one of {list(options.DELIVER_LEVELS)}")
-    if deliver != "branch":
-        raise ValueError(f"max_deliver {deliver} is not available before stage 3")
+    if deliver == "merge":   # spec 18.3: `pr` mở từ 18/12/2026; gộp vẫn là việc của người vận hành tới chặng 4
+        raise ValueError("max_deliver merge is not available before stage 4")
     rounds = cfg.get("max_rounds", options.HOST_DEFAULT_ROUNDS)
     if type(rounds) is not int or not 1 <= rounds <= 5:
         raise ValueError("max_rounds must be 1-5")
@@ -556,44 +578,35 @@ def _closed_note(entries: list[dict], chain: str, continue_run: str) -> str:
     return f"the question of run {continue_run} is closed: the work was approved in a later run"
 
 
-def _hook_denied():
-    """`denied(command)` của hook chặn ghi đã cài (`hostexec.HOOK`), nạp bằng importlib; None khi không nạp được.
-    Mở bằng O_NOFOLLOW, chỉ tệp thường của chính người dùng này, có trần cỡ. Chỉ để gợi ý lúc lập kế hoạch."""
-    from agent_bridge import hostexec   # nhập muộn: hostexec nhập gateway
-    try:
-        fd = os.open(hostexec.HOOK, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-        with os.fdopen(fd, "rb") as f:
-            st = os.fstat(f.fileno())
-            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
-                return None
-            src = f.read(HOOK_MAX + 1)
-        if len(src) > HOOK_MAX:
-            return None
-        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("agent_bridge_hook_hint", loader=None))
-        exec(compile(src, str(hostexec.HOOK), "exec"), mod.__dict__)   # noqa: S102 — tệp của cầu nối, không phải chữ lạ
-    except Exception:  # noqa: BLE001 — hook hỏng hay thiếu: không gợi ý được, nói rõ điều đó
-        return None
-    denied = getattr(mod, "denied", None)
-    return denied if callable(denied) else None
+def _asks(line: str, patterns: tuple) -> str:
+    """Đoạn chữ đầu tiên của dòng khớp một mẫu mà không bị phủ định, hoặc ""."""
+    for pat in patterns:
+        for m in pat.finditer(line):
+            # ponytail: phủ định chỉ xét trong chính đoạn khớp và 20 ký tự trước nó, cùng vế câu. Là gợi ý: sót hay
+            # thừa một dòng không chặn gì; muốn chắc hơn thì phải phân tích câu.
+            near = re.split(r"[.;,:]", line[:m.start()])[-1][-20:] + m.group(0)
+            if not HINT_NOT.search(near):
+                return m.group(0)
+    return ""
 
 
-def _plan_hint(objective: str, criteria: str, *, host: bool) -> list[str]:
-    """Gợi ý cho người duyệt (spec 17.1): mỗi dòng của mục tiêu hay tiêu chí mà hook chặn ghi sẽ chặn. Chỉ là gợi ý:
-    không từ chối, không đổi lời giao. Chỉ `host` có luật giao `branch`, nên ở `box` luôn rỗng."""
-    if not host:
+def _plan_hint(objective: str, criteria: str, level: str | None, top: str = "branch") -> list[str]:
+    """Gợi ý cho người duyệt và cho ChatGPT (spec 17.1, 18.3): mỗi dòng của mục tiêu hay tiêu chí có vẻ đòi một việc mà
+    mức giao của run không cho. Hàm thuần: vài mẫu chữ, không đọc tệp, không phân tích lệnh. Chỉ là gợi ý: không từ
+    chối, không đổi lời giao. `level` là mức của run, None ở workspace `box` (không có luật giao: luôn rỗng); chỉ đúng
+    chữ `pr` mới bỏ nhóm push và ghi GitHub. `top` là `max_deliver` của workspace: nó chọn lời khuyên."""
+    if level is None:
         return []
-    denied = _hook_denied()
-    if denied is None:
-        return [HINT_UNCHECKED]
+    low = () if level == "pr" else HINT_WRITE_PATTERNS
+    groups = ((HINT_NEVER, HINT_NEVER_PATTERNS), (HINT_RUN if top == "pr" else HINT_LEVEL, low))
     out: list[str] = []
     for what, text in (("objective line", objective), ("criterion", criteria)):
         for n, line in enumerate(text.splitlines(), 1):
-            try:
-                token = denied(line)
-            except Exception:  # noqa: BLE001
-                return [HINT_UNCHECKED]
-            if isinstance(token, str) and token:
-                out.append(redact(runs.plain_line(HINT.format(what=f"{what} {n}", token=token[:200]))))
+            for hint, patterns in groups:
+                token = _asks(line, patterns)
+                if token:
+                    out.append(redact(runs.plain_line(hint.format(what=f"{what} {n}", token=token[:120]))))
+                    break
     return out[:HINT_MAX] + ([f"and {len(out) - HINT_MAX} more"] if len(out) > HINT_MAX else [])
 
 
@@ -756,9 +769,12 @@ def list_workspaces() -> dict:
     Each workspace has a mode. "box": the agents work in a sandbox; branch and head are its current state. "host":
     the executor works on the server with the user's account, in a fresh worktree per run on a branch
     agent/<run_id> from origin/main; the entry lists repos (pass one as `repo` to get_git_diff and
-    read_workspace_file), max_deliver (the highest delivery level allowed: branch means the work stays on a local
-    branch and is never pushed), default_rounds, and open_questions (every chain that stopped with a question; any of
-    them can be continued)."""
+    read_workspace_file), max_deliver (the highest delivery level a run may use, and the level a run gets when
+    start_workflow passes no deliver: branch means the work stays on a local branch on the server and nothing is
+    pushed or written to GitHub; pr means the executor may also push the run's own branch, open and edit a pull
+    request from it, comment on issues and pull requests, create and edit issues and update the project board, when
+    the objective or a criterion asks for it; no level lets a run merge, merging is always the user's own step),
+    default_rounds, and open_questions (every chain that stopped with a question; any of them can be continued)."""
     out = []
     for name, cfg in sorted(_config().items()):
         path = WS_ROOT / name
@@ -870,9 +886,11 @@ def start_workflow(*, workspace: str, objective: str = "", criteria: str = "", m
     default. An effort needs the model of the same role. step_timeout_seconds is the time limit of EACH step,
     not of the whole run (0 = the workspace default; the allowed range is in list_workspaces). The reply
     carries the applied options and worst_case_minutes, the longest the whole run can take with them, and plan_hint:
-    on a "host" workspace, one line for each line of the objective or criteria that names a command the executor is
-    forbidden to run (a hint only; consider rewriting such a criterion, or the run may stop with
-    escalated:policy_conflict); always empty on other workspaces. A run that
+    on a "host" workspace, one line for each line of the objective or criteria that seems to ask for something the
+    run's delivery level does not allow (a push or a GitHub write at level branch; a merge, auto-merge or a push to
+    the default branch at every level). It is a hint from a few text patterns, not a check: it can miss a line or
+    flag a harmless one. Do what the hint says (drop or rewrite the line, or change the level), or the run may stop
+    with escalated:policy_conflict; always empty on other workspaces. A run that
     could take longer than 8400 seconds is refused; the answer names the most rounds that still fit.
 
     To continue a run that stopped with a question for the user (get_workflow_result shows needs_input), pass only
@@ -880,8 +898,15 @@ def start_workflow(*, workspace: str, objective: str = "", criteria: str = "", m
     answer yourself. The objective, criteria and options stay those of the original run; the answer wins where it
     differs from a criterion. A continuation is a new plan: the user approves it in Telegram or at the server terminal, like any run.
 
-    deliver is the delivery level: "" or "branch" (the only level today: the work stays on a local branch and is
-    never pushed); "pr" and "merge" are refused above the workspace's max_deliver (see list_workspaces). On a "host"
+    deliver is the delivery level of a run on a "host" workspace: "" (the workspace's max_deliver, see
+    list_workspaces), "branch" or "pr". A level above the workspace's max_deliver is refused, and "merge" is always
+    refused. At "branch" the work stays on a local branch on the server and nothing is pushed or written to GitHub.
+    At "pr" the executor may also push the run's own branch agent/<run_id>, open and edit a pull request from it,
+    comment on issues and pull requests, create and edit issues and update the project board. The level is a
+    permission, not an automatic step: no pull request is opened unless the objective or a criterion asks for one,
+    so write it into the criteria when you want one. Merging is never part of a run: the user merges. Do not ask a
+    run to merge, to enable auto-merge or to push to the default branch; such a run stops with
+    escalated:policy_conflict. The plan the user approves shows the level. On a "host"
     workspace each new run starts from origin/main as fetched now, in a fresh worktree on a branch agent/<run_id>;
     the plan shows each repo's base commit, and the run is created only after the user approves. A continuation
     of a host run works on in the same worktree and branch, and its plan pins that worktree's state: if it changes
@@ -940,7 +965,7 @@ def start_workflow(*, workspace: str, objective: str = "", criteria: str = "", m
                       f"objective and criteria are too large for one run by {over} bytes (accented letters "
                       "count six bytes each); shorten them")
     worst = math.ceil(options.worst_case_seconds(rounds, opts["step_timeout"]) / 60)
-    chosen = {"options": opts, "worst_case_minutes": worst, "plan_hint": _plan_hint(objective, criteria, host=False)}
+    chosen = {"options": opts, "worst_case_minutes": worst, "plan_hint": _plan_hint(objective, criteria, None)}
     # Run mới ngoài chuỗi bỏ dở câu hỏi đang mở của workspace: người duyệt thấy mã run đó.
     abandons = None if cont else runs.open_question(runs.book_of(BOOK, workspace), _result_file)
     # Đúng thứ người duyệt thấy, trên ChatGPT hay ở terminal; giữ trên máy làm bản duyệt.
@@ -1300,7 +1325,9 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
     else:
         if not (objective or "").strip() or not (criteria or "").strip() or len(objective) > 4000 or len(criteria) > 6000:
             raise Refused("objective (max 4000 chars) and criteria (max 6000 chars) are required")
-        level = deliver or "branch"
+        level = deliver or h["max_deliver"]   # spec 18.3: không nêu thì lấy mức của workspace; tin duyệt in mức
+    if level == "merge":   # kể cả lượt nối tiếp mà sổ ghi `merge`: không mức nào của run cho gộp
+        raise Refused("deliver merge is not available before stage 4: merging is not part of a run, the user merges")
     if options.DELIVER_LEVELS.index(level) > options.DELIVER_LEVELS.index(h["max_deliver"]):
         raise Refused(f"deliver {level} exceeds max_deliver {h['max_deliver']} of workspace {workspace}")
     opts = _options(workspace, cfg, **picks, step_timeout_seconds=step_timeout_seconds)
@@ -1323,7 +1350,7 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
               "deliver": level, "checks": json.dumps(checks), **({"branch": cont["branch"]} if cont else {})}
     request = {"workspace": workspace, **common, "sources": {n: str(p) for n, p in sources.items()}}
     worst = math.ceil(options.worst_case_host(rounds, opts["step_timeout"], [c[1] for c in checks.values()]) / 60)
-    chosen = {"options": opts, "worst_case_minutes": worst, "plan_hint": _plan_hint(objective, criteria, host=True)}
+    chosen = {"options": opts, "worst_case_minutes": worst, "plan_hint": _plan_hint(objective, criteria, level, h["max_deliver"])}
     probe = runs.pending_find(PENDING, request, _now())   # ngoài khoá (R44): chỉ để biết có cần fetch không
     fixed = shown = None
     if probe is None:

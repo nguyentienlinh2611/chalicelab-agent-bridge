@@ -152,6 +152,32 @@ def test_plan_text_host_shows_level_and_each_repo_base():
     assert box == telegram.plan_text(REF, SHOW) and "Mức giao" not in box
 
 
+PR_LINE = "Mức giao: pr (được push nhánh của run, mở PR, bình luận; không gộp)"
+HINT_HEAD = ("Gợi ý (không chặn): các dòng dưới đây của mục tiêu hay tiêu chí có vẻ đòi một việc run này không được làm "
+             "(push hay ghi lên GitHub khi mức giao là branch; gộp ở mọi mức). Run có thể dừng giữa chừng vì thế; cân "
+             "nhắc sửa lời giao hoặc đổi mức giao:")
+
+
+def test_plan_text_host_level_line_follows_the_level():
+    """Spec 18.3: dòng "Mức giao" nói đúng điều mức đó cho. Mức lạ không bao giờ in "không push" hay "được push"."""
+    assert "Mức giao: branch (không push)\n" in telegram.plan_text(REF, HOST)
+    pr = telegram.plan_text(REF, {**HOST, "deliver": "pr"})
+    assert PR_LINE + "\n" in pr and "không push" not in pr
+    assert telegram.host_lines({**HOST, "deliver": "pr"})[0] == PR_LINE
+    for odd in ("merge", "", "PR", "branch ", None, ["pr"], {"pr": 1}):
+        text = telegram.plan_text(REF, {**HOST, "deliver": odd})
+        assert "không push" not in text and "được push" not in text and "(mức không rõ: đừng duyệt)\n" in text
+
+
+def test_plan_text_hint_block_says_what_the_lines_mean():
+    """Plan Task 17 mục 5: khối gợi ý nói bằng chữ thường điều các dòng dưới nó có nghĩa; không còn nhắc lệnh bị chặn."""
+    text = telegram.plan_text(REF, {**HOST, "plan_hint": ["criterion 1 asks for a merge", "and 2 more"]})
+    assert text.endswith("\n\n" + HINT_HEAD + "\ncriterion 1 asks for a merge\nand 2 more")
+    assert "policy_conflict" not in text and "không được chạy lệnh" not in text
+    for none in ({}, {"plan_hint": []}, {"plan_hint": None}, {"plan_hint": "x"}):
+        assert "Gợi ý" not in telegram.plan_text(REF, {**HOST, **none})
+
+
 def test_plan_text_host_shows_each_check_command():
     """Mục 7: lệnh kiểm chạy ngoài hộp bằng quyền của Linh, nên là một phần của thứ được duyệt: một dòng mỗi repo."""
     show = {**HOST, "repos": [{**HOST["repos"][0], "check": ["pytest -q\nrm -rf ~", 300]},

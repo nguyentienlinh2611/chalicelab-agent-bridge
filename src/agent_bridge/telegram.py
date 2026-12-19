@@ -74,10 +74,15 @@ def load() -> dict | None:
     return {"token": d["token"], "user_id": d["user_id"], "chat_id": d["chat_id"]}
 
 
+LEVEL_NOTE = {"branch": "không push", "pr": "được push nhánh của run, mở PR, bình luận; không gộp"}
+
+
 def host_lines(show: dict) -> list[str]:
     """Mức giao và gốc từng repo của kế hoạch `host` (lượt nối tiếp thêm đầu nhánh và số tệp chưa commit). Dùng chung
     cho tin Telegram và lệnh duyệt ở terminal."""
-    out = [f"Mức giao: {show['deliver']} (không push)"]
+    level = show["deliver"]       # spec 18.3: nói đúng điều mức đó cho; mức lạ không bao giờ in "không push"
+    note = LEVEL_NOTE.get(level) if isinstance(level, str) else None
+    out = [f"Mức giao: {level} ({note or 'mức không rõ: đừng duyệt'})"]
     for r in show["repos"]:
         out.append(f"Repo {r['name']}: gốc {str(r['base'])[:12]}"
                    + (f", đầu nhánh {str(r['head'])[:12]}, {r['uncommitted']} tệp chưa commit" if r["head"] else "")
@@ -118,8 +123,9 @@ def plan_text(ref: str, show: dict) -> str:
     lines += ["", "Mục tiêu:", s["objective"], "", "Tiêu chí nghiệm thu:", s["criteria"]]
     hint = s.get("plan_hint")       # tệp chờ duyệt cũ không có khoá này
     if isinstance(hint, list) and hint:   # spec 17.1: chỉ là gợi ý, không chặn
-        lines += ["", "Gợi ý (không chặn): người làm không được chạy lệnh dưới đây, run có thể dừng với "
-                  "policy_conflict; cân nhắc viết lại tiêu chí:", *(runs.plain_line(str(h)) for h in hint)]
+        lines += ["", "Gợi ý (không chặn): các dòng dưới đây của mục tiêu hay tiêu chí có vẻ đòi một việc run này không "
+                  "được làm (push hay ghi lên GitHub khi mức giao là branch; gộp ở mọi mức). Run có thể dừng giữa chừng "
+                  "vì thế; cân nhắc sửa lời giao hoặc đổi mức giao:", *(runs.plain_line(str(h)) for h in hint)]
     return runs.plain("\n".join(lines))
 
 

@@ -31,11 +31,15 @@ lấy khoá sổ. Cổng không lấy khoá sổ ở đâu cả (đọc sổ kh�
   tới khi trống (`_sweep_cgroup`): tiến trình tự tách nhóm sống qua killpg, và `KillMode` chỉ giết chúng sau khi khoá
   đã nhả.
 
-Hai lớp chặn push trong phiên người làm, cả hai LÁCH ĐƯỢC, không phải ranh giới (người làm chạy bằng uid của Linh,
-xem docstring của `finalize`): `remote.origin.pushurl` trỏ vào đường dẫn không có, đặt qua `GIT_CONFIG_*` trong môi
-trường (`.git/config` không bị sửa; người làm thêm một pushurl khác hay đổi remote là lách), và hook PreToolUse
-`deploy/hooks/deny_remote_writes.py` trong `SETTINGS_JSON` (chặn họ `git push`, mọi `gh api`, và mọi lệnh gh đã biết
-gõ thẳng trừ vài động từ chỉ đọc như `gh issue view`, `gh pr diff`; không xét `kubectl`). Phát hiện chắc chắn, sau khi đã xảy ra, ở `finalize`.
+Mức giao của run (spec 18.3) là `inputs.deliver` của dòng sổ, thứ gateway ghi lúc người vận hành duyệt; cổng không bao
+giờ lấy mức từ header của hộp (`deliver_level`). Cầu nối không còn xét từng lệnh của người làm (hook PreToolUse đã gỡ,
+spec 18.2): lớp xét lệnh duy nhất là `--permission-mode auto` của Claude Code, mà `build_argv` bắt buộc.
+- Mức `branch` (mặc định, và mọi dòng sổ không đọc được mức): một lớp chặn push LÁCH ĐƯỢC, không phải ranh giới
+  (người làm chạy bằng uid của người vận hành, xem docstring của `finalize`): `remote.origin.pushurl` trỏ vào đường
+  dẫn không có, đặt qua `GIT_CONFIG_*` trong môi trường (`.git/config` không bị sửa; người làm thêm một pushurl khác
+  hay đổi remote là lách). Áp cho cả phiên người làm lẫn lệnh kiểm.
+- Mức `pr`: không có lớp đó; người làm được push nhánh của run. Việc cấm gộp và cấm push vào nhánh khác chỉ là luật
+  trong lời dặn, phát hiện sau khi đã xảy ra ở `finalize`.
 """
 from __future__ import annotations
 
@@ -66,7 +70,6 @@ SOCK_DIR = STATE / "exec"
 SOCK = SOCK_DIR / "exec.sock"
 LOG = finalize.GATE_LOG             # STATE/run/hostexec.log; finalize đọc `session_id` ở đây
 PRIVATE = finalize.CHAIN_LOCKS      # STATE/run/hostexec: khoá chuỗi, thư mục riêng của từng run; hộp không thấy
-HOOK = cao.STATE / "run" / "hooks" / "deny_remote_writes.py"   # Task 7 cài; đường dẫn tuyệt đối hộp không thấy
 CLAUDE = Path("~/.local/bin/claude")    # M6: chạy đúng tệp mà đường dẫn này phân giải tới, lúc chạy
 
 HEADER_MAX = 65536
@@ -87,20 +90,16 @@ ENV_NAMES = ("HOME", "USER", "LOGNAME", "LANG", "PATH", "SHELL", "XDG_RUNTIME_DI
 # màn hình cuối, nên CAO giữ `processing` tới hết hạn bước (504).
 FIXED_ENV = {"DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN": "1",
              "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
-# Lớp chặn push LÁCH ĐƯỢC: cấu hình dòng lệnh qua môi trường, không sửa .git/config. pushurl nhiều giá trị: một pushurl
-# người làm thêm vào cấu hình repo thì git đẩy tới cả hai.
+# Lớp chặn push LÁCH ĐƯỢC, chỉ ở mức `branch`: cấu hình dòng lệnh qua môi trường, không sửa .git/config. pushurl nhiều
+# giá trị: một pushurl người làm thêm vào cấu hình repo thì git đẩy tới cả hai.
 PUSH_BLOCK = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "remote.origin.pushurl",
               "GIT_CONFIG_VALUE_0": "/nonexistent/agent-bridge-no-push"}
-# Khoá cuối của `permissions` là lớp chặn thêm, phòng khi một bước đổi chế độ quyền giữa phiên. Hook ở dạng exec (không
-# qua shell), `-I` để Python không đọc PYTHON* hay thư mục người dùng; `onFailure: block`: hook hỏng hay thiếu thì chặn.
-# `disableAllHooks: false`: một .claude/settings.json commit trên origin/main không tắt được hook này.
+# Khoá cuối của `permissions` là lớp chặn thêm, phòng khi một bước đổi chế độ quyền giữa phiên. Không có khoá `hooks`
+# (spec 18.2): cầu nối không cài hook nào vào phiên người làm.
 SETTINGS_JSON = json.dumps({
-    "disableAllHooks": False,
     "remoteControlAtStartup": False,
     "agentPushNotifEnabled": False,
     "permissions": {"disableBypassPermissionsMode": "disable"},
-    "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
-        {"type": "command", "command": "/usr/bin/python3", "args": ["-I", str(HOOK)], "onFailure": "block"}]}]},
 }, separators=(",", ":"))
 BOX_PROMPT_DIR = "/home/agent/.aws/cli-agent-orchestrator/tmp"     # CAO_HOME_DIR/tmp trong hộp (M9)
 SNAPSHOT_MAX_FILES = 50_000                 # mỗi repo
@@ -199,12 +198,22 @@ def build_argv(argv: list[str], *, claude: Path, prompt_copy: Path, terminal_id:
     return out + ["--append-system-prompt-file", str(prompt_copy), "--settings", SETTINGS_JSON]
 
 
-def claude_env(base: Mapping[str, str], term: str | None) -> dict:
+def deliver_level(entry: object) -> str:
+    """Mức giao của run theo dòng sổ: `inputs.deliver` mà gateway ghi lúc duyệt. Chỉ đúng chữ `pr` là mức `pr`; thiếu,
+    sai kiểu hay bất kỳ giá trị nào khác (kể cả `merge`, chưa có trước chặng 4) tính là `branch`."""
+    inputs = entry.get("inputs") if isinstance(entry, dict) else None
+    level = inputs.get("deliver") if isinstance(inputs, dict) else None
+    return "pr" if isinstance(level, str) and level == "pr" else "branch"
+
+
+def claude_env(base: Mapping[str, str], term: str | None, level: object = "branch") -> dict:
     """Môi trường của phiên người làm và của lệnh kiểm: chỉ các tên trong `ENV_NAMES` lấy từ `base` (môi trường của
-    CỔNG, không bao giờ của hộp), cộng các giá trị cố định. `term` lạ thì `xterm-256color`."""
+    CỔNG, không bao giờ của hộp), cộng các giá trị cố định. `term` lạ thì `xterm-256color`. `level` là kết quả của
+    `deliver_level`: URL push chết (`PUSH_BLOCK`) được đặt ở mọi mức trừ đúng `pr`."""
     env = {k: base[k] for k in ENV_NAMES if isinstance(base.get(k), str)}
     env.update(FIXED_ENV)
-    env.update(PUSH_BLOCK)
+    if not (isinstance(level, str) and level == "pr"):
+        env.update(PUSH_BLOCK)
     env["TERM"] = term if isinstance(term, str) and term in TERMS else "xterm-256color"
     return env
 
@@ -506,9 +515,9 @@ def _pump(sel: selectors.BaseSelector, fd: int, tail: bytearray, timeout: float)
 
 def check(entry: dict, repo: str) -> dict:
     """Chạy lệnh kiểm đã duyệt của `repo` (sổ run, `host.checks`, Quyết định R14) bằng `/bin/sh -c` trong worktree,
-    nhóm tiến trình riêng, env `claude_env`. Quá hạn: SIGTERM cả nhóm, SIGKILL sau `KILL_GRACE`. Xong (hay quá hạn) thì
-    mọi tiến trình còn lại của nhóm cũng bị dừng như vậy; tiến trình tự tách nhóm chỉ được chờ thêm một giây để lấy
-    đầu ra. Đầu ra qua `runs.plain` (giữ xuống dòng) trước khi về hộp."""
+    nhóm tiến trình riêng, env `claude_env` theo mức giao của run (`deliver_level`). Quá hạn: SIGTERM cả nhóm, SIGKILL
+    sau `KILL_GRACE`. Xong (hay quá hạn) thì mọi tiến trình còn lại của nhóm cũng bị dừng như vậy; tiến trình tự tách
+    nhóm chỉ được chờ thêm một giây để lấy đầu ra. Đầu ra qua `runs.plain` (giữ xuống dòng) trước khi về hộp."""
     host = entry["host"]
     if not isinstance(repo, str) or repo not in host["repos"]:
         raise Refused("unknown repository")
@@ -516,9 +525,9 @@ def check(entry: dict, repo: str) -> dict:
         raise Refused("no check command for this repository")
     cmd, timeout = host["checks"][repo]
     t0 = time.monotonic()
-    p = subprocess.Popen(["/bin/sh", "-c", cmd], cwd=Path(host["run_dir"]) / repo, env=claude_env(os.environ, None),
-                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         start_new_session=True)
+    p = subprocess.Popen(["/bin/sh", "-c", cmd], cwd=Path(host["run_dir"]) / repo,
+                         env=claude_env(os.environ, None, deliver_level(entry)), stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     fd = p.stdout.fileno()
     os.set_blocking(fd, False)
     sel = selectors.DefaultSelector()
@@ -876,12 +885,6 @@ def run_claude(conn: socket.socket, header: dict, entry: dict, *, now: Callable[
     binary = CLAUDE.expanduser().resolve()
     if not binary.is_file():
         raise Refused("claude is not installed")
-    try:                                        # hook `onFailure: block`: thiếu tệp thì mọi lệnh Bash bị chặn
-        hook_ok = stat.S_ISREG(os.lstat(HOOK).st_mode)
-    except OSError:
-        hook_ok = False
-    if not hook_ok:
-        raise Refused("the push-blocking hook is not installed")
     run_id = entry["run_id"]
     prompt_dir = PRIVATE / f"{run_id}.d"
     approved = entry.get("inputs") if isinstance(entry.get("inputs"), dict) else {}
@@ -893,7 +896,7 @@ def run_claude(conn: socket.socket, header: dict, entry: dict, *, now: Callable[
         entry = authorise(run_id, "claude", now())
         copy_prompt(STATE, terminal, prompt_dir)
         _claim_step(run_id, step, entry)
-        env = claude_env(os.environ, term)
+        env = claude_env(os.environ, term, deliver_level(entry))    # dòng sổ vừa đọc lại trong khoá chuỗi
         sid = full[full.index("--session-id") + 1]
         version = binary.name if _VERSION.fullmatch(binary.name) else "unknown"
         info.update(session_id=sid, claude_version=version, terminal_id=terminal, env=sorted(env))

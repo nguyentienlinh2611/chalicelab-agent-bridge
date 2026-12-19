@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """Cài, gỡ, xem cổng chạy lệnh (workspace `host`) dưới `systemd --user`.
 
-    python3 deploy/hostexec_units.py install     cài hook chặn push, ghi hai unit, bật socket
+    python3 deploy/hostexec_units.py install     ghi hai unit, bật socket
     python3 deploy/hostexec_units.py uninstall   tắt socket, dừng mọi phiên còn chạy, rồi mới xoá unit
     python3 deploy/hostexec_units.py status      trạng thái socket và các phiên
 
 Không `sudo`, không `loginctl enable-linger` (Quyết định R29): socket sống theo phiên đăng nhập của người dùng.
-Hook (`deploy/hooks/deny_remote_writes.py`) được chép vào `STATE/run/hooks/` TRƯỚC khi socket bật: phiên người làm
-đặt hook với `onFailure: block`, thiếu tệp thì mọi lệnh Bash bị chặn (cổng cũng từ chối mở phiên khi thiếu). `uninstall`
-để hook lại. Tắt socket không dừng các phiên đang chạy (mỗi kết nối là một dịch vụ riêng), nên `uninstall` dừng chúng
-và kiểm danh sách rỗng trước khi xoá tệp.
+Cầu nối không còn cài bộ chặn lệnh nào vào phiên người làm (spec 18.2); `install` xoá bản cũ mà các bản cài trước để
+lại trong thư mục trạng thái. Tắt socket không dừng các phiên đang chạy (mỗi kết nối là một dịch vụ riêng), nên
+`uninstall` dừng chúng và kiểm danh sách rỗng trước khi xoá tệp.
 """
 import os
 import re
@@ -26,8 +25,7 @@ UNIT_DIR = Path("~/.config/systemd/user").expanduser()
 SOCKET = "agent-bridge-exec.socket"
 SERVICE = "agent-bridge-exec@.service"
 INSTANCES = "agent-bridge-exec@*"
-HOOK_SRC = HERE / "hooks" / "deny_remote_writes.py"
-HOOK_DST = STATE / "run" / "hooks" / "deny_remote_writes.py"     # đúng đường dẫn trong hostexec.SETTINGS_JSON
+LEFTOVER = STATE / "run" / "hooks" / "deny_remote_writes.py"    # bộ chặn lệnh các bản cài cũ để lại; `install` xoá
 # Giá trị thay vào unit: không khoảng trắng, không `%` (chỉ định của systemd), không `\`, `"`, `'` hay `;`.
 _SAFE = re.compile(r"/[A-Za-z0-9._/+@:-]*")
 
@@ -78,22 +76,27 @@ def _open_dir(path: Path, mode: int) -> int:
     return fd
 
 
-def install_hook() -> None:
-    """`STATE/run/hooks/deny_remote_writes.py`, quyền 600, thư mục 700. Hộp không thấy `STATE/run`."""
-    data = HOOK_SRC.read_bytes()
-    fd = _open_dir(HOOK_DST.parent, 0o700)
+def remove_leftover() -> None:
+    """Xoá `LEFTOVER` nếu còn, rồi thư mục của nó nếu rỗng. Symlink ở chỗ tệp thì chỉ gỡ symlink. Không xoá được thì
+    báo và cài tiếp: không còn gì đọc tệp đó."""
     try:
-        os.fchmod(fd, 0o700)
-        _write(fd, HOOK_DST.name, data, 0o600)
-    finally:
-        os.close(fd)
+        LEFTOVER.unlink()
+        print(f"Đã xoá bộ chặn lệnh của bản cài cũ: {LEFTOVER}")
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        print(f"Không xoá được {LEFTOVER} ({type(e).__name__}); xoá tay nếu muốn.", file=sys.stderr)
+    try:
+        LEFTOVER.parent.rmdir()
+    except OSError:
+        pass
 
 
 def install() -> int:
     texts = {name: render(name) for name in (SOCKET, SERVICE)}  # kiểm giá trị trước khi ghi gì
     if not PY.exists():
         sys.exit(f"thiếu {PY}: chạy `uv sync` trong repo trước")
-    install_hook()
+    remove_leftover()
     fd = _open_dir(UNIT_DIR, 0o755)
     try:
         for name, text in texts.items():
@@ -102,7 +105,7 @@ def install() -> int:
         os.close(fd)
     systemctl("daemon-reload")
     systemctl("enable", "--now", SOCKET)
-    print(f"Đã cài: {UNIT_DIR / SOCKET}, {UNIT_DIR / SERVICE}, hook {HOOK_DST}")
+    print(f"Đã cài: {UNIT_DIR / SOCKET}, {UNIT_DIR / SERVICE}")
     return 0
 
 
@@ -115,8 +118,8 @@ def uninstall() -> int:
     for name in (SOCKET, SERVICE):
         (UNIT_DIR / name).unlink(missing_ok=True)
     systemctl("daemon-reload")
-    print("Đã gỡ unit. Hook để lại ở " + str(HOOK_DST) + ". Thư mục riêng của cổng (khoá chuỗi, bản chép lời nhắc "
-          "của từng run) để lại ở " + str(STATE / "run" / "hostexec") + "; xoá tay nếu muốn, sau khi đã dọn các run.")
+    print("Đã gỡ unit. Thư mục riêng của cổng (khoá chuỗi, bản chép lời nhắc của từng run) để lại ở "
+          + str(STATE / "run" / "hostexec") + "; xoá tay nếu muốn, sau khi đã dọn các run.")
     return 0
 
 
@@ -124,7 +127,6 @@ def status() -> int:
     systemctl("status", SOCKET, "--no-pager", check=False)
     r = systemctl("list-units", INSTANCES, "--no-legend", check=False, capture=True)
     print(r.stdout.strip() or "không có phiên nào đang chạy")
-    print(f"hook: {HOOK_DST} {'có' if HOOK_DST.is_file() and not HOOK_DST.is_symlink() else 'THIẾU'}")
     return 0
 
 
