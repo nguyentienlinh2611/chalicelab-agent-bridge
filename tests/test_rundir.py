@@ -554,9 +554,9 @@ def test_source_state_pins_refs_and_the_shared_git_dir(origin_and_source):
     git(wt, "branch", "-f", "main", "HEAD")                                  # main của Linh dời từ worktree
     s1 = rundir.source_state(o.source)
     assert s1["refs"] != s0["refs"] and s1["gitdir"] == s0["gitdir"] and s1["head"] == s0["head"]
-    git(wt, "config", "alias.st", "!touch /tmp/never")                       # .git/config chung
+    git(wt, "config", "alias.st", "!touch /tmp/never")                       # .git/config chung: phần `config`
     s2 = rundir.source_state(o.source)
-    assert s2["gitdir"] != s1["gitdir"]
+    assert s2["config"] != s1["config"] and "alias.st" in s2["config"] and s2["gitdir"] == s1["gitdir"]
     hooks = o.source / ".git" / "hooks"
     (hooks / "pre-push").symlink_to(o.tmp / "a")
     s3 = rundir.source_state(o.source)
@@ -569,6 +569,51 @@ def test_source_state_pins_refs_and_the_shared_git_dir(origin_and_source):
     s4 = rundir.source_state(o.source)
     (o.source / ".git" / "info" / "attributes").unlink()
     assert rundir.source_state(o.source)["gitdir"] != s4["gitdir"]
+
+
+def test_a_push_of_the_run_branch_changes_only_its_own_config_keys(origin_and_source):
+    """Spec 18.4: `git push -u origin agent/<run>` từ worktree ghi `branch.agent/<run>.*` vào .git/config chung và tạo
+    refs/remotes/origin/agent/<run>. Băm `gitdir` (không gồm tệp `config`: phần `config` theo khoá đã phủ) và
+    `tracking` (bỏ refs/remotes/<remote>/agent/) đứng yên; ref theo dõi khác, khoá khác và tệp khác của .git vẫn hiện."""
+    o = origin_and_source
+    run_dir = o.tmp / "runs" / "wf-1"
+    rundir.create(run_dir, {"source": {"source": str(o.source), "base": o.base}}, "agent/wf-1")
+    wt = run_dir / "source"
+    commit(wt, {"agent.txt": "x\n"}, "work")
+    s0 = rundir.source_state(o.source)
+    git(wt, "push", "-q", "-u", "origin", "agent/wf-1")
+    assert git(o.source, "rev-parse", "--verify", "-q", "refs/remotes/origin/agent/wf-1")
+    s1 = rundir.source_state(o.source)
+    assert {k for k in s0 if s0[k] != s1[k]} == {"config"}
+    assert set(s0["config"]) ^ set(s1["config"]) == {"branch.agent/wf-1.remote", "branch.agent/wf-1.merge"}
+    git(wt, "update-ref", "refs/remotes/origin/main", "HEAD")                # origin/main của người dùng dời: vẫn tính
+    s2 = rundir.source_state(o.source)
+    assert s2["tracking"] != s1["tracking"]
+    git(wt, "update-ref", "refs/remotes/up/stream/agent/wf-1", "HEAD")       # tên remote có "/": không được bỏ qua
+    assert rundir.source_state(o.source)["tracking"] != s2["tracking"]
+    with open(o.source / ".git" / "info" / "exclude", "a") as fh:            # tệp khác của .git: vẫn trong băm gitdir
+        fh.write("CLAUDE.md\n")
+    assert rundir.source_state(o.source)["gitdir"] != s2["gitdir"]
+
+
+def test_branch_has_follows_first_parents_from_the_base(origin_and_source):
+    """Commit "của run" là commit trên chuỗi cha đầu của nhánh kể từ base: commit của người khác mà nhánh gộp vào
+    (`git merge`) không tính; nhánh mất hay base lạ thì None, không bao giờ False."""
+    o = origin_and_source
+    run_dir = o.tmp / "runs" / "wf-1"
+    rundir.create(run_dir, {"source": {"source": str(o.source), "base": o.base}}, "agent/wf-1")
+    wt = run_dir / "source"
+    mine = commit(wt, {"agent.txt": "x\n"}, "work")
+    other = commit(o.seed, {"other.txt": "y\n"}, "someone else on main")
+    git(o.seed, "push", "-q", "origin", "main")
+    git(wt, "fetch", "-q", "origin", "main")
+    git(wt, "merge", "-q", "--no-edit", "FETCH_HEAD")
+    merge = git(wt, "rev-parse", "HEAD")
+    has = lambda sha: rundir.branch_has(o.source, o.base, "agent/wf-1", sha)    # noqa: E731
+    assert has(mine) is True and has(merge) is True
+    assert has(other) is False and has(o.base) is False and has("0" * 40) is False
+    assert rundir.branch_has(o.source, o.base, "agent/none", mine) is None
+    assert rundir.branch_has(o.source, "1" * 40, "agent/wf-1", mine) is None
 
 
 def test_remote_calls_pin_the_transport(origin_and_source):

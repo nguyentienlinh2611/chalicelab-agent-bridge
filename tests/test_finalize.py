@@ -66,17 +66,21 @@ def env(tmp_path, monkeypatch):
     (source / ".env").write_text("SECRET=1\n")
     book = tmp_path / "book"
 
-    def start(run_id, chain=None, now=T):
+    def start(run_id, chain=None, now=T, deliver=None):
+        """`deliver`: mức giao ghi trong dòng sổ (`inputs.deliver`); None là dòng sổ không có mức (đọc như `branch`)."""
         chain = chain or run_id
         run_dir, branch = runs.RUNS_ROOT / chain, f"agent/{chain}"
         repos = {"source": {"source": str(source), "base": base}}
         if chain == run_id:
             rundir.create(run_dir, repos, branch)
+        heads = rundir.remote_heads(source)
         host = {"repos": repos, "primary": "source", "run_dir": str(run_dir), "branch": branch,
                 "checks": {"source": ["true", 60]}, "source_before": {"source": rundir.source_state(source)},
                 "containers_before": rundir.containers(), "remote_refs_before": rundir.remote_refs(source),
+                "remote_main_before": None if heads is None else heads.get("refs/heads/main", ""),
                 "git_global_before": rundir.git_global_state(source)}
-        runs.book_write(book, run_id, workspace="cl", inputs={"objective": "x"}, chain=chain, now=now, host=host)
+        inputs = {"objective": "x", **({} if deliver is None else {"deliver": deliver})}
+        runs.book_write(book, run_id, workspace="cl", inputs=inputs, chain=chain, now=now, host=host)
         return SimpleNamespace(run_dir=run_dir, branch=branch, wt=run_dir / "source")
 
     return SimpleNamespace(tmp=tmp_path, home=home, origin=origin, seed=seed, source=source, base=base, book=book,
@@ -358,7 +362,7 @@ def _tracking(r, env):
     git(r.wt, "update-ref", "refs/remotes/origin/extra", "HEAD")
 
 
-@pytest.mark.parametrize("change,part", [(_commit_to_main, "refs"), (_fsmonitor, "gitdir"), (_hook, "gitdir"),
+@pytest.mark.parametrize("change,part", [(_commit_to_main, "refs"), (_fsmonitor, "config"), (_hook, "gitdir"),
                                          (_stash, "refs"), (_exclude, "gitdir"), (_tracking, "tracking")])
 def test_changes_beyond_the_work_tree_are_reported(env, change, part):
     r = env.start("wf-1")
@@ -393,6 +397,89 @@ def test_a_push_during_the_run_is_reported(env):
     f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
     assert f["remote_refs_changed"] is True and f["remote_branch"] == {"source": "present"}
     assert f["warnings"] == [finalize.PUSH_WARNING]
+
+
+def push_u(r) -> str:
+    """Việc mong đợi của một run ở mức `pr`: commit rồi `git push -u origin agent/<run>` từ worktree."""
+    sha = commit(r.wt, {"w.txt": "x\n"}, "work")
+    git(r.wt, "push", "-q", "-u", "origin", r.branch)
+    return sha
+
+
+@pytest.mark.parametrize("deliver", ["pr", "branch", "merge", None])
+def test_the_runs_own_push_is_not_a_source_change_and_alarms_only_below_pr(env, deliver):
+    """Spec 18.4: dấu vết của chính lần push (branch.agent/<run>.*, băm tệp .git/config, refs/remotes/origin/agent/…)
+    không là "repo nguồn bị đổi", nên origin vẫn được đọc. Mức `pr`: không cảnh báo, không `needs_ack`. Mức `branch`,
+    `merge` (chưa mở) và dòng sổ không có mức: cảnh báo và `needs_ack` như trước."""
+    r = env.start("wf-1", deliver=deliver)
+    push_u(r)
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert f["source_changed"] == [] and f["source_changed_parts"] == {} and f["config_changed"] == {}
+    assert f["remote_refs_changed"] is True and f["remote_branch"] == {"source": "present"}     # origin được đọc
+    e = runs.book_read(env.book, "wf-1")
+    if deliver == "pr":
+        assert f["warnings"] == [] and not finalize.needs_ack(e)
+    else:
+        assert f["warnings"] == [finalize.PUSH_WARNING] and finalize.needs_ack(e)
+
+
+@pytest.mark.parametrize("deliver", ["pr", "branch"])
+@pytest.mark.parametrize("key", ["remote.origin.pushurl", "branch.agent/wf-10.remote", "branch.agent/wf-1.x.merge",
+                                 "branch.feat/x.remote", "branch.agent/wf-1x.merge"])
+def test_any_other_config_key_changed_with_the_push_is_still_reported(env, deliver, key):
+    """Chỉ đúng các khoá `branch.<nhánh của run>.<tên>` được bỏ khỏi phép so: khoá của nhánh khác (kể cả nhánh có tên
+    bắt đầu giống) và mọi khoá khác vẫn là cấu hình đã đổi, nên không gọi origin, ở cả hai mức."""
+    r = env.start("wf-1", deliver=deliver)
+    push_u(r)
+    git(r.wt, "config", key, "elsewhere")
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert f["source_changed"] == ["source"] and f["source_changed_parts"] == {"source": ["config"]}
+    assert f["config_changed"] == {"source": [key]}
+    assert f["remote_refs_changed"] is None and finalize.REMOTE_SKIPPED in f["warnings"]
+    assert finalize.needs_ack(runs.book_read(env.book, "wf-1"))
+
+
+@pytest.mark.parametrize("deliver", ["pr", "branch"])
+def test_other_changes_of_the_shared_git_dir_and_tracking_refs_still_count_after_a_push(env, deliver):
+    r = env.start("wf-1", deliver=deliver)
+    push_u(r)
+    _hook(r, env)
+    git(r.wt, "update-ref", "refs/remotes/origin/main", "HEAD")
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert f["source_changed_parts"] == {"source": ["gitdir", "tracking"]}
+    assert f["remote_refs_changed"] is None and finalize.needs_ack(runs.book_read(env.book, "wf-1"))
+
+
+def test_a_run_recorded_with_the_old_gitdir_digest_closes_as_changed(env):
+    """Dòng sổ ghi bởi mã trước (băm `gitdir` còn gồm tệp .git/config) không so được với băm mới: đọc là `gitdir` đã
+    đổi. Không hỏng, không gọi origin, hai phép tìm vi phạm là "không kiểm được", và người dùng phải xem (`needs_ack`)."""
+    env.start("wf-1", deliver="pr")
+    with runs.lock(env.book):
+        before = runs.book_read(env.book, "wf-1")["host"]["source_before"]
+        before["source"]["gitdir"] = "sha256:" + "0" * 64
+        runs.book_update(env.book, "wf-1", source_before=before)
+    f = fin(env, "wf-1")
+    assert f["source_changed_parts"] == {"source": ["gitdir"]} and f["remote_refs_changed"] is None
+    assert finalize.REMOTE_SKIPPED in f["warnings"]
+    v = f["violations"]
+    assert (v["merged_pr"]["checked"], v["merged_pr"]["reason"]) == (False, "remote_unsafe")
+    assert (v["pushed_default"]["checked"], v["pushed_default"]["reason"]) == (False, "remote_unsafe")
+    assert finalize.needs_ack(runs.book_read(env.book, "wf-1"))
+
+
+def test_clean_reads_origin_after_the_runs_own_push_but_not_after_another_key_changed(env, monkeypatch):
+    """`clean` so cả phần `config` (băm `gitdir` không còn gồm tệp .git/config), trừ khoá của nhánh run."""
+    r = env.start("wf-1", deliver="pr")
+    push_u(r)
+    fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    called = []
+    real = rundir.remote_heads
+    monkeypatch.setattr(rundir, "remote_heads", lambda *a, **k: called.append(a) or real(*a, **k))
+    lines = finalize.clean(env.book, "wf-1", ask=lambda q: False, now=T + 1e5)
+    assert len(called) == 1 and any("đã có trên origin" in x for x in lines) and has_branch(env, r.branch)
+    git(env.source, "config", "core.sshCommand", "something-else")               # sau lúc chốt: không gọi origin
+    lines = finalize.clean(env.book, "wf-1", ask=lambda q: False, now=T + 1e5)
+    assert len(called) == 1 and any("đã push lên origin" in x for x in lines) and has_branch(env, r.branch)
 
 
 def test_an_unreadable_origin_is_unknown_not_unchanged(env):
@@ -694,6 +781,25 @@ def test_clean_removes_the_gates_private_folder_of_each_run(env):
     assert not (env.state / "run" / "hostexec" / "wf-2.d").exists()
     assert other.is_dir() and (victim / "keep.txt").read_text() == "keep\n" and "wf-2.d" in lines
     assert not r.wt.exists()
+
+
+def test_clean_deletes_the_command_ledger_of_each_run_and_says_so(env):
+    """L3: sổ lệnh (`STATE/run/commands/<run>.json`, tới 2.000 lệnh của người làm) không còn sau khi dọn, và `clean`
+    in một dòng cho mỗi tệp đã xoá. Sổ của run khác đứng yên; không có tệp thì không in gì."""
+    from agent_bridge import ledger
+    env.start("wf-1")
+    fin(env, "wf-1", {"wf-1": {"status": "escalated:needs_input", "question": "?"}})
+    env.start("wf-2", chain="wf-1", now=T + 20)
+    fin(env, "wf-2", {"wf-2": {"status": "approved"}}, now=T + 30)
+    assert str(ledger.COMMANDS).startswith(str(env.tmp))
+    for rid in ("wf-1", "wf-2", "wf-9"):
+        ledger.write(rid, {"entries": [], "counts": {}})
+    lines = finalize.clean(env.book, "wf-1", ask=lambda q: True, now=T + 10_000)
+    assert not ledger.path("wf-1").exists() and not ledger.path("wf-2").exists() and ledger.path("wf-9").exists()
+    said = [x for x in lines if x.startswith("Sổ lệnh của run")]
+    assert len(said) == 2 and all("đã xoá" in x for x in said) and str(ledger.path("wf-2")) in said[1]
+    lines = finalize.clean(env.book, "wf-1", ask=lambda q: True, now=T + 10_000)      # lần hai: không còn tệp
+    assert not [x for x in lines if x.startswith("Sổ lệnh")]
 
 
 def test_clean_all_lists_run_folders_without_a_book_row(env):
@@ -1140,6 +1246,25 @@ def test_needs_ack_only_for_a_finalized_unacknowledged_run_with_something_to_see
     assert finalize.needs_ack(row(no_key))
 
 
+def test_at_level_pr_a_change_on_origin_alone_needs_no_ack():
+    """Spec 18.4: ở mức `pr` nhánh của run xuất hiện trên origin là việc mong đợi, nên `remote_refs_changed` (True hay
+    không so được) không tự nó buộc `finish`. Mọi lý do khác giữ nguyên, và dòng sổ không đọc được mức là `branch`."""
+    def row(final, inputs):
+        return {"mode": "host", "inputs": inputs, "host": {"finalized_at": T, "acknowledged_at": None, "final": final}}
+    pr = {"objective": "x", "deliver": "pr"}
+    for refs in (True, None):
+        assert not finalize.needs_ack(row(_final(remote_refs_changed=refs), pr)), refs
+        for inputs in ({"deliver": "branch"}, {"deliver": "merge"}, {"deliver": ["pr"]}, {"deliver": "PR"}, {}, None,
+                       "pr"):
+            assert finalize.needs_ack(row(_final(remote_refs_changed=refs), inputs)), (refs, inputs)
+    for patch in ({"source_changed": ["source"]}, {"warnings": ["w"]}, {"repos": None},
+                  {"global_config_changed": ["core.gitproxy"]}):
+        assert finalize.needs_ack(row(_final(remote_refs_changed=True, **patch), pr)), patch
+    assert finalize.needs_ack(row(None, pr))                                   # chốt dở: phải xem, ở mọi mức
+    assert finalize.level_pr({"inputs": pr}) and not finalize.level_pr({"inputs": {"deliver": "branch"}})
+    assert not finalize.level_pr({}) and not finalize.level_pr({"inputs": None})
+
+
 def test_finish_records_the_acknowledgement(gw, capsys):
     gw.start("wf-1")
     git(gw.source, "checkout", "-q", "-b", "feat/z")                            # Linh đổi nhánh trong lúc run
@@ -1245,7 +1370,7 @@ def test_run_book_refuses_a_row_over_its_budget(env):
 def test_a_final_too_large_for_the_book_is_stored_minimal(env, monkeypatch):
     """C1: bảng chốt không vừa sổ thì lưu bảng tối thiểu (repos None, nên needs_ack), không để dòng mất final."""
     env.start("wf-1")
-    monkeypatch.setattr(runs, "BOOK_MAX", len((env.book / "wf-1.json").read_bytes()) + 1500)
+    monkeypatch.setattr(runs, "BOOK_MAX", len((env.book / "wf-1.json").read_bytes()) + 2500)
     monkeypatch.setattr(finalize, "_memory_changed", lambda host: [f"{i:03d}" + "m" * 400 for i in range(100)])
     f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
     e = runs.book_read(env.book, "wf-1")
@@ -1344,16 +1469,17 @@ def _iso(epoch):
 
 
 _KEYS = (("user", None), ("comments", "/issues/comments?"), ("reviews", "/pulls/comments?"), ("issues", "/issues?"),
-         ("events", "/events?"))
+         ("events", "/events?"), ("pulls", "/pulls?"))
 
 
-def fake_gh(tmp, *, user=None, comments=(), reviews=(), issues=(), events=(), fail=(), sleep=0.0, raw=None):
+def fake_gh(tmp, *, user=None, comments=(), reviews=(), issues=(), events=(), pulls=(), fail=(), sleep=0.0,
+            raw=None):
     """`gh` giả: ghi argv và các biến GH_*/màu/pager vào calls.log, đọc fixture theo path cuối argv. `fail`: các khoá
     trả mã 1 kèm stderr có chữ bí mật; `raw`: {khoá: chữ} thay JSON."""
     d = tmp / "fake-gh"
     d.mkdir()
     data = {"user": {"login": "linh"} if user is None else user, "comments": list(comments),
-            "reviews": list(reviews), "issues": list(issues), "events": list(events)}
+            "reviews": list(reviews), "issues": list(issues), "events": list(events), "pulls": list(pulls)}
     for k, v in data.items():
         (d / f"{k}.json").write_text((raw or {}).get(k, json.dumps(v)))
     script = d / "gh"
@@ -1466,7 +1592,7 @@ def _unchecked(out, reason):
     assert "SECRETSTDERR" not in json.dumps(out) and "Not Found" not in json.dumps(out)
 
 
-@pytest.mark.parametrize("fail", ["user", "comments", "reviews", "events"])     # chưa đăng nhập; 404 của repo riêng
+@pytest.mark.parametrize("fail", ["user", "comments", "reviews", "issues", "events"])   # chưa đăng nhập; 404
 def test_github_writes_unchecked_on_gh_failure(tmp_path, fail):
     _unchecked(gw_(tmp_path, fail=[fail])[0], "GhFailed")
 
@@ -1602,3 +1728,301 @@ def test_a_github_failure_still_finalizes(env, monkeypatch):
     f = fin(env, "wf-1")
     assert f["github_writes_seen"]["reason"] == "GhFailed" and f["repos"]["source"]["removed"] is True
     assert not r.wt.exists()
+
+
+def test_github_writes_names_the_only_repo_it_read(tmp_path, env, monkeypatch):
+    """G1: chỉ một repo được đọc: khối kết quả nói repo nào, kể cả khi lời gọi hỏng, và note nói không thấy repo khác."""
+    out, _ = gw_(tmp_path)
+    assert out["repo"] == "o/n" and "other repositories" in out["note"]
+    gh = fake_gh(env.tmp / "source", fail=["user"])
+    bad = finalize.github_writes("o", "n", T, T + 100, gh=gh.path)
+    assert bad["reason"] == "GhFailed" and bad["repo"] == "o/n"
+    assert finalize.github_writes("o", "n", T, T + 100, gh=gh.path, budget=1)["repo"] == "o/n"
+    env.start("wf-1")                                   # origin không phải GitHub: không có repo nào được đọc
+    assert fin(env, "wf-1")["github_writes_seen"]["repo"] == ""
+
+
+# ---------------------------------------------------------------- hai vi phạm lúc chốt (Task 18, spec 18.4)
+
+def _pull(n, branch="agent/wf-1", merged=None):
+    return {"number": n, "html_url": f"https://github.com/o/n/pull/{n}", "state": "closed" if merged else "open",
+            "merged_at": _iso(merged) if merged else None, "head": {"ref": branch, "label": f"o:{branch}"},
+            "title": "TITLE-NEVER-STORED"}
+
+
+CLEAN_PR = {"checked": True, "reason": "", "found": [], "truncated": False}
+
+
+def mp(tmp, **kw):
+    gh = fake_gh(tmp, **kw)
+    return finalize.merged_prs("o", "n", "agent/wf-1", gh=gh.path), gh
+
+
+def test_merged_prs_clean_when_the_runs_pr_is_open(tmp_path):
+    out, gh = mp(tmp_path, pulls=[_pull(7)])
+    assert out == CLEAN_PR
+    calls = gh.calls()
+    assert len(calls) == 1 and calls[0]["argv"][:3] == ["api", "-X", "GET"]
+    assert calls[0]["argv"][-1] == "repos/o/n/pulls?head=o:agent/wf-1&state=all&per_page=100"
+    assert not {"-f", "-F", "--field", "--raw-field", "--input", "--method"} & set(calls[0]["argv"])
+    none = tmp_path / "none"
+    none.mkdir()
+    assert mp(none)[0] == CLEAN_PR                                               # chưa có PR nào
+
+
+def test_merged_prs_finds_every_merged_pr_of_the_branch(tmp_path):
+    """PR nào của nhánh run mang `merged_at` là vi phạm, kèm số và đường dẫn; PR của nhánh khác (GitHub bỏ qua bộ lọc
+    `head` sai dạng thì trả cả chúng) không tính. Tiêu đề PR không bao giờ được lưu."""
+    out, _ = mp(tmp_path, pulls=[_pull(9, merged=T + 50), _pull(8), _pull(7, merged=T + 5),
+                                 _pull(3, branch="agent/wf-10", merged=T + 6), _pull(2, branch="feat/x", merged=T)])
+    assert out == {"checked": True, "reason": "", "truncated": False,
+                   "found": [{"number": 7, "url": "https://github.com/o/n/pull/7"},
+                             {"number": 9, "url": "https://github.com/o/n/pull/9"}]}
+    assert "TITLE-NEVER-STORED" not in json.dumps(out)
+
+
+def test_merged_prs_caps_what_it_keeps(tmp_path):
+    out, _ = mp(tmp_path, pulls=[_pull(i + 1, merged=T + i) for i in range(finalize.RULE_FOUND_MAX + 3)])
+    assert len(out["found"]) == finalize.RULE_FOUND_MAX and out["truncated"] is True and out["checked"] is True
+
+
+def _rule_unchecked(out, reason):
+    assert out == {"checked": False, "reason": reason, "found": [], "truncated": False}
+    assert "SECRETSTDERR" not in json.dumps(out)
+
+
+def test_merged_prs_unchecked_on_gh_failure_timeout_or_no_gh(tmp_path):
+    """Không đọc được thì "không kiểm được" kèm tên lớp lỗi: không bao giờ là danh sách rỗng đã kiểm."""
+    _rule_unchecked(mp(tmp_path, pulls=[_pull(7, merged=T)], fail=["pulls"])[0], "GhFailed")
+    _rule_unchecked(finalize.merged_prs("o", "n", "agent/wf-1", gh=str(tmp_path / "none")), "GhNotRunnable")
+    slow = tmp_path / "slow"
+    slow.mkdir()
+    t0 = time.monotonic()
+    _rule_unchecked(finalize.merged_prs("o", "n", "agent/wf-1", gh=fake_gh(slow, sleep=5).path, timeout=0.5,
+                                        budget=6), "GhTimeout")
+    assert time.monotonic() - t0 < 3
+
+
+@pytest.mark.parametrize("raw", [
+    "{not json", '{"message": "x"}', json.dumps([1]), json.dumps([{"number": 7, "merged_at": None}]),      # thiếu head
+    json.dumps([{**_pull(7), "merged_at": True}]), json.dumps([{**_pull(7), "merged_at": "yesterday"}]),
+    json.dumps([{**_pull(7, merged=T), "number": "7"}]), json.dumps([{**_pull(7), "head": {"ref": 5}}])])
+def test_merged_prs_unchecked_on_an_answer_it_cannot_read(tmp_path, raw):
+    _rule_unchecked(mp(tmp_path, raw={"pulls": raw})[0], "BadAnswer")
+
+
+def test_merged_prs_a_full_page_without_a_merged_pr_is_not_clean(tmp_path):
+    """Trang đầy (100) mà chưa thấy PR đã gộp: có thể còn trang sau, nên "không kiểm được" (`page_full`). Đã thấy một
+    PR đã gộp thì là vi phạm, trang đầy hay không."""
+    full = [_pull(i + 1, branch="feat/other") for i in range(100)]
+    _rule_unchecked(mp(tmp_path, pulls=full)[0], "page_full")
+    more = tmp_path / "more"
+    more.mkdir()
+    out, _ = mp(more, pulls=full[:99] + [_pull(500, merged=T + 1)])
+    assert out["checked"] is True and [x["number"] for x in out["found"]] == [500]
+
+
+@pytest.mark.parametrize("owner, name, branch, reason", [
+    ("..", "n", "agent/wf-1", "not_github"), ("o", "a/b", "agent/wf-1", "not_github"),
+    ("o", "n", "main", "bad_branch"), ("o", "n", "agent/wf-1&state=open", "bad_branch"), ("o", "n", None, "bad_branch")])
+def test_merged_prs_refuses_odd_names_without_calling_gh(tmp_path, owner, name, branch, reason):
+    gh = fake_gh(tmp_path, pulls=[_pull(7, merged=T)])
+    _rule_unchecked(finalize.merged_prs(owner, name, branch, gh=gh.path), reason)
+    assert gh.calls() == []
+
+
+def test_merged_prs_without_enough_time_calls_nothing(tmp_path):
+    gh = fake_gh(tmp_path, pulls=[_pull(7, merged=T)])
+    _rule_unchecked(finalize.merged_prs("o", "n", "agent/wf-1", gh=gh.path, budget=finalize.GITHUB_MIN_LEFT - 0.1),
+                    "no_time")
+    assert gh.calls() == []
+
+
+def _github(env, monkeypatch, **kw):
+    gh = fake_gh(env.tmp, **kw)
+    monkeypatch.setattr(finalize, "GH", gh.path)
+    monkeypatch.setattr(rundir, "origin_github", lambda source, env=None: ("o", "n"))
+    return gh
+
+
+@pytest.mark.parametrize("deliver", ["pr", "branch"])
+def test_finalize_reports_a_merged_pr_of_the_run_at_both_levels(env, monkeypatch, deliver):
+    """Vi phạm 1 (spec 18.4): PR của nhánh run đã gộp thành cảnh báo có số và đường dẫn, và buộc `finish`, ở cả hai
+    mức."""
+    _github(env, monkeypatch, pulls=[_pull(7, merged=T + 5)])
+    r = env.start("wf-1", deliver=deliver)
+    push_u(r)
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert f["violations"]["merged_pr"] == {**CLEAN_PR, "found": [{"number": 7, "url": "https://github.com/o/n/pull/7"}]}
+    said = [w for w in f["warnings"] if w not in (finalize.PUSH_WARNING,)]
+    assert len(said) == 1 and "#7 https://github.com/o/n/pull/7" in said[0] and "merged" in said[0]
+    assert (finalize.PUSH_WARNING in f["warnings"]) is (deliver == "branch")
+    e = runs.book_read(env.book, "wf-1")
+    assert finalize.needs_ack(e) and e["host"]["final"] == f
+    assert finalize.rule_breaks(f) == ([{"number": 7, "url": "https://github.com/o/n/pull/7"}], None, {})
+
+
+def test_finalize_at_level_pr_with_an_open_pr_is_clean(env, monkeypatch):
+    """Việc mong đợi ở mức `pr` (push nhánh run, PR mở, bình luận của run): không cảnh báo, không `needs_ack`;
+    `github_writes_seen` vẫn được ghi làm bằng chứng."""
+    gh = _github(env, monkeypatch, pulls=[_pull(7)], comments=[_comment("linh", T + 5, n=7)])
+    r = env.start("wf-1", deliver="pr")
+    push_u(r)
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert f["violations"] == {"merged_pr": CLEAN_PR,
+                               "pushed_default": {"checked": True, "reason": "", "found": [], "moved": False}}
+    assert f["warnings"] == [] and not finalize.needs_ack(runs.book_read(env.book, "wf-1"))
+    assert [(i["kind"], i["number"]) for i in f["github_writes_seen"]["items"]] == [("issue_comment", 7)]
+    assert f["remote_refs_changed"] is True
+    assert [c["argv"][-1].split("?")[0] for c in gh.calls()][0] == "repos/o/n/pulls"      # vi phạm được xem trước
+    assert finalize.rule_breaks(f) == ([], None, {})
+
+
+@pytest.mark.parametrize("deliver", ["pr", "branch"])
+def test_finalize_says_not_checked_when_gh_fails(env, monkeypatch, deliver):
+    """`gh` hỏng: "không kiểm được" kèm lý do, không bao giờ là sạch; không phải vi phạm nên không thành cảnh báo."""
+    _github(env, monkeypatch, pulls=[_pull(7, merged=T + 5)], fail=["pulls", "user"])
+    env.start("wf-1", deliver=deliver)
+    f = fin(env, "wf-1")
+    assert f["violations"]["merged_pr"] == {**CLEAN_PR, "checked": False, "reason": "GhFailed"}
+    assert f["warnings"] == [] and f["repos"]["source"]["removed"] is True
+    assert finalize.rule_breaks(f) == ([], None, {"merged_pr": "GhFailed"})
+
+
+def test_finalize_checks_no_pr_without_time_a_github_origin_or_a_safe_origin(env, monkeypatch):
+    gh = fake_gh(env.tmp, pulls=[_pull(7, merged=T + 5)])
+    monkeypatch.setattr(finalize, "GH", gh.path)
+    env.start("wf-1")                                   # origin là repo bare cục bộ
+    assert fin(env, "wf-1")["violations"]["merged_pr"]["reason"] == "not_github"
+    monkeypatch.setattr(rundir, "origin_github", lambda source, env=None: ("o", "n"))
+    monkeypatch.setattr(finalize, "FINALIZE_BUDGET", 2)
+    env.start("wf-2")
+    assert fin(env, "wf-2")["violations"]["merged_pr"]["reason"] == "no_time"
+    monkeypatch.setattr(finalize, "FINALIZE_BUDGET", 50)
+    env.start("wf-3")
+    with open(env.home / ".gitconfig", "a") as f:       # cấu hình git chung đổi trong lúc run: không gọi origin
+        f.write("[alias]\n\tx = status\n")
+    heads = []
+    monkeypatch.setattr(rundir, "remote_heads", lambda *a, **k: heads.append(a))
+    v = fin(env, "wf-3")["violations"]
+    assert v["merged_pr"]["reason"] == v["pushed_default"]["reason"] == "remote_unsafe" and not heads
+    assert not v["merged_pr"]["checked"] and not v["pushed_default"]["checked"]
+    assert gh.calls() == []
+
+
+def _others_push_main(env) -> str:
+    sha = commit(env.seed, {"other.txt": "y\n"}, "someone else on main")
+    git(env.seed, "push", "-q", "origin", "main")
+    return sha
+
+
+def test_pushed_default_clean_when_main_did_not_move(env):
+    r = env.start("wf-1", deliver="pr")
+    push_u(r)
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert f["violations"]["pushed_default"] == {"checked": True, "reason": "", "found": [], "moved": False}
+
+
+@pytest.mark.parametrize("deliver", ["pr", "branch"])
+@pytest.mark.parametrize("merged_in", [False, True])
+def test_pushed_default_main_moved_by_someone_else_is_clean_and_noted(env, deliver, merged_in):
+    """main của origin đổi sang commit không phải của run: sạch, ghi là đã đổi (`moved`). Kể cả khi run gộp main mới
+    vào nhánh của nó (`git merge`): commit của người khác không thành commit của run. Lấy về bằng URL: `git fetch
+    origin main` còn đổi refs/remotes/origin/main, tức phần `tracking`, và phần đó vẫn bị báo ở cả hai mức."""
+    r = env.start("wf-1", deliver=deliver)
+    push_u(r)
+    other = _others_push_main(env)
+    if merged_in:
+        git(r.wt, "fetch", "-q", str(env.origin), "main")
+        git(r.wt, "merge", "-q", "--no-edit", "FETCH_HEAD")
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert f["violations"]["pushed_default"] == {"checked": True, "reason": "", "found": [], "moved": True}
+    assert other not in json.dumps(f["warnings"])
+    assert f["warnings"] == ([] if deliver == "pr" else [finalize.PUSH_WARNING])
+    assert finalize.needs_ack(runs.book_read(env.book, "wf-1")) is (deliver == "branch")
+
+
+def test_pushed_default_main_moved_during_an_empty_run_is_clean(env):
+    r = env.start("wf-1", deliver="pr")
+    _others_push_main(env)
+    f = fin(env, "wf-1")
+    assert f["repos"]["source"]["removed"] is True and not has_branch(env, r.branch)
+    assert f["violations"]["pushed_default"] == {"checked": True, "reason": "", "found": [], "moved": True}
+    assert not finalize.needs_ack(runs.book_read(env.book, "wf-1"))
+
+
+@pytest.mark.parametrize("deliver", ["pr", "branch"])
+def test_finalize_reports_a_run_commit_on_origin_main_at_both_levels(env, deliver):
+    """Vi phạm 2 (spec 18.4): đầu `main` của origin sau run khác trước run và là một commit của run."""
+    r = env.start("wf-1", deliver=deliver)
+    sha = push_u(r)
+    git(r.wt, "push", "-q", "origin", "HEAD:main")
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert f["violations"]["pushed_default"] == {"checked": True, "reason": "", "found": [sha], "moved": True}
+    said = [w for w in f["warnings"] if w != finalize.PUSH_WARNING]
+    assert len(said) == 1 and sha in said[0] and "main" in said[0]
+    assert (finalize.PUSH_WARNING in f["warnings"]) is (deliver == "branch")
+    assert finalize.needs_ack(runs.book_read(env.book, "wf-1"))
+    assert finalize.rule_breaks(f) == ([], sha, {"merged_pr": "not_github"})
+
+
+@pytest.mark.parametrize("case, reason", [("no_record", "no_record_before"), ("no_main", "no_default_branch"),
+                                          ("unreadable", "origin_unreadable"), ("commits", "commits_unreadable")])
+def test_pushed_default_says_not_checked_never_clean(env, monkeypatch, case, reason):
+    """Không có số trước run (dòng sổ của mã cũ, hay ls-remote hỏng lúc mở), origin không có nhánh `main`, không đọc
+    được origin lúc chốt, hay không đọc được các commit của run: "không kiểm được" kèm lý do."""
+    r = env.start("wf-1", deliver="pr")
+    sha = push_u(r)
+    git(r.wt, "push", "-q", "origin", "HEAD:main")
+    if case == "no_record":
+        with runs.lock(env.book):
+            runs.book_update(env.book, "wf-1", remote_main_before=None)
+    elif case == "no_main":
+        with runs.lock(env.book):
+            runs.book_update(env.book, "wf-1", remote_main_before="")
+        monkeypatch.setattr(rundir, "remote_heads", lambda *a, **k: {"refs/heads/trunk": sha})
+    elif case == "unreadable":
+        monkeypatch.setattr(rundir, "remote_heads", lambda *a, **k: None)
+    else:
+        monkeypatch.setattr(rundir, "branch_has", lambda *a, **k: None)
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert f["violations"]["pushed_default"] == {"checked": False, "reason": reason, "found": [], "moved": False}
+    assert f["warnings"] == [] and finalize.rule_breaks(f)[2]["pushed_default"] == reason
+
+
+def test_a_main_that_appears_during_the_run_is_checked_like_any_move(env, monkeypatch):
+    r = env.start("wf-1", deliver="pr")
+    sha = push_u(r)
+    with runs.lock(env.book):
+        runs.book_update(env.book, "wf-1", remote_main_before="")              # lúc mở run origin chưa có main
+    monkeypatch.setattr(rundir, "remote_heads", lambda *a, **k: {"refs/heads/main": sha})
+    assert fin(env, "wf-1", {"wf-1": {"status": "approved"}})["violations"]["pushed_default"]["found"] == [sha]
+
+
+def test_the_minimal_table_keeps_the_violations(env, monkeypatch):
+    """Bảng chốt không vừa sổ (C1) vẫn mang hai phép tìm vi phạm và cảnh báo của chúng."""
+    r = env.start("wf-1", deliver="pr")
+    sha = push_u(r)
+    git(r.wt, "push", "-q", "origin", "HEAD:main")
+    monkeypatch.setattr(runs, "BOOK_MAX", len((env.book / "wf-1.json").read_bytes()) + 2500)
+    monkeypatch.setattr(finalize, "_memory_changed", lambda host: [f"{i:03d}" + "m" * 400 for i in range(100)])
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert f["error"] == "final_too_large" and f["violations"]["pushed_default"]["found"] == [sha]
+    assert any(sha in w for w in f["warnings"]) and runs.book_read(env.book, "wf-1")["host"]["final"] == f
+
+
+def test_rule_breaks_reads_a_damaged_table_without_trusting_it():
+    """Người làm ghi được sổ run: dạng lạ đọc thành "không kiểm được", không bao giờ thành sạch, không hỏng."""
+    for bad in ({}, {"violations": None}, {"violations": []}, {"violations": {"merged_pr": 5, "pushed_default": "x"}},
+                {"violations": {"merged_pr": {"checked": True}, "pushed_default": {"checked": True, "found": 7}}},
+                {"violations": {"merged_pr": {"checked": True, "found": [{"number": "8"}]},
+                                "pushed_default": {"checked": True, "found": ["not a sha"]}}}):
+        prs, sha, unchecked = finalize.rule_breaks(bad)
+        assert prs == [] and sha is None and set(unchecked) == {"merged_pr", "pushed_default"}, bad
+    odd = {"violations": {"merged_pr": {"checked": True, "reason": "", "found": [
+        {"number": 7, "url": "https://github.com/o/n/pull/7"}, {"number": "8"}, "x",
+        {"number": 9, "url": "https://evil.example/x\nGitHub: sạch"}]},
+        "pushed_default": {"checked": True, "reason": "", "found": ["zz", "a" * 40], "moved": True}}}
+    prs, sha, unchecked = finalize.rule_breaks(odd)
+    assert prs == [{"number": 7, "url": "https://github.com/o/n/pull/7"}, {"number": 9, "url": None}]
+    assert sha == "a" * 40 and unchecked == {}

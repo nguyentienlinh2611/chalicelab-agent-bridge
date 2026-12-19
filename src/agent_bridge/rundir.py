@@ -407,19 +407,27 @@ def state(worktree: Path, base: str) -> dict:
 _REF_FORMAT = "--format=%(refname)%00%(objectname)%00%(symref)"
 
 
-def _refs_digest(source: Path | str, *patterns: str, skip: bytes | None = None) -> str:
+# Ref của các run, ngoài phép so: nhánh agent/* trên máy, và bản theo dõi của chúng sau khi run push
+# (refs/remotes/<remote>/agent/*, spec 18.4). Remote có "/" trong tên không khớp: ref của nó vẫn được băm.
+_RUN_HEADS = re.compile(rb"refs/heads/agent/")
+_RUN_TRACKING = re.compile(rb"refs/remotes/[^/\x00]+/agent/")
+
+
+def _refs_digest(source: Path | str, *patterns: str, skip: re.Pattern | None = None) -> str:
     p = _git(source, "for-each-ref", _REF_FORMAT, *patterns)
     if not _ok(p):
         raise RunDirError("reading the repository state failed")
-    lines = sorted(x for x in p.stdout.split(b"\n") if x and not (skip and x.startswith(skip)))
+    lines = sorted(x for x in p.stdout.split(b"\n") if x and not (skip and skip.match(x)))
     return "sha256:" + hashlib.sha256(b"\n".join(lines)).hexdigest()
 
 
-# Tệp trong thư mục .git chung mà git của Linh đọc ở lệnh kế tiếp: cấu hình (core.fsmonitor, core.hooksPath, alias
-# chạy chương trình), loại trừ và thuộc tính (che tệp mới, đổi bộ lọc), grafts và sparse-checkout (đổi thứ git cho
-# thấy). Không gồm thứ git tự ghi trong lúc làm việc bình thường (index, packed-refs, info/refs, commit-graph).
-_GITDIR_FILES = (b"config", b"config.worktree", b"info/exclude", b"info/attributes", b"info/grafts",
-                 b"info/sparse-checkout")
+# Tệp trong thư mục .git chung mà git của Linh đọc ở lệnh kế tiếp: cấu hình riêng worktree, loại trừ và thuộc tính
+# (che tệp mới, đổi bộ lọc), grafts và sparse-checkout (đổi thứ git cho thấy). Không gồm thứ git tự ghi trong lúc làm
+# việc bình thường (index, packed-refs, info/refs, commit-graph), và không gồm tệp `config`: `git push -u` của run ghi
+# `branch.agent/<run>.*` vào đó (spec 18.4), nên nội dung của nó được so theo từng khoá ở phần `config` của
+# `source_state` (core.fsmonitor, core.hooksPath, alias chạy chương trình vẫn hiện ở đó; chú thích và khoảng trắng
+# thì không).
+_GITDIR_FILES = (b"config.worktree", b"info/exclude", b"info/attributes", b"info/grafts", b"info/sparse-checkout")
 _HOOKS_MAX = 2000
 
 
@@ -483,7 +491,9 @@ def source_state(source: Path) -> dict:
     gì. config: {khoá cấu hình của repo: băm giá trị}, để `finish` nói khoá nào đổi (I3).
     head, branch, status: nhánh đang mở và tệp chưa commit (tên và trạng thái, không đọc nội dung tệp).
     refs, gitdir: phần dùng chung với mọi worktree, người làm ghi được từ worktree của nó (R41): ref của Linh (commit
-    lên main, stash) và tệp trong thư mục .git chung (cấu hình, hook, info/exclude)."""
+    lên main, stash) và tệp trong thư mục .git chung (hook, info/exclude; tệp `config` thì ở phần `config`).
+    Bản ghi của mã trước 19/12/2026 có băm `gitdir` gồm cả tệp `config`: nó không bao giờ bằng băm mới, nên được đọc
+    là "gitdir đã đổi" (không gọi origin), không làm hỏng việc chốt."""
     head = _sha(source, "HEAD") or ""
     ref = _git(source, "symbolic-ref", "--quiet", "--short", "HEAD")
     branch = ref.stdout.decode(errors="replace").strip() if _ok(ref) else ""
@@ -494,13 +504,14 @@ def source_state(source: Path) -> dict:
     # refs: nhánh, tag, stash, notes, replace dùng chung mà git của Linh đọc; trừ refs/heads/agent/* (nhánh các run).
     # tracking: refs/remotes/*, riêng ra vì fetch được phép ghi; người làm dời được origin/main của Linh, và `clean`
     # dựa vào nó để biết "đã merge". Chỉ báo: một lần fetch của Linh trong lúc run cũng hiện ra (R41 chấp nhận).
+    # Trừ refs/remotes/<remote>/agent/*: dấu vết của chính lần push nhánh run.
     cfg = _local_config(source)
     if cfg is None:
         raise RunDirError("reading the repository state failed")
     return {"head": head, "branch": branch, "status": "sha256:" + hashlib.sha256(st.stdout).hexdigest(),
             "refs": _refs_digest(source, "refs/heads", "refs/tags", "refs/stash", "refs/notes", "refs/replace",
-                                 skip=b"refs/heads/agent/"),
-            "tracking": _refs_digest(source, "refs/remotes"), "gitdir": _gitdir_digest(source),
+                                 skip=_RUN_HEADS),
+            "tracking": _refs_digest(source, "refs/remotes", skip=_RUN_TRACKING), "gitdir": _gitdir_digest(source),
             "config": _config_digest(cfg)}
 
 
@@ -579,6 +590,18 @@ def heads(run_dir: Path, repos: dict, branch: str) -> dict[str, dict]:
         out[name] = {"base": base, "head": head, "commits": commits, "diff_stat": diff_stat,
                      "uncommitted": [_text(f) for f in dirty[:LIST_MAX]], "agent_files": agent}
     return out
+
+
+def branch_has(source: Path, base: str, branch: str, sha: str) -> bool | None:
+    """`sha` có là một commit của nhánh `branch` kể từ `base` không, đi theo cha đầu (`rev-list --first-parent
+    base..branch`): commit của người khác mà nhánh gộp vào bằng `git merge` không tính. Giới hạn: nhánh được rebase
+    hay fast-forward lên một commit của người khác thì commit đó nằm trên chuỗi cha đầu và được tính (đồ thị không
+    phân biệt được hai trường hợp). None khi không đọc được (nhánh không còn, thiếu object, tên lạ, quá hạn)."""
+    if not (isinstance(branch, str) and _BRANCH.fullmatch(branch) and isinstance(base, str)
+            and _HEX40.fullmatch(base) and isinstance(sha, str) and _HEX40.fullmatch(sha)):
+        return None
+    p = _git(source, "rev-list", "--first-parent", f"{base}..refs/heads/{branch}")
+    return sha.encode() in p.stdout.split() if _ok(p) else None
 
 
 def _safe_parts(rel: bytes) -> list[bytes]:

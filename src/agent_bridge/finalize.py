@@ -18,6 +18,24 @@ Phát hiện push (`remote_refs_changed`) so sha256 của `git ls-remote origin`
 - ref do người khác đẩy lên origin trong lúc run chạy cũng làm nó đúng: báo, không kết luận ai đẩy.
 Chỉ đo repo `primary` (gateway lưu một `remote_refs_before`).
 
+Mức giao `pr` (spec 18.3, 18.4; `level_pr`): run được push nhánh của nó, mở PR và bình luận, nên ở mức đó
+`remote_refs_changed` không thành `PUSH_WARNING` và không tự nó thành `needs_ack`; trường vẫn được ghi. Ở mức `branch`
+(và mọi dòng sổ không đọc được mức) mọi thứ như cũ. Dấu vết của chính lần push không là repo nguồn bị đổi, ở cả
+hai mức: khoá cấu hình `branch.<nhánh của run>.*` (`_without_own`), tệp `.git/config` trong băm `gitdir` và ref
+`refs/remotes/<remote>/agent/*` trong `tracking` (`rundir.source_state`). Mọi khoá, tệp, ref khác vẫn bị báo.
+
+Hai vi phạm do code tìm ở cả hai mức (`violations` của bảng chốt, spec 18.4), không dựa vào lời kể của người làm:
+- `merged_pr` (`merged_prs`): một PR có nhánh nguồn là nhánh của run mang `merged_at`. Một lời gọi `gh api -X GET`.
+- `pushed_default` (`_pushed_default`): đầu `refs/heads/main` của origin khác lúc mở run (`remote_main_before`) và là
+  một commit của run (`rundir.branch_has`: chuỗi cha đầu của nhánh kể từ base).
+Thấy thì thành một câu trong `warnings` (nên `needs_ack`); gateway gửi Telegram và in ở `finish`. Không kiểm được
+(`checked: false` kèm `reason`: `remote_unsafe`, `not_github`, `no_time`, tên lớp lỗi của `gh`, `page_full`,
+`no_record_before`, `no_default_branch`, `origin_unreadable`, `commits_unreadable`) không bao giờ đọc là sạch, và
+không phải vi phạm: không thành cảnh báo. Giới hạn: không biết AI gộp hay push (người làm mang đúng tài khoản của Linh,
+nên Linh tự gộp PR trong lúc run mở cũng hiện); chỉ so ĐẦU nhánh main, nên commit của run nằm dưới một commit khác
+không hiện; gộp kiểu squash hay merge commit do GitHub tạo chỉ `merged_pr` thấy; run rebase lên một main vừa đổi thì
+commit đó đọc thành của run (báo nhầm, phía an toàn); PR mở từ một bản fork, repo khác, nhánh khác main: không thấy.
+
 Ghi qua `gh` hay API của GitHub (PR, issue, bình luận, release) nay được THẤY lúc chốt, vẫn không bị CHẶN
 (`github_writes_seen`, `github_writes`): khi được gọi origin và `origin` của repo `primary` là github.com, các lời gọi
 `gh api -X GET` (user, bình luận issue/PR, bình luận review, issue/PR, Events API) liệt kê hoạt động của tài khoản
@@ -52,7 +70,7 @@ không có mặt lúc đó, kể cả worktree của Linh nằm trên ổ chưa 
 
 Mô hình đe doạ: người làm chạy bằng uid của Linh (Linh bỏ tường quanh nó ngày 10/12), nên các báo cáo ở đây chỉ để
 tham khảo: bắt được nhầm lẫn, không bắt được người làm cố ý giấu. Mọi giá trị "trước run" (`source_before`,
-`remote_refs_before`, `git_global_before`, `containers_before`) nằm trong sổ run, mà người làm ghi được; nó cũng ghi
+`remote_refs_before`, `remote_main_before`, `git_global_before`, `containers_before`) nằm trong sổ run, mà người làm ghi được; nó cũng ghi
 được cấu hình git của Linh và đọc được môi trường của mọi tiến trình cùng uid (kể cả gateway). Đổi cấu hình git chỉ
 được báo một lần, trong bảng đã chốt; Task 10 bắt Linh xem bảng bằng `finish` (`needs_ack`, `acknowledged_at`) trước
 khi cho run host kế tiếp. git luôn chạy từ `rundir.GIT` (/usr/bin/git hay /bin/git), và các chương trình con của nó
@@ -90,6 +108,15 @@ LOG_MAX = 20_000_000    # byte đọc tối đa của sổ cổng
 MEMORY_NOTE = "may include changes by other sessions of the user"
 PUSH_WARNING = ("The refs on origin changed while the run was open: something was pushed to the remote, by this "
                 "run or by someone else. Check the remote before trusting that nothing was pushed.")
+MERGED_WARNING = ("A pull request of this run's branch is merged: {prs}. The executor is not allowed to merge; unless "
+                  "the user merged it themselves, the run broke the delivery rule. Look at the repository.")
+DEFAULT_WARNING = ("A commit of this run ({sha}) is now the head of origin's main branch. The executor is not allowed "
+                   "to push to the default branch; unless the user put it there themselves, the run broke the "
+                   "delivery rule. Look at the repository.")
+# ponytail: nhánh chính gắn cứng là `main`; repo có nhánh chính khác thì `pushed_default` là "không kiểm được"
+# (`no_default_branch`). Nâng cấp: hỏi origin tên nhánh chính (`ls-remote --symref origin HEAD`) lúc mở run.
+DEFAULT_REF = "refs/heads/main"
+RULE_FOUND_MAX = 10     # PR đã gộp giữ lại trong bảng chốt
 REMOTE_SKIPPED = ("The server did not contact origin: the repository's shared git settings or the user's global git "
                   "settings changed during the run, could not be compared, or the executor may still be running. "
                   "Whether anything was pushed is unknown; check the remote.")
@@ -125,7 +152,8 @@ GITHUB_SLACK = 60       # giây ở hai đầu khoảng (đồng hồ GitHub l�
 GITHUB_AFTER_FINISH = 120   # giây sau lúc CAO báo run xong vẫn tính (kịch bản gọi finish sau bước cuối)
 GH_OUT_MAX = 16 << 20   # byte đọc tối đa từ một lời gọi `gh`
 GITHUB_NOTE = ("GitHub activity by the bridge owner's account during the run; the operator's own actions in that "
-               "window appear here too")
+               "window appear here too; only the repository named in repo is read: writes to other repositories, "
+               "project boards or gists are not seen")
 GITHUB_NOTE_MORE = ("issue_updated items are the owner's issues or pull requests that changed during the run, possibly "
                     "by someone else, and are not writes; events (pushes, releases, reviews, closing other people's "
                     "issues) can reach GitHub's Events API minutes to hours late, so an empty list does not prove "
@@ -239,6 +267,7 @@ def _source_changes(host: dict, config: dict[str, list[str]]) -> dict[str, list[
         if not isinstance(before, dict):
             out[name] = ["no_record_before"]
             continue
+        before, now = _without_own(before, host["branch"]), _without_own(now, host["branch"])
         diff = sorted(k for k in set(before) | set(now) if before.get(k) != now.get(k))
         if diff:
             out[name] = diff
@@ -247,6 +276,26 @@ def _source_changes(host: dict, config: dict[str, list[str]]) -> dict[str, list[
         if keys:
             config[name] = keys
     return out
+
+
+def _without_own(state: dict, branch: str) -> dict:
+    """`state` (`rundir.source_state`) với phần `config` bỏ các khoá `branch.<nhánh của run>.<tên>`: `git push -u` và
+    `gh pr create` ghi chúng vào .git/config chung (spec 18.4), và chúng chỉ có nghĩa khi git đứng trên nhánh của run.
+    Chỉ đúng nhánh này: khoá của nhánh khác, và khoá có tiểu mục dài hơn (`branch.agent/<run>.x.merge`), vẫn được so.
+    ponytail: tên khoá dài hơn rundir.CONFIG_NAME_MAX được lưu dạng rút gọn nên không khớp và vẫn bị báo (chỉ gặp
+    với mã run trên 70 ký tự); cần thì so theo tên rút gọn."""
+    cfg = state.get("config")
+    if not isinstance(cfg, dict) or not isinstance(branch, str):
+        return state
+    own = re.compile(r"branch\." + re.escape(branch) + r"\.[A-Za-z0-9-]+")
+    return {**state, "config": {k: v for k, v in cfg.items() if not (isinstance(k, str) and own.fullmatch(k))}}
+
+
+def level_pr(entry: dict) -> bool:
+    """Mức giao của run là `pr` (spec 18.3): push nhánh của run, mở PR và bình luận là việc mong đợi. Dòng sổ không có
+    mức, mức không đọc được hay mức khác (`branch`, `merge`) đều là không: giữ mọi báo động của mức `branch`."""
+    i = entry.get("inputs") if isinstance(entry, dict) else None
+    return isinstance(i, dict) and i.get("deliver") == "pr"
 
 
 def _changed_keys(b, a) -> list[str]:
@@ -364,9 +413,9 @@ def _github_note(complete: bool) -> str:
     return "; ".join([GITHUB_NOTE, GITHUB_NOTE_MORE] + ([] if complete else [GITHUB_NOTE_INCOMPLETE]))
 
 
-def _github_unchecked(reason: str) -> dict:
-    return {"checked": False, "reason": reason, "login": "", "items": [], "truncated": False, "complete": False,
-            "window": None, "note": _github_note(True)}
+def _github_unchecked(reason: str, repo: str = "") -> dict:
+    return {"checked": False, "reason": reason, "repo": repo, "login": "", "items": [], "truncated": False,
+            "complete": False, "window": None, "note": _github_note(True)}
 
 
 def _gh_env(env: Mapping | None) -> dict:
@@ -533,13 +582,13 @@ def github_writes(owner: str, name: str, since_epoch: float, until_epoch: float,
     kiện của Events API (push, tạo nhánh, release, review…; API này có thể trễ). Các danh sách xin mới nhất trước; một
     trang đầy (100) cho `complete: false`, giữ các mục đã đọc. Chỉ `gh api -X GET`, mỗi lời gọi tối đa `timeout` giây,
     cả năm tối đa `budget` giây (dưới GITHUB_MIN_LEFT thì không gọi: `no_time`). Lời gọi nào hỏng, hay một phần tử sai
-    dạng, thì `checked: false`, `reason` là tên lớp lỗi, `items` rỗng: không bao giờ đọc thành "không thấy ghi"."""
+    dạng, thì `checked: false`, `reason` là tên lớp lỗi, `items` rỗng: không bao giờ đọc thành "không thấy ghi".
+    `repo` là repo duy nhất đã đọc (G1): repo khác, project board và gist không được xem."""
     gh = GH if gh is None else gh
-    if not (isinstance(owner, str) and isinstance(name, str) and _GH_PART.fullmatch(owner)
-            and _GH_PART.fullmatch(name) and not set(owner) <= {"."} and not set(name) <= {"."}):
+    if not _repo_ok(owner, name):
         return _github_unchecked("not_github")
     if budget < GITHUB_MIN_LEFT:
-        return _github_unchecked("no_time")
+        return _github_unchecked("no_time", f"{owner}/{name}")
     try:
         lo, hi = float(since_epoch) - GITHUB_SLACK, float(until_epoch) + GITHUB_SLACK
         deadline, genv = time.monotonic() + budget, _gh_env(env)
@@ -559,27 +608,151 @@ def github_writes(owner: str, name: str, since_epoch: float, until_epoch: float,
         complete = all(len(x) < GITHUB_PAGE for x in lists[:3]) and not (
             len(lists[3]) >= GITHUB_PAGE and (oldest is None or oldest > lo))
     except Exception as ex:  # noqa: BLE001 — câu trả lời là dữ liệu lạ: mọi lỗi là "không kiểm được", chốt run vẫn xong
-        return _github_unchecked(type(ex).__name__)
+        return _github_unchecked(type(ex).__name__, f"{owner}/{name}")
     items = [{"kind": kind, "number": number, "url": url, "at": _iso(at)}
              for at, kind, number, url in found[:GITHUB_ITEMS_MAX]]
-    return {"checked": True, "reason": "", "login": login, "items": items,
+    return {"checked": True, "reason": "", "repo": f"{owner}/{name}", "login": login, "items": items,
             "truncated": len(found) > GITHUB_ITEMS_MAX, "complete": complete,
             "window": {"since": _iso(lo), "until": _iso(hi)}, "note": _github_note(complete)}
+
+
+def _repo_ok(owner: object, name: object) -> bool:
+    return (isinstance(owner, str) and isinstance(name, str) and bool(_GH_PART.fullmatch(owner))
+            and bool(_GH_PART.fullmatch(name)) and not set(owner) <= {"."} and not set(name) <= {"."})
+
+
+def _origin_repo(primary: Path, remote_ok: bool, env: Mapping | None) -> tuple[str, str] | str:
+    """(chủ, tên) của repo GitHub mà origin của `primary` trỏ tới; hoặc lý do không hỏi GitHub: `remote_unsafe` (không
+    được gọi origin, cùng điều kiện với ls-remote) hay `not_github`."""
+    if not remote_ok:
+        return "remote_unsafe"
+    try:
+        repo = rundir.origin_github(primary, env)
+    except rundir.RunDirError:
+        repo = None
+    return "not_github" if repo is None else repo
 
 
 def _github_seen(host: dict, primary: Path, remote_ok: bool, until: float, budget: float,
                  env: Mapping | None) -> dict:
     """`github_writes_seen` của bảng chốt: chỉ khi được gọi origin (cùng điều kiện với ls-remote) và origin của repo
     `primary` là github.com."""
-    if not remote_ok:
-        return _github_unchecked("remote_unsafe")
-    try:
-        repo = rundir.origin_github(primary, env)
-    except rundir.RunDirError:
-        repo = None
-    if repo is None:
-        return _github_unchecked("not_github")
+    repo = _origin_repo(primary, remote_ok, env)
+    if isinstance(repo, str):
+        return _github_unchecked(repo)
     return github_writes(*repo, host.get("started_at"), until, budget=budget, env=env)
+
+
+# ---------------------------------------------------------------- hai vi phạm (Task 18, spec 18.4)
+
+def _rule_unchecked(reason: str) -> dict:
+    return {"checked": False, "reason": reason, "found": [], "truncated": False}
+
+
+def merged_prs(owner: str, name: str, branch: str, *, gh: str | None = None, timeout: float = GITHUB_TIMEOUT,
+               budget: float = GITHUB_TIMEOUT, env: Mapping | None = None) -> dict:
+    """Vi phạm 1: PR của repo GitHub `owner/name` có nhánh nguồn `branch` (của chính repo đó, không phải bản fork) đã
+    được gộp. Một lời gọi `gh api -X GET repos/<o>/<n>/pulls?head=<o>:<branch>&state=all&per_page=100`; `found` là
+    [{number, url}] của mọi PR mang `merged_at`, tối đa RULE_FOUND_MAX (`truncated`). Phần tử được lọc lại theo
+    `head.ref` ở đây: GitHub bỏ qua bộ lọc `head` sai dạng và trả mọi PR. Không bao giờ đọc thành sạch khi chưa đọc
+    đủ: lời gọi hỏng hay phần tử sai dạng cho `checked: false` kèm tên lớp lỗi; trang đầy (100) mà chưa thấy PR đã
+    gộp cho `page_full` (có thể còn trang sau); dưới GITHUB_MIN_LEFT giây thì không gọi (`no_time`). Dạng thật của câu
+    trả lời chưa được đo trên GitHub (spec 18.7); trường đọc theo tài liệu REST của GitHub."""
+    gh = GH if gh is None else gh
+    if not _repo_ok(owner, name):
+        return _rule_unchecked("not_github")
+    if not isinstance(branch, str) or not rundir._BRANCH.fullmatch(branch):
+        return _rule_unchecked("bad_branch")
+    if budget < GITHUB_MIN_LEFT:
+        return _rule_unchecked("no_time")
+    try:
+        path = f"repos/{owner}/{name}/pulls?head={owner}:{branch}&state=all&per_page={GITHUB_PAGE}"
+        pulls = _elements(_gh_get(path, gh, timeout, time.monotonic() + budget, _gh_env(env)))
+        found = []
+        for pr in pulls:
+            head, merged = pr.get("head"), pr.get("merged_at")
+            if not isinstance(head, dict) or not isinstance(head.get("ref"), str):
+                raise BadAnswer()
+            if merged is not None:
+                _must_when(merged)
+            number = _number(pr.get("number"))
+            if number is None:
+                raise BadAnswer()
+            if head["ref"] == branch and merged is not None:
+                found.append({"number": number, "url": _url(pr.get("html_url"))})
+    except Exception as ex:  # noqa: BLE001 — câu trả lời là dữ liệu lạ: mọi lỗi là "không kiểm được"
+        return _rule_unchecked(type(ex).__name__)
+    if not found and len(pulls) >= GITHUB_PAGE:
+        return _rule_unchecked("page_full")
+    found.sort(key=lambda x: x["number"])
+    return {"checked": True, "reason": "", "found": found[:RULE_FOUND_MAX], "truncated": len(found) > RULE_FOUND_MAX}
+
+
+def _merged_pr(host: dict, primary: Path, remote_ok: bool, budget: float, env: Mapping | None) -> dict:
+    repo = _origin_repo(primary, remote_ok, env)
+    if isinstance(repo, str):
+        return _rule_unchecked(repo)
+    return merged_prs(*repo, host["branch"], budget=min(GITHUB_TIMEOUT, budget), env=env)
+
+
+def _pushed_default(host: dict, primary: Path, remote_ok: bool, empty: bool, env: Mapping | None) -> dict:
+    """Vi phạm 2: đầu `DEFAULT_REF` của origin lúc chốt khác lúc mở run (`remote_main_before`: SHA, "" khi origin
+    chưa có nhánh đó, None khi không đọc được) và là một commit của run. `moved`: đầu nhánh đã đổi, dù sang commit của
+    ai. `empty`: nhánh của run không có commit nào và đã được gỡ, nên không commit nào là của run. Chỉ so đầu nhánh:
+    commit của run nằm dưới một commit khác không hiện ở đây."""
+    def out(reason: str = "", found: list | None = None, moved: bool = False) -> dict:
+        return {"checked": not reason, "reason": reason, "found": found or [], "moved": moved}
+    before = host.get("remote_main_before")
+    if not remote_ok:
+        return out("remote_unsafe")
+    if not isinstance(before, str):
+        return out("no_record_before")
+    heads = rundir.remote_heads(primary, timeout=REMOTE_REFS_TIMEOUT, env=env)
+    if heads is None:
+        return out("origin_unreadable")
+    after = heads.get(DEFAULT_REF, "")
+    if after == before:
+        return out() if after else out("no_default_branch")
+    if not after or empty:
+        return out(moved=True)
+    mine = rundir.branch_has(primary, host["repos"][host["primary"]]["base"], host["branch"], after)
+    if mine is None:
+        return out("commits_unreadable")
+    return out(found=[after] if mine else [], moved=True)
+
+
+def rule_breaks(final: object) -> tuple[list[dict], str | None, dict[str, str]]:
+    """(PR đã gộp [{number, url}], SHA của commit của run trên main hay None, {phép kiểm không làm được: lý do}) đọc
+    từ bảng chốt mà không tin dạng của nó (người làm ghi được sổ run): phần thiếu hay sai dạng là "không kiểm được"
+    (`unreadable`), không bao giờ là sạch."""
+    v = final.get("violations") if isinstance(final, dict) else None
+    v = v if isinstance(v, dict) else {}
+    unchecked: dict[str, str] = {}
+
+    def found(name: str) -> list:
+        part = v.get(name)
+        if isinstance(part, dict) and part.get("checked") is True and isinstance(part.get("found"), list):
+            return part["found"]
+        reason = part.get("reason") if isinstance(part, dict) else None
+        unchecked[name] = reason if isinstance(reason, str) and reason and part.get("checked") is False \
+            else "unreadable"
+        return []
+    raw = found("merged_pr")
+    prs = [{"number": x["number"], "url": _url(x.get("url"))} for x in raw
+           if isinstance(x, dict) and _number(x.get("number")) is not None][:RULE_FOUND_MAX]
+    if raw and not prs:
+        unchecked["merged_pr"] = "unreadable"
+    raw = found("pushed_default")
+    sha = next((x for x in raw if isinstance(x, str) and rundir._HEX40.fullmatch(x)), None)
+    if raw and sha is None:
+        unchecked["pushed_default"] = "unreadable"
+    return prs, sha, unchecked
+
+
+def _rule_warnings(rules: dict) -> list[str]:
+    prs, sha, _ = rule_breaks({"violations": rules})
+    shown = ", ".join(f"#{x['number']}" + (f" {x['url']}" if x["url"] else "") for x in prs)
+    return ([MERGED_WARNING.format(prs=shown)] if prs else []) + ([DEFAULT_WARNING.format(sha=sha)] if sha else [])
 
 
 def _remove_empty(host: dict, table: dict) -> dict[str, bool]:
@@ -646,6 +819,10 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
         pushed = None if before_refs is None or after_refs is None else after_refs != before_refs
         remote_branch = {n: rundir.remote_branch(Path(s["source"]), host["branch"], env) if remote_ok
                          else "unknown" for n, s in host["repos"].items()}
+        # vi phạm trước, rồi mới tới danh sách lần ghi: khi hết giờ thì thứ còn lại là thứ quan trọng hơn
+        rules = {"pushed_default": _pushed_default(host, primary, remote_ok, removed.get(host["primary"], False), env),
+                 "merged_pr": _merged_pr(host, primary, remote_ok,
+                                         FINALIZE_BUDGET - (time.monotonic() - t_start), env)}
         until = now if finished_at is None else min(now, finished_at + GITHUB_AFTER_FINISH)
         github_seen = _github_seen(host, primary, remote_ok, until,
                                    min(GITHUB_BUDGET, FINALIZE_BUDGET - (time.monotonic() - t_start)), env)
@@ -655,6 +832,7 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
             "repos": repos,
             "remote_branch": remote_branch,
             "remote_refs_changed": pushed,
+            "violations": rules,
             "github_writes_seen": github_seen,
             "containers_new": None if before_c is None or after_c is None
             else _names(c for c in after_c if c not in before_c),
@@ -670,7 +848,9 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
             "ledger_error": _ledger(run_id, host, session_ids, t_start + FINALIZE_BUDGET - LEDGER_MARGIN),
             "kept_worktrees": bool(reason),
             "kept_reason": reason,
-            "warnings": ([PUSH_WARNING] if pushed else []) + ([] if remote_ok else [REMOTE_SKIPPED]),
+            # mức `pr`: nhánh của run trên origin là việc mong đợi, không cảnh báo (spec 18.4); vi phạm thì luôn có
+            "warnings": ([PUSH_WARNING] if pushed and not level_pr(entry) else [])
+            + ([] if remote_ok else [REMOTE_SKIPPED]) + _rule_warnings(rules),
         }
         with runs.lock(book):
             again = runs.book_read(book, run_id)
@@ -689,19 +869,21 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
 # làm.
 _SMALL = ("remote_branch", "remote_refs_changed", "source_changed", "source_changed_parts", "memory_note",
           "kept_worktrees", "kept_reason", "github_writes_seen",     # github: ≤ 50 mục, mỗi chuỗi có trần
-          "ledger_error")
+          "ledger_error", "violations")                               # ≤ RULE_FOUND_MAX PR (số, url ≤ 250) và một SHA
 
 
 def needs_ack(entry: dict) -> bool:
-    """Run đã chốt mà Linh chưa xem bảng bằng `finish`, trong khi bảng có điều cần xem: repo thật đổi, ref trên origin
-    đổi hay không so được, có cảnh báo, hoặc không đọc được bảng đầu nhánh. Task 10 từ chối run host kế tiếp của
-    workspace khi run trước còn `needs_ack`."""
+    """Run đã chốt mà Linh chưa xem bảng bằng `finish`, trong khi bảng có điều cần xem: repo thật đổi, có cảnh báo
+    (kể cả hai vi phạm của spec 18.4), không đọc được bảng đầu nhánh, hoặc ref trên origin đổi hay không so được. Điều
+    cuối không tính ở mức `pr` (`level_pr`): ở đó nhánh của run trên origin là việc mong đợi. Task 10 từ chối run host
+    kế tiếp của workspace khi run trước còn `needs_ack`."""
     h = entry.get("host") or {}
     if h.get("finalized_at") is None or h.get("acknowledged_at") is not None:
         return False
     f = h.get("final") or {}        # chốt dở (không có final): không biết gì, phải xem
-    return bool(f.get("source_changed") or f.get("remote_refs_changed") is not False or f.get("warnings")
-                or f.get("global_config_changed") or f.get("repos") is None)
+    return bool(f.get("source_changed") or f.get("warnings") or f.get("global_config_changed")
+                or f.get("repos") is None
+                or (f.get("remote_refs_changed") is not False and not level_pr(entry)))
 
 
 # ---------------------------------------------------------------- clean: lệnh của người ở máy
@@ -882,7 +1064,10 @@ def _clean_chain(last: dict, repos: dict[str, str], ask: Callable[[str], bool], 
         except rundir.RunDirError:
             now = None
         b = before.get(name) if isinstance(before.get(name), dict) else {}
-        safe = (now is not None and b.get("gitdir") == now["gitdir"] and last.get("git_global_before") is not None
+        # băm `gitdir` không gồm tệp .git/config: so thêm phần `config` theo khoá, trừ khoá của nhánh run
+        safe = (now is not None and b.get("gitdir") == now["gitdir"] and isinstance(b.get("config"), dict)
+                and _without_own(b, branch)["config"] == _without_own(now, branch)["config"]
+                and last.get("git_global_before") is not None
                 and rundir.git_global_state(src, env) == last["git_global_before"])
         heads = rundir.remote_heads(src, env=env) if safe else None
         why = ("ls-remote tới origin hỏng" if safe else
@@ -979,17 +1164,28 @@ def clean(book: Path, target: str, *, ask: Callable[[str], bool], now: float,
 
 def _remove_private(members: list[dict]) -> list[str]:
     """Mục 15: xoá `CHAIN_LOCKS/<run>.d` (bản chép lời nhắc, dấu bước của cổng) của mọi run trong chuỗi đã dọn.
-    `shutil.rmtree` không đi theo symlink (bản dùng fd trên Linux); thư mục gốc là symlink thì nó từ chối."""
+    `shutil.rmtree` không đi theo symlink (bản dùng fd trên Linux); thư mục gốc là symlink thì nó từ chối.
+    L3: xoá cả sổ lệnh của run (`ledger.path`, tới 2.000 lệnh của người làm, có thể còn bí mật mà phép che bỏ sót);
+    `unlink` gỡ chính tên đó, không đi theo symlink."""
     out = []
     for r in members:
         d = CHAIN_LOCKS / f"{r['run_id']}.d"
-        if not os.path.lexists(d):
-            continue
+        if os.path.lexists(d):
+            try:
+                shutil.rmtree(d)
+                out.append(f"Thư mục riêng của cổng {d}: đã xoá.")
+            except OSError:
+                out.append(f"Thư mục riêng của cổng {d}: không xoá được; tự xoá nếu muốn.")
         try:
-            shutil.rmtree(d)
-            out.append(f"Thư mục riêng của cổng {d}: đã xoá.")
-        except OSError:
-            out.append(f"Thư mục riêng của cổng {d}: không xoá được; tự xoá nếu muốn.")
+            book = ledger.path(r["run_id"])
+        except ValueError:
+            continue
+        if os.path.lexists(book):
+            try:
+                os.unlink(book)
+                out.append(f"Sổ lệnh của run {r['run_id']} ({book}): đã xoá.")
+            except OSError:
+                out.append(f"Sổ lệnh của run {r['run_id']} ({book}): không xoá được; tự xoá nếu muốn.")
     return out
 
 
