@@ -604,6 +604,16 @@ def branch_has(source: Path, base: str, branch: str, sha: str) -> bool | None:
     return sha.encode() in p.stdout.split() if _ok(p) else None
 
 
+def branch_log(source: Path, branch: str) -> set[str] | None:
+    """Mọi commit mà nhánh `branch` từng trỏ tới, theo reflog của nó: gồm cả commit đã bỏ khỏi nhánh bằng `--amend`,
+    `reset` hay rebase, và điểm tạo nhánh. None khi không đọc được hay nhánh không có reflog (git tạo reflog cùng nhánh,
+    nên không có nghĩa là nó đã mất hay bị tắt)."""
+    if not (isinstance(branch, str) and _BRANCH.fullmatch(branch)):
+        return None
+    p = _git(source, "rev-list", "--walk-reflogs", f"refs/heads/{branch}")
+    return set(p.stdout.decode().split()) or None if _ok(p) else None
+
+
 def _safe_parts(rel: bytes) -> list[bytes]:
     parts = rel.split(b"/")
     if any(p in (b"", b".", b"..") or p.lower() == b".git" for p in parts):

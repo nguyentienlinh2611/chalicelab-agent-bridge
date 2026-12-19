@@ -4358,7 +4358,7 @@ def test_main_moved_by_someone_else_is_noted_in_the_table(host_state, capsys):
     _set_final(run.id, violations={**_NO_BREAK, "pushed_default": {**_NO_BREAK["pushed_default"], "moved": True}})
     assert gateway._human(["finish", run.id]) == 0
     table = capsys.readouterr().out
-    assert "Nhánh main trên origin đã đổi trong lúc run, sang commit không phải của run" in table
+    assert "Nhánh main trên origin đã đổi trong lúc run, sang một commit không có trên nhánh của run." in table
     assert "CẢNH BÁO" not in table
 
 

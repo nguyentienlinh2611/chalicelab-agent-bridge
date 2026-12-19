@@ -616,6 +616,21 @@ def test_branch_has_follows_first_parents_from_the_base(origin_and_source):
     assert rundir.branch_has(o.source, "1" * 40, "agent/wf-1", mine) is None
 
 
+def test_branch_log_lists_commits_dropped_from_the_branch(origin_and_source):
+    o = origin_and_source
+    run_dir = o.tmp / "runs" / "wf-1"
+    rundir.create(run_dir, {"source": {"source": str(o.source), "base": o.base}}, "agent/wf-1")
+    assert rundir.branch_log(o.source, "agent/wf-1") == {o.base}
+    wt = run_dir / "source"
+    first = commit(wt, {"agent.txt": "x\n"}, "work")
+    git(wt, "commit", "-q", "--amend", "-m", "other words")
+    assert rundir.branch_log(o.source, "agent/wf-1") == {o.base, first, git(wt, "rev-parse", "HEAD")}
+    for odd in ("agent/none", "main", "--all", None):
+        assert rundir.branch_log(o.source, odd) is None
+    (o.source / ".git" / "logs" / "refs" / "heads" / "agent" / "wf-1").unlink()
+    assert rundir.branch_log(o.source, "agent/wf-1") is None            # không phải tập rỗng: rỗng đọc thành sạch
+
+
 def test_remote_calls_pin_the_transport(origin_and_source):
     """remote.origin.uploadpack đặt từ worktree (cấu hình chung) không bao giờ chạy trong lời gọi tới origin."""
     o = origin_and_source

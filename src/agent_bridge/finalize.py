@@ -26,16 +26,18 @@ hai mức: khoá cấu hình `branch.<nhánh của run>.*` (`_without_own`), t�
 
 Hai vi phạm do code tìm ở cả hai mức (`violations` của bảng chốt, spec 18.4), không dựa vào lời kể của người làm:
 - `merged_pr` (`merged_prs`): một PR có nhánh nguồn là nhánh của run mang `merged_at`, hay còn mở mà đã bật tự gộp
-  (`auto_merge` khác null: nó sẽ gộp sau lúc chốt). Một lời gọi `gh api -X GET`.
+  (`auto_merge` khác null: nó sẽ gộp sau lúc chốt). PR gộp trước lúc run mở không tính. Một lời gọi `gh api -X GET`.
 - `pushed_default` (`_pushed_default`): đầu `refs/heads/main` của origin khác lúc mở run (`remote_main_before`) và là
-  một commit của run (`rundir.branch_has`: chuỗi cha đầu của nhánh kể từ base).
+  một commit của run: nằm trên chuỗi cha đầu của nhánh kể từ base (`rundir.branch_has`), hay nhánh từng trỏ tới nó
+  (reflog, `rundir.branch_log`: commit đã push rồi bỏ khỏi nhánh bằng `--amend` hay `reset`).
 Thấy thì thành một câu trong `warnings` (nên `needs_ack`); gateway gửi Telegram và in ở `finish`. Không kiểm được
 (`checked: false` kèm `reason`: `remote_unsafe`, `not_github`, `no_time`, tên lớp lỗi của `gh`, `page_full`,
-`no_record_before`, `no_default_branch`, `origin_unreadable`, `commits_unreadable`) không bao giờ đọc là sạch, và
-không phải vi phạm: không thành cảnh báo. Giới hạn: không biết AI gộp hay push (người làm mang đúng tài khoản của Linh,
-nên Linh tự gộp PR trong lúc run mở cũng hiện); chỉ so ĐẦU nhánh main, nên commit của run nằm dưới một commit khác
-không hiện; gộp kiểu squash hay merge commit do GitHub tạo chỉ `merged_pr` thấy; run rebase lên một main vừa đổi thì
-commit đó đọc thành của run (báo nhầm, phía an toàn); PR mở từ một bản fork, repo khác, nhánh khác main: không thấy.
+`no_record_before`, `no_default_branch`, `default_branch_gone`, `origin_unreadable`, `commits_unreadable`) không bao
+giờ đọc là sạch, và không phải vi phạm: không thành cảnh báo. Giới hạn: không biết AI gộp hay push (người làm mang
+đúng tài khoản của Linh, nên Linh tự gộp PR trong lúc run mở cũng hiện); chỉ so ĐẦU nhánh main, nên commit của run nằm dưới một commit khác
+không hiện; gộp kiểu squash hay merge commit do GitHub tạo chỉ `merged_pr` thấy; merge commit run tạo trên một nhánh khác
+rồi push lên main thì không hiện; nhánh của run được rebase, fast-forward hay `reset` lên một main vừa đổi thì commit
+đó đọc thành của run (báo nhầm, phía an toàn); PR mở từ một bản fork, repo khác, nhánh khác main: không thấy.
 
 Ghi qua `gh` hay API của GitHub (PR, issue, bình luận, release) nay được THẤY lúc chốt, vẫn không bị CHẶN
 (`github_writes_seen`, `github_writes`): khi được gọi origin và `origin` của repo `primary` là github.com, các lời gọi
@@ -293,6 +295,16 @@ def _without_own(state: dict, branch: str) -> dict:
         return state
     own = re.compile(r"branch\." + re.escape(branch) + r"\.[A-Za-z0-9-]+")
     return {**state, "config": {k: v for k, v in cfg.items() if not (isinstance(k, str) and own.fullmatch(k))}}
+
+
+# Hai khoá mà `git push -u` của mọi run để lại trong .git/config chung: chúng chỉ có nghĩa khi git đứng trên nhánh đó,
+# không đổi gì ở `ls-remote origin`. `clean` bỏ qua chúng cho mọi nhánh run (F5), nếu không run đóng sau làm nhánh đã
+# gộp của run trước không được xoá. `finalize` thì không: ở đó khoá của nhánh run khác vẫn bị báo.
+_RUN_TRACKS = re.compile(r"branch\." + rundir._BRANCH.pattern + r"\.(?:remote|merge)")
+
+
+def _clean_config(state: dict, branch: str) -> dict:
+    return {k: v for k, v in _without_own(state, branch)["config"].items() if not _RUN_TRACKS.fullmatch(k)}
 
 
 def level_pr(entry: dict) -> bool:
@@ -654,14 +666,16 @@ def _rule_unchecked(reason: str) -> dict:
 
 
 def merged_prs(owner: str, name: str, branch: str, *, gh: str | None = None, timeout: float = GITHUB_TIMEOUT,
-               budget: float = GITHUB_TIMEOUT, env: Mapping | None = None) -> dict:
+               budget: float = GITHUB_TIMEOUT, env: Mapping | None = None, since: float | None = None) -> dict:
     """Vi phạm 1: PR của repo GitHub `owner/name` có nhánh nguồn `branch` (của chính repo đó, không phải bản fork) đã
     được gộp, hay còn mở mà đã bật tự gộp. Một lời gọi `gh api -X GET repos/<o>/<n>/pulls?head=<o>:<branch>&state=all&
     per_page=100`; `found` là [{number, url}] của mọi PR mang `merged_at`, rồi [{number, url, auto_merge: True}] của mọi
     PR chưa đóng có `auto_merge` khác null, tối đa RULE_FOUND_MAX (`truncated`). Phần tử được lọc lại theo
     `head.ref` ở đây: GitHub bỏ qua bộ lọc `head` sai dạng và trả mọi PR. Không bao giờ đọc thành sạch khi chưa đọc
     đủ: lời gọi hỏng hay phần tử sai dạng cho `checked: false` kèm tên lớp lỗi; trang đầy (100) mà chưa thấy PR đã
-    gộp cho `page_full` (có thể còn trang sau); dưới GITHUB_MIN_LEFT giây thì không gọi (`no_time`). Dạng thật của câu
+    gộp cho `page_full` (có thể còn trang sau). `since`: lúc run mở; PR đã gộp sớm hơn `since - GITHUB_SLACK` không
+    tính (lượt nối tiếp dùng lại nhánh của chuỗi, và người vận hành được gộp khi không run nào mở). Dưới
+    GITHUB_MIN_LEFT giây thì không gọi (`no_time`). Dạng thật của câu
     trả lời chưa được đo trên GitHub (spec 18.7); trường đọc theo tài liệu REST của GitHub."""
     gh = GH if gh is None else gh
     if not _repo_ok(owner, name):
@@ -678,15 +692,15 @@ def merged_prs(owner: str, name: str, branch: str, *, gh: str | None = None, tim
             head, merged = pr.get("head"), pr.get("merged_at")
             if not isinstance(head, dict) or not isinstance(head.get("ref"), str):
                 raise BadAnswer()
-            if merged is not None:
-                _must_when(merged)
+            at = None if merged is None else _must_when(merged)
             number = _number(pr.get("number"))
             if number is None:
                 raise BadAnswer()
             # ponytail: tài liệu REST ghi khoá `auto_merge` là bắt buộc (null khi tắt), nên thiếu khoá đọc như null;
             # nếu GitHub bỏ khoá này thì tự gộp thành không thấy. Nâng cấp: báo riêng "không kiểm được tự gộp".
             auto = merged is None and pr.get("state") != "closed" and pr.get("auto_merge") is not None
-            if head["ref"] == branch and (merged is not None or auto):
+            mine = at is not None and (since is None or at >= since - GITHUB_SLACK)
+            if head["ref"] == branch and (mine or auto):
                 found.append({"number": number, "url": _url(pr.get("html_url")),
                               **({"auto_merge": True} if auto else {})})
     except Exception as ex:  # noqa: BLE001 — câu trả lời là dữ liệu lạ: mọi lỗi là "không kiểm được"
@@ -701,13 +715,16 @@ def _merged_pr(host: dict, primary: Path, remote_ok: bool, budget: float, env: M
     repo = _origin_repo(primary, remote_ok, env)
     if isinstance(repo, str):
         return _rule_unchecked(repo)
-    return merged_prs(*repo, host["branch"], budget=min(GITHUB_TIMEOUT, budget), env=env)
+    return merged_prs(*repo, host["branch"], budget=min(GITHUB_TIMEOUT, budget), env=env, since=host["started_at"])
 
 
-def _pushed_default(host: dict, primary: Path, remote_ok: bool, empty: bool, env: Mapping | None) -> dict:
+def _pushed_default(host: dict, primary: Path, remote_ok: bool, answers: bool, empty: bool, made: set[str] | None,
+                    env: Mapping | None) -> dict:
     """Vi phạm 2: đầu `DEFAULT_REF` của origin lúc chốt khác lúc mở run (`remote_main_before`: SHA, "" khi origin
     chưa có nhánh đó, None khi không đọc được) và là một commit của run. `moved`: đầu nhánh đã đổi, dù sang commit của
-    ai. `empty`: nhánh của run không có commit nào và đã được gỡ, nên không commit nào là của run. Chỉ so đầu nhánh:
+    ai. `answers`: False khi lời gọi origin ngay trước đó đã hỏng; không hỏi lại (thêm tới 10 giây vào hạn finish của
+    hộp). `empty`: nhánh của run không còn commit nào và đã được gỡ. `made`: reflog của nhánh đọc trước lúc gỡ
+    (`rundir.branch_log`), None khi không đọc được: khi đó một main đã đổi là "không kiểm được". Chỉ so đầu nhánh:
     commit của run nằm dưới một commit khác không hiện ở đây."""
     def out(reason: str = "", found: list | None = None, moved: bool = False) -> dict:
         return {"checked": not reason, "reason": reason, "found": found or [], "moved": moved}
@@ -716,17 +733,19 @@ def _pushed_default(host: dict, primary: Path, remote_ok: bool, empty: bool, env
         return out("remote_unsafe")
     if not isinstance(before, str):
         return out("no_record_before")
-    heads = rundir.remote_heads(primary, timeout=REMOTE_REFS_TIMEOUT, env=env)
+    heads = rundir.remote_heads(primary, timeout=REMOTE_REFS_TIMEOUT, env=env) if answers else None
     if heads is None:
         return out("origin_unreadable")
     after = heads.get(DEFAULT_REF, "")
     if after == before:
         return out() if after else out("no_default_branch")
-    if not after or empty:
-        return out(moved=True)
-    mine = rundir.branch_has(primary, host["repos"][host["primary"]]["base"], host["branch"], after)
-    if mine is None:
+    if not after:
+        return out("default_branch_gone", moved=True)
+    base = host["repos"][host["primary"]]["base"]
+    mine = False if empty else rundir.branch_has(primary, base, host["branch"], after)
+    if mine is None or not (mine or made):
         return out("commits_unreadable")
+    mine = mine or (after in made and after != base)
     return out(found=[after] if mine else [], moved=True)
 
 
@@ -823,12 +842,13 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
             table = rundir.heads(Path(host["run_dir"]), host["repos"], host["branch"])
         except rundir.RunDirError:
             table, reason = None, reason if reason == KEPT_RUNNING else KEPT_UNREADABLE
+        primary = Path(host["repos"][host["primary"]]["source"])
+        made = rundir.branch_log(primary, host["branch"])       # trước khi gỡ nhánh rỗng: reflog mất cùng nhánh
         removed = _remove_empty(host, table) if table is not None and not reason else {}
         repos = None if table is None else {n: {**_clean_row(r), "removed": removed.get(n, False)}
                                             for n, r in table.items()}
         config: dict[str, list[str]] = {}
         changes = _source_changes(host, config)  # trước mọi lệnh tới origin: quyết định có được gọi origin không
-        primary = Path(host["repos"][host["primary"]]["source"])
         remote_ok = got and _remote_safe(changes, host.get("git_global_before"), primary, env)
         before_refs = host.get("remote_refs_before")
         after_refs = rundir.remote_refs(primary, timeout=REMOTE_REFS_TIMEOUT, env=env) \
@@ -837,7 +857,8 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
         remote_branch = {n: rundir.remote_branch(Path(s["source"]), host["branch"], env) if remote_ok
                          else "unknown" for n, s in host["repos"].items()}
         # vi phạm trước, rồi mới tới danh sách lần ghi: khi hết giờ thì thứ còn lại là thứ quan trọng hơn
-        rules = {"pushed_default": _pushed_default(host, primary, remote_ok, removed.get(host["primary"], False), env),
+        rules = {"pushed_default": _pushed_default(host, primary, remote_ok, not before_refs or after_refs is not None,
+                                                   removed.get(host["primary"], False), made, env),
                  "merged_pr": _merged_pr(host, primary, remote_ok,
                                          FINALIZE_BUDGET - (time.monotonic() - t_start), env)}
         until = now if finished_at is None else min(now, finished_at + GITHUB_AFTER_FINISH)
@@ -1081,9 +1102,9 @@ def _clean_chain(last: dict, repos: dict[str, str], ask: Callable[[str], bool], 
         except rundir.RunDirError:
             now = None
         b = before.get(name) if isinstance(before.get(name), dict) else {}
-        # băm `gitdir` không gồm tệp .git/config: so thêm phần `config` theo khoá, trừ khoá của nhánh run
+        # băm `gitdir` không gồm tệp .git/config: so thêm phần `config` theo khoá, trừ khoá push để lại của các nhánh run
         safe = (now is not None and b.get("gitdir") == now["gitdir"] and isinstance(b.get("config"), dict)
-                and _without_own(b, branch)["config"] == _without_own(now, branch)["config"]
+                and _clean_config(b, branch) == _clean_config(now, branch)
                 and last.get("git_global_before") is not None
                 and rundir.git_global_state(src, env) == last["git_global_before"])
         heads = rundir.remote_heads(src, env=env) if safe else None

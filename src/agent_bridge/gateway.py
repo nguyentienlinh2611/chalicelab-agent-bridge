@@ -2321,7 +2321,7 @@ def _final_lines(e: dict) -> list[str]:
         v = f.get("violations")
         moved = v.get("pushed_default") if isinstance(v, dict) else None
         if isinstance(moved, dict) and moved.get("moved") is True and not sha and "pushed_default" not in unchecked:
-            out.append("Nhánh main trên origin đã đổi trong lúc run, sang commit không phải của run.")
+            out.append("Nhánh main trên origin đã đổi trong lúc run, sang một commit không có trên nhánh của run.")
     g = f.get("github_writes_seen")
     if isinstance(g, dict) and g.get("checked") is True:
         writes, updated = _github_split(g)

@@ -705,6 +705,38 @@ def test_clean_asks_before_deleting_unmerged_and_never_touches_pushed(env):
         assert not r.wt.exists()                                            # worktree sạch: gỡ không hỏi
 
 
+def test_clean_all_deletes_every_merged_branch_in_one_pass(env):
+    """F5: `git push -u` của run sau thêm khoá `branch.agent/<run sau>.*` vào .git/config chung. Khoá đó không làm
+    origin thành không an toàn với run trước: mọi nhánh đã gộp được xoá trong một lượt."""
+    branches = []
+    for i in (1, 2, 3):
+        r = env.start(f"wf-{i}", now=T + i, deliver="pr")
+        push_u(r)
+        git(env.seed, "fetch", "-q", "origin")
+        git(env.seed, "merge", "-q", "--no-edit", f"origin/{r.branch}")
+        git(env.seed, "push", "-q", "origin", "main")
+        fin(env, f"wf-{i}", {f"wf-{i}": {"status": "approved"}}, now=T + i + 0.5)
+        branches.append(r.branch)
+    git(env.source, "fetch", "-q", "origin")
+    out = finalize.clean(env.book, "--all", ask=lambda q: pytest.fail(q), now=T + 100)
+    assert [has_branch(env, b) for b in branches] == [False] * 3, out
+
+
+def test_clean_still_stops_at_any_other_key_of_another_run_branch(env, monkeypatch):
+    """F5 chỉ bỏ qua `.remote` và `.merge` của nhánh `agent/<run>`: khoá khác, nhánh khác vẫn chặn lời gọi origin."""
+    for i, key in enumerate(("branch.agent/wf-x.pushremote", "branch.feat/x.remote", "branch.agent/a/b.merge"), 1):
+        r = env.start(f"wf-{i}", now=T + i, deliver="pr")
+        commit(r.wt, {"w.txt": f"{i}\n"}, "work")
+        fin(env, f"wf-{i}", {f"wf-{i}": {"status": "approved"}}, now=T + i + 0.5)
+        git(env.source, "config", key, "origin")
+        asked = []
+        real = rundir.remote_heads
+        with monkeypatch.context() as m:
+            m.setattr(rundir, "remote_heads", lambda *a, **k: asked.append(a) or real(*a, **k))
+            finalize.clean(env.book, f"wf-{i}", ask=lambda q: False, now=T + 100)
+        assert asked == [], key
+
+
 def test_clean_asks_before_force_removing_a_dirty_worktree(env):
     r = env.start("wf-1")
     (r.wt / "draft.txt").write_text("unsaved\n")
@@ -1744,7 +1776,7 @@ def test_github_writes_names_the_only_repo_it_read(tmp_path, env, monkeypatch):
 
 # ---------------------------------------------------------------- hai vi phạm lúc chốt (Task 18, spec 18.4)
 
-_AUTO = {"enabled_by": {"login": "linh"}, "merge_method": "squash", "commit_title": "TITLE-NEVER-STORED",
+_AUTO = {"enabled_by": {"login": "someone"}, "merge_method": "squash", "commit_title": "TITLE-NEVER-STORED",
          "commit_message": "x"}
 
 
@@ -1999,6 +2031,74 @@ def test_finalize_reports_a_run_commit_on_origin_main_at_both_levels(env, delive
     assert (finalize.PUSH_WARNING in f["warnings"]) is (deliver == "branch")
     assert finalize.needs_ack(runs.book_read(env.book, "wf-1"))
     assert finalize.rule_breaks(f) == ([], sha, {"merged_pr": "not_github"})
+
+
+@pytest.mark.parametrize("how", ["amend", "reset", "reset_to_base"])
+def test_a_run_commit_pushed_to_main_then_dropped_from_the_branch_is_still_the_runs(env, how):
+    """F1: run push commit của nó lên main rồi `--amend` hay `reset`, nên nhánh không còn chứa commit đó. Reflog của
+    nhánh còn, và được đọc trước khi nhánh rỗng bị gỡ."""
+    r = env.start("wf-1", deliver="pr")
+    sha = commit(r.wt, {"w.txt": "x\n"}, "work")
+    if how == "reset":                                              # nhánh còn một commit khác của run
+        git(r.wt, "reset", "-q", "--hard", "HEAD~1")
+        first, sha = sha, commit(r.wt, {"v.txt": "y\n"}, "other work")
+        git(r.wt, "reset", "-q", "--hard", first)
+    git(r.wt, "push", "-q", str(env.origin), f"{sha}:refs/heads/main")      # bằng URL: origin/main trên máy không đổi
+    if how == "amend":
+        git(r.wt, "commit", "-q", "--amend", "-m", "other words")
+    elif how == "reset_to_base":
+        git(r.wt, "reset", "-q", "--hard", "HEAD~1")
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert f["repos"]["source"]["removed"] is (how == "reset_to_base") and f["source_changed"] == []
+    assert f["violations"]["pushed_default"] == {"checked": True, "reason": "", "found": [sha], "moved": True}
+    assert len(f["warnings"]) == 1 and sha in f["warnings"][0]
+    assert finalize.needs_ack(runs.book_read(env.book, "wf-1"))
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_a_moved_main_is_not_called_clean_when_the_branch_history_cannot_be_read(env, empty):
+    """F1: main đã đổi mà reflog của nhánh không còn: commit đó có thể là một commit run đã bỏ khỏi nhánh."""
+    r = env.start("wf-1", deliver="pr")
+    if not empty:
+        push_u(r)
+    other = _others_push_main(env)
+    (env.source / ".git" / "logs" / "refs" / "heads" / "agent" / "wf-1").unlink()
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert f["repos"]["source"]["removed"] is empty and other not in json.dumps(f["warnings"])
+    assert f["violations"]["pushed_default"] == {"checked": False, "reason": "commits_unreadable", "found": [],
+                                                 "moved": False}
+
+
+def test_a_main_deleted_during_the_run_reads_as_not_checked(env, monkeypatch):
+    """F6: nhánh main của origin mất trong lúc run. Không có đầu nhánh để so: không phải "đã kiểm, sạch"."""
+    env.start("wf-1", deliver="pr")
+    monkeypatch.setattr(rundir, "remote_heads", lambda *a, **k: {})
+    f = fin(env, "wf-1")
+    assert f["violations"]["pushed_default"] == {"checked": False, "reason": "default_branch_gone", "found": [],
+                                                 "moved": True}
+    assert f["warnings"] == [] and finalize.rule_breaks(f)[2]["pushed_default"] == "default_branch_gone"
+
+
+def test_an_origin_that_did_not_answer_is_not_asked_for_main_again(env, monkeypatch):
+    """F8: `ls-remote` đầu đã hỏng thì không chờ thêm một lượt 10 giây nữa: finish của hộp có hạn 60 giây."""
+    env.start("wf-1", deliver="pr")
+    asked = []
+    monkeypatch.setattr(rundir, "remote_refs", lambda *a, **k: None)
+    monkeypatch.setattr(rundir, "remote_heads", lambda *a, **k: asked.append(a))
+    f = fin(env, "wf-1")
+    assert f["violations"]["pushed_default"]["reason"] == "origin_unreadable" and asked == []
+
+
+def test_a_pr_merged_before_the_run_opened_is_not_this_runs_violation(env, monkeypatch):
+    """F7: lượt nối tiếp dùng lại nhánh của chuỗi. PR mà người vận hành gộp khi không run nào mở thì không tính; PR gộp
+    từ lúc run mở (chừa GITHUB_SLACK giây lệch đồng hồ) thì tính, và PR đang bật tự gộp luôn tính."""
+    early, late = T - finalize.GITHUB_SLACK - 2, T - finalize.GITHUB_SLACK + 2          # GitHub ghi giờ tới giây
+    gh = _github(env, monkeypatch, pulls=[_pull(7, merged=early), _pull(8, merged=late), _pull(9, auto=_AUTO)])
+    env.start("wf-1", deliver="pr")
+    f = fin(env, "wf-1")
+    assert [x["number"] for x in f["violations"]["merged_pr"]["found"]] == [8, 9]
+    every = finalize.merged_prs("o", "n", "agent/wf-1", gh=gh.path)["found"]          # không có mốc: tính mọi PR
+    assert [x["number"] for x in every] == [7, 8, 9]
 
 
 @pytest.mark.parametrize("case, reason", [("no_record", "no_record_before"), ("no_main", "no_default_branch"),
