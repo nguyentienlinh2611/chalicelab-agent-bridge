@@ -1296,6 +1296,8 @@ def _ack_gate(workspace: str) -> None:
     if bad:
         raise Refused(BOOK_UNREADABLE.format(run_id=runs.plain_line(bad[0])[:100]))
     for e in _host_rows(workspace):
+        # ponytail: mỗi run đã chốt được đọc lại hai lần ở mỗi start_workflow (kể cả run không có gì để nhắc); sổ
+        # lớn tới mức thấy chậm thì lọc trước bằng `e` (đã có dấu, hay bảng chốt không có gì để nhắc)
         if e["host"].get("final") is not None:
             _warn_github(e["run_id"])
         if finalize.needs_ack(e):
