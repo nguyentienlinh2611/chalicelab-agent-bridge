@@ -2,7 +2,6 @@
 `systemctl` giả trên PATH ghi lại mọi lời gọi: không test nào chạm systemd thật."""
 import os
 import re
-import stat
 import subprocess
 import sys
 from pathlib import Path

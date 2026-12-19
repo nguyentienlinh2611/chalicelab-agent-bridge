@@ -942,7 +942,13 @@ def test_spliced_and_prefixed_quotes_hide_the_whole_value(where, form, after, se
     ('grep -c "API_KEY=" .env; curl -u "me:Zq7xW" http://h', 'grep -c "API_KEY=" .env; curl -u *** http://h'),
     ('echo "password: "; docker login -p "Zq7xW pw" r', 'echo "password: ***"; docker login -p *** r'),
     ('bash -c "grep -rn \\"token=\\" src && git push origin main"',
-     'bash -c "grep -rn \\"token=*** src && git push origin main"'),
+     'bash -c "grep -rn \\"token=\\" src && git push origin main"'),
+    # LE-1 (soát mã 19/12): nháy đóng có `\\` trước không rơi xuống dạng giá trị trần: lệnh kế tiếp còn nguyên
+    ('bash -c "echo \\"token=\\";gh pr merge 5"', 'bash -c "echo \\"token=\\";gh pr merge 5"'),
+    ('bash -c "grep -c \\"token=\\";git push origin main"', 'bash -c "grep -c \\"token=\\";git push origin main"'),
+    # LE-2: nháy đóng rồi `;TÊN=` sát nháy mở của giá trị kế tiếp: vẫn là nháy đóng, và giá trị đó bị che
+    ('echo "token=";password="Zq7xW" run', 'echo "token=";password=*** run'),
+    ("grep -q 'API_KEY=';PGPASSWORD='Zq7xW' psql", "grep -q 'API_KEY=';PGPASSWORD=*** psql"),
 ])
 def test_a_closing_quote_never_hides_the_next_command(command, masked):
     assert ledger.mask_assignments(command) == masked
@@ -953,6 +959,11 @@ def test_a_closing_quote_never_hides_the_next_command(command, masked):
     ('grep -c "API_KEY=" .env; curl -u "me:Zq7xW" http://h', " http://h"),
     ('echo "password: "; docker login -p "Zq7xW pw" r', " r"),
     ("grep -rn 'token=' src && git push origin main", " && git push origin main"),
+    ('bash -c "echo \\"token=\\"; docker login -p Zq7xW r"', ' r"'),                    # LE-1
+    ('bash -c "curl \\"$U?token=\\"|docker login -p Zq7xW r"', ' r"'),
+    ('echo "token=";password="Zq7xW" run', " run"),                                     # LE-2
+    ("grep -q 'API_KEY=';PGPASSWORD='Zq7xW' psql", " psql"),
+    ("echo \"Password: \";echo 'session=';password='Zq7xW x' run && gh pr merge 5", " run && gh pr merge 5"),
 ])
 def test_a_search_for_a_credential_name_never_shows_the_next_password(where, command, tail):
     """L1 trên đĩa và qua MCP. Trước đây nháy đóng của chuỗi tìm kiếm ghép với nháy mở của mật khẩu kế tiếp: phần ở
@@ -961,11 +972,12 @@ def test_a_search_for_a_credential_name_never_shows_the_next_password(where, com
         assert "Zq7xW" not in out and out.endswith(tail), out
 
 
-@pytest.mark.parametrize("command", ["token=' S3cretV'", "mysql -p ' S3cret'", "PASS=';abc def'"])
+@pytest.mark.parametrize("command", ["token=' S3cretV'", "mysql -p ' S3cret'", "PASS=';abc def'", 'PASS=";x=" y'])
 def test_known_cost_a_short_quoted_value_that_starts_like_code_is_shown(command):
     """Cái giá đã nhận của L1 (người soát ghi ngày 17/12): một giá trị ngắn trong nháy mở đầu bằng khoảng trắng, hay
     bằng một trong `;&|),]}` rồi chỉ có ký tự mã tới khoảng trắng, không còn được coi là giá trị. Vòng sửa 5 đã nhận cùng
-    cái giá này cho nháy ghép và nháy ba. Test ghim hành vi để ai đổi luật thấy nó đổi, không phải để giữ nó."""
+    cái giá này cho nháy ghép và nháy ba; LE-2 thêm dạng dãy mã hết ở `=` ngay trước dấu nháy. Test ghim hành vi để ai
+    đổi luật thấy nó đổi, không phải để giữ nó."""
     assert ledger.mask_assignments(command) == command
 
 

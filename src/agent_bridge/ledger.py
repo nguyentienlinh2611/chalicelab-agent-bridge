@@ -81,7 +81,9 @@ _IN_SINGLE, _IN_DOUBLE, _IN_ESCAPED = r"[^'\n]*+", r"(?:[^\"\\\n]|\\.)*+", r"(?:
 # dạng thường: `grep -rn "token=" src; mysql -p"v" db` từng đọc nháy đóng sau `token=` thành nháy mở, che cả phần
 # lệnh ở giữa và để lộ `v`. Cái giá đã nhận: một giá trị ngắn trong nháy mở đầu bằng khoảng trắng, hay bằng dấu câu rồi
 # mã tới khoảng trắng (`token=' v'`, `PASS=';abc def'`), không còn bị che.
-_CODE = r"(?:\s|$|[;&|),\]}][\w./()\[\]{},;:&|=$*-]*+(?:\s|$))"
+# Dãy mã cũng được hết ở một dấu nháy đứng ngay sau `=` (`"token=";password="v" run`, LE-2): nháy đó mở giá trị kế tiếp.
+# Cùng cái giá: `PASS=";x=" y` không còn bị che.
+_CODE = r"(?:\s|$|[;&|),\]}][\w./()\[\]{},;:&|=$*-]*+(?:\s|$|(?<==)[\"']))"
 
 
 def _between(mark: str, inside: str) -> str:
@@ -101,7 +103,9 @@ _OP = r"(?![-<>|;&])"         # một giá trị không bao giờ là cờ kế 
 # `python3 -c "…"`) đóng ở `\"` kế tiếp, để mã sau nó trong cùng chuỗi `-c` còn thấy
 _STRING = (r"(?:\\?[fFbBrRuU]{1,2}(?:" + _between(r"(?:\\\"){3}", _IN_ESCAPED) + "|" + _between(r"\\\"", _IN_ESCAPED)
            + r"|\\?(?:" + _QUOTED + r"))|\\?(?:" + _QUOTED + "))")
-_VALUE = r"(?:" + _STRING + r"|[^\s\"']\S*+|(?=\s|$))"
+# Giá trị trần không mở đầu bằng nháy đóng có `\` trước (LE-1): không vậy thì `\"` mà _STRING vừa từ chối thành một từ,
+# nuốt luôn `;` và tên lệnh kế tiếp, nên luật của lệnh đó không chạy và mật khẩu của nó hiện ra.
+_VALUE = r"(?:" + _STRING + r"|(?!\\[\"']" + _CODE + r")[^\s\"']\S*+|(?=\s|$))"
 _WORD_VALUE = r"(?:" + _QUOTED + r"|[^\s\"']\S*+)"
 # nháy, `]`, `\` trước dấu (JSON trong chuỗi shell: `{\"password\":\"v\"}`; dài nhất là `'"'"']`)
 _SEP_PREFIX = r"[\\\"'\]]{0,6}[ \t]*"
