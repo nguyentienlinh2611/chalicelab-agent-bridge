@@ -633,6 +633,42 @@ def test_check_honours_the_booked_timeout(gate):
     assert r["timed_out"] is True and r["seconds"] < 1.9
 
 
+@pytest.mark.parametrize("how", ["finalized_at", "running_until", "missing"])
+def test_check_stops_when_the_run_ends(gate, monkeypatch, how):
+    """Huỷ run giữa lệnh kiểm: cổng đọc lại sổ mỗi `WATCH_EVERY` giây như phiên người làm, dừng cả nhóm của lệnh rồi
+    mới nhả khoá chuỗi, không chờ tới hạn của lệnh (tới 1.800 giây)."""
+    monkeypatch.setattr(hostexec, "WATCH_EVERY", 0.2)
+    gate.book(checks={REPO: ["sleep 60 & echo started; wait", 60]})
+
+    def end():
+        time.sleep(0.5)
+        with runs.lock(gateway.BOOK):
+            if how == "missing":
+                runs.book_drop(gateway.BOOK, RUN)
+            else:
+                runs.book_update(gateway.BOOK, RUN, **{how: T0 - 1})
+
+    threading.Thread(target=end).start()
+    t = time.monotonic()
+    r = gate.ask({"v": 1, "job": "check", "run_id": RUN, "repo": REPO})
+    assert time.monotonic() - t < 10
+    assert r["ok"] is True and r["ended"] is True and r["exit_code"] is None and r["timed_out"] is False
+    assert "started" in r["output"] and no_process_left(r)
+
+
+def test_check_stops_when_the_client_hangs_up(gate, monkeypatch):
+    monkeypatch.setattr(hostexec, "WATCH_EVERY", 0.2)
+    gate.book(checks={REPO: ["sleep 60", 60]})
+    a, b = socket.socketpair()
+    t = threading.Thread(target=hostexec.serve, args=(b,), kwargs={"now": lambda: T0})
+    t.start()
+    a.sendall((json.dumps({"v": 1, "job": "check", "run_id": RUN, "repo": REPO}) + "\n").encode())
+    time.sleep(0.5)
+    a.close()
+    t.join(10)
+    assert not t.is_alive()
+
+
 def test_check_sends_sigterm_before_sigkill(gate):
     gate.book(checks={REPO: ["trap 'echo got-term; exit 0' TERM; sleep 30 & wait", 1]})
     r = gate.ask({"v": 1, "job": "check", "run_id": RUN, "repo": REPO})

@@ -263,6 +263,28 @@ def test_export_tree_is_the_commit_exactly(origin_and_source):
     assert sorted(p for p in o.tmp.rglob("*") if dest not in p.parents and p != dest) == outside_before
 
 
+def test_export_tree_keeps_only_the_open_path_of_directories(origin_and_source):
+    """Số fd thư mục mở cùng lúc chỉ bằng độ sâu, không bằng số thư mục: 90 thư mục vẫn xuất được dưới trần 32 fd."""
+    import sys
+    o = origin_and_source
+    run_dir = o.tmp / "runs" / "wf-1"
+    rundir.create(run_dir, {"source": {"source": str(o.source), "base": o.base}}, "agent/wf-1")
+    wt = run_dir / "source"
+    head = commit(wt, {**{f"d{i:02}/x.txt": f"{i}\n" for i in range(80)},
+                       **{f"a/b{i}/c/y.txt": f"{i}\n" for i in range(10)}}, "many dirs")
+    dest = o.tmp / "dest"
+    dest.mkdir()
+    code = ("import os, resource, sys; from agent_bridge import rundir; "
+            "resource.setrlimit(resource.RLIMIT_NOFILE, (32, resource.getrlimit(resource.RLIMIT_NOFILE)[1])); "
+            "fd = os.open(sys.argv[3], os.O_RDONLY | os.O_DIRECTORY); "
+            "print(rundir.export_tree(rundir.Path(sys.argv[1]), sys.argv[2], fd)['files'])")
+    p = subprocess.run([sys.executable, "-c", code, str(o.source), head, str(dest)], capture_output=True, text=True,
+                       env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}, timeout=60)
+    assert p.returncode == 0, p.stderr[-2000:]
+    assert int(p.stdout) == len([q for q in dest.rglob("*") if q.is_file()])
+    assert (dest / "d79" / "x.txt").read_text() == "79\n" and (dest / "a" / "b9" / "c" / "y.txt").read_text() == "9\n"
+
+
 def test_export_tree_refuses_a_non_empty_destination(origin_and_source):
     o = origin_and_source
     dest = o.tmp / "dest"

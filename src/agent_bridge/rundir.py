@@ -665,7 +665,10 @@ def export_tree(source: Path, head: str, dest_fd: int) -> dict:
 
     writer = threading.Thread(target=feed, daemon=True)
     writer.start()
-    dirs: dict[tuple[bytes, ...], int] = {(): dest_fd}
+    # Chỉ giữ fd của chuỗi thư mục từ `dest_fd` tới thư mục của tệp đang ghi: `ls-tree -r` liệt kê mỗi cây con liền một
+    # khối, nên số fd mở bằng độ sâu, không bằng số thư mục. Thứ tự khác thì `mkdir` gặp EEXIST và việc xuất hỏng.
+    path: list[bytes] = []
+    stack = [dest_fd]
     files = 0
     try:
         for mode, oid, parts, rel in blobs:
@@ -673,14 +676,19 @@ def export_tree(source: Path, head: str, dest_fd: int) -> dict:
             if len(header) != 3 or header[0] != oid or header[1] != b"blob":
                 raise RunDirError("reading the commit content failed")
             size = int(header[2])
-            d = dest_fd
-            for i in range(1, len(parts)):
-                key = tuple(parts[:i])
-                if key not in dirs:
-                    os.mkdir(parts[i - 1], 0o755, dir_fd=d)
-                    dirs[key] = os.open(parts[i - 1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
-                                        dir_fd=d)
-                d = dirs[key]
+            want = parts[:-1]
+            keep = 0
+            while keep < min(len(path), len(want)) and path[keep] == want[keep]:
+                keep += 1
+            while len(path) > keep:
+                path.pop()
+                os.close(stack.pop())
+            for name in want[keep:]:
+                os.mkdir(name, 0o755, dir_fd=stack[-1])
+                stack.append(os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                                     dir_fd=stack[-1]))
+                path.append(name)
+            d = stack[-1]
             perm = 0o755 if mode == b"100755" else 0o644
             fd = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, perm,
                          dir_fd=d)
@@ -713,9 +721,8 @@ def export_tree(source: Path, head: str, dest_fd: int) -> dict:
             proc.wait()
         proc.stdout.close()
         writer.join(timeout=5)
-        for key, fd in dirs.items():
-            if key:
-                os.close(fd)
+        for fd in stack[1:]:
+            os.close(fd)
     return {"files": files, "symlinks": symlinks, "submodules": submodules}
 
 

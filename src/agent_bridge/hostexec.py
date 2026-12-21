@@ -515,10 +515,11 @@ def _pump(sel: selectors.BaseSelector, fd: int, tail: bytearray, timeout: float)
     return True
 
 
-def check(entry: dict, repo: str) -> dict:
+def check(entry: dict, repo: str, still: Callable[[], bool] = lambda: True) -> dict:
     """Chạy lệnh kiểm đã duyệt của `repo` (sổ run, `host.checks`, Quyết định R14) bằng `/bin/sh -c` trong worktree,
     nhóm tiến trình riêng, env `claude_env` theo mức giao của run (`deliver_level`). Quá hạn: SIGTERM cả nhóm, SIGKILL
-    sau `KILL_GRACE`. Xong (hay quá hạn) thì mọi tiến trình còn lại của nhóm cũng bị dừng như vậy; tiến trình tự tách
+    sau `KILL_GRACE`. Như `_relay`, mỗi `WATCH_EVERY` giây hỏi `still()` (run còn chạy, client còn nối); sai thì dừng
+    nhóm như quá hạn và trả `ended: True`, để `finalize` (đang chờ khoá chuỗi) không chốt khi lệnh còn chạy. Xong (hay quá hạn) thì mọi tiến trình còn lại của nhóm cũng bị dừng như vậy; tiến trình tự tách
     nhóm chỉ được chờ thêm một giây để lấy đầu ra. Đầu ra qua `runs.plain` (giữ xuống dòng) trước khi về hộp."""
     host = entry["host"]
     if not isinstance(repo, str) or repo not in host["repos"]:
@@ -535,14 +536,20 @@ def check(entry: dict, repo: str) -> dict:
     sel = selectors.DefaultSelector()
     sel.register(fd, selectors.EVENT_READ)
     tail = bytearray()
-    open_, timed_out = True, False
+    open_, timed_out, ended = True, False, False
     try:
-        deadline = t0 + timeout
+        deadline, next_watch = t0 + timeout, t0 + WATCH_EVERY
         while p.poll() is None:
             left = deadline - time.monotonic()
             if left <= 0:
                 timed_out = True
                 break
+            if time.monotonic() >= next_watch:
+                if not still():
+                    ended = True
+                    break
+                next_watch = time.monotonic() + WATCH_EVERY
+            left = min(left, max(0.0, next_watch - time.monotonic()))
             if open_:
                 open_ = _pump(sel, fd, tail, min(left, 0.5))
             else:
@@ -559,8 +566,8 @@ def check(entry: dict, repo: str) -> dict:
             _signal_group(p.pid, signal.SIGKILL)
             p.wait()
     output = runs.plain(tail.decode("utf-8", "replace"))[-OUTPUT_TAIL:]   # ESC, BEL, đảo chiều chữ hiện thành \\uXXXX
-    return {"exit_code": None if timed_out else code, "output": output,
-            "seconds": round(time.monotonic() - t0, 3), "timed_out": timed_out}
+    return {"exit_code": None if timed_out or ended else code, "output": output,
+            "seconds": round(time.monotonic() - t0, 3), "timed_out": timed_out, "ended": ended}
 
 
 # ---------------------------------------------------------------- finish, claude
@@ -674,6 +681,14 @@ def _drain(master: int, to_conn: bytearray) -> None:
         if not data:
             return
         to_conn += _frame(b"D", data)
+
+
+def _closed(conn: socket.socket) -> bool:
+    """Client đã đóng hẳn kết nối (POLLHUP/POLLERR). Đóng riêng chiều gửi (POLLRDHUP) không tính: client được phép gửi
+    xong yêu cầu rồi chỉ chờ trả lời."""
+    p = select.poll()
+    p.register(conn, 0)
+    return any(ev & (select.POLLHUP | select.POLLERR) for _, ev in p.poll(0))
 
 
 def _hung_up(conn: socket.socket) -> bool:
@@ -1013,7 +1028,11 @@ def serve(conn: socket.socket, *, now: Callable[[], float] = time.time) -> int:
             log_job(job, run_id, step, code, round(time.monotonic() - t0, 3), **extra)
 
     def answer(reply: dict) -> dict:
-        conn.sendall(json.dumps({"ok": True, **reply}).encode() + b"\n")
+        try:
+            conn.sendall(json.dumps({"ok": True, **reply}).encode() + b"\n")
+        except OSError:
+            if not reply.get("ended"):                  # client đã đi khi lệnh kiểm bị dừng vì nó: không phải lỗi
+                raise
         return reply
 
     try:
@@ -1031,8 +1050,18 @@ def serve(conn: socket.socket, *, now: Callable[[], float] = time.time) -> int:
                             info=extra, late=log_once)
                 exit_code = 0
             elif job == "check":
-                exit_code = _with_chain(entry, job, now, lambda e: answer(check(e, header.get("repo"))),
-                                        info=extra, late=log_once)["exit_code"]
+                def still() -> bool:
+                    try:
+                        authorise(run_id, job, now())
+                    except Refused:
+                        return False
+                    return not _closed(conn)
+
+                reply = _with_chain(entry, job, now, lambda e: answer(check(e, header.get("repo"), still)),
+                                    info=extra, late=log_once)
+                exit_code = reply["exit_code"]
+                if reply["ended"]:
+                    extra["ended"] = True
             else:
                 keep, question = finish_args(header)
                 answer(finish(entry, keep, now(), question))
