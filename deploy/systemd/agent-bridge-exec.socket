@@ -1,0 +1,16 @@
+# Cổng chạy lệnh của cầu nối (workspace `host`). Mẫu: deploy/hostexec_units.py thay @STATE@ rồi cài vào
+# ~/.config/systemd/user/. Accept=yes: mỗi kết nối là một agent-bridge-exec@<n>.service với kết nối ở fd 0.
+# Hộp thấy thư mục @STATE@/exec ở /run/bridge/exec (chỉ đọc); người soát và người làm của `poc1` bị Landlock
+# --no-unix nên không nối được (nghiệm thu H6).
+[Unit]
+Description=ChaliceLab agent bridge: exec gate socket
+
+[Socket]
+ListenStream=@STATE@/exec/exec.sock
+SocketMode=0600
+DirectoryMode=0700
+Accept=yes
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target

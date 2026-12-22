@@ -1,0 +1,19 @@
+# Một kết nối tới cổng chạy lệnh (agent_bridge.hostexec). Mẫu: deploy/hostexec_units.py thay @STATE@, @REPO@, @PY@.
+# KillMode=control-group: dịch vụ dừng (kết nối xong, hết RuntimeMaxSec, `stop`) là mọi tiến trình trong cgroup của
+# nó chết, kể cả tiến trình đã tự tách nhóm (`setsid`) mà killpg của cổng không với tới (M11, H17).
+# RuntimeMaxSec=8700 = CAO_KILL_SECONDS. NoNewPrivileges=yes: Quyết định R25.
+[Unit]
+Description=ChaliceLab agent bridge: exec gate connection
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=@PY@ -m agent_bridge.hostexec
+Environment=PYTHONPATH=@REPO@/src
+Environment=BRIDGE_STATE=@STATE@
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+KillMode=control-group
+TimeoutStopSec=10
+RuntimeMaxSec=8700
+NoNewPrivileges=yes

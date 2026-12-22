@@ -5,9 +5,13 @@ Chỉ dùng thư viện chuẩn: bước cài chạy tệp này bằng Python c�
 import os
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 BASE = {"executor": "claude_executor", "reviewer": "codex_reviewer"}
+# Gốc riêng của người làm ở chế độ `host` (R30): có biến thể theo mức như gốc của hộp, nhưng không phải một vai mới,
+# nên allowed() và cases() không đổi.
+HOST_BASE = {"executor": "claude_host_executor"}
 # Mức nào có ở đây thì có biến thể profile `<gốc>_<mức>`; gateway chỉ nhận mức nằm trong tập này.
 EFFORTS = {"executor": ("low", "medium", "high", "xhigh", "max"),
            "reviewer": ("low", "medium", "high", "xhigh", "max", "ultra")}
@@ -17,6 +21,17 @@ STEP_TIMEOUT_MIN = 120  # giây. Bước ở poc1 mất 19–38 giây (đo 09/12
 RUN_CEILING_SECONDS = 8400  # CAO giết kịch bản ở 8.700 giây; chừa 300 giây. Vượt thì từ chối, không tự hạ
 DEFAULT_ROUNDS = 3
 COOLDOWN_SECONDS = 120  # kịch bản đóng terminal của bước quá hạn ngay (13/12); khoảng nghỉ này chỉ phòng khi việc đóng hỏng
+# Chế độ `host` (chặng 2): người làm chạy trên máy, trên một nhánh của repo thật.
+DELIVER_LEVELS = ("branch", "pr", "merge")  # mức giao; `branch` và `pr` dùng được (spec 18.3), `merge` chờ chặng 4
+HOST_DEFAULT_ROUNDS = 2
+CHECK_TIMEOUT_DEFAULT = 300  # giây, lệnh kiểm của một repo khi cấu hình không đặt
+CHECK_TIMEOUT_MAX = 1800
+GATE_JOB_SECONDS = 60  # một việc ngắn của cổng chạy lệnh (snapshot, finish)
+HOST_STEP_OVERHEAD = 30  # đo chặng 2: lớn nhất 16,9 giây, làm tròn lên 30
+CAO_KILL_SECONDS = 8700  # CAO giết kịch bản ở đây; RUN_CEILING_SECONDS chừa 300 giây
+# Hai khoảng chờ của kịch bản `review_loop` ở chế độ host (bằng hằng số cùng tên ở đó; test giữ khớp):
+CHECK_EXTRA = 45     # mỗi lệnh kiểm: kịch bản chờ cổng thêm chừng này quanh hạn của lệnh (khoá chuỗi, giết, đọc nốt)
+CLOSE_TIMEOUT = 120  # một bước hết hạn: kịch bản đóng terminal của nó (tối đa chừng này) rồi mới chạy finish
 
 
 def allowed(raw: object) -> dict[str, dict[str, list[str]]]:
@@ -42,19 +57,38 @@ def max_rounds_within(step_timeout: int, ceiling: int = RUN_CEILING_SECONDS) -> 
     return max((n for n in range(1, 6) if worst_case_seconds(n, step_timeout) <= ceiling), default=0)
 
 
+def worst_case_host(max_rounds: int, step_timeout: int, check_timeouts: Sequence[int], ship_timeout: int = 0,
+                    step_overhead: int = HOST_STEP_OVERHEAD) -> int:
+    """Thời lượng dài nhất của run `host`: hai bước kế hoạch và hai bước mỗi vòng (mỗi bước cộng phần chờ thêm), một
+    việc 60 giây của cổng cho mỗi snapshot (trước review-proposal, trước mỗi review-N) và cho `finish`, cộng hạn mọi
+    lệnh kiểm (chỉ repo có check_cmd) kèm CHECK_EXTRA mỗi lệnh, một lần CLOSE_TIMEOUT (bước hết hạn: kịch bản đóng
+    terminal trước khi dừng) và bước giao nếu có."""
+    o = step_overhead
+    return ((2 + 2 * max_rounds) * (step_timeout + o) + GATE_JOB_SECONDS * (max_rounds + 2)
+            + sum(t + CHECK_EXTRA for t in check_timeouts) + CLOSE_TIMEOUT + (ship_timeout + o if ship_timeout else 0))
+
+
+def max_rounds_within_host(step_timeout: int, check_timeouts: Sequence[int], ship_timeout: int = 0,
+                           ceiling: int = RUN_CEILING_SECONDS) -> int:
+    """Số vòng lớn nhất trong 1-5 mà worst_case_host không quá trần; 0 nếu hạn bước này không vòng nào vừa."""
+    return max((n for n in range(1, 6) if worst_case_host(n, step_timeout, check_timeouts, ship_timeout) <= ceiling),
+               default=0)
+
+
 def variant_name(role: str, effort: str) -> str:
     return f"{BASE[role]}_{effort}"
 
 
-def variant_text(base_text: str, role: str, effort: str) -> str:
+def variant_text(base_text: str, role: str, effort: str, base_name: str | None = None) -> str:
     """Profile gốc cộng một mức suy luận: chỉ đổi dòng `name` và thêm đúng một trường vào cuối phần đầu tệp.
-    Công cụ được phép, chế độ quyền, codexProfile và lời dặn giữ nguyên từng ký tự."""
+    Công cụ được phép, chế độ quyền, codexProfile và lời dặn giữ nguyên từng ký tự. `base_name` là tên của profile gốc
+    (mặc định BASE[role]; HOST_BASE[role] cho người làm của `host`)."""
     key, field = EFFORT_FIELD[role]
     lines = base_text.split("\n")
     if effort not in EFFORTS[role] or lines[0] != "---" or "---" not in lines[1:]:
         raise ValueError(f"cannot make a {role} variant for effort {effort!r}")
     end = lines.index("---", 1)
-    head, name = lines[1:end], f"name: {BASE[role]}"
+    head, name = lines[1:end], f"name: {base_name or BASE[role]}"
     if head.count(name) != 1 or any(line.split(":")[0] == key for line in head):
         raise ValueError(f"base profile of {role} must have one {name!r} line and no {key}")
     head = [f"{line}_{effort}" if line == name else line for line in head]
@@ -63,8 +97,9 @@ def variant_text(base_text: str, role: str, effort: str) -> str:
 
 def write_variants(src_dir: Path, out_dir: Path) -> list[str]:
     """Ghi mọi biến thể vào out_dir, bỏ tệp .md cũ ở đó, và trả tên các biến thể."""
-    texts = {variant_name(role, effort): variant_text((Path(src_dir) / f"{BASE[role]}.md").read_text(), role, effort)
-             for role in BASE for effort in EFFORTS[role]}  # dựng hết trước: profile gốc hỏng thì không xoá gì
+    bases = [*BASE.items(), *HOST_BASE.items()]  # profile gốc tự nó không phải biến thể: setup.sh cài từ profiles/
+    texts = {f"{base}_{effort}": variant_text((Path(src_dir) / f"{base}.md").read_text(), role, effort, base)
+             for role, base in bases for effort in EFFORTS[role]}  # dựng hết trước: profile gốc hỏng thì không xoá gì
     out_dir = Path(out_dir)
     if out_dir.is_symlink():  # tệp chạy trên máy: không bao giờ xoá hay ghi qua một symlink
         raise ValueError(f"{out_dir} is a symlink")

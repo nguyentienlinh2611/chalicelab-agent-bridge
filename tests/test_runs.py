@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 import stat
+from pathlib import Path
 
 import pytest
 
@@ -183,3 +184,102 @@ def test_book_roundtrip_skips_garbage_and_other_workspaces(tmp_path):
     assert runs.book_of(tmp_path / "missing", "demo") == [] and runs.book_read(root, "../wf-1") is None
     with pytest.raises(ValueError):
         runs.book_write(root, "../evil", workspace="demo", inputs={}, chain="wf-1", now=T0)
+
+
+HOST = {"run_dir": str(runs.RUNS_ROOT / "wf-1"), "branch": "agent/wf-1", "primary": "chalicelab-workspace",
+        "repos": {"chalicelab-workspace": {"source": "/home/u/Documents/chalicelab-workspace", "base": "a" * 40}},
+        "checks": {"chalicelab-workspace": ["make test", 600]}, "containers_before": None,
+        "source_before": {"chalicelab-workspace": {"head": "a" * 40}}}
+
+
+def host_book(root, run_id="wf-1", **patch):
+    runs.book_write(root, run_id, workspace="cl", inputs={"nonce": "n", "x": 1}, chain="wf-1", now=T0, host=HOST)
+    return runs.book_read(root, run_id)
+
+
+def write_raw(root, run_id, d):
+    root.mkdir(parents=True, exist_ok=True)
+    (root / f"{run_id}.json").write_text(json.dumps({**d, "run_id": run_id}))
+
+
+def test_book_keeps_host_fields_and_rejects_damaged_ones(tmp_path):
+    e = host_book(tmp_path)
+    assert e["mode"] == "host" and e["host"]["repos"]["chalicelab-workspace"]["base"] == "a" * 40
+    assert "nonce" not in e["inputs"] and e["host"]["finalized_at"] is None and e["host"]["final"] is None
+    assert e["host"]["running_until"] == T0 + runs.options.CAO_KILL_SECONDS and e["host"]["started_at"] == T0
+    write_raw(tmp_path, "wf-ok", {**e, "host": {**e["host"], "remote_refs_before": "ab"}})
+    assert runs.book_read(tmp_path, "wf-ok") is not None
+    h = e["host"]
+    repo = h["repos"]["chalicelab-workspace"]
+    for bad in ({"repos": {"chalicelab-workspace": {**repo, "base": "HEAD"}}}, {"run_dir": "rel/path"},
+                {"run_dir": str(Path.home() / "Documents")}, {"run_dir": str(runs.RUNS_ROOT / "other")},
+                {"repos": {"chalicelab-workspace": {**repo, "source": "rel"}}},
+                {"branch": "main"}, {"branch": "agent/"}, {"running_until": float("nan")},
+                {"started_at": True}, {"finalized_at": "x"}, {"checks": {"a": ["c", 0]}},
+                {"checks": {"a": ["c", 1801]}}, {"checks": {"a": ["c", 1.5]}}, {"primary": "zz"}):
+        write_raw(tmp_path, "wf-2", {**e, "host": {**h, **bad}})
+        assert runs.book_read(tmp_path, "wf-2") is None, bad
+    write_raw(tmp_path, "wf-3", {**e, "mode": "other"})
+    assert runs.book_read(tmp_path, "wf-3") is None
+
+
+def test_running_mark_expires_by_clock_and_by_finalize(tmp_path):
+    e = host_book(tmp_path)
+    ru = e["host"]["running_until"]
+    assert runs.book_running(e, ru - 1) and not runs.book_running(e, ru)
+    with runs.lock(tmp_path):
+        got = runs.book_update(tmp_path, "wf-1", finalized_at=T0 + 1)
+    assert got["host"]["finalized_at"] == T0 + 1
+    assert not runs.book_running(runs.book_read(tmp_path, "wf-1"), T0 + 2)
+    assert runs.book_update(tmp_path, "nope", finalized_at=1) is None
+    assert not runs.book_running(entry("a", "a", 1), T0)                           # sổ box không có dấu đang chạy
+    with runs.lock(tmp_path):
+        runs.book_drop(tmp_path, "wf-1")
+        runs.book_drop(tmp_path, "wf-1")                                           # đã mất: không lỗi
+    assert runs.book_read(tmp_path, "wf-1") is None
+
+
+def test_open_questions_lists_every_chain():
+    entries = [entry("wf-a1", "wf-a1", 1), entry("wf-a2", "wf-a1", 2), entry("wf-b1", "wf-b1", 3),
+               entry("wf-c1", "wf-c1", 4)]
+    results = {"wf-a1": {"status": "escalated:step_timeout"}, "wf-a2": asked(), "wf-b1": asked("Câu khác?"),
+               "wf-c1": {"status": "approved"}}
+    got = runs.open_questions(entries, results.get)
+    assert [q["run_id"] for q in got] == ["wf-a2", "wf-b1"] and runs.open_questions([], results.get) == []
+
+
+def test_book_write_refuses_a_row_it_could_not_read_back(tmp_path):
+    host_book(tmp_path)
+    before = (tmp_path / "wf-1.json").read_text()
+    bad = {**HOST, "checks": {"a": ["c", 3600]}}
+    with pytest.raises(ValueError):
+        runs.book_write(tmp_path, "wf-1", workspace="cl", inputs={}, chain="wf-1", now=T0 + 5, host=bad)
+    assert (tmp_path / "wf-1.json").read_text() == before and runs.book_read(tmp_path, "wf-1") is not None
+    with pytest.raises(ValueError):
+        runs.book_write(tmp_path, "wf-new", workspace="cl", inputs={}, chain="wf-1", now=T0, host=bad)
+    assert not (tmp_path / "wf-new.json").exists()
+
+
+def test_book_update_refuses_a_row_it_could_not_read_back(tmp_path):
+    host_book(tmp_path)
+    before = runs.book_read(tmp_path, "wf-1")
+    for bad in ({"final": "done"}, {"running_until": None}, {"run_dir": "rel"}):
+        with runs.lock(tmp_path):
+            with pytest.raises(ValueError):
+                runs.book_update(tmp_path, "wf-1", **bad)
+        assert runs.book_read(tmp_path, "wf-1") == before
+
+
+def test_host_row_names_and_branch_must_be_the_runs(tmp_path):
+    e = host_book(tmp_path)
+    h = e["host"]
+    repo = h["repos"]["chalicelab-workspace"]
+    for bad in ({"repos": {"/home/u/linh-wt": repo}, "primary": "/home/u/linh-wt",
+                 "checks": {}}, {"repos": {"../x": repo}, "primary": "../x", "checks": {}},
+                {"repos": {".hidden": repo}, "primary": ".hidden", "checks": {}},
+                {"branch": "agent/other"}, {"git_global_before": 3}, {"acknowledged_at": "yes"},
+                {"acknowledged_at": True}):
+        write_raw(tmp_path, "wf-2", {**e, "host": {**h, **bad}})
+        assert runs.book_read(tmp_path, "wf-2") is None, bad
+    write_raw(tmp_path, "wf-2", {**e, "host": {**h, "git_global_before": "sha256:ab", "acknowledged_at": 1e6}})
+    assert runs.book_read(tmp_path, "wf-2") is not None

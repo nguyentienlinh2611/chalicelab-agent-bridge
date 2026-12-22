@@ -69,8 +69,11 @@ hình nào được nhận nên để mặc định của từng CLI.
   (đã che bí mật, 256 KiB cuối). Huỷ: `POST …/cancel`. Chạy tiếp sau sự cố: `POST …/resume`.
 - **Kết quả cấp run (`emit_output`) không được ghi sổ**; chỉ câu trả lời từng bước được giữ. Kịch bản của
   ta tự ghi `~/results/<run_id>.json`.
-- Kịch bản phải tất định (không đồng hồ, không số ngẫu nhiên) vì chạy tiếp là chạy lại từ đầu và CAO
-  phát lại kết quả đã ghi. `review_loop.py` qua bước kiểm (`validate`: pass, không cảnh báo).
+- Kịch bản phải tất định (không đồng hồ, không số ngẫu nhiên) vì chạy tiếp là chạy lại kịch bản từ đầu.
+  Lời gọi đã xong không chắc được phát lại từ sổ: resume của CAO chạy lại cả những lời gọi đã hoàn tất
+  (`workflow_journal.py:1376-1379`), tức chạy lại bước người làm dưới cùng một lần duyệt. Vì vậy **không bao giờ
+  `resume` một run `host`**: huỷ run rồi tạo run mới. Cổng cũng từ chối phiên người làm cho một bước đã chạy của run
+  đó. `review_loop.py` qua bước kiểm (`validate`: pass, không cảnh báo).
 
 **Authentication** (`src/…/security/auth.py`). API **tắt xác thực theo mặc định**. Có hai chế độ bật:
 IdP (JWKS, có ba phạm vi `cao:read`/`cao:write`/`cao:admin`) và token cục bộ `CAO_AUTH_LOCAL_TOKEN`
@@ -111,9 +114,15 @@ Hai điều cần biết:
    quyết định chờ Linh (mục 6).
 2. Route duyệt là HTTP và API không có xác thực, nên một agent trong hộp gọi được nó. Cổng này chặn nhầm
    lẫn, không chặn được agent cố ý. Thứ chặn push/merge/deploy thật sự là hộp: không khoá SSH, không
-   token GitHub, không đường mạng tới GitHub hay mạng nội bộ.
+   token GitHub, không đường mạng tới GitHub hay mạng nội bộ. Điều đó không áp cho người làm ở workspace `host`: nó
+   chạy ngoài hộp với đăng nhập GitHub của người vận hành, và không gì chặn cứng nó (`docs/threat-model.md`).
 
 ## 4. Ranh giới (CAO không cung cấp, ta tự dựng)
+
+Ở workspace `host` (chặng 2) người làm **không** chạy trong hộp: lớp bọc `claude` chuyển bước của nó sang cổng chạy
+lệnh ngoài hộp, và Claude Code chạy trên máy bằng tài khoản của Linh, nên ba lớp dưới đây không áp cho người làm đó.
+CAO, tmux, kịch bản và người soát vẫn ở trong hộp, dưới đúng ba lớp này. Xem `docs/architecture.md` (mục "Chế độ
+`host`") và `docs/threat-model.md` (mục "Chế độ `host`: KHÔNG cách ly").
 
 tmux và git worktree không phải ranh giới. Ba lớp, đều đã đo (lớp 3 được vá thêm ngày 09/12, xem cuối mục):
 
@@ -133,7 +142,7 @@ tmux và git worktree không phải ranh giới. Ba lớp, đều đã đo (lớ
 Hai điều đo được trái với dự tính:
 - Sandbox mặc định của Codex dùng bubblewrap và **không lồng được** trong hộp ("bwrap: No permissions to
   create a new namespace"). Phải bật `features.use_legacy_landlock = true`. Codex báo cờ này "deprecated
-  and will be removed soon": giữ nguyên Codex 0.155.1 cho tới khi có phương án khác (mục 6).
+  and will be removed soon": giữ nguyên Codex 0.155.1 cho tới khi có phương án khác (mục 6). Hộp mount bản đã ghim `STATE/codex/0.155.1-x86_64-unknown-linux-musl` (`CODEX_RELEASE` trong `deploy/box.py`), không phải `~/.local/bin/codex`: 0.177.4 làm CAO 2.6.0 không nhận ra lượt đã xong. Chép: `cp -a ~/.codex/packages/standalone/releases/0.155.1-x86_64-unknown-linux-musl ~/.local/share/chalicelab-agent-bridge/codex/`.
 - Sandbox của Codex cần quyền đọc thư mục gốc `/`, nên lớp Landlock của reviewer cho đọc cả hộp. Reviewer
   đọc được (không ghi được) token Claude và sổ CAO.
 
@@ -144,7 +153,8 @@ Năm điều về CAO và hai CLI đo được ngày 09/12, đều đã có lớ
 - **API của CAO không xác thực** và agent gọi được qua loopback. Lớp bọc chỉ cho nối TCP tới cổng proxy.
 - **CAO tự gọi `git`** trên thư mục làm việc (để tính `plan_id`), thừa hưởng `PATH` của nó. Repo do agent viết
   có thể khiến `git` chạy chương trình (`core.fsmonitor`, `filter.*`), nên `git` đứng đầu `PATH` trong hộp là bản
-  chạy dưới Landlock.
+  chạy dưới Landlock. Bản đó (và `~/.gitconfig` của hộp) đặt `safe.bareRepository=explicit`, nên một cây có
+  dạng repo trần trong repo hay trong bản để soát của `host` không được `git` tự nhận làm repo.
 - **CAO tự trả lời hộp thoại "tin thư mục này" của Codex**, và Codex khi đã tin thì nạp `.codex/config.toml`
   và `AGENTS.md` của repo. Máy chủ MCP khai trong tệp đó chạy ngoài sandbox lệnh của Codex. `box.py` ghim
   `.codex` và `.agents` của mỗi workspace thành thư mục rỗng chỉ đọc; cấu hình reviewer đặt

@@ -74,6 +74,27 @@ def load() -> dict | None:
     return {"token": d["token"], "user_id": d["user_id"], "chat_id": d["chat_id"]}
 
 
+LEVEL_NOTE = {"branch": "không push", "pr": "được push nhánh của run, mở PR, bình luận; không gộp"}
+
+
+def host_lines(show: dict) -> list[str]:
+    """Mức giao và gốc từng repo của kế hoạch `host` (lượt nối tiếp thêm đầu nhánh và số tệp chưa commit). Dùng chung
+    cho tin Telegram và lệnh duyệt ở terminal."""
+    level = show["deliver"]       # spec 18.3: nói đúng điều mức đó cho; mức lạ không bao giờ in "không push"
+    note = LEVEL_NOTE.get(level) if isinstance(level, str) else None
+    out = [f"Mức giao: {level} ({note or 'mức không rõ: đừng duyệt'})"]
+    for r in show["repos"]:
+        out.append(f"Repo {r['name']}: gốc {str(r['base'])[:12]}"
+                   + (f", đầu nhánh {str(r['head'])[:12]}, {r['uncommitted']} tệp chưa commit" if r["head"] else "")
+                   + (f"; tệp chỉ dẫn agent bị .gitignore: {', '.join(r['ignored_agent_files'])}"
+                      if r.get("ignored_agent_files") else ""))
+        if r.get("check"):      # mục 7: lệnh kiểm chạy ngoài hộp bằng quyền của Linh, nên là thứ được duyệt
+            cmd, limit = r["check"]
+            out.append(f"Lệnh kiểm của {r['name']} (chạy ngoài hộp, bằng quyền của Linh): "
+                       f"{runs.plain_line(str(cmd))[:200]}, hạn {limit} giây")
+    return out
+
+
 def plan_text(ref: str, show: dict) -> str:
     """Chữ của tin, chỉ từ `show` của tệp chờ duyệt. Câu về model và hạn giờ như lệnh duyệt ở terminal."""
     def say(v: object) -> str:
@@ -83,7 +104,12 @@ def plan_text(ref: str, show: dict) -> str:
     lines = [
         f"Kế hoạch chờ duyệt: {ref}",
         f"Workspace: {s['workspace']}",
-        f"Commit gốc: {s['head']}, {s['uncommitted_files']} tệp chưa commit",
+    ]
+    if s.get("mode") == "host":  # thứ Linh duyệt ở `host` là gốc của từng repo; `head` cấp trên chỉ để đếm khoá
+        lines += host_lines(s)
+    else:
+        lines.append(f"Commit gốc: {s['head']}, {s['uncommitted_files']} tệp chưa commit")
+    lines += [
         f"Người làm (Claude): model {say(s['executor_model'])}, mức suy luận {say(s['executor_effort'])}",
         f"Người soát (Codex): model {say(s['reviewer_model'])}, mức suy luận {say(s['reviewer_effort'])}",
         f"Tối đa {s['max_rounds']} vòng, hạn mỗi bước {s['step_timeout_seconds']} giây: "
@@ -95,6 +121,11 @@ def plan_text(ref: str, show: dict) -> str:
     if s["abandons"]:
         lines += ["", f"Run mới này bỏ dở câu hỏi đang mở của run {s['abandons']}."]
     lines += ["", "Mục tiêu:", s["objective"], "", "Tiêu chí nghiệm thu:", s["criteria"]]
+    hint = s.get("plan_hint")       # tệp chờ duyệt cũ không có khoá này
+    if isinstance(hint, list) and hint:   # spec 17.1: chỉ là gợi ý, không chặn
+        lines += ["", "Gợi ý (không chặn): các dòng dưới đây của mục tiêu hay tiêu chí có vẻ đòi một việc run này không "
+                  "được làm (push hay ghi lên GitHub khi mức giao là branch; gộp ở mọi mức). Run có thể dừng giữa chừng "
+                  "vì thế; cân nhắc sửa lời giao hoặc đổi mức giao:", *(runs.plain_line(str(h)) for h in hint)]
     return runs.plain("\n".join(lines))
 
 
@@ -137,6 +168,25 @@ def split(text: str, limit: int = LIMIT) -> list[str]:
         if len(str(len(parts))) <= len(str(n)):
             return [f"(phần {i}/{len(parts)})\n{p}" for i, p in enumerate(parts, 1)]
         n = len(parts)
+
+
+def notify_text(text: str) -> bool:
+    """Gửi một tin chữ trơn (cảnh báo) tới cuộc trò chuyện đã ghi danh, không nút, cùng trần SEND_SECONDS.
+    False nếu chưa ghi danh, Telegram lỗi hay hết giờ."""
+    conf = load()
+    if conf is None:
+        return False
+    deadline = time.monotonic() + SEND_SECONDS
+    try:
+        for part in split(runs.plain(text)):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            api(conf["token"], "sendMessage", {"chat_id": conf["chat_id"], "text": part,
+                                               "link_preview_options": {"is_disabled": True}}, timeout=left)
+    except TelegramError:
+        return False
+    return True
 
 
 def notify_plan(ref: str, show: dict) -> bool:

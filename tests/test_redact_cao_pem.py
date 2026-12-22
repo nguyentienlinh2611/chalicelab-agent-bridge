@@ -101,3 +101,23 @@ def test_long_base64_without_an_end_line_is_linear(text):
     t0 = time.perf_counter()
     redact(text)
     assert time.perf_counter() - t0 < 1.0
+
+
+def test_userinfo_in_urls_is_masked():
+    """N7: tên khoá cấu hình như url.https://u:pass@h/.insteadof mang mật khẩu trong địa chỉ."""
+    out = redact("url.https://x-access-token:abcd1234@github.com/.insteadof and ssh://git:pw@h:22/r")
+    assert "abcd1234" not in out and ":pw@" not in out and "https://***@github.com/" in out
+
+
+def test_userinfo_after_a_digit_is_masked():
+    """Mục 5: `\\b` không có giữa chữ số và chữ cái, nên một scheme dính sau chữ số từng lọt."""
+    out = redact("x=1https://bob:hunter2@h.example/ and 9git+ssh://u:pw@h/")
+    assert "hunter2" not in out and ":pw@" not in out and "https://***@h.example/" in out
+
+
+def test_telegram_bot_tokens_are_hidden():
+    token = "123456789" + ":" + "AA" + "b" * 33                  # ghép lúc chạy: tệp nguồn không mang dạng token
+    assert redact(f"bot {token} end") == "bot [REDACTED] end"
+    assert redact(f"https://api.telegram.org/bot{token}/getMe") == "https://api.telegram.org/bot[REDACTED]/getMe"
+    for t in ("12345:AA" + "b" * 33, "123456789:AB" + "b" * 33, "123456789:AA" + "b" * 20):
+        assert redact(t) == t
