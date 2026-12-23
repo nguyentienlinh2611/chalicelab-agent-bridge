@@ -29,13 +29,17 @@ INPUT_BUDGET = 32_768 - 512     # CAO từ chối input quá 32.768 byte; chừa
 QUESTION_MAX = 1000             # như deploy/box/workflows/review_loop.py
 _REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")   # như gateway.NAME: không "/", không bắt đầu bằng "."
 _PLAN = re.compile(r"plan-v2:[0-9a-f]{64}")
-_MAX_FILE = 1_000_000
+_MAX_FILE = 5_000_000
 # Ngân sách một dòng sổ run, dưới trần đọc: dòng quá _MAX_FILE thì book_read bỏ nó, và mọi lớp bảo vệ `host` dựa vào
 # dòng sổ (cổng xác nhận, ẩn màn hình người làm, `finish`) thành mở (C1). Nên ghi thì từ chối trước.
-BOOK_MAX = 800_000
+# 4 triệu byte: tám repo mang hai băm cấu hình tới rundir.CONFIG_BYTES_MAX mỗi repo (~2 triệu byte) đã ở dòng lúc nộp.
+# Không chia trần băm đó cho số repo: cấu hình thật đo được ~10,8 KB mỗi repo, sát 100 KB / 8, và khoá quá trần bị gộp
+# làm lúc chốt báo đổi cấu hình sai rồi không gọi origin.
+BOOK_MAX = 4_000_000
 # book_write chừa chỗ này cho mọi lần ghi sau của gateway (finalized_at, bảng chốt tối thiểu, push_warned_at,
 # acknowledged_at): một dòng ghi sát BOOK_MAX từng làm finalized_at không ghi được, run không bao giờ được chốt (N2).
-BOOK_RESERVE = 65_536
+# Bảng tối thiểu của tám repo ở trần (PR, tên check hỏng, lần ghi GitHub) đo được chừng 700 KB (finalize._SMALL).
+BOOK_RESERVE = 1_000_000
 _HEX40 = re.compile(r"[0-9a-f]{40}")
 # Thư mục run của workspace `host`; `clean` xoá theo nó nên `_book_ok` đòi đúng RUNS_ROOT/<chuỗi>.
 RUNS_ROOT = Path.home() / "Documents" / "chalicelab-runs"

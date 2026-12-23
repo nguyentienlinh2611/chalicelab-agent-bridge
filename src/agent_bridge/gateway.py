@@ -451,7 +451,9 @@ def _unreadable_rows() -> list[str]:
 
 _SLOTS = threading.BoundedSemaphore(3)  # ponytail: trần số sandbox chạy cùng lúc; đủ cho một người dùng
 # Mục 3: commit graph và tệp graft (GIT_GRAFT_FILE=/dev/null ở `_sandbox`) có thể nói dối về tổ tiên: tắt cả hai.
-GIT = ["git", "--no-pager", "-c", "core.quotepath=off", "-c", "core.commitGraph=false"]
+# advice.graftFileDeprecated: git mới in lời nhắc về tệp graft vào stderr, mà `_sandbox` trộn vào đầu ra (diff).
+GIT = ["git", "--no-pager", "-c", "core.quotepath=off", "-c", "core.commitGraph=false",
+       "-c", "advice.graftFileDeprecated=false"]
 
 
 def _sandbox(ws: Path, argv: list[str], limit: int = 400_000, timeout: int = 10, env: dict | None = None) -> str:
@@ -1754,6 +1756,9 @@ def get_workflow_result(*, run_id: str) -> dict:
     explains escalated:unverified; warning is set when something was pushed to origin during a run that was not
     allowed to push, and when the server found a broken delivery rule; a run that ended without its own result has
     closed_by_server, what the server recorded when it closed the run.
+    The lists of a repository may be cut (the more repositories a run has, the shorter they are): truncated names what
+    was cut (commits, uncommitted, agent_files, diff_stat, config_changed), so the number of entries left is then not
+    the total; [] means nothing was cut and null that this is unknown.
     violations holds, for each repository of the run, the two delivery rules the server checks itself when it closes
     the run (warning and violations_note name the repository): merged_pr (a pull
     request of the run's branch is merged, or is open with auto-merge enabled: that entry has auto_merge true) and
@@ -1872,7 +1877,7 @@ def _book_over_box(shown: dict, f: dict, approved: dict) -> dict:
     for n, spec in approved.items():
         row = rows.get(n) if rows is not None and isinstance(rows.get(n), dict) else {}
         out["repos"][n] = {"base": spec["base"], **{k: row.get(k) for k in ("head", "commits", "diff_stat",
-                                                                             "uncommitted", "removed")},
+                                                                             "uncommitted", "removed", "truncated")},
                            "check": (box.get(n) or {}).get("check") if isinstance(box.get(n), dict) else None}
     files = [rows[n].get("agent_files") if rows is not None and isinstance(rows.get(n), dict) else None
              for n in approved]
@@ -2040,6 +2045,9 @@ _READ_HOST = (f't=$({_HG} cat-file -t "$1" 2>/dev/null) || {{ echo N; exit 0; }}
               '*) echo N;; esac')
 
 
+UNCHANGED_NOTE = "no commits in this repository during the run; its worktree was removed"
+
+
 def _host_repo(workspace: str, cfg: dict, repo: str) -> tuple[Path, list[dict]]:
     """Thư mục .git của repo thật và các dòng sổ `host` của workspace."""
     h = _hcfg(workspace, cfg)
@@ -2056,9 +2064,27 @@ def _host_default(rows: list[dict], repo: str) -> tuple[str, str]:
     raise Refused("no run yet on this workspace: pass the refs (origin/main, agent/<run_id>, or a commit of them)")
 
 
-def _pin_refs(gitdir: Path, repo: str, rows: list[dict], wanted: list[str]) -> list[str]:
-    """SHA của từng ref được hỏi, hoặc Refused "ref not allowed". Nhận: origin/main, agent/<chuỗi> của sổ workspace
-    này, gốc ghi trong sổ, và một SHA 40 hex là tổ tiên của một trong các ref đó."""
+def _removed_base(rows: list[dict], repo: str, branch: str) -> str:
+    """Gốc của `repo` khi nhánh `branch` không còn vì lúc chốt run nó không có commit nào (bảng chốt ghi `removed`).
+    Xét dòng mới nhất của chuỗi có repo này. Mọi trường hợp khác (như nhánh đã xoá bằng `clean`) là "ref not
+    allowed"; bảng chốt không có hàng repo (bảng tối thiểu) thì nói là không biết, không đoán."""
+    host = next((e["host"] for e in reversed(rows)
+                 if e["host"]["branch"] == branch and repo in e["host"]["repos"]), None)
+    final = host.get("final") if host is not None else None
+    if isinstance(final, dict):
+        table = final.get("repos")
+        if not isinstance(table, dict):
+            raise Refused("ref not allowed: the branch is not there and the closing table of its run has no repository "
+                          "rows, so whether it was removed because it had no commits is unknown")
+        if isinstance(table.get(repo), dict) and table[repo].get("removed") is True:
+            return host["repos"][repo]["base"]
+    raise Refused("ref not allowed")
+
+
+def _pin_refs(gitdir: Path, repo: str, rows: list[dict], wanted: list[str]) -> tuple[list[str], dict]:
+    """(SHA của từng ref được hỏi, phần thêm vào câu trả lời), hoặc Refused "ref not allowed". Nhận: origin/main,
+    agent/<chuỗi> của sổ workspace này, gốc ghi trong sổ, và một SHA 40 hex là tổ tiên của một trong các ref đó. Nhánh
+    đã gỡ vì không có commit được đọc ở gốc của nó, và phần thêm là `note` nói điều đó."""
     names = {"origin/main": "refs/remotes/origin/main",
              **{e["host"]["branch"]: f"refs/heads/{e['host']['branch']}" for e in rows}}
     bases = {e["host"]["repos"][repo]["base"] for e in rows if repo in e["host"]["repos"]}
@@ -2067,12 +2093,14 @@ def _pin_refs(gitdir: Path, repo: str, rows: list[dict], wanted: list[str]) -> l
     order = list(names)
     got = _sandbox(gitdir, ["sh", "-c", _RESOLVE, "sh", *(names[n] for n in order)], env=HGIT_ENV).split("\n")
     tips = {n: sha for n, sha in zip(order, got) if SHA.fullmatch(sha)}
-    out = []
+    out, extra = [], {}
     for w in wanted:
         if w in names:
-            if w not in tips:
-                raise Refused("ref not allowed")   # nhánh đã bị xoá (clean), hay chưa có origin/main
-            out.append(tips[w])
+            if w in tips:
+                out.append(tips[w])
+            else:                               # nhánh đã bị xoá, hay chưa có origin/main
+                out.append(_removed_base(rows, repo, w))
+                extra = {"note": UNCHANGED_NOTE}
         elif w in bases or w in tips.values():
             out.append(w)
         elif _sandbox(gitdir, ["sh", "-c", _ANCESTOR, "sh", w, *sorted(set(tips.values()) | bases)],
@@ -2080,7 +2108,7 @@ def _pin_refs(gitdir: Path, repo: str, rows: list[dict], wanted: list[str]) -> l
             out.append(w)
         else:
             raise Refused("ref not allowed")
-    return out
+    return out, extra
 
 
 @tool(read_only=True, title="Git diff")
@@ -2091,18 +2119,19 @@ def get_git_diff(*, workspace: str, repo: str = "", base: str = "", head: str = 
     repo is required (one of the workspace's repos from list_workspaces), and base and head may only be origin/main,
     agent/<run_id> of a run of this workspace, a base commit of one of its runs, or a 40-hex commit that is an
     ancestor of one of those; base defaults to the base commit and head to the branch of the latest run. Only
-    committed content is compared."""
+    committed content is compared. When a run made no commit in a repository, its branch there was removed when the
+    run closed: the base commit is used in its place and note says so."""
     ws, cfg = _ws(workspace)
     if _is_host(cfg):
         gitdir, rows = _host_repo(workspace, cfg, repo)
         if not base or not head:
             dbase, dhead = _host_default(rows, repo)
             base, head = base or dbase, head or dhead
-        bsha, hsha = _pin_refs(gitdir, repo, rows, [base, head])
+        (bsha, hsha), extra = _pin_refs(gitdir, repo, rows, [base, head])
         text = _sandbox(gitdir, [*HGIT, "diff", "--no-ext-diff", "--no-textconv", "--text",
                                  *(["--stat"] if stat_only else []), bsha, hsha, "--"], env=HGIT_ENV)
         return {"workspace": workspace, "repo": repo, "base": base, "head": head, "base_sha": bsha, "head_sha": hsha,
-                **_page(text, offset)}
+                **extra, **_page(text, offset)}
     if repo:
         raise Refused("repo is used only on host workspaces")
     base, head = base or "HEAD~1", head or "HEAD"
@@ -2143,7 +2172,9 @@ def read_workspace_file(*, workspace: str, repo: str = "", ref: str = "", path: 
     On a "box" workspace repo and ref must be empty. On a "host" workspace repo is required (see list_workspaces)
     and only committed content is read, at ref: origin/main, agent/<run_id> of a run of this workspace, a base commit
     of one of its runs, or a 40-hex commit that is an ancestor of one of those (default: the branch of the latest
-    run). Files that were never committed cannot be read. A directory listing marks subdirectories with "/"."""
+    run). Files that were never committed cannot be read. A directory listing marks subdirectories with "/". When a
+    run made no commit in a repository, its branch there was removed when the run closed: the base commit is read
+    in its place and note says so."""
     ws, cfg = _ws(workspace)
     parts = Path(path or ".").parts
     if not path or "\x00" in path or Path(path).is_absolute() or ".." in parts or len(path) > 400:
@@ -2151,7 +2182,7 @@ def read_workspace_file(*, workspace: str, repo: str = "", ref: str = "", path: 
     if _is_host(cfg):
         gitdir, rows = _host_repo(workspace, cfg, repo)
         ref = ref or _host_default(rows, repo)[1]
-        (sha,) = _pin_refs(gitdir, repo, rows, [ref])
+        (sha,), extra = _pin_refs(gitdir, repo, rows, [ref])
         rel = "/".join(p for p in parts if p not in ("", "."))
         kind, _, body = _sandbox(gitdir, ["sh", "-c", _READ_HOST, "sh", f"{sha}:{rel}"], env=HGIT_ENV).partition("\n")
         if kind == "T":   # mode loại sha\ttên, cách nhau bởi NUL
@@ -2163,7 +2194,7 @@ def read_workspace_file(*, workspace: str, repo: str = "", ref: str = "", path: 
             body = "\n".join(sorted(items))
         elif kind != "B":
             raise Refused("no such file or directory at that ref")
-        return {"workspace": workspace, "repo": repo, "ref": ref, "path": path, **_page(body, offset)}
+        return {"workspace": workspace, "repo": repo, "ref": ref, "path": path, **extra, **_page(body, offset)}
     if repo or ref:
         raise Refused("repo and ref are used only on host workspaces")
     text = _sandbox(ws, ["python3", "-I", "-S", "-c", READ_PY, path, "400000"])
@@ -2334,6 +2365,8 @@ _PARTS = {"head": "commit đang mở", "branch": "nhánh đang mở", "status": 
           "tracking": "ref theo dõi origin (refs/remotes, như origin/main)",
           "config": "cấu hình git của repo (.git/config và tệp include)",
           "unreadable": "không đọc được", "no_record_before": "không có bản ghi trước run"}
+_CUT_LISTS = {"commits": "danh sách commit", "uncommitted": "danh sách tệp chưa commit",
+              "agent_files": "danh sách tệp chỉ dẫn agent đã đổi", "config_changed": "danh sách khoá cấu hình đã đổi"}
 _KEPT = {finalize.KEPT_RUNNING: "phiên người làm còn chạy", finalize.KEPT_UNREADABLE: "không đọc được bảng đầu nhánh",
          finalize.KEPT_ASKED: "kịch bản yêu cầu giữ", finalize.KEPT_QUESTION: "run dừng để hỏi anh",
          finalize.KEPT_CONTINUATION: "lượt nối tiếp kết thúc mà chưa được duyệt"}
@@ -2400,12 +2433,22 @@ def _final_lines(e: dict) -> list[str]:
         out.append("Không đọc được bảng đầu nhánh.")
     for name, r in (f.get("repos") or {}).items():
         head = (r.get("head") or "?")[:12]
-        out.append(f"Repo {name}: gốc {str(r.get('base'))[:12]}, đầu nhánh {head}, {len(r.get('commits') or [])} "
-                   f"commit, {len(r.get('uncommitted') or [])} tệp chưa commit; worktree "
+        # None: bảng chốt cũ (hay sổ bị sửa), không biết danh sách nào bị cắt
+        cut = [x for x in r["truncated"] if isinstance(x, str)] if isinstance(r.get("truncated"), list) else None
+        more = {k: "+" if k in (cut or []) else "" for k in ("commits", "uncommitted")}
+        out.append(f"Repo {name}: gốc {str(r.get('base'))[:12]}, đầu nhánh {head}, "
+                   f"{len(r.get('commits') or [])}{more['commits']} commit, "
+                   f"{len(r.get('uncommitted') or [])}{more['uncommitted']} tệp chưa commit; worktree "
                    + ("đã gỡ." if r.get("removed") else "còn."))
         out += [f"  commit {c[:12]}{c[40:]}" for c in r.get("commits") or []]
         out += [f"  chưa commit: {_line(x)}" for x in r.get("uncommitted") or []]
         out += [f"  tệp chỉ dẫn agent đã đổi: {_line(x)}" for x in r.get("agent_files") or []]
+        keys = (f.get("config_changed") or {}).get(name) or []
+        out += [f"  {said} bị cắt ở {len((keys if k == 'config_changed' else r.get(k)) or [])} mục, còn nữa."
+                for k, said in _CUT_LISTS.items() if k in (cut or [])]
+        out += ["  diff --stat bị cắt, còn nữa."] if "diff_stat" in (cut or []) else []
+        if cut is None and any(r.get(k) for k in ("commits", "uncommitted", "agent_files")):
+            out.append("  không rõ các danh sách trên có bị cắt không (bảng chốt cũ).")
     for name, v in (f.get("remote_branch") or {}).items():
         out.append(f"Nhánh {h['branch']} của {name} trên origin: {_REMOTE.get(v, v)}.")
     if "kept_worktrees" in f:

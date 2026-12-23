@@ -4942,3 +4942,82 @@ def test_an_unprefixed_skipped_origin_warning_is_about_the_primary_only(host_sta
     _set_final(run.id, repos={}, remote_refs_changed=None, warnings=[finalize.REMOTE_SKIPPED])
     said = [x for x in gateway._final_lines(runs.book_read(gateway.BOOK, run.id)) if "không liên hệ origin" in x]
     assert len(said) == 1 and said[0].startswith(f"{one}: ")
+
+
+def test_a_cut_list_is_said_at_finish_and_to_chatgpt(host_state):
+    hs = host_state
+    run = started_host_run(hs)
+    result(run.id, status="approved", mode="host")
+    cao_state(hs, run.id, "completed")
+    row = {"base": hs.first_base, "head": "c" * 40, "commits": ["c" * 40 + " x"] * 25, "diff_stat": "",
+           "uncommitted": ["u"] * 3, "agent_files": [], "removed": False, "truncated": ["commits", "diff_stat"]}
+
+    def said(r):
+        _set_final(run.id, repos={WS: r}, warnings=[], remote_refs_changed={WS: False})
+        out = gateway.get_workflow_result(run_id=run.id)["result"]["repos"][WS]
+        return "\n".join(gateway._final_lines(runs.book_read(gateway.BOOK, run.id))), out
+    text, out = said(row)
+    assert out["truncated"] == ["commits", "diff_stat"]
+    assert "25+ commit, 3 tệp chưa commit" in text
+    assert "danh sách commit bị cắt ở 25 mục, còn nữa" in text and "diff --stat bị cắt, còn nữa" in text
+    assert "danh sách tệp chưa commit bị cắt" not in text
+    text, out = said({**row, "truncated": []})
+    assert out["truncated"] == [] and "bị cắt" not in text and "25 commit," in text
+    text, out = said({k: v for k, v in row.items() if k != "truncated"})          # bảng chốt cũ: không biết
+    assert out["truncated"] is None and "không rõ các danh sách" in text
+    text, out = said({**row, "truncated": 5})                                     # sổ người làm ghi được
+    assert "không rõ các danh sách" in text
+    assert "truncated" in gateway.get_workflow_result.__doc__
+
+
+def test_unchanged_repo_tools_after_close(host_state_multi):
+    """Repo không có commit nào: lúc chốt worktree và nhánh bị gỡ. Diff của nó rỗng, tệp đọc ở commit gốc, và câu trả
+    lời nói vì sao."""
+    hs = host_state_multi(2)
+    one, two = MULTI[:2]
+    run = started_host_run(hs)
+    put(run.worktree, {"work.txt": "w\n"}, "agent work")
+    open_ = gateway.get_git_diff(workspace="cl", repo=two)
+    assert open_["text"] == "" and "note" not in open_          # run còn mở: nhánh còn
+    result(run.id, status="approved", mode="host")
+    cao_state(hs, run.id, "completed")
+    f = finalize.finalize(gateway.BOOK, run.id, now=hs.clock.now, result_of=gateway._result_file)
+    assert f["repos"][two]["removed"] is True and f["repos"][one]["removed"] is False
+    base = hs.repos[two].base
+    for kw in ({}, {"base": run.branch}, {"head": run.branch}, {"base": run.branch, "head": run.branch},
+               {"stat_only": True}):
+        out = gateway.get_git_diff(workspace="cl", repo=two, **kw)
+        assert (out["text"], out["base_sha"], out["head_sha"], out["note"]) == ("", base, base, gateway.UNCHANGED_NOTE), kw
+    for kw in ({}, {"ref": run.branch}):
+        out = gateway.read_workspace_file(workspace="cl", repo=two, path="README.md", **kw)
+        assert (out["text"], out["note"]) == (f"{two}\n", gateway.UNCHANGED_NOTE), kw
+    assert "note" not in gateway.get_git_diff(workspace="cl", repo=one)
+    assert "note" not in gateway.get_git_diff(workspace="cl", repo=two, base=base, head=base)
+    assert "note" not in gateway.read_workspace_file(workspace="cl", repo=two, ref=base, path="README.md")
+
+    def refused(match="ref not allowed"):
+        for call in (lambda: gateway.get_git_diff(workspace="cl", repo=two),
+                     lambda: gateway.read_workspace_file(workspace="cl", repo=two, ref=run.branch, path="README.md")):
+            with pytest.raises(gateway.Refused, match=match) as e:
+                call()
+        return str(e.value)
+    final = runs.book_read(gateway.BOOK, run.id)["host"]["final"]
+    kept = {**final, "repos": {**final["repos"], two: {**final["repos"][two], "removed": False}}}
+    _set_final(run.id, **kept)                          # nhánh mất mà bảng không nói đã gỡ (như sau `clean`)
+    assert "unknown" not in refused()
+    _set_final(run.id, repos=None)                      # bảng tối thiểu: không biết, không đoán
+    assert "unknown" in refused()
+    _set_final(run.id, repos=final["repos"])
+    # lượt nối tiếp của chuỗi: dòng mới nhất có repo này quyết định, không phải dòng cũ
+    row = runs.book_read(gateway.BOOK, run.id)
+    later = {**row["host"], "final": kept, "started_at": hs.clock.now + 1}
+    with runs.lock(gateway.BOOK):
+        runs.book_write(gateway.BOOK, "wf-later", workspace="cl", inputs=row["inputs"], chain=run.id,
+                        now=hs.clock.now + 1, host=later)
+        runs.book_update(gateway.BOOK, "wf-later", final=kept, finalized_at=hs.clock.now + 1)
+    assert "unknown" not in refused()
+
+
+def test_the_git_tools_explain_the_unchanged_repo():
+    for fn in (gateway.get_git_diff, gateway.read_workspace_file):
+        assert "made no commit" in " ".join(fn.__doc__.split())

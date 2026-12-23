@@ -403,13 +403,36 @@ def _swap(item: str, new_fd: int, review_fd: int, priv: int, trash: list[str]) -
             trash.append(old)
 
 
+def _drop_others(review_fd: int, keep: set[str], priv: int, trash: list[str]) -> None:
+    """Dời mọi mục của `review/` ngoài `keep` sang PRIVATE (rename không đi theo symlink). Dời hết những gì dời được
+    rồi mới báo mục không dời được."""
+    stuck = False
+    for item in os.listdir(review_fd):
+        if item in keep:
+            continue
+        old = f"old-{secrets.token_hex(8)}"
+        try:
+            os.rename(item, old, src_dir_fd=review_fd, dst_dir_fd=priv)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            stuck = True
+        else:
+            trash.append(old)
+    if stuck:
+        raise Refused("an old review copy could not be removed")
+
+
 def snapshot(entry: dict, ws_dir: Path) -> dict:
     """Ghi `review/<repo>/` (nội dung đúng commit đầu nhánh run), `review/<repo>.diff` (base..head, tối đa `DIFF_MAX`
     byte rồi dòng `[cut]`) và `review/<repo>.commits` cho mọi repo của run.
 
     Mọi thứ được dựng trong `PRIVATE/<run>.d/export-<ngẫu nhiên>` trước; chỉ khi cả bộ dựng xong mới đổi chỗ vào
     `review/`: bản cũ đổi tên sang PRIVATE (rename không đi theo symlink: một symlink chỉ bị dời đi) rồi mới bị xoá ở
-    đó, bản mới đổi tên vào chỗ (R28). Hỏng hay quá trần giữa chừng: `review/` như cũ, bản dựng dở bị xoá."""
+    đó, bản mới đổi tên vào chỗ (R28). Hỏng hay quá trần giữa chừng: `review/` như cũ, bản dựng dở bị xoá.
+
+    Sau khi bản mới đã vào chỗ, mọi mục khác trong `review/` (bản của repo ngoài run này) cũng dời đi như vậy. Mục
+    không dời được thì việc hỏng: người soát không được đọc nó như bản hiện tại."""
     host, run_id = entry["host"], entry["run_id"]
     if not isinstance(entry.get("workspace"), str) or not rundir._NAME.fullmatch(entry["workspace"]):
         raise Refused("the workspace directory is not safe")
@@ -455,9 +478,10 @@ def snapshot(entry: dict, ws_dir: Path) -> dict:
                                "submodules": [runs.plain_line(f) for f in exported["submodules"]][:rundir.LIST_MAX]}
             rfd = _review_fd(ws_dir)
             try:
-                for name, _, _ in plan:
-                    for item in (name, f"{name}.diff", f"{name}.commits"):
-                        _swap(item, wfd, rfd, priv, trash)
+                mine = [item for name, _, _ in plan for item in (name, f"{name}.diff", f"{name}.commits")]
+                for item in mine:
+                    _swap(item, wfd, rfd, priv, trash)
+                _drop_others(rfd, set(mine), priv, trash)
             finally:
                 os.close(rfd)
         finally:

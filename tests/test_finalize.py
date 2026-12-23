@@ -1510,7 +1510,7 @@ def test_run_book_refuses_a_row_over_its_budget(env):
     before = path.read_bytes()
     assert runs.BOOK_MAX < runs._MAX_FILE
     with runs.lock(env.book), pytest.raises(ValueError):
-        runs.book_update(env.book, "wf-1", final={"memory_changed": ["x" * 1000] * 1000})
+        runs.book_update(env.book, "wf-1", final={"memory_changed": ["x" * 1000] * 5000})
     assert path.read_bytes() == before and runs.book_read(env.book, "wf-1") is not None
 
 
@@ -1591,7 +1591,7 @@ def test_a_row_at_the_write_limit_still_takes_every_gateway_write(env, monkeypat
     push_warned_at và acknowledged_at luôn ghi được; không có dòng nào kẹt ở "chưa chốt"."""
     size = _row_at_write_limit(env, "wf-1")
     assert runs.BOOK_MAX - runs.BOOK_RESERVE - 20 < size <= runs.BOOK_MAX - runs.BOOK_RESERVE
-    monkeypatch.setattr(finalize, "_memory_changed", lambda host: [f"{i:03d}" + "m" * 400 for i in range(200)])
+    monkeypatch.setattr(finalize, "_memory_changed", lambda host: [f"{i:04d}" + "m" * 400 for i in range(3000)])
     f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
     assert f["error"] == "final_too_large"
     with runs.lock(env.book):
@@ -2742,3 +2742,144 @@ def test_the_origin_round_only_gets_what_is_left_of_the_finalize_budget(env, mon
     monkeypatch.setattr(finalize, "FINALIZE_BUDGET", 3)
     fin(env, "wf-1")
     assert len(given) == 2 and all(0 < t <= 3 < finalize.REMOTE_REFS_TIMEOUT for t in given), given
+
+
+# ---------------------------------------------------------------- tám repo: trần của bảng chốt và cỡ dòng sổ
+
+def test_clean_row_divides_its_caps_by_the_number_of_repos():
+    row = {"commits": ["c"] * 200, "uncommitted": ["u"] * 66, "agent_files": ["a"] * 67,
+           "diff_stat": "s" * 30_000}
+    one = finalize._clean_row(row)
+    assert (len(one["commits"]), one["truncated"]) == (200, ["commits", "diff_stat"])   # 200: rundir đã cắt
+    three = finalize._clean_row(row, 3)
+    assert (len(three["commits"]), len(three["uncommitted"]), len(three["agent_files"])) == (66, 66, 66)
+    assert three["truncated"] == ["agent_files", "commits", "diff_stat"]
+    assert len(three["diff_stat"]) == finalize.STAT_MAX // 3 + len(finalize.CUT)
+    eight = finalize._clean_row(row, 8)
+    assert (len(eight["commits"]), len(eight["uncommitted"]), len(eight["agent_files"])) == (25, 25, 25)
+    assert eight["truncated"] == ["agent_files", "commits", "diff_stat", "uncommitted"]
+    assert len(eight["diff_stat"]) == 5000 + len(finalize.CUT)                           # sàn
+    assert finalize._clean_row({"commits": ["c"] * 25, "diff_stat": " a | 1 +\n"}, 8)["truncated"] == []
+    cut = " a | 1 +\n ...\n 300 files changed\n"                  # git đã bỏ bớt tệp (--stat-count)
+    assert finalize._clean_row({"diff_stat": cut}, 8)["truncated"] == ["diff_stat"]
+
+
+def test_config_changed_is_divided_by_the_repos_and_says_so(env):
+    env.start("wf-1", repos=TWO)
+    for i in range(130):
+        git(env.repos["second"].source, "config", f"x.k{i:03d}", "1")
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert len(f["config_changed"]["second"]) == 100
+    assert f["repos"]["second"]["truncated"] == ["config_changed"] and f["repos"]["source"]["truncated"] == []
+
+
+def _digest(prefix: str, extra: int = 0) -> dict:
+    """Phần `config` ở cỡ trần, tên khoá ngắn: tỉ lệ byte lưu trên byte đếm xấu nhất."""
+    cfg = {f"{prefix}.{i:x}".encode(): [b"v"] for i in range(rundir.CONFIG_BYTES_MAX // 24 + extra)}
+    return rundir._config_digest(cfg)
+
+
+FAKE_BASE = "b" * 40
+
+
+def _eight_host(tmp_path, run_id="wf-8"):
+    """Dòng sổ `host` tám repo (đường dẫn giả: rundir được vá), mọi số đo "trước run" ở cỡ lớn nhất."""
+    digest = _digest("a")
+    assert "…" in digest
+    repos = {n: {"source": str(tmp_path / "linh" / "Documents" / f"repo-{n}"), "base": FAKE_BASE} for n in EIGHT}
+    state = {"head": "c" * 40, "branch": "refs/heads/" + "f" * 100, "status": "sha256:" + "0" * 64,
+             "refs": "0" * 64, "tracking": "0" * 64, "gitdir": "0" * 64, "config": digest}
+    return {"repos": repos, "primary": EIGHT[0], "run_dir": str(runs.RUNS_ROOT / run_id), "branch": f"agent/{run_id}",
+            "checks": {EIGHT[0]: ["x" * 2000, 1800]}, "source_before": dict.fromkeys(EIGHT, state),
+            "containers_before": ["c" * 64] * 100,
+            "remote_refs_before": dict.fromkeys(EIGHT, "0" * 64), "remote_main_before": dict.fromkeys(EIGHT, "1" * 40),
+            "git_global_before": dict.fromkeys(EIGHT, "sha256:" + "0" * 64),
+            "git_global_keys_before": dict.fromkeys(EIGHT, digest)}
+
+
+def _write_eight(env, objective="o" * 32_000):
+    host = _eight_host(env.tmp)
+    runs.book_write(env.book, "wf-8", workspace="cl", inputs={"objective": objective, "deliver": "pr"},
+                    chain="wf-8", now=T, host=host)
+    return host, (env.book / "wf-8.json").stat().st_size
+
+
+def _everything_at_its_cap(monkeypatch, host):
+    """Mọi thứ `finalize` đọc trả về ở trần của nó, qua đúng các hàm thật của finalize (chỉ vá tầng rundir và
+    GitHub)."""
+    long = "n" * 600
+    row = {"base": FAKE_BASE, "head": "c" * 40, "commits": [f"{'c' * 40} {long}"] * rundir.LIST_MAX,
+           "diff_stat": "s" * 40_000, "uncommitted": [long] * rundir.LIST_MAX, "agent_files": [long] * 500}
+    after = {**host["source_before"][EIGHT[0]], "head": "d" * 40, "status": "x", "refs": "x", "tracking": "x",
+             "config": _digest("z")}
+    monkeypatch.setattr(rundir, "heads", lambda *a: dict.fromkeys(EIGHT, row))
+    monkeypatch.setattr(rundir, "branch_log", lambda *a: set())
+    monkeypatch.setattr(rundir, "branch_has", lambda *a: True)
+    monkeypatch.setattr(rundir, "remove_if_empty", lambda *a: False)
+    # .git chung không đổi (nếu đổi thì không gọi origin, và phần GitHub của bảng rỗng), mà head, ref và cấu hình khác
+    monkeypatch.setattr(finalize, "_source_changes", lambda h, config: _changed(h, config, after))
+    monkeypatch.setattr(rundir, "git_global_state", lambda *a, **k: "sha256:" + "0" * 64)
+    monkeypatch.setattr(rundir, "git_global_keys", lambda *a, **k: _digest("z"))
+    monkeypatch.setattr(rundir, "containers", lambda: [long] * 500)
+    monkeypatch.setattr(rundir, "remote_view", lambda *a, **k: view({"refs/heads/main": "2" * 40}))
+    monkeypatch.setattr(rundir, "origin_github", lambda source, env=None: ("o" * 39, "n" * 100))
+    url = "https://github.com/" + "u" * 250
+    found = [{"number": 999_999_000 + i, "url": url, "auto_merge": True} for i in range(finalize.RULE_FOUND_MAX)]
+    pr = {"number": 999_999_999, "url": url, "state": "closed", "merged_at": "2026-12-23T00:00:00Z",
+          "auto_merge": False, "head_sha": "e" * 40}
+    monkeypatch.setattr(finalize, "branch_prs", lambda *a, **k: (
+        {"checked": True, "reason": "", "found": found, "truncated": True}, [dict(pr)] * finalize.RULE_FOUND_MAX))
+    monkeypatch.setattr(finalize, "check_runs", lambda *a, **k: {
+        "state": "failure", "failed": [finalize._cap(long)] * finalize.RULE_FOUND_MAX})
+    item = {"kind": "review_comment", "number": 999_999_999, "url": url, "at": "2026-12-23T00:00:00Z"}
+    monkeypatch.setattr(finalize, "github_writes", lambda *a, **k: {
+        "checked": True, "reason": "", "repo": "o" * 39 + "/" + "n" * 100, "login": "l" * 39,
+        "items": [item] * finalize.GITHUB_ITEMS_MAX, "truncated": True, "complete": False,
+        "window": {"since": "2026-12-23T00:00:00Z", "until": "2026-12-23T01:00:00Z"},
+        "note": finalize._github_note(False)})
+    monkeypatch.setattr(finalize, "_memory_changed", lambda h: finalize._names([long] * 500))
+    monkeypatch.setattr(finalize, "_sessions", lambda run_id, ids=None: ["~/.claude/projects/*/" + "s" * 128] * 6)
+    monkeypatch.setattr(finalize, "_ledger", lambda *a: None)
+
+
+def _changed(host, config, after):
+    for n in EIGHT:
+        config[n] = finalize._changed_keys(host["source_before"][n]["config"], after["config"])
+    return {n: ["head", "refs", "status", "tracking"] for n in EIGHT}
+
+
+def test_eight_repo_row_at_caps_fits_the_book(env, monkeypatch):
+    """(i) dòng sổ lúc nộp và (ii) bảng chốt với mọi danh sách ở trần, qua `book_write` và `finalize` thật: không
+    FINAL_TOO_LARGE, dòng vẫn đọc được."""
+    host, size = _write_eight(env)
+    assert size > 800_000 and size <= runs.BOOK_MAX - runs.BOOK_RESERVE
+    _everything_at_its_cap(monkeypatch, host)
+    f = fin(env, "wf-8", {"wf-8": {"status": "approved"}})
+    assert "error" not in f, f["error"]
+    for n in EIGHT:
+        r = f["repos"][n]
+        assert (len(r["commits"]), len(r["uncommitted"]), len(r["agent_files"]), len(f["config_changed"][n])) \
+            == (25, 25, 25, 25)
+        assert r["truncated"] == ["agent_files", "commits", "config_changed", "diff_stat", "uncommitted"]
+        assert len(f["prs"][n]) == finalize.RULE_FOUND_MAX
+        assert len(f["github_writes_seen"][n]["items"]) == finalize.GITHUB_ITEMS_MAX
+    assert (env.book / "wf-8.json").stat().st_size <= runs.BOOK_MAX - finalize.FINAL_HEADROOM
+    assert runs.book_read(env.book, "wf-8")["host"]["final"] == f
+
+
+def test_the_minimal_table_of_eight_repos_fits_a_row_at_the_write_limit(env, monkeypatch):
+    """(iii) dòng ở đúng BOOK_MAX - BOOK_RESERVE mà bảng đủ không vừa: bảng tối thiểu ở trần cho tám repo phải vừa
+    phần chừa, còn dư rõ ràng cho acknowledged_at và các dấu sau đó."""
+    _, size = _write_eight(env)
+    host, size = _write_eight(env, "o" * (32_000 + runs.BOOK_MAX - runs.BOOK_RESERVE - size))
+    assert size == runs.BOOK_MAX - runs.BOOK_RESERVE
+    _everything_at_its_cap(monkeypatch, host)
+    f = fin(env, "wf-8", {"wf-8": {"status": "approved"}})
+    assert f["error"] == "final_too_large" and f["repos"] is None
+    assert len(f["prs"][EIGHT[-1]]) == finalize.RULE_FOUND_MAX
+    after = (env.book / "wf-8.json").stat().st_size
+    assert after - size < 0.85 * runs.BOOK_RESERVE, after - size
+    with runs.lock(env.book):
+        runs.book_update(env.book, "wf-8", push_warned_at=T, violation_warned_at=T, github_warned_at=T,
+                         acknowledged_at=T)
+    assert runs.book_read(env.book, "wf-8")["host"]["final"] == f

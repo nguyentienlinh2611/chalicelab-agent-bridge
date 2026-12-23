@@ -147,11 +147,14 @@ KEPT_QUESTION = "the run stopped with a question for the user"
 KEPT_CONTINUATION = "a continuation of the chain ended without approval"
 # Trần chữ do người làm điều khiển trong `final` (Task 10, C1): một tiêu đề commit hay tên tệp khổng lồ làm dòng sổ
 # quá 1 MB, book_read bỏ dòng đó, và mọi lớp bảo vệ `host` dựa vào dòng sổ thành mở. Trần tính theo byte mà sổ ghi
-# (JSON ensure_ascii: một emoji là 12 byte), không theo ký tự. Mỗi danh sách tối đa _LIST_MAX phần tử; bảng vẫn quá
-# runs.BOOK_MAX thì lưu bảng tối thiểu (FINAL_TOO_LARGE).
+# (JSON ensure_ascii: một emoji là 12 byte), không theo ký tự. Mỗi danh sách tối đa _LIST_MAX phần tử; các danh sách
+# theo repo và diff --stat còn chia cho số repo (sàn LIST_FLOOR, STAT_FLOOR), chỗ bị cắt ghi ở `truncated`. Bảng vẫn
+# quá runs.BOOK_MAX thì lưu bảng tối thiểu (FINAL_TOO_LARGE).
 FINAL_HEADROOM = 1024   # byte dòng sổ để trống sau bảng chốt (acknowledged_at, push_warned_at)
 TEXT_MAX = 500          # byte JSON mỗi dòng commit, mỗi tên (tệp, container, ghi nhớ, khoá cấu hình)
 STAT_MAX = 20_000       # byte JSON của diff --stat
+LIST_FLOOR = 25
+STAT_FLOOR = 5_000
 CUT = " [cut]"
 FINAL_TOO_LARGE = ("The closing table was too large for the run book, so only this summary was kept (no branch table, "
                    "file or memory lists). Look at the run directory and the repositories on the server.")
@@ -258,17 +261,33 @@ def _cap(text: str, limit: int = TEXT_MAX) -> str:
     return "".join(out) + CUT
 
 
-def _names(items, plain=_plain_line) -> list[str]:
-    return [_cap(plain(x)) for x in list(items)[:_LIST_MAX]]
+def _names(items, plain=_plain_line, limit: int | None = _LIST_MAX) -> list[str]:
+    return [_cap(plain(x)) for x in list(items)[:limit]]
 
 
-def _clean_row(row: dict) -> dict:
-    """Một dòng bảng đầu nhánh, chữ do người làm điều khiển đã hiện ký tự lạ và có trần; chỉ dict, list, str, None."""
-    return {"base": row.get("base"), "head": row.get("head"),
-            "commits": _names(row.get("commits") or [], _plain),
-            "diff_stat": _cap(_plain(row.get("diff_stat") or ""), STAT_MAX),
-            "uncommitted": _names(row.get("uncommitted") or []),
-            "agent_files": _names(row.get("agent_files") or [])}
+def _list_cap(repos: int) -> int:
+    """Số mục giữ lại của một danh sách theo repo, khi run có `repos` repo."""
+    return max(LIST_FLOOR, _LIST_MAX // repos)
+
+
+def _clean_row(row: dict, repos: int = 1) -> dict:
+    """Một dòng bảng đầu nhánh của run `repos` repo, chữ do người làm điều khiển đã hiện ký tự lạ và có trần; chỉ dict,
+    list, str, None. `truncated`: tên (đã sắp) các danh sách và `diff_stat` bị cắt ở đây hay đã bị rundir cắt ([] là
+    không có), để không ai đọc số mục còn lại thành tổng."""
+    limit, cut = _list_cap(repos), []
+    out = {"base": row.get("base"), "head": row.get("head")}
+    for key, plain in (("commits", _plain), ("uncommitted", _plain_line), ("agent_files", _plain_line)):
+        items = list(row.get(key) or [])
+        # rundir giữ tối đa LIST_MAX commit và tệp dở (agent_files thì không cắt): chạm trần đó là có thể còn nữa
+        if len(items) > limit or (key != "agent_files" and len(items) >= rundir.LIST_MAX):
+            cut.append(key)
+        out[key] = _names(items, plain, limit)
+    stat_max = max(STAT_FLOOR, STAT_MAX // repos)
+    text = _plain(row.get("diff_stat") or "")
+    # dòng "..." là `git diff --stat-count` đã bỏ bớt tệp
+    if _size(text) > stat_max or any(x.strip() == "..." for x in text.split("\n")):
+        cut.append("diff_stat")
+    return {**out, "diff_stat": _cap(text, stat_max), "truncated": sorted(cut)}
 
 
 def _source_changes(host: dict, config: dict[str, list[str]]) -> dict[str, list[str]]:
@@ -329,10 +348,11 @@ def level_pr(entry: dict) -> bool:
 
 
 def _changed_keys(b, a) -> list[str]:
-    """Tên khoá cấu hình đã thêm, bỏ hay đổi giá trị giữa hai bản {khoá: băm}; thiếu một bản thì []."""
+    """Tên khoá cấu hình đã thêm, bỏ hay đổi giá trị giữa hai bản {khoá: băm}; thiếu một bản thì []. Đủ mọi tên: người
+    gọi cắt theo trần của mình."""
     if not (isinstance(b, dict) and isinstance(a, dict)):
         return []
-    return _names(sorted(k for k in set(b) | set(a) if b.get(k) != a.get(k)))
+    return _names(sorted(k for k in set(b) | set(a) if b.get(k) != a.get(k)), limit=None)
 
 
 _UNSAFE_PARTS = {"gitdir", "config", "unreadable", "no_record_before"}
@@ -973,12 +993,18 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
         # trước khi gỡ nhánh rỗng: reflog mất cùng nhánh
         made = {n: rundir.branch_log(p, host["branch"]) for n, p in src.items()}
         removed = _remove_empty(host, table) if table is not None and not reason else {}
-        repos = None if table is None else {n: {**_clean_row(r), "removed": removed.get(n, False)}
-                                            for n, r in table.items()}
+        repos = None if table is None else {
+            n: {**_clean_row(r, len(host["repos"])), "removed": removed.get(n, False)} for n, r in table.items()}
         # `docker ps` (tới 10 giây) chạy trước: giữa phép kiểm "được gọi origin không" và chỗ dùng nó không chen gì
         before_c, after_c = host.get("containers_before"), rundir.containers()
         config: dict[str, list[str]] = {}
         changes = _source_changes(host, config)  # trước mọi lệnh tới origin: quyết định có được gọi origin không
+        limit = _list_cap(len(host["repos"]))
+        for n, keys in config.items():
+            if len(keys) > limit:
+                config[n] = keys[:limit]
+                if repos is not None:
+                    repos[n]["truncated"] = sorted([*repos[n]["truncated"], "config_changed"])
         safe = {n: got and _remote_safe(changes.get(n, []), runs.before_of(host, "git_global_before", n), p, env)
                 for n, p in src.items()}
         at = {n: _origin_repo(p, safe[n], env) for n, p in src.items()}     # đọc cấu hình: ngay cạnh phép kiểm đó
@@ -1033,8 +1059,10 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
     return final
 
 
-# Trường của bảng tối thiểu: mỗi cái có cỡ chặn bởi cấu hình hay hằng (tên repo, tên phần, lý do giữ), không bởi người
-# làm.
+# Trường của bảng tối thiểu: cỡ chặn bởi số repo (tối đa runs.MAX_HOST_REPOS) và hằng, không bởi người làm. Lớn nhất là
+# `prs` (mỗi repo RULE_FOUND_MAX PR, mỗi PR RULE_FOUND_MAX tên check TEXT_MAX byte) rồi `github_writes_seen` (mỗi repo
+# GITHUB_ITEMS_MAX mục): tám repo ở trần đo được dưới 85% của runs.BOOK_RESERVE (test), phần chừa mà một dòng lúc nộp
+# luôn để lại.
 _SMALL = ("remote_branch", "remote_refs_changed", "source_changed", "source_changed_parts", "memory_note",
           "kept_worktrees", "kept_reason", "github_writes_seen",     # github: ≤ 50 mục, mỗi chuỗi có trần
           "ledger_error", "violations",                              # ≤ RULE_FOUND_MAX PR (số, url ≤ 250) và một SHA

@@ -1796,3 +1796,38 @@ def test_docs_say_the_box_is_trusted_and_the_gate_caps_sessions(doc, phrases):
     text = (DOCS / doc).read_text()
     for p in phrases:
         assert p in text, (doc, p)
+
+
+def test_snapshot_removes_review_copies_of_other_repos(gate, tmp_path):
+    """Chặng 3: `review/` chỉ còn thứ của các repo trong run này; bản của repo khác (run trước) không để người soát
+    đọc nhầm là hiện tại. Không đi theo symlink."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("k")
+    old = gate.review / "old-repo"
+    old.mkdir(parents=True)
+    (old / "a.py").write_text("stale")
+    (old / "link").symlink_to(outside, target_is_directory=True)
+    for name in ("old-repo.diff", "old-repo.commits", "stray.txt"):
+        (gate.review / name).write_text("stale")
+    (gate.review / "linked").symlink_to(outside, target_is_directory=True)
+    (gate.review / "linked.diff").symlink_to(outside / "keep.txt")
+    assert gate.ask({"v": 1, "job": "snapshot", "run_id": RUN})["ok"] is True
+    assert sorted(os.listdir(gate.review)) == [REPO, f"{REPO}.commits", f"{REPO}.diff"]
+    assert os.listdir(outside) == ["keep.txt"] and (outside / "keep.txt").read_text() == "k"
+    assert os.listdir(gate.state / "run" / "hostexec" / f"{RUN}.d") == []
+
+
+def test_a_review_leftover_that_cannot_be_removed_fails_the_snapshot(gate, monkeypatch):
+    for name in ("old-repo", "other.diff"):
+        (gate.review / name).mkdir(parents=True)
+    real = os.rename
+
+    def rename(src, dst, **kw):
+        if src == "old-repo":
+            raise PermissionError(13, "denied")
+        return real(src, dst, **kw)
+    monkeypatch.setattr(hostexec.os, "rename", rename)
+    out = gate.ask({"v": 1, "job": "snapshot", "run_id": RUN})
+    assert out == {"ok": False, "error": "an old review copy could not be removed"}
+    assert not (gate.review / "other.diff").exists()                  # thứ dời được thì vẫn dời
