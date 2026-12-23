@@ -494,9 +494,10 @@ def test_an_unreadable_origin_is_unknown_not_unchanged(env):
     assert e2 and fin(env, "wf-2")["remote_refs_changed"] is None
 
 
-def test_finalize_and_clean_read_the_per_repo_before_fields(env):
+def test_finalize_and_clean_read_the_per_repo_before_fields(env, monkeypatch):
     """Sổ dạng theo repo cho cùng kết quả với dạng một giá trị: origin được gọi, không trường nào thành "không biết"."""
-    env.start("wf-1")
+    r = env.start("wf-1")
+    commit(r.wt, {"a.txt": "a\n"}, "work")                  # nhánh còn commit: clean phải hỏi origin về nó
     h = runs.book_read(env.book, "wf-1")["host"]
     fields = ("remote_refs_before", "remote_main_before", "git_global_before")
     patch = {f: {"source": h[f]} for f in fields}
@@ -509,8 +510,16 @@ def test_finalize_and_clean_read_the_per_repo_before_fields(env):
     assert "user.gone" in f["global_config_changed"]
     row = runs.book_read(env.book, "wf-1")["host"]
     asked = []
-    out = finalize._clean_chain(row, {"source": str(env.source)}, lambda q: asked.append(q) or False, None)
-    assert not any("không kiểm được origin" in x for x in [*out, *asked]), (out, asked)
+
+    def clean(last):
+        asked.clear()
+        finalize._clean_chain(last, {"source": str(env.source)}, lambda q: asked.append(q) or False, None)
+        return "\n".join(asked)
+
+    assert "chưa vào main trên origin và chưa có trên origin" in clean(row), asked
+    # dict theo repo không có mục của repo này: không có số, nên không gọi origin
+    monkeypatch.setattr(rundir, "remote_heads", lambda *a, **k: pytest.fail("origin was called"))
+    assert "không kiểm được origin" in clean({**row, "git_global_before": {"other": h["git_global_before"]}}), asked
 
 
 def test_memory_files_changed_during_the_run_are_listed(env):
