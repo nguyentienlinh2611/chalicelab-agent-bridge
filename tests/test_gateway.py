@@ -2311,7 +2311,7 @@ def test_a_run_that_needs_a_look_blocks_the_next_until_finish(host_state, monkey
     hs.clock.now += 1
     with pytest.raises(gateway.Refused, match=rf"python -m agent_bridge.gateway finish {run.id}"):
         hstart(objective="other")
-    assert runs.book_read(gateway.BOOK, run.id)["host"]["final"]["remote_refs_changed"] is True
+    assert runs.book_read(gateway.BOOK, run.id)["host"]["final"]["remote_refs_changed"] == {WS: True}
     assert len(hs.warnings) == 1 and run.id in hs.warnings[0] and "origin" in hs.warnings[0]
     with pytest.raises(gateway.Refused, match="finish"):
         hstart(objective="other")
@@ -2669,7 +2669,7 @@ def test_gate_and_finalize_read_the_level_start_workflow_wrote(host_state, kw, l
     cao_state(hs, run.id, "completed")
     f = finalize.finalize(gateway.BOOK, run.id, now=hs.clock.now, result_of=gateway._result_file)
     row = runs.book_read(gateway.BOOK, run.id)
-    assert f["remote_refs_changed"] is True
+    assert f["remote_refs_changed"] == {WS: True}
     assert (f"{WS}: {finalize.PUSH_WARNING}" in f["warnings"]) is (level == "branch")
     assert finalize.needs_ack(row) is (level == "branch") and hostexec.deliver_level(row) == level
     assert ("warning" in gateway.get_workflow_result(run_id=run.id)) is (level == "branch")
@@ -3144,7 +3144,7 @@ def _pushed_run(hs):
     put(hs.seed, {"P.md": "pushed\n"}, "pushed during run")
     sh(hs.seed, "push", "-q", "origin", "main")
     final = finalize.finalize(gateway.BOOK, run.id, now=hs.clock.now, result_of=gateway._result_file)
-    assert final["remote_refs_changed"] is True
+    assert final["remote_refs_changed"] == {WS: True}
     cao_state(hs, run.id, "completed")
     return run
 
@@ -3575,7 +3575,7 @@ def test_repo_config_planted_by_the_executor_never_runs_at_fetch(host_state, tmp
     with pytest.raises(gateway.Refused, match=r"core\.gitproxy"):
         hstart(objective="next", criteria="next")
     assert not marker.exists()
-    assert rundir.remote_refs(hs.source) is None and rundir.remote_branch(hs.source, "main") == "unknown"
+    assert rundir.remote_view(hs.source) is None
     assert not marker.exists()
 
 
@@ -4338,7 +4338,7 @@ def test_host_pre_is_per_repo(host_state_multi, monkeypatch, approved):
     assert list(h["repos"]) == list(hs.repos) and h["containers_before"] == ["c-a"]
     assert all(list(h[f]) == list(hs.repos) for f in BEFORE)
     for n, r in hs.repos.items():
-        assert runs.before_of(h, "remote_refs_before", n) == rundir.remote_refs(r.source)
+        assert runs.before_of(h, "remote_refs_before", n) == rundir.remote_view(r.source)["digest"]
         assert runs.before_of(h, "remote_main_before", n) == r.base
         assert runs.before_of(h, "git_global_before", n) == rundir.git_global_state(r.source)
         assert runs.before_of(h, "git_global_keys_before", n) == rundir.git_global_keys(r.source)
@@ -4398,11 +4398,11 @@ def test_the_runs_own_push_alarms_only_below_level_pr(host_state, deliver, capsy
             hstart(objective="other")
     e = runs.book_read(gateway.BOOK, run.id)
     f = e["host"]["final"]
-    assert f["remote_refs_changed"] is True and f["remote_branch"] == {WS: "present"}     # origin vẫn được đọc
-    assert not f["source_changed"] and f["violations"]["pushed_default"]["checked"] is True
+    assert f["remote_refs_changed"] == {WS: True} and f["remote_branch"] == {WS: "present"}   # origin vẫn được đọc
+    assert not f["source_changed"] and f["violations"][WS]["pushed_default"]["checked"] is True
     assert finalize.needs_ack(e) is (deliver != "pr")
     out = gateway.get_workflow_result(run_id=run.id)
-    assert out["result"]["remote_refs_changed"] is True
+    assert out["result"]["remote_refs_changed"] == {WS: True}
     if deliver == "pr":
         assert "warning" not in out and "push_note" not in out and hs.warnings == []
     else:
@@ -4447,7 +4447,7 @@ def test_a_run_commit_on_origins_main_is_a_loud_violation_at_both_levels(host_st
     out = gateway.get_workflow_result(run_id=run.id)
     assert sha in out["warning"] and "head of origin's main" in out["warning"]
     assert (gateway.PUSH_NOTE.format(repos=WS) in out["warning"]) is (deliver == "branch")
-    assert out["result"]["violations"]["pushed_default"]["found"] == [sha]
+    assert out["result"]["violations"][WS]["pushed_default"]["found"] == [sha]
     assert len(hs.warnings) == (1 if deliver == "pr" else 2)
     assert gateway._human(["finish", run.id]) == 0
     line = next(x for x in capsys.readouterr().out.splitlines() if sha[:12] in x and "main" in x)

@@ -25,7 +25,6 @@ import subprocess
 import threading
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Literal
 
 # GIT_NO_REPLACE_OBJECTS, GIT_GRAFT_FILE: worktree dùng chung ref với repo thật, nên người làm chạy được `git replace`
 # (hay ghi info/grafts) từ worktree của mình; không có hai biến này thì log, diff, ls-tree, cat-file cho thấy nội dung
@@ -732,17 +731,6 @@ def containers() -> list[str] | None:
     return p.stdout.decode(errors="replace").split() if _ok(p) else None
 
 
-def remote_branch(source: Path, branch: str, env: Mapping | None = None) -> Literal["absent", "present", "unknown"]:
-    """Nhánh `branch` có trên origin không (`ls-remote --heads`, hạn 20 giây). Không hỏi được thì `unknown`."""
-    if not isinstance(branch, str) or not branch or branch.startswith("-"):
-        return "unknown"
-    ref = f"refs/heads/{branch}".encode()
-    p = _remote_git(source, "ls-remote", "--heads", "origin", ref.decode(), timeout=20, env=env)
-    if not _ok(p):
-        return "unknown"
-    return "present" if any(line.split(b"\t")[-1] == ref for line in p.stdout.splitlines()) else "absent"
-
-
 _GH_PART = r"[A-Za-z0-9._-]{1,100}"
 _GITHUB_URL = re.compile(rf"(?:https://github\.com/|git@github\.com:)({_GH_PART})/({_GH_PART})")
 
@@ -776,7 +764,7 @@ def _heads(lines: list[bytes]) -> dict[str, str]:
     return out
 
 
-def remote_view(source: Path, *, timeout: int = 20, env: Mapping | None = None) -> dict | None:
+def remote_view(source: Path, *, timeout: float = 20, env: Mapping | None = None) -> dict | None:
     """Một lần `git ls-remote origin` cho mọi câu hỏi về origin ở một thời điểm: `{"digest", "heads"}`. digest: sha256
     (64 hex, chữ thường) của mọi dòng, đã sắp xếp; đổi khi bất kỳ ref nào trên origin đổi, không phụ thuộc thứ tự git
     in; sổ run giữ nó, nên cách tính không được đổi. heads: như `remote_heads`. Hỏng hay quá hạn thì None."""
@@ -785,12 +773,6 @@ def remote_view(source: Path, *, timeout: int = 20, env: Mapping | None = None) 
         return None
     lines = p.stdout.splitlines()
     return {"digest": hashlib.sha256(b"\n".join(sorted(lines))).hexdigest(), "heads": _heads(lines)}
-
-
-def remote_refs(source: Path, *, timeout: int = 20, env: Mapping | None = None) -> str | None:
-    """Phần `digest` của `remote_view`. Hỏng hay quá hạn thì None."""
-    view = remote_view(source, timeout=timeout, env=env)
-    return None if view is None else view["digest"]
 
 
 def remote_heads(source: Path, *, timeout: int = 20, env: Mapping | None = None) -> dict[str, str] | None:

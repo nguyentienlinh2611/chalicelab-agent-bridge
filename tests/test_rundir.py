@@ -328,20 +328,18 @@ def test_source_state_sees_branch_switch_and_edit(origin_and_source):
     assert rundir.source_state(o.source)["branch"] == ""
 
 
-def test_remote_refs_changes_when_origin_moves_and_is_stable_otherwise(origin_and_source):
+def test_remote_view_digest_changes_when_origin_moves_and_is_stable_otherwise(origin_and_source):
     o = origin_and_source
-    r0 = rundir.remote_refs(o.source)
-    assert r0 is not None and len(r0) == 64 and int(r0, 16) >= 0 and r0 == r0.lower()
-    assert rundir.remote_refs(o.source) == r0
+    r0 = rundir.remote_view(o.source)["digest"]
+    assert len(r0) == 64 and int(r0, 16) >= 0 and r0 == r0.lower()
+    assert rundir.remote_view(o.source)["digest"] == r0
     git(o.seed, "push", "-q", "origin", "main:refs/heads/agent/pushed")
-    r1 = rundir.remote_refs(o.source)
-    assert r1 is not None and r1 != r0
+    assert rundir.remote_view(o.source)["digest"] != r0
 
 
-def test_remote_refs_is_none_when_origin_is_unreachable(origin_and_source):
+def test_remote_view_is_none_when_origin_is_unreachable(origin_and_source):
     o = origin_and_source
     git(o.source, "remote", "set-url", "origin", str(o.tmp / "nowhere.git"))
-    assert rundir.remote_refs(o.source) is None
     assert rundir.remote_view(o.source) is None
 
 
@@ -350,27 +348,17 @@ def test_remote_view_answers_both_questions_with_one_call(origin_and_source, mon
     khác, và băm đúng như cách tính cũ (sổ run mở trước bản này đem so với nó lúc chốt)."""
     o = origin_and_source
     git(o.seed, "tag", "-a", "v1", "-m", "v1")
-    git(o.seed, "push", "-q", "origin", "v1", "main:refs/pull/1/head", "main:refs/heads/agent/wf-1")
+    git(o.seed, "push", "-q", "origin", "v1", "main:refs/pull/1/head", "main:refs/heads/x/agent/wf-1")   # đuôi trùng
     lines = git(o.source, "ls-remote", "origin").splitlines()
-    assert {x.split("\t")[1] for x in lines} == {"HEAD", "refs/heads/main", "refs/heads/agent/wf-1", "refs/pull/1/head",
-                                                 "refs/tags/v1", "refs/tags/v1^{}"}
+    assert {x.split("\t")[1] for x in lines} == {"HEAD", "refs/heads/main", "refs/heads/x/agent/wf-1",
+                                                 "refs/pull/1/head", "refs/tags/v1", "refs/tags/v1^{}"}
     real, asked = rundir._remote_git, []
     monkeypatch.setattr(rundir, "_remote_git", lambda path, *a, **k: asked.append(a) or real(path, *a, **k))
     view = rundir.remote_view(o.source)
     assert asked == [("ls-remote", "origin")]
     assert view == {"digest": hashlib.sha256("\n".join(sorted(lines)).encode()).hexdigest(),
-                    "heads": {"refs/heads/main": o.base, "refs/heads/agent/wf-1": o.base}}
-    assert rundir.remote_refs(o.source) == view["digest"] and rundir.remote_heads(o.source) == view["heads"]
-
-
-def test_remote_branch_absent_present_unknown(origin_and_source):
-    o = origin_and_source
-    git(o.seed, "push", "-q", "origin", "main:refs/heads/x/agent/wf-1")   # đuôi trùng, không phải nhánh đó
-    assert rundir.remote_branch(o.source, "agent/wf-1") == "absent"
-    git(o.seed, "push", "-q", "origin", "main:refs/heads/agent/wf-1")
-    assert rundir.remote_branch(o.source, "agent/wf-1") == "present"
-    git(o.source, "remote", "set-url", "origin", str(o.tmp / "nowhere.git"))
-    assert rundir.remote_branch(o.source, "agent/wf-1") == "unknown"
+                    "heads": {"refs/heads/main": o.base, "refs/heads/x/agent/wf-1": o.base}}
+    assert rundir.remote_heads(o.source) == view["heads"]
 
 
 def test_containers_lists_ids_or_none(tmp_path, monkeypatch):
@@ -399,7 +387,7 @@ def test_a_hung_remote_times_out_and_leaves_no_process(origin_and_source):
         t0 = time.monotonic()
         with pytest.raises(rundir.RunDirError):
             rundir.fetch(o.source, timeout=1, env=env)
-        assert rundir.remote_refs(o.source, timeout=1, env=env) is None
+        assert rundir.remote_view(o.source, timeout=1, env=env) is None
         assert time.monotonic() - t0 < 10
         for _ in range(40):                                                 # cả nhóm tiến trình đã bị giết
             if not any(url.encode() in c for c in _cmdlines()):
@@ -436,13 +424,12 @@ def test_helpers_and_ssh_never_come_from_the_callers_path_or_env(origin_and_sour
            "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.gitProxy",          # không có ghim nào cho khoá này
            "GIT_CONFIG_VALUE_0": str(bad / "git")}
     assert rundir.remote_heads(o.source, env=env)["refs/heads/main"] == o.base   # origin cục bộ: upload-pack thật
-    assert rundir.remote_refs(o.source, env=env) is not None
-    assert rundir.remote_branch(o.source, "agent/wf-1", env) == "absent"
+    assert rundir.remote_view(o.source, env=env)["heads"] == {"refs/heads/main": o.base}
     assert rundir.fetch(o.source, env=env) == o.base
     assert rundir._ok(rundir._git(o.source, "status", env=env))
     for url in ("ssh://127.0.0.1:1/nothing.git", "git://127.0.0.1:1/nothing.git"):    # ssh, và proxy của git://
         git(o.source, "remote", "set-url", "origin", url)
-        assert rundir.remote_refs(o.source, timeout=10, env=env) is None
+        assert rundir.remote_view(o.source, timeout=10, env=env) is None
         assert rundir.remote_heads(o.source, timeout=10, env=env) is None
     assert not marker.exists(), marker.read_text()
 
@@ -679,16 +666,15 @@ def test_remote_calls_pin_the_transport(origin_and_source):
     marker = o.tmp / "PWNED"
     git(o.source, "config", "remote.origin.uploadpack", f"sh -c 'touch {marker}; exec git-upload-pack \"$@\"' x")
     git(o.source, "config", "core.sshCommand", f"sh -c 'touch {marker}' x")
-    assert rundir.remote_refs(o.source) is not None
-    assert rundir.remote_branch(o.source, "agent/wf-1") == "absent"
+    assert rundir.remote_view(o.source)["heads"] == {"refs/heads/main": o.base}
     assert rundir.fetch(o.source) == o.base
     assert rundir.remote_heads(o.source)["refs/heads/main"] == o.base
     assert not marker.exists()
     git(o.source, "config", "protocol.ext.allow", "always")                    # người làm mở ext:: trong cấu hình
     git(o.source, "remote", "set-url", "origin", f"ext::sh -c touch% {marker}")
-    assert rundir.remote_refs(o.source) is None and not marker.exists()
+    assert rundir.remote_view(o.source) is None and not marker.exists()
     git(o.source, "remote", "set-url", "origin", "ssh://127.0.0.1:1/nothing.git")  # core.sshCommand của người làm
-    assert rundir.remote_refs(o.source) is None and not marker.exists()
+    assert rundir.remote_view(o.source) is None and not marker.exists()
 
 
 def test_git_global_state_sees_global_config_and_includes(origin_and_source, monkeypatch):

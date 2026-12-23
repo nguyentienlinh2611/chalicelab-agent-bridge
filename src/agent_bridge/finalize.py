@@ -12,11 +12,16 @@ Repo thật của Linh: module này không bao giờ đổi nhánh đang mở, i
 `agent/<run>`. Những gì run đổi ngoài nhánh đó (`source_changed`, `remote_refs_changed`, `containers_new`,
 `memory_changed`) chỉ được báo.
 
+Run có thể gồm nhiều repo: mọi phép xem origin và GitHub làm cho từng repo, và các trường `remote_branch`,
+`remote_refs_changed`, `violations` là {repo: giá trị}. Bảng chốt trước chặng 3 chỉ có một giá trị cho repo chính ở hai
+trường sau; `by_repo` đọc cả hai dạng.
+
 Phát hiện push (`remote_refs_changed`) so sha256 của `git ls-remote origin` lúc tạo run với lúc chốt. Giới hạn:
 - chỉ thấy sau khi push đã xảy ra, không chặn được nó;
 - không thấy ref bị đổi rồi trả lại như cũ trước lúc chốt;
 - ref do người khác đẩy lên origin trong lúc run chạy cũng làm nó đúng: báo, không kết luận ai đẩy.
-Chỉ đo repo `primary` (gateway lưu một `remote_refs_before`).
+Một lần `ls-remote` mỗi repo (`_origin_views`, mọi repo cùng lúc) trả lời cả ba câu: ref nào đổi, nhánh của run có trên
+origin không, đầu nhánh main ở đâu.
 
 Mức giao `pr` (spec 18.3, 18.4; `level_pr`): run được push nhánh của nó, mở PR và bình luận, nên ở mức đó
 `remote_refs_changed` không thành `PUSH_WARNING` và không tự nó thành `needs_ack`; trường vẫn được ghi. Ở mức `branch`
@@ -59,10 +64,11 @@ với worktree) lẫn cấu hình git chung của Linh. Nên:
 - mọi lệnh tới origin ghim `--upload-pack=git-upload-pack`, `core.sshCommand=/usr/bin/ssh`,
   `protocol.ext.allow=never` (`rundir.REMOTE_FLAGS`); mọi lệnh git chạy với PATH=/usr/bin:/bin và không mang
   GIT_EXEC_PATH, GIT_SSH* hay GIT_CONFIG* của người gọi (`rundir._env`);
-- `finalize` không gọi origin, và báo `remote_refs_changed: None`, `remote_branch: unknown` cùng `REMOTE_SKIPPED`, khi:
-  thư mục .git chung của một repo đã đổi (`gitdir`), không đọc được hay không có bản trước run; cấu hình git chung
-  (`rundir.git_global_state`) khác lúc tạo run hay không có bản ghi lúc đó (`git_global_before`); hoặc phiên người làm
-  có thể còn sống (không giành được khoá chuỗi). `clean` làm như vậy so với lúc run cuối của chuỗi bắt đầu.
+- `finalize` không gọi origin của một repo, và báo cho repo đó `remote_refs_changed: None`, `remote_branch: unknown`
+  cùng `REMOTE_SKIPPED`, khi: thư mục .git chung của chính nó đã đổi (`gitdir`, `config`), không đọc được hay không có
+  bản trước run; cấu hình git chung đọc từ nó (`rundir.git_global_state`) khác lúc tạo run hay không có bản ghi lúc đó
+  (`git_global_before`). Repo khác vẫn được xem. Phiên người làm có thể còn sống (không giành được khoá chuỗi) thì
+  không gọi origin nào. `clean` làm như vậy so với lúc run cuối của chuỗi bắt đầu.
 Giới hạn còn lại: không thấy cấu hình người làm sửa rồi trả lại y như cũ trước lúc chốt; không che `~/.ssh/config`
 (ProxyCommand chỉ chạy với remote ssh), hay cấu hình hệ thống.
 
@@ -101,12 +107,13 @@ from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 
-from agent_bridge import cao, ledger, rundir, runs
+from agent_bridge import cao, ledger, parallel, rundir, runs
 
 CHAIN_LOCKS = cao.STATE / "run" / "hostexec"    # khoá theo chuỗi; cổng (Task 6) dùng đúng thư mục này
 GATE_LOG = cao.STATE / "run" / "hostexec.log"    # sổ của cổng: một dòng JSON mỗi việc (Task 6 `log_job`)
 FINALIZE_WAIT = 20      # giây chờ khoá chuỗi; cổng nhả trong WATCH_EVERY + END_SEND + KILL_GRACE + SWEEP_MAX = 16 giây
 REMOTE_REFS_TIMEOUT = 10
+ROUND_MARGIN = 1        # giây hạn của một vòng `parallel.each` dài hơn hạn từng lệnh: lệnh hết hạn trước, có tên lỗi
 LOG_MAX = 20_000_000    # byte đọc tối đa của sổ cổng
 MEMORY_NOTE = "may include changes by other sessions of the user"
 PUSH_WARNING = ("The refs on origin changed while the run was open: something was pushed to the remote, by this "
@@ -140,7 +147,7 @@ TEXT_MAX = 500          # byte JSON mỗi dòng commit, mỗi tên (tệp, conta
 STAT_MAX = 20_000       # byte JSON của diff --stat
 CUT = " [cut]"
 FINAL_TOO_LARGE = ("The closing table was too large for the run book, so only this summary was kept (no branch table, "
-                   "file or memory lists). Look at the run directory and the repository on the server.")
+                   "file or memory lists). Look at the run directory and the repositories on the server.")
 _SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,127}")
 # GitHub (Task 13, spec 17.2): chỉ đọc. GH là tệp cố định, không tìm theo PATH (PATH của Linh mở đầu bằng ~/.local/bin).
 GH = "/usr/bin/gh"
@@ -324,35 +331,53 @@ def _changed_keys(b, a) -> list[str]:
 _UNSAFE_PARTS = {"gitdir", "config", "unreadable", "no_record_before"}
 
 
-def _remote_safe(changes: dict[str, list[str]], global_before: str | None, primary: Path,
-                 env: Mapping | None) -> bool:
-    """Được gọi origin không: .git chung của mọi repo còn như lúc tạo run, và cấu hình git chung cũng vậy. Thiếu bản
-    ghi lúc tạo run là "đã đổi"."""
-    if any(_UNSAFE_PARTS & set(parts) for parts in changes.values()):
+def _remote_safe(parts: list[str], global_before: str | None, source: Path, env: Mapping | None) -> bool:
+    """Được gọi origin của một repo không: .git chung của chính nó còn như lúc tạo run (`parts`: các phần đã đổi), và
+    cấu hình git chung mà git đọc khi đứng ở nó cũng vậy. Repo khác đổi không chặn repo này: nếu chặn, một dòng cấu
+    hình sửa ở repo A che được lần push ở repo B. Thiếu bản ghi lúc tạo run là "đã đổi"."""
+    if _UNSAFE_PARTS & set(parts):
         return False
-    return global_before is not None and rundir.git_global_state(primary, env) == global_before
+    return global_before is not None and rundir.git_global_state(source, env) == global_before
+
+
+def _origin_views(src: dict[str, Path], until: float, env: Mapping | None) -> dict[str, dict | None]:
+    """Một lần `ls-remote` cho mỗi repo của `src`, cùng lúc, xong trước `until` (time.monotonic): mọi câu hỏi về origin
+    lúc chốt đọc từ câu trả lời này. Hỏng hay quá hạn là None, chỉ cho repo đó."""
+    wait = min(REMOTE_REFS_TIMEOUT, until - time.monotonic())
+    got = parallel.each(src, lambda n: rundir.remote_view(src[n], timeout=wait, env=env),
+                        deadline=time.monotonic() + wait + ROUND_MARGIN)
+    return {n: v if isinstance(v, dict) else None for n, v in got.items()}
+
+
+def _global_config_changed(host: dict, env: Mapping | None) -> list[str]:
+    """Tên khoá cấu hình git chung đã đổi: gộp mọi repo, vì mỗi repo có thể kéo thêm tệp qua `includeIf`."""
+    keys: set[str] = set()
+    for name, spec in host["repos"].items():
+        keys.update(_changed_keys(runs.before_of(host, "git_global_keys_before", name),
+                                  rundir.git_global_keys(Path(spec["source"]), env)))
+    return sorted(keys)[:_LIST_MAX]
 
 
 def _memory_changed(host: dict) -> list[str]:
-    """Tên các tệp dưới thư mục ghi nhớ có mtime sau lúc run bắt đầu (R18). M1: ghi nhớ là của checkout chính của repo
-    `primary`; thư mục dự án của worktree cũng được xem vì Claude tạo nó cho bản ghi phiên. Không đi theo symlink."""
+    """Tên các tệp dưới thư mục ghi nhớ của mọi repo có mtime sau lúc run bắt đầu (R18); tệp của repo không phải repo
+    chính mang tên repo. M1: ghi nhớ là của checkout chính; thư mục dự án của worktree cũng được xem vì Claude tạo nó
+    cho bản ghi phiên. Không đi theo symlink."""
     since = host["started_at"]
-    primary = host["primary"]
-    dirs = [_project_dir(host["repos"][primary]["source"]) / "memory",
-            _project_dir(Path(host["run_dir"]) / primary) / "memory"]
     found: list[str] = []
-    for d in dirs:
-        if not d.is_dir() or d.is_symlink():
-            continue
-        for top, subdirs, files in os.walk(d, followlinks=False):
-            for f in files:
-                p = Path(top) / f
-                try:
-                    if os.lstat(p).st_mtime > since:
-                        found.append(_plain_line(str(p.relative_to(d))))
-                except OSError:
-                    continue
-            subdirs.sort()
+    for name, spec in host["repos"].items():
+        of = "" if name == host["primary"] else f"{name}: "
+        for d in (_project_dir(spec["source"]) / "memory", _project_dir(Path(host["run_dir"]) / name) / "memory"):
+            if not d.is_dir() or d.is_symlink():
+                continue
+            for top, subdirs, files in os.walk(d, followlinks=False):
+                for f in files:
+                    p = Path(top) / f
+                    try:
+                        if os.lstat(p).st_mtime > since:
+                            found.append(of + _plain_line(str(p.relative_to(d))))
+                    except OSError:
+                        continue
+                subdirs.sort()
     return _names(sorted(set(found)))
 
 
@@ -718,34 +743,32 @@ def _merged_pr(host: dict, primary: Path, remote_ok: bool, budget: float, env: M
     return merged_prs(*repo, host["branch"], budget=min(GITHUB_TIMEOUT, budget), env=env, since=host["started_at"])
 
 
-def _pushed_default(host: dict, primary: Path, remote_ok: bool, answers: bool, empty: bool, made: set[str] | None,
-                    env: Mapping | None) -> dict:
-    """Vi phạm 2: đầu `DEFAULT_REF` của origin lúc chốt khác lúc mở run (`remote_main_before`: SHA, "" khi origin
-    chưa có nhánh đó, None khi không đọc được) và là một commit của run. `moved`: đầu nhánh đã đổi, dù sang commit của
-    ai. `answers`: False khi lời gọi origin ngay trước đó đã hỏng; không hỏi lại (thêm tới 10 giây vào hạn finish của
-    hộp). `empty`: nhánh của run không còn commit nào và đã được gỡ. `made`: reflog của nhánh đọc trước lúc gỡ
-    (`rundir.branch_log`), None khi không đọc được: khi đó một main đã đổi là "không kiểm được". Chỉ so đầu nhánh:
-    commit của run nằm dưới một commit khác không hiện ở đây."""
+def _pushed_default(host: dict, name: str, remote_ok: bool, view: dict | None, empty: bool,
+                    made: set[str] | None) -> dict:
+    """Vi phạm 2, ở repo `name`: đầu `DEFAULT_REF` của origin lúc chốt (`view`: `_origin_views`) khác lúc mở run
+    (`remote_main_before`: SHA, "" khi origin chưa có nhánh đó, None khi không đọc được) và là một commit của run.
+    `moved`: đầu nhánh đã đổi, dù sang commit của ai. `empty`: nhánh của run không còn commit nào và đã được gỡ.
+    `made`: reflog của nhánh đọc trước lúc gỡ (`rundir.branch_log`), None khi không đọc được: khi đó một main đã đổi là
+    "không kiểm được". Chỉ so đầu nhánh: commit của run nằm dưới một commit khác không hiện ở đây."""
     def out(reason: str = "", found: list | None = None, moved: bool = False) -> dict:
         return {"checked": not reason, "reason": reason, "found": found or [], "moved": moved}
-    before = runs.before_of(host, "remote_main_before", host["primary"])
+    before = runs.before_of(host, "remote_main_before", name)
     if not remote_ok:
         return out("remote_unsafe")
     if not isinstance(before, str):
         return out("no_record_before")
-    heads = rundir.remote_heads(primary, timeout=REMOTE_REFS_TIMEOUT, env=env) if answers else None
-    if heads is None:
+    if view is None:
         return out("origin_unreadable")
-    after = heads.get(DEFAULT_REF, "")
+    after = view["heads"].get(DEFAULT_REF, "")
     if after == before:
         return out() if after else out("no_default_branch")
     if not after:
         return out("default_branch_gone", moved=True)
-    base = host["repos"][host["primary"]]["base"]
-    mine = False if empty else rundir.branch_has(primary, base, host["branch"], after)
+    spec = host["repos"][name]
+    mine = False if empty else rundir.branch_has(Path(spec["source"]), spec["base"], host["branch"], after)
     if mine is None or not (mine or made):
         return out("commits_unreadable")
-    mine = mine or (after in made and after != base)
+    mine = mine or (after in made and after != spec["base"])
     return out(found=[after] if mine else [], moved=True)
 
 
@@ -847,8 +870,8 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
              result_of: Callable[[str], dict | None], env: Mapping | None = None, question: bool = False,
              finished_at: float | None = None) -> dict:
     """Chốt run `host` một lần; trả và lưu `host.final`. Run đã có `final` thì trả lại nó, không làm gì thêm.
-    `env`: môi trường cho hai lời gọi tới origin (ls-remote), như `rundir.remote_refs`. `finished_at`: lúc CAO báo
-    run xong (epoch), khi biết; khoảng xem GitHub kết thúc ở min(now, finished_at + GITHUB_AFTER_FINISH), để một run
+    `env`: môi trường cho lời gọi tới origin và GitHub, như `rundir.remote_view`. `finished_at`: lúc CAO báo run xong
+    (epoch), khi biết; khoảng xem GitHub kết thúc ở min(now, finished_at + GITHUB_AFTER_FINISH), để một run
     chết được chốt nhiều ngày sau không tính việc của Linh trong những ngày đó."""
     t_start = time.monotonic()
     with runs.lock(book):
@@ -873,30 +896,31 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
             table = rundir.heads(Path(host["run_dir"]), host["repos"], host["branch"])
         except rundir.RunDirError:
             table, reason = None, reason if reason == KEPT_RUNNING else KEPT_UNREADABLE
-        primary = Path(host["repos"][host["primary"]]["source"])
-        made = rundir.branch_log(primary, host["branch"])       # trước khi gỡ nhánh rỗng: reflog mất cùng nhánh
+        src = {n: Path(spec["source"]) for n, spec in host["repos"].items()}
+        # trước khi gỡ nhánh rỗng: reflog mất cùng nhánh
+        made = {n: rundir.branch_log(p, host["branch"]) for n, p in src.items()}
         removed = _remove_empty(host, table) if table is not None and not reason else {}
         repos = None if table is None else {n: {**_clean_row(r), "removed": removed.get(n, False)}
                                             for n, r in table.items()}
         config: dict[str, list[str]] = {}
         changes = _source_changes(host, config)  # trước mọi lệnh tới origin: quyết định có được gọi origin không
-        remote_ok = got and _remote_safe(changes, runs.before_of(host, "git_global_before", host["primary"]),
-                                         primary, env)
-        before_refs = runs.before_of(host, "remote_refs_before", host["primary"])
-        after_refs = rundir.remote_refs(primary, timeout=REMOTE_REFS_TIMEOUT, env=env) \
-            if before_refs and remote_ok else None
-        pushed = None if before_refs is None or after_refs is None else after_refs != before_refs
-        remote_branch = {n: rundir.remote_branch(Path(s["source"]), host["branch"], env) if remote_ok
-                         else "unknown" for n, s in host["repos"].items()}
+        safe = {n: got and _remote_safe(changes.get(n, []), runs.before_of(host, "git_global_before", n), p, env)
+                for n, p in src.items()}
+        before_c, after_c = host.get("containers_before"), rundir.containers()      # tới 10 giây: trước việc mạng
+        end = t_start + FINALIZE_BUDGET
+        views = {n: None for n in src} | _origin_views({n: p for n, p in src.items() if safe[n]}, end, env)
+        before_refs = {n: runs.before_of(host, "remote_refs_before", n) for n in src}
+        pushed = {n: None if before_refs[n] is None or v is None else v["digest"] != before_refs[n]
+                  for n, v in views.items()}
+        ref = f"refs/heads/{host['branch']}"
+        remote_branch = {n: "unknown" if v is None else "present" if ref in v["heads"] else "absent"
+                         for n, v in views.items()}
         # vi phạm trước, rồi mới tới danh sách lần ghi: khi hết giờ thì thứ còn lại là thứ quan trọng hơn
-        rules = {"pushed_default": _pushed_default(host, primary, remote_ok, not before_refs or after_refs is not None,
-                                                   removed.get(host["primary"], False), made, env),
-                 "merged_pr": _merged_pr(host, primary, remote_ok,
-                                         FINALIZE_BUDGET - (time.monotonic() - t_start), env)}
+        rules = {n: {"pushed_default": _pushed_default(host, n, safe[n], views[n], removed.get(n, False), made[n]),
+                     "merged_pr": _merged_pr(host, src[n], safe[n], end - time.monotonic(), env)} for n in src}
         until = now if finished_at is None else min(now, finished_at + GITHUB_AFTER_FINISH)
-        github_seen = _github_seen(host, primary, remote_ok, until,
-                                   min(GITHUB_BUDGET, FINALIZE_BUDGET - (time.monotonic() - t_start)), env)
-        before_c, after_c = host.get("containers_before"), rundir.containers()
+        github_seen = _github_seen(host, src[host["primary"]], safe[host["primary"]], until,
+                                   min(GITHUB_BUDGET, end - time.monotonic()), env)
         session_ids = _session_ids(run_id)
         final = {
             "repos": repos,
@@ -910,17 +934,16 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
             "source_changed_parts": changes,
             "config_changed": config,
             # N3: khoá chung không bị từ chối, nhưng Linh phải biết khoá nào đổi (needs_ack)
-            "global_config_changed": _changed_keys(runs.before_of(host, "git_global_keys_before", host["primary"]),
-                                                   rundir.git_global_keys(primary, env)),
+            "global_config_changed": _global_config_changed(host, env),
             "memory_changed": _memory_changed(host),
             "memory_note": MEMORY_NOTE,
             "sessions": _sessions(run_id, ids=session_ids),
-            "ledger_error": _ledger(run_id, host, session_ids, t_start + FINALIZE_BUDGET - LEDGER_MARGIN),
+            "ledger_error": _ledger(run_id, host, session_ids, end - LEDGER_MARGIN),
             "kept_worktrees": bool(reason),
             "kept_reason": reason,
             # mức `pr`: nhánh của run trên origin là việc mong đợi, không cảnh báo (spec 18.4); vi phạm thì luôn có
-            "warnings": ([f"{host['primary']}: {PUSH_WARNING}"] if pushed and not level_pr(entry) else [])
-            + ([] if remote_ok else [f"{host['primary']}: {REMOTE_SKIPPED}"])
+            "warnings": [f"{n}: {PUSH_WARNING}" for n, v in pushed.items() if v and not level_pr(entry)]
+            + [f"{n}: {REMOTE_SKIPPED}" for n, ok in safe.items() if not ok]
             + rule_warnings({"violations": rules}, host),
         }
         with runs.lock(book):
