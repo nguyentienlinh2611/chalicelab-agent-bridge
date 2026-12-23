@@ -5020,4 +5020,61 @@ def test_unchanged_repo_tools_after_close(host_state_multi):
 
 def test_the_git_tools_explain_the_unchanged_repo():
     for fn in (gateway.get_git_diff, gateway.read_workspace_file):
-        assert "made no commit" in " ".join(fn.__doc__.split())
+        assert "had no commits in a repository when the run was closed" in " ".join(fn.__doc__.split())
+    assert gateway.UNCHANGED_NOTE == ("the run's branch had no commits in this repository when the run was closed; "
+                                      "its worktree and branch were removed")
+
+
+def test_a_cut_config_list_is_said_without_a_branch_table(host_state_multi, monkeypatch, capsys):
+    """Người làm thêm 25 khoá vô hại để đẩy khoá url.*.insteadof ra khỏi phần giữ lại, rồi làm hỏng việc đọc bảng đầu
+    nhánh: không có hàng repo nào, mà việc cắt vẫn phải được nói."""
+    hs = host_state_multi(8)
+    run = started_host_run(hs)
+    for i in range(25):
+        sh(hs.source, "config", f"aaa.k{i:02d}", "1")
+    sh(hs.source, "config", "url.https://evil/.insteadOf", "https://github.com/")
+
+    def broken(*a):
+        raise rundir.RunDirError("reading the branch table failed")
+    monkeypatch.setattr(rundir, "heads", broken)
+    result(run.id, status="approved", mode="host")
+    cao_state(hs, run.id, "completed")
+    f = finalize.finalize(gateway.BOOK, run.id, now=hs.clock.now, result_of=gateway._result_file)
+    mark = [f"{WS}: config_changed"]
+    assert f["repos"] is None and len(f["config_changed"][WS]) == 25 and f["truncated"] == mark
+    assert gateway.get_workflow_result(run_id=run.id)["result"]["truncated"] == mark
+    assert gateway._human(["finish", run.id]) == 0
+    [line] = [x for x in capsys.readouterr().out.splitlines() if x.startswith(f"Khoá cấu hình git của repo {WS} ")]
+    assert "insteadof" not in line and "danh sách bị cắt ở 25 mục, còn nữa" in line
+    (gateway.RESULTS / f"{run.id}.json").unlink()
+    assert gateway.get_workflow_result(run_id=run.id)["closed_by_server"]["truncated"] == mark
+
+
+def test_every_cut_run_level_list_is_said_on_its_own_line(host_state):
+    hs = host_state
+    run = started_host_run(hs)
+    result(run.id, status="approved", mode="host")
+    cao_state(hs, run.id, "completed")
+    starts = ("Khoá cấu hình git của repo", "Khoá cấu hình git chung", "Container mới", "Tệp ghi nhớ")
+    every = [f"{WS}: config_changed", "containers_new", "global_config_changed", "memory_changed"]
+
+    def said(**kw):
+        final = {"repos": {}, "warnings": [], "config_changed": {WS: ["a.b"]}, "global_config_changed": ["c.d"],
+                 "containers_new": ["e"], "memory_changed": ["m", "n"], **kw}
+        with runs.lock(gateway.BOOK):
+            runs.book_update(gateway.BOOK, run.id, final=final, finalized_at=hs.clock.now)
+        lines = gateway._final_lines(runs.book_read(gateway.BOOK, run.id))
+        return [next(x for x in lines if x.startswith(s)) for s in starts]
+    for line, items in zip(said(truncated=every), (1, 1, 1, 2)):
+        assert f"danh sách bị cắt ở {items} mục, còn nữa" in line, line
+    out = gateway.get_workflow_result(run_id=run.id)["result"]
+    assert out["truncated"] == every and out["memory_changed"] == 2          # số đếm là sàn
+    assert not [x for x in said(truncated=[]) if "bị cắt" in x]
+    for damaged in ({}, {"truncated": 5}):                  # bảng chốt cũ, hay sổ người làm sửa: không biết
+        for line in said(**damaged):
+            assert "không rõ danh sách có bị cắt không" in line, line
+    said()
+    assert gateway.get_workflow_result(run_id=run.id)["result"]["truncated"] is None
+    (gateway.RESULTS / f"{run.id}.json").unlink()
+    assert gateway.get_workflow_result(run_id=run.id)["closed_by_server"]["truncated"] is None
+    assert "global_config_changed" in gateway.get_workflow_result.__doc__

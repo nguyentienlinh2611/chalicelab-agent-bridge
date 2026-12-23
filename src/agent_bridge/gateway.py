@@ -815,10 +815,11 @@ def list_workspaces() -> dict:
     agent/<run_id> from origin/main; the entry lists repos (pass one as `repo` to get_git_diff and
     read_workspace_file), primary (the repo whose worktree the executor starts in), max_deliver (the highest delivery
     level a run may use, and the level a run gets when start_workflow passes no deliver: branch means the work stays
-    on a local branch on the server and nothing is pushed or written to GitHub; pr means the executor may also push the run's own branch, open and edit a pull
-    request from it, comment on issues and pull requests, create and edit issues and update the project board, when
-    the objective or a criterion asks for it; no level lets a run merge, merging is always the user's own step),
-    default_rounds, and open_questions (every chain that stopped with a question; any of them can be continued)."""
+    on a local branch on the server and nothing is pushed or written to GitHub; pr means the executor may also push
+    the run's own branch, open and edit a pull request from it, comment on issues and pull requests, create and edit
+    issues and update the project board, when the objective or a criterion asks for it; no level lets a run merge,
+    merging is always the user's own step), default_rounds, and open_questions (every chain that stopped with a
+    question; any of them can be continued)."""
     out = []
     for name, cfg in sorted(_config().items()):
         path = WS_ROOT / name
@@ -1756,9 +1757,11 @@ def get_workflow_result(*, run_id: str) -> dict:
     explains escalated:unverified; warning is set when something was pushed to origin during a run that was not
     allowed to push, and when the server found a broken delivery rule; a run that ended without its own result has
     closed_by_server, what the server recorded when it closed the run.
-    The lists of a repository may be cut (the more repositories a run has, the shorter they are): truncated names what
-    was cut (commits, uncommitted, agent_files, diff_stat, config_changed), so the number of entries left is then not
-    the total; [] means nothing was cut and null that this is unknown.
+    The lists of a repository may be cut (the more repositories a run has, the shorter they are): the repository's
+    truncated names what was cut in it (commits, uncommitted, agent_files, diff_stat). The run's own truncated field
+    does the same for the other lists ("<repo>: config_changed", global_config_changed, containers_new,
+    memory_changed; memory_changed is a count, which is then only a floor). A cut list's number of entries is not the
+    total; [] means nothing was cut and null or absent that this is unknown.
     violations holds, for each repository of the run, the two delivery rules the server checks itself when it closes
     the run (warning and violations_note name the repository): merged_pr (a pull
     request of the run's branch is merged, or is open with auto-merge enabled: that entry has auto_merge true) and
@@ -1783,7 +1786,8 @@ def get_workflow_result(*, run_id: str) -> dict:
         out = {"run_id": run_id, "state": r.get("state"), "result": None,
                "note": "no result yet (still running, cancelled, or failed before the end)"}
         if final is not None:   # run kết thúc mà kịch bản không gọi finish (R12)
-            out["closed_by_server"] = _host_final(_null_per_repo(final, entry["host"]))
+            out["closed_by_server"] = {"truncated": None,       # bảng chốt không có trường này: không biết
+                                       **_host_final(_null_per_repo(final, entry["host"]))}
             out["data_note"] = DATA_NOTE
             out.update(_rule_notes(final, entry["host"]))
             _warn_github(run_id)
@@ -1819,7 +1823,7 @@ def get_workflow_result(*, run_id: str) -> dict:
             extra.update(_rule_notes(f, entry["host"]))
         else:   # chưa chốt: lần xem GitHub và hai phép tìm vi phạm chỉ do server làm lúc chốt; trường cùng tên của
             # hộp không bao giờ ra ngoài
-            shown["github_writes_seen"] = shown["violations"] = shown["prs"] = None
+            shown["github_writes_seen"] = shown["violations"] = shown["prs"] = shown["truncated"] = None
             extra["github_note"] = GITHUB_PENDING_NOTE
             extra["violations_note"] = VIOLATIONS_PENDING_NOTE
         if entry is None:
@@ -1870,7 +1874,8 @@ def _book_over_box(shown: dict, f: dict, approved: dict) -> dict:
     biết), không phải chữ của hộp."""
     out = {**shown, **{k: f.get(k) for k in ("remote_refs_changed", "source_changed", "kept_worktrees", "kept_reason",
                                              "remote_branch", "containers_new", "memory_changed", "warnings",
-                                             "github_writes_seen", "violations", "prs")}}
+                                             "github_writes_seen", "violations", "prs",
+                                             "truncated")}}
     rows = f.get("repos") if isinstance(f.get("repos"), dict) else None
     box = shown.get("repos") if isinstance(shown.get("repos"), dict) else {}
     out["repos"] = {}
@@ -2045,7 +2050,8 @@ _READ_HOST = (f't=$({_HG} cat-file -t "$1" 2>/dev/null) || {{ echo N; exit 0; }}
               '*) echo N;; esac')
 
 
-UNCHANGED_NOTE = "no commits in this repository during the run; its worktree was removed"
+UNCHANGED_NOTE = ("the run's branch had no commits in this repository when the run was closed; "
+                  "its worktree and branch were removed")
 
 
 def _host_repo(workspace: str, cfg: dict, repo: str) -> tuple[Path, list[dict]]:
@@ -2119,8 +2125,8 @@ def get_git_diff(*, workspace: str, repo: str = "", base: str = "", head: str = 
     repo is required (one of the workspace's repos from list_workspaces), and base and head may only be origin/main,
     agent/<run_id> of a run of this workspace, a base commit of one of its runs, or a 40-hex commit that is an
     ancestor of one of those; base defaults to the base commit and head to the branch of the latest run. Only
-    committed content is compared. When a run made no commit in a repository, its branch there was removed when the
-    run closed: the base commit is used in its place and note says so."""
+    committed content is compared. When the run's branch had no commits in a repository when the run was closed, its
+    worktree and branch were removed: the base commit is used in its place and note says so."""
     ws, cfg = _ws(workspace)
     if _is_host(cfg):
         gitdir, rows = _host_repo(workspace, cfg, repo)
@@ -2172,9 +2178,9 @@ def read_workspace_file(*, workspace: str, repo: str = "", ref: str = "", path: 
     On a "box" workspace repo and ref must be empty. On a "host" workspace repo is required (see list_workspaces)
     and only committed content is read, at ref: origin/main, agent/<run_id> of a run of this workspace, a base commit
     of one of its runs, or a 40-hex commit that is an ancestor of one of those (default: the branch of the latest
-    run). Files that were never committed cannot be read. A directory listing marks subdirectories with "/". When a
-    run made no commit in a repository, its branch there was removed when the run closed: the base commit is read
-    in its place and note says so."""
+    run). Files that were never committed cannot be read. A directory listing marks subdirectories with "/". When
+    the run's branch had no commits in a repository when the run was closed, its worktree and branch were removed: the
+    base commit is read in its place and note says so."""
     ws, cfg = _ws(workspace)
     parts = Path(path or ".").parts
     if not path or "\x00" in path or Path(path).is_absolute() or ".." in parts or len(path) > 400:
@@ -2422,6 +2428,16 @@ def _pr_line(p: dict) -> str:
             + (f" ({', '.join(failed)})" if failed else "") + ".")
 
 
+def _cut_note(f: dict, name: str, items: list) -> str:
+    """Đuôi của một dòng in danh sách ngoài hàng repo: `f["truncated"]` nói nó bị cắt; bảng chốt không có trường ấy
+    (server cũ chốt, bảng tối thiểu, hay sổ bị sửa) thì không biết. Danh sách rỗng không có gì để nói."""
+    if not items:
+        return ""
+    if not isinstance(f.get("truncated"), list):
+        return " (không rõ danh sách có bị cắt không)"
+    return f" (danh sách bị cắt ở {len(items)} mục, còn nữa)" if name in f["truncated"] else ""
+
+
 def _final_lines(e: dict) -> list[str]:
     """Bảng đã chốt của một run, tiếng Việt. Chữ do người làm điều khiển đã hiện ký tự lạ lúc lưu; in lại qua _plain."""
     h, f = e["host"], e["host"].get("final") or {}
@@ -2443,8 +2459,7 @@ def _final_lines(e: dict) -> list[str]:
         out += [f"  commit {c[:12]}{c[40:]}" for c in r.get("commits") or []]
         out += [f"  chưa commit: {_line(x)}" for x in r.get("uncommitted") or []]
         out += [f"  tệp chỉ dẫn agent đã đổi: {_line(x)}" for x in r.get("agent_files") or []]
-        keys = (f.get("config_changed") or {}).get(name) or []
-        out += [f"  {said} bị cắt ở {len((keys if k == 'config_changed' else r.get(k)) or [])} mục, còn nữa."
+        out += [f"  {said} bị cắt ở {len(r.get(k) or [])} mục, còn nữa."
                 for k, said in _CUT_LISTS.items() if k in (cut or [])]
         out += ["  diff --stat bị cắt, còn nữa."] if "diff_stat" in (cut or []) else []
         if cut is None and any(r.get(k) for k in ("commits", "uncommitted", "agent_files")):
@@ -2458,16 +2473,18 @@ def _final_lines(e: dict) -> list[str]:
         c = f["containers_new"]
         out.append("Container mới: " + ("không đọc được docker." if c is None
                                          else ", ".join(_line(x) for x in c) or "không có.")
+                   + _cut_note(f, "containers_new", c or [])
                    + (" Chỉ liệt kê, không dừng." if c else ""))
     for name, parts in (f.get("source_changed_parts") or {}).items():
         out.append(f"Repo thật {name} đã đổi trong lúc run: " + ", ".join(_PARTS.get(p, p) for p in parts)
                    + ". Chỉ báo, không sửa gì.")
     for name, keys in (f.get("config_changed") or {}).items():
         out.append(f"Khoá cấu hình git của repo {name} đã thêm, bỏ hay đổi giá trị: " + ", ".join(_line(k) for k in keys)
-                   + ". Khoá có thể chạy chương trình khi gọi origin làm mọi lần fetch sau bị từ chối tới khi gỡ.")
+                   + _cut_note(f, f"{name}: config_changed", keys) + ". Khoá có thể chạy chương trình khi gọi origin làm mọi lần fetch sau bị từ chối tới khi gỡ.")
     if f.get("global_config_changed"):
         out.append("Khoá cấu hình git chung (~/.gitconfig và tệp include) đã thêm, bỏ hay đổi giá trị trong lúc run: "
-                   + ", ".join(_line(k) for k in f["global_config_changed"]) + ". Kiểm trước khi chạy run kế tiếp.")
+                   + ", ".join(_line(k) for k in f["global_config_changed"])
+                   + _cut_note(f, "global_config_changed", f["global_config_changed"]) + ". Kiểm trước khi chạy run kế tiếp.")
     refs = finalize.by_repo(f, "remote_refs_changed", h) if "remote_refs_changed" in f else {}
     for name, v in refs.items():
         if v is True and finalize.level_pr(e):
@@ -2508,7 +2525,8 @@ def _final_lines(e: dict) -> list[str]:
         out += [f"{name}: {x}" if i == 0 else x for i, x in enumerate(_github_lines(g))]
     if f.get("memory_changed"):
         out.append("Tệp ghi nhớ đổi trong lúc run (có thể gồm thay đổi của phiên khác của anh): "
-                   + ", ".join(_line(x) for x in f["memory_changed"]))
+                   + ", ".join(_line(x) for x in f["memory_changed"])
+                   + _cut_note(f, "memory_changed", f["memory_changed"]))
     out += [f"Bản ghi phiên: {x}" for x in f.get("sessions") or []]
     if isinstance(f.get("ledger_error"), str) and f["ledger_error"]:
         out.append(f"Không ghi được sổ lệnh của run ({_line(f['ledger_error'])}).")

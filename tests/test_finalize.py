@@ -166,10 +166,11 @@ def test_the_closing_table_leaves_room_for_the_acknowledgement(env, monkeypatch)
     names = []
     while True:                                 # đủ tên để dòng sổ của wf-1 chừng BOOK_MAX - 500 byte
         names.append(f"{len(names):04d}-" + "n" * 90)
-        trial = {**row, "host": {**row["host"], "final": {**row["host"]["final"], "memory_changed": names}}}
+        trial = {**row, "host": {**row["host"], "final": {**row["host"]["final"], "sessions": names}}}
         if len(json.dumps(trial, indent=1)) >= runs.BOOK_MAX - 500:
             break
-    monkeypatch.setattr(finalize, "_memory_changed", lambda host: list(names))
+    # `sessions`: trường duy nhất finalize() không cắt lại (các danh sách khác nay bị cắt ở 200 mục)
+    monkeypatch.setattr(finalize, "_sessions", lambda run_id, ids=None: list(names))
     env.start("wf-2", now=T + 1)
     fin(env, "wf-2", keep_worktrees=True, now=T + 11)
     size = len((env.book / "wf-2.json").read_text())
@@ -1591,7 +1592,7 @@ def test_a_row_at_the_write_limit_still_takes_every_gateway_write(env, monkeypat
     push_warned_at và acknowledged_at luôn ghi được; không có dòng nào kẹt ở "chưa chốt"."""
     size = _row_at_write_limit(env, "wf-1")
     assert runs.BOOK_MAX - runs.BOOK_RESERVE - 20 < size <= runs.BOOK_MAX - runs.BOOK_RESERVE
-    monkeypatch.setattr(finalize, "_memory_changed", lambda host: [f"{i:04d}" + "m" * 400 for i in range(3000)])
+    monkeypatch.setattr(finalize, "_sessions", lambda run_id, ids=None: [f"{i:04d}" + "m" * 400 for i in range(3000)])
     f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
     assert f["error"] == "final_too_large"
     with runs.lock(env.book):
@@ -2770,7 +2771,8 @@ def test_config_changed_is_divided_by_the_repos_and_says_so(env):
         git(env.repos["second"].source, "config", f"x.k{i:03d}", "1")
     f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
     assert len(f["config_changed"]["second"]) == 100
-    assert f["repos"]["second"]["truncated"] == ["config_changed"] and f["repos"]["source"]["truncated"] == []
+    assert f["truncated"] == ["second: config_changed"]
+    assert f["repos"]["second"]["truncated"] == f["repos"]["source"]["truncated"] == []
 
 
 def _digest(prefix: str, extra: int = 0) -> dict:
@@ -2837,7 +2839,7 @@ def _everything_at_its_cap(monkeypatch, host):
         "items": [item] * finalize.GITHUB_ITEMS_MAX, "truncated": True, "complete": False,
         "window": {"since": "2026-12-23T00:00:00Z", "until": "2026-12-23T01:00:00Z"},
         "note": finalize._github_note(False)})
-    monkeypatch.setattr(finalize, "_memory_changed", lambda h: finalize._names([long] * 500))
+    monkeypatch.setattr(finalize, "_memory_changed", lambda h: finalize._names([long] * 500, limit=None))
     monkeypatch.setattr(finalize, "_sessions", lambda run_id, ids=None: ["~/.claude/projects/*/" + "s" * 128] * 6)
     monkeypatch.setattr(finalize, "_ledger", lambda *a: None)
 
@@ -2860,9 +2862,11 @@ def test_eight_repo_row_at_caps_fits_the_book(env, monkeypatch):
         r = f["repos"][n]
         assert (len(r["commits"]), len(r["uncommitted"]), len(r["agent_files"]), len(f["config_changed"][n])) \
             == (25, 25, 25, 25)
-        assert r["truncated"] == ["agent_files", "commits", "config_changed", "diff_stat", "uncommitted"]
+        assert r["truncated"] == ["agent_files", "commits", "diff_stat", "uncommitted"]
         assert len(f["prs"][n]) == finalize.RULE_FOUND_MAX
         assert len(f["github_writes_seen"][n]["items"]) == finalize.GITHUB_ITEMS_MAX
+    assert f["truncated"] == sorted([f"{n}: config_changed" for n in EIGHT]
+                                    + ["containers_new", "global_config_changed", "memory_changed"])
     assert (env.book / "wf-8.json").stat().st_size <= runs.BOOK_MAX - finalize.FINAL_HEADROOM
     assert runs.book_read(env.book, "wf-8")["host"]["final"] == f
 
@@ -2883,3 +2887,28 @@ def test_the_minimal_table_of_eight_repos_fits_a_row_at_the_write_limit(env, mon
         runs.book_update(env.book, "wf-8", push_warned_at=T, violation_warned_at=T, github_warned_at=T,
                          acknowledged_at=T)
     assert runs.book_read(env.book, "wf-8")["host"]["final"] == f
+
+
+@pytest.mark.parametrize("what, over", [(None, 200), ("containers_new", 201), ("memory_changed", 201),
+                                        ("global_config_changed", 201)])
+def test_a_cut_run_level_list_is_named_in_the_closing_table(env, monkeypatch, what, over):
+    """Danh sách ngoài hàng repo bị cắt thì `final["truncated"]` nêu tên nó; đủ cả (đúng 200 mục) thì []."""
+    env.start("wf-1")
+    names = [f"n{i:03d}" for i in range(over)]
+    if what in (None, "containers_new"):
+        monkeypatch.setattr(rundir, "containers", lambda: ["c-a", *names])
+    if what in (None, "memory_changed"):
+        mem = finalize._project_dir(env.source) / "memory"
+        mem.mkdir(parents=True)
+        for n in names:
+            (mem / n).write_text("m")
+    if what in (None, "global_config_changed"):
+        with open(env.home / ".gitconfig", "a") as f:
+            f.write("[x]\n" + "".join(f"\t{n} = 1\n" for n in names))
+        monkeypatch.setattr(runs, "before_of", lambda h, field, repo, real=runs.before_of:
+                            {k: v for k, v in rundir.git_global_keys(env.source).items() if not k.startswith("x.")}
+                            if field == "git_global_keys_before" else real(h, field, repo))
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    lists = ("containers_new", "memory_changed", "global_config_changed")
+    assert [len(f[k]) for k in lists if what in (None, k)] == [200] * (3 if what is None else 1)
+    assert f["truncated"] == ([] if what is None else [what])

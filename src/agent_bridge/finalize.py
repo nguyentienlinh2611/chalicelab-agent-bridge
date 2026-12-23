@@ -382,7 +382,7 @@ def _global_config_changed(host: dict, env: Mapping | None) -> list[str]:
     for name, spec in host["repos"].items():
         keys.update(_changed_keys(runs.before_of(host, "git_global_keys_before", name),
                                   rundir.git_global_keys(Path(spec["source"]), env)))
-    return sorted(keys)[:_LIST_MAX]
+    return sorted(keys)
 
 
 def _memory_changed(host: dict) -> list[str]:
@@ -405,7 +405,7 @@ def _memory_changed(host: dict) -> list[str]:
                     except OSError:
                         continue
                 subdirs.sort()
-    return _names(sorted(set(found)))
+    return _names(sorted(set(found)), limit=None)
 
 
 def _session_ids(run_id: str) -> list[str]:
@@ -999,12 +999,16 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
         before_c, after_c = host.get("containers_before"), rundir.containers()
         config: dict[str, list[str]] = {}
         changes = _source_changes(host, config)  # trước mọi lệnh tới origin: quyết định có được gọi origin không
-        limit = _list_cap(len(host["repos"]))
-        for n, keys in config.items():
-            if len(keys) > limit:
-                config[n] = keys[:limit]
-                if repos is not None:
-                    repos[n]["truncated"] = sorted([*repos[n]["truncated"], "config_changed"])
+        # danh sách ngoài hàng repo bị cắt ghi ở `final["truncated"]`, có cả khi không có bảng đầu nhánh
+        cut: set[str] = set()
+
+        def capped(name: str, items: list | None, limit: int = _LIST_MAX) -> list | None:
+            if items is not None and len(items) > limit:
+                cut.add(name)
+                return items[:limit]
+            return items
+
+        config = {n: capped(f"{n}: config_changed", keys, _list_cap(len(src))) for n, keys in config.items()}
         safe = {n: got and _remote_safe(changes.get(n, []), runs.before_of(host, "git_global_before", n), p, env)
                 for n, p in src.items()}
         at = {n: _origin_repo(p, safe[n], env) for n, p in src.items()}     # đọc cấu hình: ngay cạnh phép kiểm đó
@@ -1028,14 +1032,14 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
             "violations": rules,
             "prs": {n: g["prs"] for n, g in github.items()},
             "github_writes_seen": {n: g["github_writes_seen"] for n, g in github.items()},
-            "containers_new": None if before_c is None or after_c is None
-            else _names(c for c in after_c if c not in before_c),
+            "containers_new": capped("containers_new", None if before_c is None or after_c is None
+                                     else _names((c for c in after_c if c not in before_c), limit=None)),
             "source_changed": sorted(changes),
             "source_changed_parts": changes,
             "config_changed": config,
             # N3: khoá chung không bị từ chối, nhưng Linh phải biết khoá nào đổi (needs_ack)
-            "global_config_changed": _global_config_changed(host, env),
-            "memory_changed": _memory_changed(host),
+            "global_config_changed": capped("global_config_changed", _global_config_changed(host, env)),
+            "memory_changed": capped("memory_changed", _memory_changed(host)),
             "memory_note": MEMORY_NOTE,
             "sessions": _sessions(run_id, ids=session_ids),
             "ledger_error": _ledger(run_id, host, session_ids, end - LEDGER_MARGIN),
@@ -1046,6 +1050,7 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
             + [f"{n}: {REMOTE_SKIPPED}" for n, ok in safe.items() if not ok]
             + rule_warnings({"violations": rules}, host),
         }
+        final["truncated"] = sorted(cut)            # sau mọi `capped`; bảng tối thiểu không có trường này: không biết
         with runs.lock(book):
             again = runs.book_read(book, run_id)
             if again is not None and again["host"].get("final") is not None:
