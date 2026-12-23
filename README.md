@@ -455,7 +455,9 @@ One such row left in `gateway/runs/` makes it refuse every host run, `finish` ex
    grep -lE '^  "remote_refs_before": \{' "$book"/runs/*.json | xargs -r -d '\n' mv -t "$book/runs-stage3/"
    ```
 4. In `gateway.json`, leave one repository in every host workspace, and point `primary` at it (or drop the key): with
-   more, the stage 2 gateway does not start.
+   more, the stage 2 gateway does not start. In `workspaces/<name>/review/` of the state directory, delete the review
+   copies of the repositories you dropped (`<repo>/`, `<repo>.diff`, `<repo>.commits`): stage 2 does not remove them, and
+   its reviewer would read them.
 5. Check out the stage 2 commit (`d9a1436`), restart the sandbox and the tunnel, and install that commit's workflow
    script (`PUT /workflows/review_loop`). The units and the profiles are the same in both stages. Then `clean --all` once
    more: it names any row that stage 2 cannot read ("dòng sổ không đọc được"); move that file out too.

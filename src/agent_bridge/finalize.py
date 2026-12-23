@@ -966,11 +966,14 @@ def _remove_empty(host: dict, table: dict) -> dict[str, bool]:
     return removed
 
 
-def _unreadable_heads(host: dict, until: float) -> list[str]:
+def _unreadable_heads(host: dict, until: float, failed: str | None = None) -> list[str]:
     """Bảng đầu nhánh chung vừa hỏng: hỏi lại từng repo cùng lúc, trả một cảnh báo cho mỗi repo không đọc được (repo
     không trả lời kịp cũng là không đọc được). Không repo nào hỏng khi hỏi riêng thì nói đúng thế, không đổ cho repo
-    nào. Chỉ để nêu tên: bảng của run vẫn là không đọc được."""
+    nào. `failed`: repo đã làm hỏng lần đọc chung, khi biết; lần đó ăn hết ngân sách (git treo) thì chỉ nêu nó, vì hỏi
+    lại lúc này repo nào cũng "không kịp". Chỉ để nêu tên: bảng của run vẫn là không đọc được."""
     wait = min(HEADS_AGAIN, until - time.monotonic())
+    if wait < 1 and failed in host["repos"]:
+        return [f"{failed}: {HEADS_UNREADABLE}"]
     got = parallel.each(host["repos"], lambda n: rundir.heads(Path(host["run_dir"]), {n: host["repos"][n]},
                                                               host["branch"]), deadline=time.monotonic() + wait)
     return [f"{n}: {HEADS_UNREADABLE}" for n, v in got.items() if isinstance(v, BaseException)] or [HEADS_PASSED]
@@ -1005,9 +1008,9 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
         unread: list[str] = []
         try:
             table = rundir.heads(Path(host["run_dir"]), host["repos"], host["branch"])
-        except (rundir.RunDirError, OSError):       # OSError: người làm đổi quyền thư mục run; vẫn phải chốt được
+        except (rundir.RunDirError, OSError) as e:      # OSError: đĩa hay quyền của người làm; vẫn phải chốt được
             table, reason = None, reason if reason == KEPT_RUNNING else KEPT_UNREADABLE
-            unread = _unreadable_heads(host, end)
+            unread = _unreadable_heads(host, end, getattr(e, "repo", None))
         src = {n: Path(spec["source"]) for n, spec in host["repos"].items()}
         # trước khi gỡ nhánh rỗng: reflog mất cùng nhánh
         made = {n: rundir.branch_log(p, host["branch"]) for n, p in src.items()}

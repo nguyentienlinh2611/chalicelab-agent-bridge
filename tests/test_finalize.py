@@ -343,6 +343,19 @@ def test_a_repository_that_does_not_answer_counts_as_unreadable(env, monkeypatch
     assert f["repos"] is None and f["warnings"] == [f"second: {finalize.HEADS_UNREADABLE}"]
 
 
+def test_only_the_repository_that_broke_the_table_is_named_when_no_time_is_left(env, monkeypatch):
+    """Lần đọc chung đã ăn hết ngân sách (git treo tới GIT_TIMEOUT): không hỏi lại được ai, nhưng lỗi đã mang tên repo
+    làm hỏng nó; bảy repo lành không bị nêu tên."""
+    r = env.start("wf-1", repos=("source", "second", "third"))
+    _corrupt_index(env, r)
+    monkeypatch.setattr(finalize, "FINALIZE_BUDGET", 0)
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert f["repos"] is None and f["kept_reason"] == finalize.KEPT_UNREADABLE
+    assert [w for w in f["warnings"] if w.endswith((finalize.HEADS_UNREADABLE, finalize.HEADS_PASSED))] \
+        == [f"second: {finalize.HEADS_UNREADABLE}"]
+    assert finalize.needs_ack(runs.book_read(env.book, "wf-1"))
+
+
 def test_the_minimal_table_keeps_the_names_of_unreadable_repositories(env, monkeypatch):
     monkeypatch.setattr(runs, "BOOK_MAX", 100_000)
     monkeypatch.setattr(runs, "BOOK_RESERVE", 30_000)

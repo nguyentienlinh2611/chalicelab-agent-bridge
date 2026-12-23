@@ -66,7 +66,7 @@ _CHUNK = 1 << 20
 
 
 class RunDirError(Exception):
-    pass
+    repo: str | None = None     # repo làm hỏng một phép đọc nhiều repo (`heads`), khi biết
 
 
 def _trusted_git(candidates: tuple[str, ...] = ("/usr/bin/git", "/bin/git")) -> str | None:
@@ -576,6 +576,7 @@ def heads(run_dir: Path, repos: dict, branch: str) -> dict[str, dict]:
         head = _sha(source, f"refs/heads/{branch}")
         # Git hỏng hay quá hạn là lỗi, không phải một bảng trống: agent_files rỗng phải nghĩa là "không đổi".
         err = RunDirError(f"reading the branch table for {name} failed")
+        err.repo = name
         commits, diff_stat, changed = [], "", []
         if head is not None:
             log = _git(source, "log", "--no-show-signature", "--no-color", f"--max-count={LIST_MAX}",
@@ -589,7 +590,12 @@ def heads(run_dir: Path, repos: dict, branch: str) -> dict[str, dict]:
             commits = _text(log.stdout).splitlines()[:LIST_MAX]
             diff_stat = _text(stat_.stdout)
             changed = [f for f in names.stdout.split(b"\0") if f]
-        dirty = _status(wt) if wt.is_dir() else []
+        try:    # không dùng `is_dir()`: từ Python 3.14 nó trả False cả khi không được phép nhìn, tức đọc thành "sạch"
+            dirty = _status(wt) if stat.S_ISDIR(os.stat(wt).st_mode) else []
+        except (FileNotFoundError, NotADirectoryError):
+            dirty = []
+        except OSError:
+            raise err from None
         if dirty is None:
             raise err
         agent = sorted({_text(f) for f in changed + dirty if _is_agent_file(f)})

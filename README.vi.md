@@ -447,7 +447,9 @@ nó từ chối mọi run `host`, `finish` run đó báo lỗi, còn `clean` kh�
    grep -lE '^  "remote_refs_before": \{' "$book"/runs/*.json | xargs -r -d '\n' mv -t "$book/runs-stage3/"
    ```
 4. Trong `gateway.json`, mỗi workspace `host` chỉ để lại một repo, và `primary` trỏ vào nó (hay bỏ khoá này): nhiều hơn
-   thì gateway của chặng 2 không khởi động.
+   thì gateway của chặng 2 không khởi động. Trong `workspaces/<tên>/review/` của thư mục trạng thái, xoá bản để soát của
+   các repo đã bỏ (`<repo>/`, `<repo>.diff`, `<repo>.commits`): chặng 2 không tự gỡ chúng, và người soát của nó sẽ đọc
+   phải.
 5. `git checkout --detach d9a1436` (commit cuối của chặng 2) ở checkout chạy hộp, khởi động lại hộp và tunnel, cài kịch
    bản của commit đó (`PUT /workflows/review_loop`). Unit và profile của hai chặng giống nhau. Rồi chạy `clean --all`
    lần nữa: nó nêu tên dòng sổ mà chặng 2 không đọc được ("dòng sổ không đọc được"); dời cả tệp đó.

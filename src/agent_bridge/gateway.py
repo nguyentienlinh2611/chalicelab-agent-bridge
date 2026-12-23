@@ -957,8 +957,8 @@ def start_workflow(*, workspace: str, objective: str = "", criteria: str = "", m
     the plan shows each repo's base commit, and the run is created only after the user approves. A continuation
     of a host run works on in the same worktree and branch, and its plan pins that worktree's state: if it changes
     before the run starts, the plan must be approved again. A host run whose result needs the user's attention (a
-    change to the real repository, a change on origin, a warning) blocks the next host run of the workspace until
-    the user looks at it on the server."""
+    change to the real repository, a change on origin, a warning) blocks the next host run of its workspace, and of
+    every other workspace that shares a repository with it, until the user looks at it on the server."""
     cont = None
     if answer and not continue_run:  # quên continue_run: Linh sẽ duyệt một run mới tưởng là nối tiếp, câu trả lời mất
         raise Refused("answer is only used together with continue_run")
