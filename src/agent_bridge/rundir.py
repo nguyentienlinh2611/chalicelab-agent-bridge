@@ -22,6 +22,7 @@ import re
 import signal
 import stat
 import subprocess
+import time
 import threading
 from collections.abc import Mapping
 from pathlib import Path
@@ -188,8 +189,13 @@ def risky_config(path: Path | str) -> list[str] | None:
 def _remote_git(path: Path | str, *args: str, timeout: float = GIT_TIMEOUT,
                 env: Mapping | None = None) -> subprocess.CompletedProcess | None:
     """Một lệnh tới origin (`fetch` hay `ls-remote`, args[0]) với chương trình nói với remote đã ghim. Cấu hình repo
-    có khoá `_RISKY` (hay không đọc được) thì không chạy, trả None."""
+    có khoá `_RISKY` (hay không đọc được) thì không chạy, trả None. `timeout` tính từ lúc gọi, cả phần đọc cấu hình
+    trên máy: lệnh mạng chỉ còn phần sau đó, hết thì không chạy."""
+    end = time.monotonic() + timeout
     if risky_config(path) != []:
+        return None
+    timeout = end - time.monotonic()
+    if timeout <= 0:
         return None
     cmd, *rest = args
     return _run([_git_bin(), *GIT_FLAGS, *REMOTE_FLAGS, "-C", str(path), cmd, UPLOAD_PACK, *rest], timeout=timeout,

@@ -15,8 +15,9 @@ def each(names: Iterable[str], fn: Callable[[str], T], *, deadline: float) -> di
     `TimeoutError`, và kết quả tới muộn của nó không đổi dict đã trả.
 
     Luồng quá hạn không bị giết: lệnh mạng bên trong `fn` phải có hạn riêng, không dài hơn `deadline` (tiến trình thoát
-    trước hạn đó thì không còn ai giết lệnh con). Lệnh git chỉ đọc trên máy (như đọc cấu hình trước `ls-remote`) thì giữ
-    hạn `rundir.GIT_TIMEOUT` dài hơn: đĩa treo thì nó sống quá `deadline`, nhưng nó không ghi gì. Luồng daemon, không
+    trước hạn đó thì không còn ai giết lệnh con; `rundir.remote_view` tính cả phần đọc cấu hình vào hạn của nó). Lệnh
+    git chỉ đọc trên máy (như phần đọc cấu hình đó) thì giữ hạn `rundir.GIT_TIMEOUT` dài hơn: đĩa treo thì nó sống quá
+    `deadline`, nhưng nó không ghi gì. Luồng daemon, không
     ThreadPoolExecutor: executor chờ mọi luồng lúc tiến trình thoát, nên một `ls-remote` treo sẽ giữ việc `finish` của
     cổng và lệnh ở máy."""
     names, done, threads = list(names), {}, []

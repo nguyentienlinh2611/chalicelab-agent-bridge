@@ -4894,3 +4894,51 @@ def test_the_evidence_note_does_not_call_the_github_check_independent(host_state
     """G6: phép xem GitHub đi qua đăng nhập `gh` của chính người dùng, thứ người làm cũng sửa được."""
     note = gateway.HOST_EVIDENCE_NOTE
     assert "the user's own gh login" in note and "could also alter" in note and "on its own" not in note
+
+
+def test_a_repo_missing_from_a_per_repo_table_shows_as_null(host_state_multi):
+    """Bảng chốt theo repo thiếu mục của một repo: ChatGPT đọc null cho repo đó, không phải vắng mặt. Bảng dạng cũ
+    (một giá trị) đi nguyên."""
+    hs = host_state_multi(2)
+    one, two = MULTI[:2]
+    run = started_host_run(hs)
+    result(run.id, status="approved", mode="host")
+    cao_state(hs, run.id, "completed")
+    seen = {**_SEEN, "items": []}
+    _set_final(run.id, repos={}, warnings=[], remote_refs_changed={one: False, two: False},
+               violations={one: _NO_BREAK, two: _NO_BREAK}, github_writes_seen={one: seen}, prs={one: []})
+    out = gateway.get_workflow_result(run_id=run.id)["result"]
+    assert out["github_writes_seen"] == {one: seen, two: None} and out["prs"] == {one: [], two: None}
+    assert gateway.get_execution_evidence(run_id=run.id)["github_writes_seen"] == {one: seen, two: None}
+    (gateway.RESULTS / f"{run.id}.json").unlink()                   # run kết thúc mà kịch bản không gọi finish
+    closed = gateway.get_workflow_result(run_id=run.id)["closed_by_server"]
+    assert closed["github_writes_seen"] == {one: seen, two: None} and closed["prs"] == {one: [], two: None}
+    result(run.id, status="approved", mode="host")
+    _set_final(run.id, repos={}, github_writes_seen=seen, prs=None)
+    out = gateway.get_workflow_result(run_id=run.id)["result"]
+    assert out["github_writes_seen"] == seen and out["prs"] is None
+    assert gateway.get_execution_evidence(run_id=run.id)["github_writes_seen"] == seen
+
+
+@pytest.mark.parametrize("entry", [{}, {"checked": False}, {"checked": False, "reason": 5}])
+def test_a_github_entry_without_a_reason_is_unreadable(host_state, entry):
+    hs = host_state
+    run = started_host_run(hs)
+    cao_state(hs, run.id, "completed")
+    _set_final(run.id, repos={}, github_writes_seen={WS: entry})
+    gateway._warn_github(run.id)
+    [text] = hs.warnings
+    assert f"{WS}: không kiểm được lần ghi GitHub (unreadable)" in text
+    lines = gateway._final_lines(runs.book_read(gateway.BOOK, run.id))
+    [line] = [x for x in lines if x.startswith(f"{WS}: không kiểm được lần ghi GitHub")]
+    assert "(unreadable)" in line and "None" not in line
+
+
+def test_an_unprefixed_skipped_origin_warning_is_about_the_primary_only(host_state_multi):
+    hs = host_state_multi(2)
+    one, two = MULTI[:2]
+    run = started_host_run(hs)
+    cao_state(hs, run.id, "completed")
+    _set_final(run.id, repos={}, remote_refs_changed=None, warnings=[finalize.REMOTE_SKIPPED])
+    said = [x for x in gateway._final_lines(runs.book_read(gateway.BOOK, run.id)) if "không liên hệ origin" in x]
+    assert len(said) == 1 and said[0].startswith(f"{one}: ")

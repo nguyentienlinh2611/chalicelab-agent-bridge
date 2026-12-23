@@ -813,3 +813,15 @@ def test_origin_github_without_an_origin_is_none(origin_and_source):
     o = origin_and_source
     git(o.source, "remote", "remove", "origin")
     assert rundir.origin_github(o.source) is None
+
+
+def test_remote_view_timeout_includes_the_local_config_read(origin_and_source, monkeypatch):
+    """Hạn của `remote_view` tính từ lúc gọi: `ls-remote` chỉ còn phần sau khi đọc cấu hình; hết thì không chạy nó."""
+    o = origin_and_source
+    given = []
+    monkeypatch.setattr(rundir, "risky_config", lambda path: time.sleep(0.3) or [])
+    monkeypatch.setattr(rundir, "_run", lambda argv, *, timeout, env=None: given.append(timeout))
+    assert rundir.remote_view(o.source, timeout=0.2) is None and given == []
+    assert rundir.remote_view(o.source, timeout=2) is None
+    [left] = given
+    assert 1 < left <= 1.7

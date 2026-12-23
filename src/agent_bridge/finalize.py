@@ -704,8 +704,9 @@ def branch_prs(owner: str, name: str, branch: str, *, gh: str | None = None, tim
 
     Không bao giờ đọc thành sạch khi chưa đọc đủ: lời gọi hỏng hay phần tử sai dạng cho `checked: false` kèm tên lớp
     lỗi; trang đầy (100) mà chưa thấy PR đã gộp cho `page_full` (có thể còn trang sau); dưới GITHUB_MIN_LEFT giây thì
-    không gọi (`no_time`). Khi đó danh sách PR là None. Dạng thật của câu trả lời chưa được đo trên GitHub (spec 18.7);
-    trường đọc theo tài liệu REST của GitHub."""
+    không gọi (`no_time`). Khi đó danh sách PR là None. Trường đọc theo tài liệu REST của GitHub. Đo ngày 23/12/2026
+    bằng chính đoạn mã này trên PR thật, chỉ đọc: PR đã gộp, PR đóng mà không gộp, không có PR; khoá `auto_merge` có
+    mặt. Chưa đo: PR đang bật tự gộp."""
     gh = GH if gh is None else gh
     if not _repo_ok(owner, name):
         return _rule_unchecked("not_github"), None
@@ -782,36 +783,36 @@ def check_runs(owner: str, name: str, sha: str, *, gh: str | None = None, timeou
     return {"state": "pending" if states else "success" if found else "none", "failed": []}
 
 
-def _github_of(host: dict, owner: str, name: str, until: float, deadline: float, env: Mapping | None) -> dict:
+def _github_of(host: dict, owner: str, name: str, until: float, deadline: float, env: Mapping | None,
+               got: dict) -> None:
     """Phần GitHub của bảng chốt cho một repo của run, mọi lời gọi xong trước `deadline` (time.monotonic). Thứ quan
-    trọng hơn đi trước, để hết giờ thì mất thứ sau: PR của nhánh run (vi phạm 1), danh sách lần ghi, rồi CI của từng
-    PR."""
+    trọng hơn đi trước: PR của nhánh run (vi phạm 1), danh sách lần ghi, rồi CI của từng PR. Mỗi phần vào `got` ngay khi
+    đủ (và không bị sửa nữa), nên hết giờ giữa chừng chỉ mất phần chưa đọc xong."""
     def limits() -> dict:
         return {"timeout": GITHUB_TIMEOUT, "budget": deadline - time.monotonic(), "env": env}
-    merged, prs = branch_prs(owner, name, host["branch"], since=host["started_at"], **limits())
-    seen = github_writes(owner, name, host["started_at"], until, **limits())
-    return {"merged_pr": merged, "github_writes_seen": seen,
-            "prs": None if prs is None else [{**p, "ci": check_runs(owner, name, p["head_sha"], **limits())}
-                                             for p in prs]}
+    got["merged_pr"], prs = branch_prs(owner, name, host["branch"], since=host["started_at"], **limits())
+    got["github_writes_seen"] = github_writes(owner, name, host["started_at"], until, **limits())
+    got["prs"] = None if prs is None else [{**p, "ci": check_runs(owner, name, p["head_sha"], **limits())}
+                                           for p in prs]
 
 
 def _github_round(host: dict, at: dict[str, tuple[str, str] | str], until: float, budget: float,
                   env: Mapping | None) -> dict[str, dict]:
     """{repo: {"merged_pr", "prs", "github_writes_seen"}}: `_github_of` của mọi repo cùng lúc, chung một hạn `budget`
     giây. `at`: `_origin_repo` của từng repo. Repo không được hỏi, hay việc của nó ném lỗi hay không xong trong hạn
-    (`no_time`), là "không kiểm được" kèm lý do, và không làm hỏng repo khác."""
+    (`no_time`), thì phần chưa đọc xong là "không kiểm được" kèm lý do, và không làm hỏng repo khác."""
     deadline = time.monotonic() + budget
-    got = parallel.each([n for n, repo in at.items() if not isinstance(repo, str)],
-                        lambda n: _github_of(host, *at[n], until, deadline, env), deadline=deadline + ROUND_MARGIN)
+    asked = [n for n, repo in at.items() if not isinstance(repo, str)]
+    parts: dict[str, dict] = {n: {} for n in asked}
+    got = parallel.each(asked, lambda n: _github_of(host, *at[n], until, deadline, env, parts[n]),
+                        deadline=deadline + ROUND_MARGIN)
     out = {}
     for n, repo in at.items():
         r = got.get(n)
-        if isinstance(r, dict):
-            out[n] = r
-            continue
+        done = dict(parts.get(n, {}))       # bản chép: luồng tới muộn không đổi bảng đã trả
         why = repo if isinstance(repo, str) else "no_time" if isinstance(r, TimeoutError) else type(r).__name__
         out[n] = {"merged_pr": _rule_unchecked(why), "prs": None,
-                  "github_writes_seen": _github_unchecked(why, "" if isinstance(repo, str) else "/".join(repo))}
+                  "github_writes_seen": _github_unchecked(why, "" if isinstance(repo, str) else "/".join(repo)), **done}
     return out
 
 
@@ -974,11 +975,13 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
         removed = _remove_empty(host, table) if table is not None and not reason else {}
         repos = None if table is None else {n: {**_clean_row(r), "removed": removed.get(n, False)}
                                             for n, r in table.items()}
+        # `docker ps` (tới 10 giây) chạy trước: giữa phép kiểm "được gọi origin không" và chỗ dùng nó không chen gì
+        before_c, after_c = host.get("containers_before"), rundir.containers()
         config: dict[str, list[str]] = {}
         changes = _source_changes(host, config)  # trước mọi lệnh tới origin: quyết định có được gọi origin không
         safe = {n: got and _remote_safe(changes.get(n, []), runs.before_of(host, "git_global_before", n), p, env)
                 for n, p in src.items()}
-        before_c, after_c = host.get("containers_before"), rundir.containers()      # tới 10 giây: trước việc mạng
+        at = {n: _origin_repo(p, safe[n], env) for n, p in src.items()}     # đọc cấu hình: ngay cạnh phép kiểm đó
         end = t_start + FINALIZE_BUDGET
         views = {n: None for n in src} | _origin_views({n: p for n, p in src.items() if safe[n]}, end, env)
         before_refs = {n: runs.before_of(host, "remote_refs_before", n) for n in src}
@@ -988,7 +991,6 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
         remote_branch = {n: "unknown" if v is None else "present" if ref in v["heads"] else "absent"
                          for n, v in views.items()}
         until = now if finished_at is None else min(now, finished_at + GITHUB_AFTER_FINISH)
-        at = {n: _origin_repo(p, safe[n], env) for n, p in src.items()}
         github = _github_round(host, at, until, min(GITHUB_BUDGET, end - time.monotonic()), env)
         rules = {n: {"pushed_default": _pushed_default(host, n, safe[n], views[n], removed.get(n, False), made[n]),
                      "merged_pr": github[n]["merged_pr"]} for n in src}

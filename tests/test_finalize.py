@@ -2682,3 +2682,63 @@ def test_finalize_eight_slow_repos_fits_the_gate_job(env, monkeypatch):
         assert f["violations"][name]["merged_pr"]["reason"] == "GhTimeout", name
         assert f["github_writes_seen"][name]["checked"] is False
     assert len([c for c in gh.calls() if "/pulls?" in c["argv"][-1]]) == 8
+
+
+# ---------------------------------------------------------------- phần còn lại của vòng soát Task 5
+
+def test_the_safety_check_sits_next_to_the_origin_calls_it_guards(env, monkeypatch):
+    """`docker ps` (tới 10 giây) chạy trước phép so repo thật, và origin GitHub được đọc ngay cạnh phép so đó, trước
+    vòng origin: không để 21 giây chen giữa lúc kiểm "được gọi origin không" và lúc dùng cái đã kiểm."""
+    env.start("wf-1", repos=TWO)
+    seen = []
+
+    def spy(mod, name):
+        real = getattr(mod, name)
+        monkeypatch.setattr(mod, name, lambda *a, **k: seen.append(name) or real(*a, **k))
+    for mod, name in ((rundir, "containers"), (rundir, "source_state"), (rundir, "origin_github"),
+                      (rundir, "remote_view")):
+        spy(mod, name)
+    fin(env, "wf-1")
+    assert seen.index("containers") < seen.index("source_state")
+    last_github = max(i for i, x in enumerate(seen) if x == "origin_github")
+    assert last_github < seen.index("remote_view")
+
+
+def test_what_github_said_before_the_deadline_is_kept(env, monkeypatch):
+    """Việc của một repo quá hạn giữa chừng: phần đã đọc xong (PR đã gộp) vẫn ở bảng chốt, phần chưa đọc là "không
+    kiểm được", và luồng tới muộn không đổi bảng đã trả."""
+    import threading
+    release, finished = threading.Event(), threading.Event()
+    merged = {"checked": True, "reason": "", "found": [{"number": 7, "url": None}], "truncated": False}
+
+    def late_writes(*a, **k):
+        release.wait(20)
+        finished.set()
+        return {"checked": True, "items": []}
+    monkeypatch.setattr(rundir, "origin_github", lambda source, env=None: ("o", "n"))
+    monkeypatch.setattr(finalize, "branch_prs", lambda *a, **k: (merged, []))
+    monkeypatch.setattr(finalize, "github_writes", late_writes)
+    monkeypatch.setattr(finalize, "GITHUB_BUDGET", 0.5)
+    monkeypatch.setattr(finalize, "ROUND_MARGIN", 0.1)
+    env.start("wf-1", deliver="pr")
+    try:
+        f = fin(env, "wf-1")
+        assert f["violations"]["source"]["merged_pr"] == merged
+        seen = f["github_writes_seen"]["source"]
+        assert (seen["checked"], seen["reason"], seen["repo"]) == (False, "no_time", "o/n")
+        assert f["prs"]["source"] is None
+        before = json.dumps(f)
+    finally:
+        release.set()
+    assert finished.wait(5)
+    time.sleep(0.1)
+    assert json.dumps(f) == before
+
+
+def test_the_origin_round_only_gets_what_is_left_of_the_finalize_budget(env, monkeypatch):
+    env.start("wf-1", repos=TWO)
+    given = []
+    monkeypatch.setattr(rundir, "remote_view", lambda source, *, timeout, env=None: given.append(timeout))
+    monkeypatch.setattr(finalize, "FINALIZE_BUDGET", 3)
+    fin(env, "wf-1")
+    assert len(given) == 2 and all(0 < t <= 3 < finalize.REMOTE_REFS_TIMEOUT for t in given), given

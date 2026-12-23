@@ -1301,8 +1301,8 @@ def _github_said(seen: dict | None, pr: bool, pr_unknown: bool) -> str | None:
     `pr_unknown`: cũng không kiểm được PR của nhánh run. `seen` None (repo không có mục đọc được) là không kiểm được."""
     seen = {"reason": "unreadable"} if seen is None else seen
     if seen.get("checked") is not True:
-        reason = seen.get("reason")
-        if not isinstance(reason, str) or reason in finalize.GITHUB_FAILURES_SILENT:
+        reason = seen.get("reason") if isinstance(seen.get("reason"), str) else "unreadable"
+        if reason in finalize.GITHUB_FAILURES_SILENT:
             return None
         return (f"không kiểm được lần ghi GitHub ({runs.plain_line(reason)[:60]})."
                 + (" Cũng không kiểm được PR của nhánh run đã được gộp hay bật tự gộp chưa." if pr_unknown else ""))
@@ -1778,7 +1778,7 @@ def get_workflow_result(*, run_id: str) -> dict:
         out = {"run_id": run_id, "state": r.get("state"), "result": None,
                "note": "no result yet (still running, cancelled, or failed before the end)"}
         if final is not None:   # run kết thúc mà kịch bản không gọi finish (R12)
-            out["closed_by_server"] = _host_final(final)
+            out["closed_by_server"] = _host_final(_null_per_repo(final, entry["host"]))
             out["data_note"] = DATA_NOTE
             out.update(_rule_notes(final, entry["host"]))
             _warn_github(run_id)
@@ -1810,7 +1810,7 @@ def get_workflow_result(*, run_id: str) -> dict:
         f = final if isinstance(final, dict) else {}
         pr = finalize.level_pr(entry)   # mức giao `pr`: nhánh của run trên origin là việc mong đợi (spec 18.4)
         if f:
-            shown = _book_over_box(shown, _host_final(f), entry["host"]["repos"])
+            shown = _book_over_box(shown, _host_final(_null_per_repo(f, entry["host"])), entry["host"]["repos"])
             extra.update(_rule_notes(f, entry["host"]))
         else:   # chưa chốt: lần xem GitHub và hai phép tìm vi phạm chỉ do server làm lúc chốt; trường cùng tên của
             # hộp không bao giờ ra ngoài
@@ -1879,6 +1879,13 @@ def _book_over_box(shown: dict, f: dict, approved: dict) -> dict:
     out["agent_instruction_files"] = sorted(f"{n}/{x}" for n, a in zip(approved, files) for x in a) \
         if all(isinstance(a, list) and all(isinstance(x, str) for x in a) for a in files) else None
     return out
+
+
+def _null_per_repo(f: dict, host: dict) -> dict:
+    """`f` với `github_writes_seen` và `prs` dạng theo repo đủ mọi repo của run: repo thiếu mục là null, không vắng mặt
+    khỏi thứ ChatGPT đọc. Dạng cũ (một giá trị) và None đi nguyên."""
+    return {**f, **{k: finalize.by_repo(f, k, host) for k in ("github_writes_seen", "prs")
+                    if f.get(k) is not None and not finalize._one_repo(k, f[k])}}
 
 
 def _host_final(f: dict) -> dict:
@@ -2246,6 +2253,8 @@ def get_execution_evidence(*, run_id: str) -> dict:
         h = entry.get("host") if entry is not None else None
         final = h.get("final") if isinstance(h, dict) else None
         f = final if isinstance(final, dict) else {}                # I2: từ bảng chốt, không từ tệp của hộp
+        if f:
+            f = _null_per_repo(f, h)
         return _clean({
             "run_id": run_id, "state": r.get("state"), "started_at": r.get("started_at"),
             "finished_at": r.get("finished_at"), "status": res.get("status"),
@@ -2339,7 +2348,7 @@ def _github_lines(g: dict | None) -> list[str]:
     """Các dòng của `finish` về lần ghi GitHub của một repo; dòng đầu là câu, chỗ gọi đặt tên repo trước nó. None (repo
     không có mục đọc được trong bảng chốt) là không kiểm được."""
     if g is None or g.get("checked") is not True:
-        reason = "unreadable" if g is None else str(g.get("reason"))
+        reason = g.get("reason") if g is not None and isinstance(g.get("reason"), str) else "unreadable"
         return [f"không kiểm được lần ghi GitHub ({_line(reason)}): không biết run có ghi gì lên GitHub bằng tài khoản "
                 "của bạn hay không."]
     writes, updated = _github_split(g)
