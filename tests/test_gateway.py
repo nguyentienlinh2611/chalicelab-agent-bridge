@@ -4984,10 +4984,13 @@ def test_unchanged_repo_tools_after_close(host_state_multi):
     f = finalize.finalize(gateway.BOOK, run.id, now=hs.clock.now, result_of=gateway._result_file)
     assert f["repos"][two]["removed"] is True and f["repos"][one]["removed"] is False
     base = hs.repos[two].base
-    for kw in ({}, {"base": run.branch}, {"head": run.branch}, {"base": run.branch, "head": run.branch},
-               {"stat_only": True}):
+    # một đầu là nhánh đã gỡ: note nói ref nào đã được thay; cả hai đầu: đúng câu chung
+    one_side = f"{gateway.UNCHANGED_NOTE}; the base commit is used in place of {run.branch}"
+    for kw, note in (({}, one_side), ({"base": run.branch}, gateway.UNCHANGED_NOTE), ({"head": run.branch}, one_side),
+                     ({"base": run.branch, "head": run.branch}, gateway.UNCHANGED_NOTE), ({"stat_only": True}, one_side),
+                     ({"base": run.branch, "head": base}, one_side)):
         out = gateway.get_git_diff(workspace="cl", repo=two, **kw)
-        assert (out["text"], out["base_sha"], out["head_sha"], out["note"]) == ("", base, base, gateway.UNCHANGED_NOTE), kw
+        assert (out["text"], out["base_sha"], out["head_sha"], out["note"]) == ("", base, base, note), kw
     for kw in ({}, {"ref": run.branch}):
         out = gateway.read_workspace_file(workspace="cl", repo=two, path="README.md", **kw)
         assert (out["text"], out["note"]) == (f"{two}\n", gateway.UNCHANGED_NOTE), kw
@@ -5016,6 +5019,26 @@ def test_unchanged_repo_tools_after_close(host_state_multi):
                         now=hs.clock.now + 1, host=later)
         runs.book_update(gateway.BOOK, "wf-later", final=kept, finalized_at=hs.clock.now + 1)
     assert "unknown" not in refused()
+
+
+def test_the_removed_branch_is_read_at_the_base_of_its_own_chain(host_state_multi):
+    """Hai chuỗi của một workspace, gốc khác nhau: hỏi nhánh đã gỡ của chuỗi cũ thì đọc ở gốc của chuỗi đó, không
+    phải gốc của chuỗi mới nhất."""
+    hs = host_state_multi(2)
+    two = MULTI[1]
+    run = started_host_run(hs)
+    result(run.id, status="approved", mode="host")
+    cao_state(hs, run.id, "completed")
+    finalize.finalize(gateway.BOOK, run.id, now=hs.clock.now, result_of=gateway._result_file)
+    base, row = hs.repos[two].base, runs.book_read(gateway.BOOK, run.id)
+    newer = {**row["host"], "run_dir": str(runs.RUNS_ROOT / "wf-newer"), "branch": "agent/wf-newer",
+             "repos": {**row["host"]["repos"], two: {**row["host"]["repos"][two], "base": "f" * 40}}}
+    with runs.lock(gateway.BOOK):
+        runs.book_write(gateway.BOOK, "wf-newer", workspace="cl", inputs=row["inputs"], chain="wf-newer",
+                        now=hs.clock.now + 1, host=newer)
+        runs.book_update(gateway.BOOK, "wf-newer", final=row["host"]["final"], finalized_at=hs.clock.now + 1)
+    out = gateway.get_git_diff(workspace="cl", repo=two, base=base, head=run.branch)
+    assert (out["base_sha"], out["head_sha"]) == (base, base)
 
 
 def test_the_git_tools_explain_the_unchanged_repo():
@@ -5067,6 +5090,8 @@ def test_every_cut_run_level_list_is_said_on_its_own_line(host_state):
         return [next(x for x in lines if x.startswith(s)) for s in starts]
     for line, items in zip(said(truncated=every), (1, 1, 1, 2)):
         assert f"danh sách bị cắt ở {items} mục, còn nữa" in line, line
+    assert "phiên khác của bạn" in line                      # dòng ghi nhớ
+    assert gateway.get_execution_evidence(run_id=run.id)["truncated"] == every   # containers_new có thể đã bị cắt
     out = gateway.get_workflow_result(run_id=run.id)["result"]
     assert out["truncated"] == every and out["memory_changed"] == 2          # số đếm là sàn
     assert not [x for x in said(truncated=[]) if "bị cắt" in x]
@@ -5075,6 +5100,8 @@ def test_every_cut_run_level_list_is_said_on_its_own_line(host_state):
             assert "không rõ danh sách có bị cắt không" in line, line
     said()
     assert gateway.get_workflow_result(run_id=run.id)["result"]["truncated"] is None
+    assert gateway.get_execution_evidence(run_id=run.id)["truncated"] is None
+    assert "truncated" in gateway.get_execution_evidence.__doc__
     (gateway.RESULTS / f"{run.id}.json").unlink()
     assert gateway.get_workflow_result(run_id=run.id)["closed_by_server"]["truncated"] is None
     assert "global_config_changed" in gateway.get_workflow_result.__doc__

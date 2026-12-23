@@ -405,8 +405,8 @@ def _swap(item: str, new_fd: int, review_fd: int, priv: int, trash: list[str]) -
 
 def _drop_others(review_fd: int, keep: set[str], priv: int, trash: list[str]) -> None:
     """Dời mọi mục của `review/` ngoài `keep` sang PRIVATE (rename không đi theo symlink). Dời hết những gì dời được
-    rồi mới báo mục không dời được."""
-    stuck = False
+    rồi mới báo mục không dời được: tên các mục đó vào sổ cổng (`log_extra`), không vào câu trả lời cho hộp."""
+    stuck = []
     for item in os.listdir(review_fd):
         if item in keep:
             continue
@@ -416,11 +416,13 @@ def _drop_others(review_fd: int, keep: set[str], priv: int, trash: list[str]) ->
         except FileNotFoundError:
             continue
         except OSError:
-            stuck = True
+            stuck.append(item)
         else:
             trash.append(old)
     if stuck:
-        raise Refused("an old review copy could not be removed")
+        e = Refused("an old review copy could not be removed")
+        e.log_extra = {"entry": runs.plain_line(", ".join(stuck))[:200]}
+        raise e
 
 
 def snapshot(entry: dict, ws_dir: Path) -> dict:
@@ -1104,7 +1106,7 @@ def serve(conn: socket.socket, *, now: Callable[[], float] = time.time) -> int:
                     gateway._warn_github(run_id)
             rc = 0
     except Refused as e:
-        extra["error_class"] = "Refused"
+        extra.update(getattr(e, "log_extra", {}), error_class="Refused")
         _send_error(conn, job, str(e))
     except Exception as e:      # noqa: BLE001 — lỗi nội bộ: chữ của nó không ra khỏi cổng, kể cả vào sổ
         extra["error_class"] = type(e).__name__

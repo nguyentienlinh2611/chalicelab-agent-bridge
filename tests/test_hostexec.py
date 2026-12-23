@@ -1819,15 +1819,19 @@ def test_snapshot_removes_review_copies_of_other_repos(gate, tmp_path):
 
 
 def test_a_review_leftover_that_cannot_be_removed_fails_the_snapshot(gate, monkeypatch):
-    for name in ("old-repo", "other.diff"):
+    for name in ("old\nrepo", "other.diff"):
         (gate.review / name).mkdir(parents=True)
     real = os.rename
 
     def rename(src, dst, **kw):
-        if src == "old-repo":
+        if src == "old\nrepo":
             raise PermissionError(13, "denied")
         return real(src, dst, **kw)
     monkeypatch.setattr(hostexec.os, "rename", rename)
     out = gate.ask({"v": 1, "job": "snapshot", "run_id": RUN})
     assert out == {"ok": False, "error": "an old review copy could not be removed"}
     assert not (gate.review / "other.diff").exists()                  # thứ dời được thì vẫn dời
+    # bản mới đã vào chỗ TRƯỚC khi dọn mục lạ: một mục kẹt không để `review/` thiếu bản của run này
+    assert {REPO, f"{REPO}.diff", f"{REPO}.commits"} <= set(os.listdir(gate.review))
+    [line] = [json.loads(x) for x in hostexec.LOG.read_text().splitlines()]
+    assert line["job"] == "snapshot" and line["entry"] == "old\\u000arepo"      # sổ cổng nói mục nào kẹt

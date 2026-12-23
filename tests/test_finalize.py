@@ -1200,7 +1200,7 @@ def test_finish_prints_source_change_kept_reason_and_unknown_push(gw, capsys):  
     assert gateway._human(["finish", "wf-1"]) == 0
     out = capsys.readouterr().out
     assert "Repo thật source đã đổi" in out and "nhánh đang mở" in out
-    assert "Giữ worktree: có (run dừng để hỏi anh)" in out
+    assert "Giữ worktree: có (run dừng để hỏi bạn)" in out
     assert "\nsource: không so được ref trên origin" in out
 
 

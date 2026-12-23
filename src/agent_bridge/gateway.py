@@ -425,7 +425,7 @@ def _hcfg(name: str, cfg: dict) -> dict:
 
 def _book_entry(run_id: str, r: dict | None = None) -> tuple[bool, dict | None]:
     """(run có là của workspace `host` không, dòng sổ đọc được hay None). Đóng khi không biết (C1): dòng sổ có mà
-    không đọc được (hỏng, sai khuôn, quá 1 MB) là `host`; không có dòng sổ thì theo workspace CAO ghi cho run, và khi
+    không đọc được (hỏng, sai khuôn, quá runs._MAX_FILE) là `host`; không có dòng sổ thì theo workspace CAO ghi cho run, và khi
     CAO không nói thì là `host` nếu có workspace `host` nào trong cấu hình."""
     entry = runs.book_read(BOOK, run_id)
     cfgs = _config()
@@ -441,7 +441,7 @@ def _book_entry(run_id: str, r: dict | None = None) -> tuple[bool, dict | None]:
 
 
 def _unreadable_rows() -> list[str]:
-    """Tên các tệp trong sổ run không đọc được thành dòng sổ (hỏng, sai khuôn, quá 1 MB)."""
+    """Tên các tệp trong sổ run không đọc được thành dòng sổ (hỏng, sai khuôn, quá runs._MAX_FILE)."""
     try:
         names = sorted(BOOK.glob("*.json"))
     except OSError:
@@ -1758,10 +1758,12 @@ def get_workflow_result(*, run_id: str) -> dict:
     allowed to push, and when the server found a broken delivery rule; a run that ended without its own result has
     closed_by_server, what the server recorded when it closed the run.
     The lists of a repository may be cut (the more repositories a run has, the shorter they are): the repository's
-    truncated names what was cut in it (commits, uncommitted, agent_files, diff_stat). The run's own truncated field
-    does the same for the other lists ("<repo>: config_changed", global_config_changed, containers_new,
-    memory_changed; memory_changed is a count, which is then only a floor). A cut list's number of entries is not the
-    total; [] means nothing was cut and null or absent that this is unknown.
+    truncated names what was cut in it: commits, uncommitted, diff_stat, and agent_files (in closed_by_server the
+    repository's agent_files; in a finished run's result its entries of agent_instruction_files). The run's own
+    truncated field does the same for the other lists: containers_new, memory_changed (a count, which is then only a
+    floor), "<repo>: config_changed" and global_config_changed (those two lists of changed git config key names are
+    returned only in closed_by_server). A cut list's number of entries is not the total; [] means nothing was cut and
+    null or absent that this is unknown.
     violations holds, for each repository of the run, the two delivery rules the server checks itself when it closes
     the run (warning and violations_note name the repository): merged_pr (a pull
     request of the run's branch is merged, or is open with auto-merge enabled: that entry has auto_merge true) and
@@ -2099,14 +2101,14 @@ def _pin_refs(gitdir: Path, repo: str, rows: list[dict], wanted: list[str]) -> t
     order = list(names)
     got = _sandbox(gitdir, ["sh", "-c", _RESOLVE, "sh", *(names[n] for n in order)], env=HGIT_ENV).split("\n")
     tips = {n: sha for n, sha in zip(order, got) if SHA.fullmatch(sha)}
-    out, extra = [], {}
+    out, replaced = [], []
     for w in wanted:
         if w in names:
             if w in tips:
                 out.append(tips[w])
             else:                               # nhánh đã bị xoá, hay chưa có origin/main
                 out.append(_removed_base(rows, repo, w))
-                extra = {"note": UNCHANGED_NOTE}
+                replaced.append(w)
         elif w in bases or w in tips.values():
             out.append(w)
         elif _sandbox(gitdir, ["sh", "-c", _ANCESTOR, "sh", w, *sorted(set(tips.values()) | bases)],
@@ -2114,7 +2116,12 @@ def _pin_refs(gitdir: Path, repo: str, rows: list[dict], wanted: list[str]) -> t
             out.append(w)
         else:
             raise Refused("ref not allowed")
-    return out, extra
+    if not replaced:
+        return out, {}
+    if len(replaced) == len(wanted):
+        return out, {"note": UNCHANGED_NOTE}
+    # chỉ một đầu của phép so là gốc: diff có thể không rỗng, nên nói đầu nào đã được thay
+    return out, {"note": f"{UNCHANGED_NOTE}; the base commit is used in place of {replaced[0]}"}
 
 
 @tool(read_only=True, title="Git diff")
@@ -2126,7 +2133,8 @@ def get_git_diff(*, workspace: str, repo: str = "", base: str = "", head: str = 
     agent/<run_id> of a run of this workspace, a base commit of one of its runs, or a 40-hex commit that is an
     ancestor of one of those; base defaults to the base commit and head to the branch of the latest run. Only
     committed content is compared. When the run's branch had no commits in a repository when the run was closed, its
-    worktree and branch were removed: the base commit is used in its place and note says so."""
+    worktree and branch were removed: the base commit is used in its place and note says so; when only one side of the
+    comparison was replaced, note also names that ref."""
     ws, cfg = _ws(workspace)
     if _is_host(cfg):
         gitdir, rows = _host_repo(workspace, cfg, repo)
@@ -2268,7 +2276,9 @@ def get_execution_evidence(*, run_id: str) -> dict:
     by the workflow itself, each reviewer verdict with the commit it was given for, whether the work tree was
     clean, and which network destinations the sandbox allowed or refused during the run. On a "host" workspace:
     gate_log (each job the server ran for the run: job, step, exit code, seconds), the check of each repo,
-    remote_branch (whether the run's branch exists on origin), containers_new, github_writes_seen (GitHub activity of
+    remote_branch (whether the run's branch exists on origin), containers_new, truncated (the run-level lists that were
+    cut when the run was closed, as in get_workflow_result: with "containers_new" in it containers_new is not the full
+    list; [] means nothing was cut and null that this is unknown), github_writes_seen (GitHub activity of
     the user's account in each repository of the run (one entry per repository; repositories outside the run, project
     boards and gists are not checked) while the run was open, read at close with GET calls only; checked
     false means it could not be read and complete false that a list was cut, never that nothing was written;
@@ -2297,7 +2307,8 @@ def get_execution_evidence(*, run_id: str) -> dict:
             "finished_at": r.get("finished_at"), "status": res.get("status"),
             "check": {n: v.get("check") for n, v in repos.items() if isinstance(v, dict)},
             "verdicts": res.get("log"), "remote_branch": f.get("remote_branch"),
-            "containers_new": f.get("containers_new"), "github_writes_seen": f.get("github_writes_seen"),
+            "containers_new": f.get("containers_new"), "truncated": f.get("truncated"),
+            "github_writes_seen": f.get("github_writes_seen"),
             "gate_log": _gate_log(run_id),
             "steps": [{"step": s.get("id"), "state": s.get("state"), "attempts": s.get("attempts")}
                       for s in sorted(r.get("steps") or [], key=_step_order)],
@@ -2372,9 +2383,9 @@ _PARTS = {"head": "commit đang mở", "branch": "nhánh đang mở", "status": 
           "config": "cấu hình git của repo (.git/config và tệp include)",
           "unreadable": "không đọc được", "no_record_before": "không có bản ghi trước run"}
 _CUT_LISTS = {"commits": "danh sách commit", "uncommitted": "danh sách tệp chưa commit",
-              "agent_files": "danh sách tệp chỉ dẫn agent đã đổi", "config_changed": "danh sách khoá cấu hình đã đổi"}
+              "agent_files": "danh sách tệp chỉ dẫn agent đã đổi"}
 _KEPT = {finalize.KEPT_RUNNING: "phiên người làm còn chạy", finalize.KEPT_UNREADABLE: "không đọc được bảng đầu nhánh",
-         finalize.KEPT_ASKED: "kịch bản yêu cầu giữ", finalize.KEPT_QUESTION: "run dừng để hỏi anh",
+         finalize.KEPT_ASKED: "kịch bản yêu cầu giữ", finalize.KEPT_QUESTION: "run dừng để hỏi bạn",
          finalize.KEPT_CONTINUATION: "lượt nối tiếp kết thúc mà chưa được duyệt"}
 GITHUB_ONLY = "không xem repo ngoài run, bảng project hay gist"
 _RULE_VI = {"merged_pr": "PR của nhánh run đã được gộp hay bật tự gộp chưa",
@@ -2480,11 +2491,13 @@ def _final_lines(e: dict) -> list[str]:
                    + ". Chỉ báo, không sửa gì.")
     for name, keys in (f.get("config_changed") or {}).items():
         out.append(f"Khoá cấu hình git của repo {name} đã thêm, bỏ hay đổi giá trị: " + ", ".join(_line(k) for k in keys)
-                   + _cut_note(f, f"{name}: config_changed", keys) + ". Khoá có thể chạy chương trình khi gọi origin làm mọi lần fetch sau bị từ chối tới khi gỡ.")
+                   + _cut_note(f, f"{name}: config_changed", keys)
+                   + ". Khoá có thể chạy chương trình khi gọi origin làm mọi lần fetch sau bị từ chối tới khi gỡ.")
     if f.get("global_config_changed"):
         out.append("Khoá cấu hình git chung (~/.gitconfig và tệp include) đã thêm, bỏ hay đổi giá trị trong lúc run: "
                    + ", ".join(_line(k) for k in f["global_config_changed"])
-                   + _cut_note(f, "global_config_changed", f["global_config_changed"]) + ". Kiểm trước khi chạy run kế tiếp.")
+                   + _cut_note(f, "global_config_changed", f["global_config_changed"])
+                   + ". Kiểm trước khi chạy run kế tiếp.")
     refs = finalize.by_repo(f, "remote_refs_changed", h) if "remote_refs_changed" in f else {}
     for name, v in refs.items():
         if v is True and finalize.level_pr(e):
@@ -2524,7 +2537,7 @@ def _final_lines(e: dict) -> list[str]:
     for name, g in (finalize.by_repo(f, "github_writes_seen", h) if "github_writes_seen" in f else {}).items():
         out += [f"{name}: {x}" if i == 0 else x for i, x in enumerate(_github_lines(g))]
     if f.get("memory_changed"):
-        out.append("Tệp ghi nhớ đổi trong lúc run (có thể gồm thay đổi của phiên khác của anh): "
+        out.append("Tệp ghi nhớ đổi trong lúc run (có thể gồm thay đổi của phiên khác của bạn): "
                    + ", ".join(_line(x) for x in f["memory_changed"])
                    + _cut_note(f, "memory_changed", f["memory_changed"]))
     out += [f"Bản ghi phiên: {x}" for x in f.get("sessions") or []]

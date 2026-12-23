@@ -146,7 +146,7 @@ KEPT_ASKED = "the caller asked to keep the worktrees"
 KEPT_QUESTION = "the run stopped with a question for the user"
 KEPT_CONTINUATION = "a continuation of the chain ended without approval"
 # Trần chữ do người làm điều khiển trong `final` (Task 10, C1): một tiêu đề commit hay tên tệp khổng lồ làm dòng sổ
-# quá 1 MB, book_read bỏ dòng đó, và mọi lớp bảo vệ `host` dựa vào dòng sổ thành mở. Trần tính theo byte mà sổ ghi
+# quá runs._MAX_FILE, book_read bỏ dòng đó, và mọi lớp bảo vệ `host` dựa vào dòng sổ thành mở. Trần tính theo byte mà sổ ghi
 # (JSON ensure_ascii: một emoji là 12 byte), không theo ký tự. Mỗi danh sách tối đa _LIST_MAX phần tử; các danh sách
 # theo repo và diff --stat còn chia cho số repo (sàn LIST_FLOOR, STAT_FLOOR), chỗ bị cắt ghi ở `truncated`. Bảng vẫn
 # quá runs.BOOK_MAX thì lưu bảng tối thiểu (FINAL_TOO_LARGE).
