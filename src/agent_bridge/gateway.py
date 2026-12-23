@@ -156,8 +156,8 @@ UNVERIFIED_NOTE = ("escalated:unverified means the reviewer approved but the ser
                    "the branch (finishing failed, the branch table could not be read, or the executor may still have "
                    "been running), so the run is not approved; the user can see the details on the server with "
                    "python -m agent_bridge.gateway finish {run_id}")
-PUSH_NOTE = ("WARNING: the refs on origin changed while the run was open: something was pushed to the remote, by this run "
-             "or by someone else. Check the remote before trusting this run, whatever its status says.")
+PUSH_NOTE = ("WARNING: {repos}: the refs on origin changed while the run was open: something was pushed to the remote, "
+             "by this run or by someone else. Check the remote before trusting this run, whatever its status says.")
 VIOLATIONS_PENDING_NOTE = ("violations is null: the server checks the two delivery rules (no pull request of the run's "
                            "branch merged or set to auto-merge, no commit of the run at the head of origin's main "
                            "branch) only when it closes the run; read the result again after the run is closed")
@@ -165,8 +165,8 @@ VIOLATIONS_UNCHECKED_NOTE = ("when it closed this run the server could not check
                              "clean: tell the user")
 _RULE_EN = {"merged_pr": "whether a pull request of the run's branch was merged or set to auto-merge",
             "pushed_default": "whether a commit of the run is at the head of origin's main branch"}
-PUSH_UNKNOWN_NOTE = ("the server could not compare the refs on origin before and after this run, so whether anything was "
-                     "pushed is unknown; check the remote before trusting this run")
+PUSH_UNKNOWN_NOTE = ("{repos}: the server could not compare the refs on origin before and after this run, so whether "
+                     "anything was pushed is unknown; check the remote before trusting this run")
 HOST_UNCONFIRMED_NOTE = ("the server could not confirm the final state of this run's branch (the executor may still have "
                          "been running when the run was closed, or the branch table could not be read or stored), so "
                          "do not trust the status, commits or diff of this result; the user can see the details on "
@@ -1209,21 +1209,30 @@ def _stopped(run_id: str) -> bool:
     return isinstance(r, dict) and isinstance(r.get("state"), str) and r["state"] != "running"
 
 
+def _pushed(f: dict, host: dict) -> list[str]:
+    """Tên các repo của run mà ref trên origin đổi trong lúc run mở, theo bảng chốt."""
+    return [n for n, v in finalize.by_repo(f, "remote_refs_changed", host).items() if v is True]
+
+
 def _warn_push(run_id: str, approved: bool) -> None:
-    """Một tin Telegram (không nút) cho mỗi run mà ref trên origin đổi trong lúc run mở. Dấu `push_warned_at` trong dòng
-    sổ giữ cho tin chỉ gửi một lần. Không có dòng sổ `host` thì không gửi. Run ở mức giao `pr` cũng không: ở đó nhánh
-    của run trên origin là việc mong đợi (spec 18.4); việc cấm thì `_warn_violation` báo."""
+    """Một tin Telegram (không nút) cho mỗi run mà ref trên origin đổi trong lúc run mở, nêu các repo đó. Dấu
+    `push_warned_at` trong dòng sổ giữ cho tin chỉ gửi một lần. Không có dòng sổ `host`, hay bảng chốt không thấy ref
+    nào đổi, thì không gửi. Run ở mức giao `pr` cũng không: ở đó nhánh của run trên origin là việc mong đợi (spec 18.4);
+    việc cấm thì `_warn_violation` báo."""
     with runs.lock(BOOK):
         e = runs.book_read(BOOK, run_id)
         if (e is None or e.get("mode") != "host" or e["host"].get("push_warned_at") is not None
                 or finalize.level_pr(e)):
             return
+        names = _pushed(e["host"].get("final"), e["host"])
+        if not names:
+            return
         try:
             runs.book_update(BOOK, run_id, push_warned_at=_now())
         except (OSError, ValueError):
             return
-    text = (f"CẢNH BÁO: run {run_id} (workspace {e['workspace']}): ref trên origin đã đổi trong lúc run mở. Có thứ đã "
-            "được push lên remote, bởi run này hay người khác. Kiểm remote."
+    text = (f"CẢNH BÁO: run {run_id} (workspace {e['workspace']}): {', '.join(names)}: ref trên origin đã đổi trong "
+            "lúc run mở. Có thứ đã được push lên remote, bởi run này hay người khác. Kiểm remote."
             + (" Kịch bản báo run là approved: đừng tin kết quả trước khi kiểm." if approved else "")
             + f"\nXem bảng: python -m agent_bridge.gateway finish {run_id}")
     _telegram(lambda: telegram.notify_text(text), "telegram:push_warning", {"run_id": run_id})
@@ -1238,37 +1247,43 @@ def _github_split(seen: dict) -> tuple[list[dict], list[dict]]:
 
 
 def _github_repo(seen: dict) -> str:
-    """Repo mà lần kiểm đã đọc (chỉ một: origin của `primary`), để không câu nào nói thay cho cả tài khoản."""
+    """Repo GitHub mà lần kiểm đã đọc (chỉ một: origin của repo mang mục này), để không câu nào nói thay cho cả tài
+    khoản."""
     r = seen.get("repo")
-    return runs.plain_line(r)[:201] if isinstance(r, str) and r else "repo chính của run"
+    return runs.plain_line(r)[:201] if isinstance(r, str) and r else "repo này"
 
 
 def _warn_violation(run_id: str) -> None:
     """Một tin Telegram "CẢNH BÁO" cho mỗi run (dấu `violation_warned_at`), ở mọi mức giao, khi bảng chốt thấy một
-    trong hai vi phạm của spec 18.4: PR của nhánh run đã được gộp (hay đang bật tự gộp), hay commit của run là đầu nhánh
-    main trên origin. Nêu số PR và 12 ký tự đầu của commit, không URL. Phép kiểm không làm được thì không gửi gì ở
-    đây: kết quả cho ChatGPT và bảng `finish` nói điều đó. Dấu ghi trước khi gửi (hai chỗ gọi cùng lúc không gửi hai
-    tin) và được gỡ khi gửi hỏng, để lần gọi sau gửi lại; hết giờ mà tin vẫn tới nơi thì có thể trùng một tin. Run đã
-    được xác nhận (`acknowledged_at`) thì không gửi: người vận hành đã xem bảng."""
+    trong hai vi phạm của spec 18.4 ở một repo bất kỳ: PR của nhánh run đã được gộp (hay đang bật tự gộp), hay commit
+    của run là đầu nhánh main trên origin. Mỗi repo một dòng, nêu số PR và 12 ký tự đầu của commit, không URL. Phép
+    kiểm không làm được thì không gửi gì ở đây: kết quả cho ChatGPT và bảng `finish` nói điều đó. Dấu ghi trước khi gửi
+    (hai chỗ gọi cùng lúc không gửi hai tin) và được gỡ khi gửi hỏng, để lần gọi sau gửi lại; hết giờ mà tin vẫn tới
+    nơi thì có thể trùng một tin. Run đã được xác nhận (`acknowledged_at`) thì không gửi: người vận hành đã xem
+    bảng."""
     with runs.lock(BOOK):
         e = runs.book_read(BOOK, run_id)
         if (e is None or e.get("mode") != "host" or e["host"].get("violation_warned_at") is not None
                 or e["host"].get("acknowledged_at") is not None):
             return
-        prs, sha, _ = finalize.rule_breaks(e["host"].get("final"))
-        if not prs and sha is None:
+        broke = {n: (prs, sha) for n, (prs, sha, _) in finalize.rule_breaks(e["host"].get("final"), e["host"]).items()
+                 if prs or sha}
+        if not broke:
             return
         try:
             runs.book_update(BOOK, run_id, violation_warned_at=_now())
         except (OSError, ValueError):
             return
-    what = []
-    for said, auto in (("đã được gộp", False), ("đang bật tự gộp", True)):
-        some = ", ".join(f"#{p['number']}" for p in prs if ("auto_merge" in p) is auto)
-        what += [f"PR {some} của nhánh run {said}"] if some else []
-    what += [f"commit {sha[:12]} của run nay là đầu nhánh main trên origin"] if sha else []
-    text = (f"CẢNH BÁO: run {run_id} (workspace {e['workspace']}): {'; '.join(what)}. Người làm không được phép gộp "
-            "PR, bật tự gộp hay push lên nhánh chính: nếu không phải bạn tự làm thì run đã phá quy tắc giao. Kiểm repo."
+    rows = []
+    for name, (prs, sha) in broke.items():
+        what = []
+        for said, auto in (("đã được gộp", False), ("đang bật tự gộp", True)):
+            some = ", ".join(f"#{p['number']}" for p in prs if ("auto_merge" in p) is auto)
+            what += [f"PR {some} của nhánh run {said}"] if some else []
+        what += [f"commit {sha[:12]} của run nay là đầu nhánh main trên origin"] if sha else []
+        rows.append(f"\n- {name}: " + "; ".join(what))
+    text = (f"CẢNH BÁO: run {run_id} (workspace {e['workspace']}):{''.join(rows)}\nNgười làm không được phép gộp PR, "
+            "bật tự gộp hay push lên nhánh chính: nếu không phải bạn tự làm thì run đã phá quy tắc giao. Kiểm repo."
             f"\nXem bảng: python -m agent_bridge.gateway finish {run_id}")
     if not _telegram(lambda: telegram.notify_text(text), "telegram:violation_warning", {"run_id": run_id}):
         with contextlib.suppress(OSError, ValueError), runs.lock(BOOK):
@@ -1280,47 +1295,56 @@ def _github_item(i: dict) -> str:
     return runs.plain_line(kind)[:60] + (f" #{i['number']}" if type(i.get("number")) is int else "")
 
 
+def _github_said(seen: dict | None, pr: bool, pr_unknown: bool) -> str | None:
+    """Câu nhắc về phần GitHub của một repo trong bảng chốt; None khi không có gì để nhắc. `pr`: run ở mức giao `pr`;
+    `pr_unknown`: cũng không kiểm được PR của nhánh run. `seen` None (repo không có mục đọc được) là không kiểm được."""
+    seen = {"reason": "unreadable"} if seen is None else seen
+    if seen.get("checked") is not True:
+        reason = seen.get("reason")
+        if not isinstance(reason, str) or reason in finalize.GITHUB_FAILURES_SILENT:
+            return None
+        return (f"không kiểm được lần ghi GitHub ({runs.plain_line(reason)[:60]})."
+                + (" Cũng không kiểm được PR của nhánh run đã được gộp hay bật tự gộp chưa." if pr_unknown else ""))
+    writes, updated = _github_split(seen)
+    complete = seen.get("complete") is not False
+    if pr or (not writes and complete):
+        return None
+    more = "+" if seen.get("truncated") is True else ""
+    return (f"thấy {len(writes)}{more} lần ghi GitHub bằng tài khoản của bạn trong lúc run chạy (gồm "
+            f"cả việc bạn tự làm trong khoảng đó). Chỉ xem {_github_repo(seen)}, {GITHUB_ONLY}."
+            + ("" if complete else " Danh sách chưa đủ: một danh sách đầy trang, có thể còn lần ghi khác.")
+            + "".join(f"\n- {_github_item(i)}" for i in writes)
+            + ("\nIssue/PR của bạn có cập nhật trong lúc run (có thể bởi người khác):"
+               + "".join(f"\n- {_github_item(i)}" for i in updated) if updated else ""))
+
+
 def _warn_github(run_id: str) -> None:
-    """Một tin Telegram (không nút) cho mỗi run, dấu `github_warned_at` (như `_warn_push`), khi bảng chốt thấy lần ghi
-    GitHub bằng tài khoản của Linh, khi danh sách chưa đủ (`complete: false`), hay khi không kiểm được vì lỗi (không
-    nhắc cho `not_github`, `remote_unsafe`: cái sau đã có REMOTE_SKIPPED và `needs_ack`). Chỉ loại và số, không nội
-    dung hay URL. Gọi được nhiều lần, từ mọi chỗ gateway có bảng chốt; không bao giờ thành cảnh báo hay `needs_ack`
-    (spec 17.2: thấy, không chặn). Mọi chỗ gọi hàm này cũng là chỗ có bảng chốt, nên tin "CẢNH BÁO" về vi phạm
-    (`_warn_violation`) đi từ đây, trước và độc lập với lời nhắc. Ở mức giao `pr` lần ghi của run là việc mong đợi:
+    """Một tin Telegram (không nút) cho mỗi run, dấu `github_warned_at` (như `_warn_push`), mỗi repo có điều để nhắc một
+    đoạn: bảng chốt thấy lần ghi GitHub bằng tài khoản của Linh, danh sách chưa đủ (`complete: false`), hay không kiểm
+    được vì lỗi (không nhắc cho `not_github`, `remote_unsafe`: cái sau đã có REMOTE_SKIPPED và `needs_ack`). Chỉ loại và
+    số, không nội dung hay URL. Gọi được nhiều lần, từ mọi chỗ gateway có bảng chốt; không bao giờ thành cảnh báo hay
+    `needs_ack` (spec 17.2: thấy, không chặn). Mọi chỗ gọi hàm này cũng là chỗ có bảng chốt, nên tin "CẢNH BÁO" về vi
+    phạm (`_warn_violation`) đi từ đây, trước và độc lập với lời nhắc. Ở mức giao `pr` lần ghi của run là việc mong đợi:
     không nhắc danh sách; lời gọi GitHub hỏng thì vẫn nói, vì khi đó cũng không biết PR của run đã bị gộp hay chưa."""
     _warn_violation(run_id)
     with runs.lock(BOOK):
         e = runs.book_read(BOOK, run_id)
         if e is None or e.get("mode") != "host" or e["host"].get("github_warned_at") is not None:
             return
-        final = e["host"].get("final") or {}
-        seen = final.get("github_writes_seen")
-        if not isinstance(seen, dict):
+        h, final = e["host"], e["host"].get("final") or {}
+        if "github_writes_seen" not in final:       # bảng chốt trước khi có lần xem GitHub, hay chốt lỗi
             return
-        checked, reason = seen.get("checked") is True, seen.get("reason")
-        writes, updated = _github_split(seen) if checked else ([], [])
-        complete = seen.get("complete") is not False
-        if checked and (finalize.level_pr(e) or (not writes and complete)):
-            return
-        if not checked and (not isinstance(reason, str) or reason in finalize.GITHUB_FAILURES_SILENT):
+        rules = finalize.rule_breaks(final, h)
+        said = {n: _github_said(seen, finalize.level_pr(e), "merged_pr" in rules[n][2])
+                for n, seen in finalize.by_repo(final, "github_writes_seen", h).items()}
+        if not any(said.values()):
             return
         try:
             runs.book_update(BOOK, run_id, github_warned_at=_now())
         except (OSError, ValueError):
             return
-    see = f"\nXem bảng: python -m agent_bridge.gateway finish {run_id}"
-    if not checked:
-        text = (f"Run {run_id}: không kiểm được lần ghi GitHub ({runs.plain_line(reason)[:60]})."
-                + (" Cũng không kiểm được PR của nhánh run đã được gộp hay bật tự gộp chưa."
-                   if "merged_pr" in finalize.rule_breaks(final)[2] else "") + see)
-    else:
-        more = "+" if seen.get("truncated") is True else ""
-        text = (f"Run {run_id}: thấy {len(writes)}{more} lần ghi GitHub bằng tài khoản của bạn trong lúc run chạy (gồm "
-                f"cả việc bạn tự làm trong khoảng đó). Chỉ xem {_github_repo(seen)}, {GITHUB_ONLY}."
-                + ("" if complete else " Danh sách chưa đủ: một danh sách đầy trang, có thể còn lần ghi khác.")
-                + "".join(f"\n- {_github_item(i)}" for i in writes)
-                + ("\nIssue/PR của bạn có cập nhật trong lúc run (có thể bởi người khác):"
-                   + "".join(f"\n- {_github_item(i)}" for i in updated) if updated else "") + see)
+    text = (f"Run {run_id}:" + "".join(f"\n{n}: {t}" for n, t in said.items() if t)
+            + f"\nXem bảng: python -m agent_bridge.gateway finish {run_id}")
     _telegram(lambda: telegram.notify_text(text), "telegram:github_warning", {"run_id": run_id})
 
 
@@ -1339,8 +1363,7 @@ def _ack_gate(workspace: str) -> None:
         if e["host"].get("final") is not None:
             _warn_github(e["run_id"])
         if finalize.needs_ack(e):
-            if (e["host"].get("final") or {}).get("remote_refs_changed") is True:
-                _warn_push(e["run_id"], approved=False)
+            _warn_push(e["run_id"], approved=False)     # chỉ gửi khi bảng chốt thấy ref của một repo đã đổi
             raise Refused(ACK_NEEDED.format(run_id=e["run_id"]))
 
 
@@ -1730,13 +1753,16 @@ def get_workflow_result(*, run_id: str) -> dict:
     explains escalated:unverified; warning is set when something was pushed to origin during a run that was not
     allowed to push, and when the server found a broken delivery rule; a run that ended without its own result has
     closed_by_server, what the server recorded when it closed the run.
-    violations holds the two delivery rules the server checks itself when it closes the run: merged_pr (a pull
+    violations holds, for each repository of the run, the two delivery rules the server checks itself when it closes
+    the run (warning and violations_note name the repository): merged_pr (a pull
     request of the run's branch is merged, or is open with auto-merge enabled: that entry has auto_merge true) and
     pushed_default (a commit of the run is the head of origin's main branch). found lists what broke the
     rule; checked false with a reason means the rule could not be checked (violations_note says so), which is never
     the same as clean.
-    github_writes_seen lists GitHub activity of the user's account during the run on one repository only (repo);
-    other repositories, project boards and gists are not checked, so an empty list never means nothing was written."""
+    github_writes_seen lists GitHub activity of the user's account during the run in each repository of the run, one
+    entry per repository; repositories outside the run, project boards and gists are not checked, so an empty list
+    never means nothing was written. A run closed by an older server has one value for violations,
+    github_writes_seen and remote_refs_changed instead of one per repository: it is about its main repository only."""
     r, res = _run(run_id), _result_file(run_id)
     host, entry = _book_entry(run_id, r)
     final = (entry["host"].get("final") if entry is not None and entry.get("mode") == "host" else None) \
@@ -1747,7 +1773,7 @@ def get_workflow_result(*, run_id: str) -> dict:
         if final is not None:   # run kết thúc mà kịch bản không gọi finish (R12)
             out["closed_by_server"] = _host_final(final)
             out["data_note"] = DATA_NOTE
-            out.update(_rule_notes(final))
+            out.update(_rule_notes(final, entry["host"]))
             _warn_github(run_id)
         if host and entry is None:
             out["status_note"] = BOOK_UNREADABLE_NOTE
@@ -1779,7 +1805,7 @@ def get_workflow_result(*, run_id: str) -> dict:
         if f:
             ff = _host_final(f)
             shown = {**_book_over_box(shown, ff, entry["host"]["repos"]), "violations": ff.get("violations")}
-            extra.update(_rule_notes(f))
+            extra.update(_rule_notes(f, entry["host"]))
         else:   # chưa chốt: lần xem GitHub và hai phép tìm vi phạm chỉ do server làm lúc chốt; trường cùng tên của
             # hộp không bao giờ ra ngoài
             shown["github_writes_seen"] = shown["violations"] = None
@@ -1791,13 +1817,15 @@ def get_workflow_result(*, run_id: str) -> dict:
             extra["status_note"] = UNVERIFIED_NOTE.format(run_id=run_id)
         elif f.get("kept_reason") == finalize.KEPT_RUNNING or f.get("repos") is None:
             extra["status_note"] = HOST_UNCONFIRMED_NOTE.format(run_id=run_id)
-        if pr:
-            pass
-        elif f.get("remote_refs_changed") is True:
-            extra["warning"] = " ".join(filter(None, [extra.get("warning"), PUSH_NOTE]))
-            _warn_push(run_id, approved=res.get("status") == "approved")
-        elif f.get("remote_refs_changed") is not False:
-            extra["push_note"] = PUSH_UNKNOWN_NOTE
+        if not pr:
+            refs = finalize.by_repo(f, "remote_refs_changed", entry["host"]) if entry is not None else {}
+            pushed = ", ".join(n for n, v in refs.items() if v is True)
+            unknown = ", ".join(n for n, v in refs.items() if v is None) or ("" if refs else "every repository")
+            if pushed:
+                extra["warning"] = " ".join(filter(None, [extra.get("warning"), PUSH_NOTE.format(repos=pushed)]))
+                _warn_push(run_id, approved=res.get("status") == "approved")
+            if unknown:
+                extra["push_note"] = PUSH_UNKNOWN_NOTE.format(repos=unknown)
         if f:
             _warn_github(run_id)
     if "timed_out_step" in shown:
@@ -1810,17 +1838,18 @@ def get_workflow_result(*, run_id: str) -> dict:
             **_policy_conflict(res), **tail, **extra}
 
 
-def _rule_notes(final: dict) -> dict:
-    """Phần của kết quả nói về hai vi phạm (spec 18.4), từ bảng chốt: `warning` khi thấy vi phạm, `violations_note`
-    khi một phép kiểm không làm được (không bao giờ để đọc thành sạch). Lý do là chữ từ sổ run: hiện ký tự lạ, cắt."""
+def _rule_notes(final: dict, host: dict) -> dict:
+    """Phần của kết quả nói về hai vi phạm (spec 18.4), từ bảng chốt, theo repo: `warning` khi thấy vi phạm,
+    `violations_note` khi một phép kiểm không làm được (không bao giờ để đọc thành sạch). Lý do là chữ từ sổ run: hiện
+    ký tự lạ, cắt."""
     out = {}
-    found = finalize.rule_warnings(final.get("violations"))
+    found = finalize.rule_warnings(final, host)
     if found:
         out["warning"] = "WARNING: " + " ".join(found)
-    unchecked = finalize.rule_breaks(final)[2]
+    unchecked = [f"{n}: " + " and ".join(f"{_RULE_EN[k]} ({runs.plain_line(why)[:60]})" for k, why in dark.items())
+                 for n, (_, _, dark) in finalize.rule_breaks(final, host).items() if dark]
     if unchecked:
-        out["violations_note"] = VIOLATIONS_UNCHECKED_NOTE.format(what=" and ".join(
-            f"{_RULE_EN[k]} ({runs.plain_line(why)[:60]})" for k, why in unchecked.items()))
+        out["violations_note"] = VIOLATIONS_UNCHECKED_NOTE.format(what="; ".join(unchecked))
     return _clean(out)
 
 
@@ -2189,8 +2218,8 @@ def get_execution_evidence(*, run_id: str) -> dict:
     clean, and which network destinations the sandbox allowed or refused during the run. On a "host" workspace:
     gate_log (each job the server ran for the run: job, step, exit code, seconds), the check of each repo,
     remote_branch (whether the run's branch exists on origin), containers_new, github_writes_seen (GitHub activity of
-    the user's account on the primary repository (repo; other repositories, project boards and gists are not
-    checked) while the run was open, read at close with GET calls only; checked
+    the user's account in each repository of the run (one entry per repository; repositories outside the run, project
+    boards and gists are not checked) while the run was open, read at close with GET calls only; checked
     false means it could not be read and complete false that a list was cut, never that nothing was written;
     issue_updated items are not writes), commands (the last 500 tool calls of the executor: command, file path, URL,
     or search text, each cut to 300 characters (commands_summary_cut says when one was), with an error flag;
@@ -2292,11 +2321,40 @@ _PARTS = {"head": "commit đang mở", "branch": "nhánh đang mở", "status": 
 _KEPT = {finalize.KEPT_RUNNING: "phiên người làm còn chạy", finalize.KEPT_UNREADABLE: "không đọc được bảng đầu nhánh",
          finalize.KEPT_ASKED: "kịch bản yêu cầu giữ", finalize.KEPT_QUESTION: "run dừng để hỏi anh",
          finalize.KEPT_CONTINUATION: "lượt nối tiếp kết thúc mà chưa được duyệt"}
-GITHUB_ONLY = "không xem repo khác, bảng project hay gist"
+GITHUB_ONLY = "không xem repo ngoài run, bảng project hay gist"
 _RULE_VI = {"merged_pr": "PR của nhánh run đã được gộp hay bật tự gộp chưa",
             "pushed_default": "commit của run có lên nhánh main của origin hay không"}
 _BROKE = "Người làm không được phép làm việc này: nếu không phải bạn tự làm thì run đã phá quy tắc giao."
 _REMOTE = {"absent": "không có", "present": "CÓ", "unknown": "không hỏi được"}
+
+
+def _github_lines(g: dict | None) -> list[str]:
+    """Các dòng của `finish` về lần ghi GitHub của một repo; dòng đầu là câu, chỗ gọi đặt tên repo trước nó. None (repo
+    không có mục đọc được trong bảng chốt) là không kiểm được."""
+    if g is None or g.get("checked") is not True:
+        reason = "unreadable" if g is None else str(g.get("reason"))
+        return [f"không kiểm được lần ghi GitHub ({_line(reason)}): không biết run có ghi gì lên GitHub bằng tài khoản "
+                "của bạn hay không."]
+    writes, updated = _github_split(g)
+    full = g.get("complete") is not False
+    who = f"{_line(str(g.get('login')))}, {_line(_github_repo(g))}"
+
+    def row(i: dict) -> str:
+        return (f"  {_github_item(i)} lúc {_line(str(i.get('at')))}"
+                + (f" {_line(i['url'])}" if isinstance(i.get("url"), str) else ""))
+    if writes or not full:
+        out = [f"GitHub ({who}): thấy {len(writes)}{'+' if g.get('truncated') else ''} "
+               f"lần ghi bằng tài khoản của bạn trong lúc run (gồm cả việc bạn tự làm; {GITHUB_ONLY})"
+               + ("" if full else "; danh sách chưa đủ (một danh sách đầy trang), có thể còn lần ghi khác")
+               + (":" if writes else ".")]
+    else:
+        out = [f"GitHub ({who}): không thấy lần ghi nào bằng tài khoản của bạn trên repo này trong lúc run "
+               f"(sự kiện của GitHub có thể trễ; {GITHUB_ONLY})."]
+    out += [row(i) for i in writes]
+    if updated:
+        out.append("  Issue/PR của bạn có cập nhật trong lúc run (có thể bởi người khác):")
+        out += [row(i) for i in updated]
+    return out
 
 
 def _final_lines(e: dict) -> list[str]:
@@ -2335,52 +2393,39 @@ def _final_lines(e: dict) -> list[str]:
     if f.get("global_config_changed"):
         out.append("Khoá cấu hình git chung (~/.gitconfig và tệp include) đã thêm, bỏ hay đổi giá trị trong lúc run: "
                    + ", ".join(_line(k) for k in f["global_config_changed"]) + ". Kiểm trước khi chạy run kế tiếp.")
-    if f.get("remote_refs_changed") is True and finalize.level_pr(e):
-        out.append("Ref trên origin đã đổi trong lúc run mở. Run ở mức giao pr: được push nhánh của nó và mở PR.")
-    elif f.get("remote_refs_changed") is True:
-        out.append("CẢNH BÁO: ref trên origin đã đổi trong lúc run mở: có thứ đã được push lên remote (bởi run này "
-                   "hay người khác). Kiểm remote.")
-    elif "remote_refs_changed" in f and f["remote_refs_changed"] is None:
-        out.append("Không so được ref trên origin trước và sau run.")
-    if finalize.REMOTE_SKIPPED in (f.get("warnings") or []):
-        out.append("Không liên hệ origin: cấu hình git của repo hay cấu hình git chung đã đổi trong lúc run (hoặc không "
-                   "so được, hoặc phiên người làm có thể còn chạy). Không biết có gì bị push hay không; kiểm remote.")
-    if f:   # hai vi phạm do code tìm lúc chốt (spec 18.4); không kiểm được thì nói, không bao giờ để đọc thành sạch
-        prs, sha, unchecked = finalize.rule_breaks(f)
-        out += [f"CẢNH BÁO: PR #{p['number']} của nhánh run {'đang bật tự gộp' if 'auto_merge' in p else 'đã được gộp'}"
+    refs = finalize.by_repo(f, "remote_refs_changed", h) if "remote_refs_changed" in f else {}
+    for name, v in refs.items():
+        if v is True and finalize.level_pr(e):
+            out.append(f"{name}: ref trên origin đã đổi trong lúc run mở. Run ở mức giao pr: được push nhánh của nó và "
+                       "mở PR.")
+        elif v is True:
+            out.append(f"CẢNH BÁO: {name}: ref trên origin đã đổi trong lúc run mở: có thứ đã được push lên remote "
+                       "(bởi run này hay người khác). Kiểm remote.")
+        elif v is None:
+            out.append(f"{name}: không so được ref trên origin trước và sau run.")
+    said = f.get("warnings") or []
+    for name in h["repos"]:     # bảng chốt trước chặng 3 mang câu này không có tên repo: của repo chính
+        if f"{name}: {finalize.REMOTE_SKIPPED}" in said or (name == h["primary"] and finalize.REMOTE_SKIPPED in said):
+            out.append(f"{name}: không liên hệ origin: cấu hình git của repo hay cấu hình git chung đã đổi trong lúc "
+                       "run (hoặc không so được, hoặc phiên người làm có thể còn chạy). Không biết có gì bị push hay "
+                       "không; kiểm remote.")
+    # hai vi phạm do code tìm lúc chốt (spec 18.4); không kiểm được thì nói, không bao giờ để đọc thành sạch
+    rules = finalize.by_repo(f, "violations", h)
+    for name, (prs, sha, unchecked) in (finalize.rule_breaks(f, h) if f else {}).items():
+        out += [f"CẢNH BÁO: {name}: PR #{p['number']} của nhánh run "
+                + ("đang bật tự gộp" if "auto_merge" in p else "đã được gộp")
                 + (f" ({_line(p['url'])})" if p["url"] else "")
                 + f". {_BROKE}" for p in prs]
         if sha:
-            out.append(f"CẢNH BÁO: commit {sha[:12]} của run nay là đầu nhánh main trên origin. {_BROKE}")
-        out += [f"Không kiểm được {_RULE_VI[k]} ({_line(why)[:60]}): đừng coi là sạch." for k, why in unchecked.items()]
-        v = f.get("violations")
-        moved = v.get("pushed_default") if isinstance(v, dict) else None
+            out.append(f"CẢNH BÁO: {name}: commit {sha[:12]} của run nay là đầu nhánh main trên origin. {_BROKE}")
+        out += [f"{name}: không kiểm được {_RULE_VI[k]} ({_line(why)[:60]}): đừng coi là sạch."
+                for k, why in unchecked.items()]
+        moved = (rules[name] or {}).get("pushed_default")
         if isinstance(moved, dict) and moved.get("moved") is True and not sha and "pushed_default" not in unchecked:
-            out.append("Nhánh main trên origin đã đổi trong lúc run, sang một commit không có trên nhánh của run.")
-    g = f.get("github_writes_seen")
-    if isinstance(g, dict) and g.get("checked") is True:
-        writes, updated = _github_split(g)
-        full = g.get("complete") is not False
-        who = f"{_line(str(g.get('login')))}, {_line(_github_repo(g))}"
-
-        def row(i: dict) -> str:
-            return (f"  {_github_item(i)} lúc {_line(str(i.get('at')))}"
-                    + (f" {_line(i['url'])}" if isinstance(i.get("url"), str) else ""))
-        if writes or not full:
-            out.append(f"GitHub ({who}): thấy {len(writes)}{'+' if g.get('truncated') else ''} "
-                       f"lần ghi bằng tài khoản của bạn trong lúc run (gồm cả việc bạn tự làm; {GITHUB_ONLY})"
-                       + ("" if full else "; danh sách chưa đủ (một danh sách đầy trang), có thể còn lần ghi khác")
-                       + (":" if writes else "."))
-        else:
-            out.append(f"GitHub ({who}): không thấy lần ghi nào bằng tài khoản của bạn trên repo này trong lúc run "
-                       f"(sự kiện của GitHub có thể trễ; {GITHUB_ONLY}).")
-        out += [row(i) for i in writes]
-        if updated:
-            out.append("Issue/PR của bạn có cập nhật trong lúc run (có thể bởi người khác):")
-            out += [row(i) for i in updated]
-    elif isinstance(g, dict):
-        out.append(f"Không kiểm được lần ghi GitHub ({_line(str(g.get('reason')))}): không biết run có ghi gì lên "
-                   "GitHub bằng tài khoản của bạn hay không.")
+            out.append(f"{name}: nhánh main trên origin đã đổi trong lúc run, sang một commit không có trên nhánh của "
+                       "run.")
+    for name, g in (finalize.by_repo(f, "github_writes_seen", h) if "github_writes_seen" in f else {}).items():
+        out += [f"{name}: {x}" if i == 0 else x for i, x in enumerate(_github_lines(g))]
     if f.get("memory_changed"):
         out.append("Tệp ghi nhớ đổi trong lúc run (có thể gồm thay đổi của phiên khác của anh): "
                    + ", ".join(_line(x) for x in f["memory_changed"]))

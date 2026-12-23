@@ -749,14 +749,43 @@ def _pushed_default(host: dict, primary: Path, remote_ok: bool, answers: bool, e
     return out(found=[after] if mine else [], moved=True)
 
 
-def rule_breaks(final: object) -> tuple[list[dict], str | None, dict[str, str]]:
-    """(PR đã gộp [{number, url}] và PR bật tự gộp [{…, auto_merge: True}], SHA của commit của run trên main hay None,
-    {phép kiểm không làm được: lý do}) đọc từ bảng chốt mà không tin dạng của nó (người làm ghi được sổ run): phần
+_BY_REPO = {"remote_refs_changed": bool, "violations": dict, "github_writes_seen": dict}
+_RULES = ("merged_pr", "pushed_default")
+
+
+def _one_repo(field: str, v: object) -> bool:
+    """`v` là dạng cũ của `field` (bảng chốt trước chặng 3: một giá trị cho repo chính), không phải {repo: giá trị}.
+    Xét giá trị chứ không chỉ khoá: một repo được phép mang tên `merged_pr` hay `checked`."""
+    if field == "remote_refs_changed":
+        return not isinstance(v, dict)
+    if not isinstance(v, dict):
+        return False
+    if field == "violations":
+        return any(isinstance(v.get(k), dict) and "checked" in v[k] for k in _RULES)
+    return isinstance(v.get("checked"), bool)
+
+
+def by_repo(final: object, field: str, host: dict) -> dict[str, object]:
+    """Trường `field` (`_BY_REPO`) của bảng chốt, {repo: giá trị} đủ MỌI repo của run: chỗ đọc duy nhất của ba trường
+    này. Dạng cũ là của repo chính. Repo thiếu, hay giá trị sai kiểu (người làm ghi được sổ run), là None: "không kiểm
+    được", không bao giờ đọc là sạch."""
+    v = final.get(field) if isinstance(final, dict) else None
+    if _one_repo(field, v):
+        v = {host["primary"]: v}
+    v = v if isinstance(v, dict) else {}
+    return {n: v[n] if isinstance(v.get(n), _BY_REPO[field]) else None for n in host["repos"]}
+
+
+def rule_breaks(final: object, host: dict) -> dict[str, tuple[list[dict], str | None, dict[str, str]]]:
+    """{repo: (PR đã gộp [{number, url}] và PR bật tự gộp [{…, auto_merge: True}], SHA của commit của run trên main hay
+    None, {phép kiểm không làm được: lý do})} cho mọi repo của run, đọc từ bảng chốt mà không tin dạng của nó: phần
     thiếu hay sai dạng là "không kiểm được" (`unreadable`), không bao giờ là sạch.
     Bảng chốt không có `violations` (chốt trước khi có hai phép kiểm này, hay chốt lỗi) là `not_recorded`."""
-    v = final.get("violations") if isinstance(final, dict) else None
     missing = "unreadable" if isinstance(final, dict) and "violations" in final else "not_recorded"
-    v = v if isinstance(v, dict) else {}
+    return {n: _breaks_of(v or {}, missing) for n, v in by_repo(final, "violations", host).items()}
+
+
+def _breaks_of(v: dict, missing: str) -> tuple[list[dict], str | None, dict[str, str]]:
     unchecked: dict[str, str] = {}
 
     def found(name: str) -> list:
@@ -780,15 +809,17 @@ def rule_breaks(final: object) -> tuple[list[dict], str | None, dict[str, str]]:
     return prs, sha, unchecked
 
 
-def rule_warnings(rules: object) -> list[str]:
-    """Câu cảnh báo (tiếng Anh, cho `warnings` và cho kết quả ChatGPT đọc) của các vi phạm trong `violations`."""
-    prs, sha, _ = rule_breaks({"violations": rules})
+def rule_warnings(final: object, host: dict) -> list[str]:
+    """Câu cảnh báo "<repo>: …" (tiếng Anh, cho `warnings` và cho kết quả ChatGPT đọc) của các vi phạm trong bảng
+    chốt, ở mọi repo của run."""
     out = []
-    for text, auto in ((MERGED_WARNING, False), (AUTO_WARNING, True)):
-        shown = ", ".join(f"#{x['number']}" + (f" {x['url']}" if x["url"] else "") for x in prs
-                          if ("auto_merge" in x) is auto)
-        out += [text.format(prs=shown)] if shown else []
-    return out + ([DEFAULT_WARNING.format(sha=sha)] if sha else [])
+    for name, (prs, sha, _) in rule_breaks(final, host).items():
+        for text, auto in ((MERGED_WARNING, False), (AUTO_WARNING, True)):
+            shown = ", ".join(f"#{x['number']}" + (f" {x['url']}" if x["url"] else "") for x in prs
+                              if ("auto_merge" in x) is auto)
+            out += [f"{name}: " + text.format(prs=shown)] if shown else []
+        out += [f"{name}: " + DEFAULT_WARNING.format(sha=sha)] if sha else []
+    return out
 
 
 def _remove_empty(host: dict, table: dict) -> dict[str, bool]:
@@ -888,8 +919,9 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
             "kept_worktrees": bool(reason),
             "kept_reason": reason,
             # mức `pr`: nhánh của run trên origin là việc mong đợi, không cảnh báo (spec 18.4); vi phạm thì luôn có
-            "warnings": ([PUSH_WARNING] if pushed and not level_pr(entry) else [])
-            + ([] if remote_ok else [REMOTE_SKIPPED]) + rule_warnings(rules),
+            "warnings": ([f"{host['primary']}: {PUSH_WARNING}"] if pushed and not level_pr(entry) else [])
+            + ([] if remote_ok else [f"{host['primary']}: {REMOTE_SKIPPED}"])
+            + rule_warnings({"violations": rules}, host),
         }
         with runs.lock(book):
             again = runs.book_read(book, run_id)
@@ -913,16 +945,17 @@ _SMALL = ("remote_branch", "remote_refs_changed", "source_changed", "source_chan
 
 def needs_ack(entry: dict) -> bool:
     """Run đã chốt mà Linh chưa xem bảng bằng `finish`, trong khi bảng có điều cần xem: repo thật đổi, có cảnh báo
-    (kể cả hai vi phạm của spec 18.4), không đọc được bảng đầu nhánh, hoặc ref trên origin đổi hay không so được. Điều
-    cuối không tính ở mức `pr` (`level_pr`): ở đó nhánh của run trên origin là việc mong đợi. Task 10 từ chối run host
-    kế tiếp của workspace khi run trước còn `needs_ack`."""
+    (kể cả hai vi phạm của spec 18.4), không đọc được bảng đầu nhánh, hoặc ref trên origin của một repo bất kỳ đổi hay
+    không so được. Điều cuối không tính ở mức `pr` (`level_pr`): ở đó nhánh của run trên origin là việc mong đợi. Task
+    10 từ chối run host kế tiếp của workspace khi run trước còn `needs_ack`."""
     h = entry.get("host") or {}
     if h.get("finalized_at") is None or h.get("acknowledged_at") is not None:
         return False
     f = h.get("final") or {}        # chốt dở (không có final): không biết gì, phải xem
     return bool(f.get("source_changed") or f.get("warnings") or f.get("global_config_changed")
                 or f.get("repos") is None
-                or (f.get("remote_refs_changed") is not False and not level_pr(entry)))
+                or (not level_pr(entry)
+                    and any(v is not False for v in by_repo(f, "remote_refs_changed", h).values())))
 
 
 # ---------------------------------------------------------------- clean: lệnh của người ở máy

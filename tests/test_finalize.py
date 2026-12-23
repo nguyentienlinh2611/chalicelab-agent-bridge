@@ -396,7 +396,7 @@ def test_a_push_during_the_run_is_reported(env):
     git(r.wt, "push", "-q", "origin", f"{r.branch}:{r.branch}")
     f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
     assert f["remote_refs_changed"] is True and f["remote_branch"] == {"source": "present"}
-    assert f["warnings"] == [finalize.PUSH_WARNING]
+    assert f["warnings"] == [f"source: {finalize.PUSH_WARNING}"]
 
 
 def push_u(r) -> str:
@@ -420,7 +420,7 @@ def test_the_runs_own_push_is_not_a_source_change_and_alarms_only_below_pr(env, 
     if deliver == "pr":
         assert f["warnings"] == [] and not finalize.needs_ack(e)
     else:
-        assert f["warnings"] == [finalize.PUSH_WARNING] and finalize.needs_ack(e)
+        assert f["warnings"] == [f"source: {finalize.PUSH_WARNING}"] and finalize.needs_ack(e)
 
 
 @pytest.mark.parametrize("deliver", ["pr", "branch"])
@@ -435,7 +435,7 @@ def test_any_other_config_key_changed_with_the_push_is_still_reported(env, deliv
     f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
     assert f["source_changed"] == ["source"] and f["source_changed_parts"] == {"source": ["config"]}
     assert f["config_changed"] == {"source": [key]}
-    assert f["remote_refs_changed"] is None and finalize.REMOTE_SKIPPED in f["warnings"]
+    assert f["remote_refs_changed"] is None and f"source: {finalize.REMOTE_SKIPPED}" in f["warnings"]
     assert finalize.needs_ack(runs.book_read(env.book, "wf-1"))
 
 
@@ -460,7 +460,7 @@ def test_a_run_recorded_with_the_old_gitdir_digest_closes_as_changed(env):
         runs.book_update(env.book, "wf-1", source_before=before)
     f = fin(env, "wf-1")
     assert f["source_changed_parts"] == {"source": ["gitdir"]} and f["remote_refs_changed"] is None
-    assert finalize.REMOTE_SKIPPED in f["warnings"]
+    assert f"source: {finalize.REMOTE_SKIPPED}" in f["warnings"]
     v = f["violations"]
     assert (v["merged_pr"]["checked"], v["merged_pr"]["reason"]) == (False, "remote_unsafe")
     assert (v["pushed_default"]["checked"], v["pushed_default"]["reason"]) == (False, "remote_unsafe")
@@ -1111,7 +1111,7 @@ def test_a_worker_uploadpack_never_runs_and_push_is_unknown(env, scope):       #
                           env={**os.environ, "SECRET_TOKEN": "ghp_fake"})
     assert not marker.exists()
     assert f["remote_refs_changed"] is None and f["remote_branch"] == {"source": "unknown"}
-    assert finalize.REMOTE_SKIPPED in f["warnings"]
+    assert f"source: {finalize.REMOTE_SKIPPED}" in f["warnings"]
     r2 = env.start("wf-2")                                                      # sổ mới: cấu hình đã có từ đầu run
     commit(r2.wt, {"w.txt": "w\n"}, "work")
     fin(env, "wf-2", {"wf-2": {"status": "approved"}})
@@ -1126,7 +1126,7 @@ def test_without_a_global_config_record_no_remote_call_is_made(env, monkeypatch)
     called = []
     monkeypatch.setattr(rundir, "remote_refs", lambda *a, **k: called.append(a))
     f = fin(env, "wf-1")
-    assert not called and f["remote_refs_changed"] is None and finalize.REMOTE_SKIPPED in f["warnings"]
+    assert not called and f["remote_refs_changed"] is None and f"source: {finalize.REMOTE_SKIPPED}" in f["warnings"]
 
 
 def test_no_remote_call_while_the_executor_may_still_run(env, monkeypatch):
@@ -1180,7 +1180,7 @@ def test_finish_prints_source_change_kept_reason_and_unknown_push(gw, capsys):  
     out = capsys.readouterr().out
     assert "Repo thật source đã đổi" in out and "nhánh đang mở" in out
     assert "Giữ worktree: có (run dừng để hỏi anh)" in out
-    assert "Không so được ref trên origin" in out
+    assert "\nsource: không so được ref trên origin" in out
 
 
 @pytest.mark.parametrize("why", ["config", "unreachable"])
@@ -1287,13 +1287,21 @@ def test_git_is_a_fixed_binary_the_user_cannot_write(tmp_path, monkeypatch):
         rundir._git(tmp_path, "status")
 
 
+HOST1 = {"repos": {"source": {}}, "primary": "source"}     # phần của `host` mà các hàm đọc bảng chốt cần
+
+
+def breaks(final) -> tuple:
+    """`rule_breaks` của run một repo."""
+    return finalize.rule_breaks(final, HOST1)["source"]
+
+
 def _final(**kw):
     return {"repos": {"source": {}}, "source_changed": [], "remote_refs_changed": False, "warnings": [], **kw}
 
 
 def test_needs_ack_only_for_a_finalized_unacknowledged_run_with_something_to_see():
     def row(final, ack=None, at=T):
-        return {"mode": "host", "host": {"finalized_at": at, "acknowledged_at": ack, "final": final}}
+        return {"mode": "host", "host": {**HOST1, "finalized_at": at, "acknowledged_at": ack, "final": final}}
     assert not finalize.needs_ack(row(_final()))
     assert finalize.needs_ack(row(None))                                       # chốt dở: không biết gì, phải xem
     for patch in ({"source_changed": ["source"]}, {"remote_refs_changed": None}, {"remote_refs_changed": True},
@@ -1306,11 +1314,70 @@ def test_needs_ack_only_for_a_finalized_unacknowledged_run_with_something_to_see
     assert finalize.needs_ack(row(no_key))
 
 
+@pytest.mark.parametrize("second", [True, None, "missing", "false", 0])
+def test_needs_ack_looks_at_every_repo(second):
+    """Ref trên origin của một repo bất kỳ đổi, không so được, thiếu trong bảng hay sai dạng: phải xem. Không câu cảnh
+    báo nào trong bảng ở đây: chính trường theo repo quyết định."""
+    refs = {"a": False, "b": second}
+    if second == "missing":
+        del refs["b"]
+    host = {"finalized_at": T, "acknowledged_at": None, "repos": {"a": {}, "b": {}}, "primary": "a"}
+    row = {"host": {**host, "final": _final(remote_refs_changed=refs)}}
+    assert finalize.needs_ack(row)
+    assert not finalize.needs_ack({**row, "inputs": {"deliver": "pr"}})
+    assert not finalize.needs_ack({"host": {**host, "final": _final(remote_refs_changed={"a": False, "b": False})}})
+    # bảng cũ (một giá trị) chỉ nói về repo chính: repo thứ hai là không biết
+    assert finalize.needs_ack({"host": {**host, "final": _final(remote_refs_changed=False)}})
+
+
+_FLAT = {"merged_pr": {"checked": True, "reason": "", "found": [{"number": 7, "url": None}], "truncated": False},
+         "pushed_default": {"checked": False, "reason": "no_record_before", "found": [], "moved": False}}
+
+
+def test_flat_violations_read_as_primary():
+    """Bảng chốt trước chặng 3 mang một giá trị: nó là của repo chính, repo khác là "không kiểm được" (None)."""
+    one, two = {"repos": {"ws": {}}, "primary": "ws"}, {"repos": {"x": {}, "ws": {}}, "primary": "ws"}
+    seen = {"checked": True, "reason": "", "repo": "o/n", "items": []}
+    old = {"violations": _FLAT, "remote_refs_changed": True, "github_writes_seen": seen}
+    for field, value in old.items():
+        assert finalize.by_repo(old, field, one) == {"ws": value}
+        assert finalize.by_repo(old, field, two) == {"x": None, "ws": value}
+        assert finalize.by_repo({field: {"x": value, "ws": value}}, field, two) == {"x": value, "ws": value}
+        assert finalize.by_repo({field: {"x": value}}, field, two) == {"x": value, "ws": None}
+    assert finalize.by_repo({"remote_refs_changed": None}, "remote_refs_changed", one) == {"ws": None}
+    assert finalize.rule_breaks(old, two) == {
+        "x": ([], None, {"merged_pr": "unreadable", "pushed_default": "unreadable"}),
+        "ws": ([{"number": 7, "url": None}], None, {"pushed_default": "no_record_before"})}
+    said = finalize.rule_warnings(old, two)
+    assert len(said) == 1 and said[0].startswith("ws: A pull request of this run's branch is merged: #7.")
+
+
+def test_by_repo_never_trusts_the_shape():
+    """Người làm ghi được sổ run: thiếu repo, giá trị sai dạng, trường không phải dict đều là None cho đúng repo đó, và
+    một tên lạ không thành một mục. Repo tên `merged_pr` hay `checked` không làm dạng mới đọc thành dạng cũ."""
+    host = {"repos": {"a": {}, "b": {}}, "primary": "a"}
+    none = {"a": None, "b": None}
+    for field in ("violations", "github_writes_seen", "remote_refs_changed"):
+        for final in (None, [], {}, {field: "x"}, {field: 5}, {field: []}, {field: {}}, {field: {"c": {}}},
+                      {field: {"a": "yes", "b": [1]}}):
+            assert finalize.by_repo(final, field, host) == none, (field, final)
+    assert finalize.by_repo({"remote_refs_changed": {"a": 0, "b": False}}, "remote_refs_changed", host) \
+        == {"a": None, "b": False}
+    assert finalize.by_repo({"violations": {"merged_pr": 5}}, "violations", host) == none
+    odd = {"repos": {"merged_pr": {}, "checked": {}}, "primary": "checked"}
+    new = {"merged_pr": _FLAT, "checked": _FLAT}
+    assert finalize.by_repo({"violations": new}, "violations", odd) == new
+    seen = {"checked": True, "items": []}
+    assert finalize.by_repo({"github_writes_seen": {"checked": seen}}, "github_writes_seen", odd) \
+        == {"merged_pr": None, "checked": seen}
+
+
 def test_at_level_pr_a_change_on_origin_alone_needs_no_ack():
     """Spec 18.4: ở mức `pr` nhánh của run xuất hiện trên origin là việc mong đợi, nên `remote_refs_changed` (True hay
     không so được) không tự nó buộc `finish`. Mọi lý do khác giữ nguyên, và dòng sổ không đọc được mức là `branch`."""
     def row(final, inputs):
-        return {"mode": "host", "inputs": inputs, "host": {"finalized_at": T, "acknowledged_at": None, "final": final}}
+        return {"mode": "host", "inputs": inputs,
+                "host": {**HOST1, "finalized_at": T, "acknowledged_at": None, "final": final}}
     pr = {"objective": "x", "deliver": "pr"}
     for refs in (True, None):
         assert not finalize.needs_ack(row(_final(remote_refs_changed=refs), pr)), refs
@@ -1472,7 +1539,7 @@ def test_a_changed_included_config_file_stops_calls_to_origin(env, tmp_path):
     inc.write_text("[core]\n\tautocrlf = false\n\tgitProxy = /tmp/nowhere\n")
     f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
     assert f["source_changed_parts"]["source"] == ["config"] and f["config_changed"] == {"source": ["core.gitproxy"]}
-    assert f["remote_refs_changed"] is None and finalize.REMOTE_SKIPPED in f["warnings"]
+    assert f["remote_refs_changed"] is None and f"source: {finalize.REMOTE_SKIPPED}" in f["warnings"]
 
 
 def _row_at_write_limit(env, run_id):
@@ -1517,9 +1584,10 @@ def test_a_changed_global_key_alone_needs_ack():
     """N3: khoá chung đổi tự nó đòi Linh xem, kể cả khi băm cấu hình chung (git_global_state) không bắt được."""
     final = {"repos": {}, "remote_refs_changed": False, "source_changed": [], "warnings": [],
              "global_config_changed": ["core.gitproxy"]}
-    entry = {"host": {"finalized_at": T, "final": final}}
+    entry = {"host": {**HOST1, "finalized_at": T, "final": final}}
     assert finalize.needs_ack(entry)
-    assert not finalize.needs_ack({"host": {"finalized_at": T, "final": {**final, "global_config_changed": []}}})
+    entry["host"]["final"] = {**final, "global_config_changed": []}
+    assert not finalize.needs_ack(entry)
 
 
 # ---------------------------------------------------------------- GitHub: thấy lần ghi lúc chốt (Task 13)
@@ -1935,12 +2003,12 @@ def test_finalize_reports_a_merged_pr_of_the_run_at_both_levels(env, monkeypatch
     push_u(r)
     f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
     assert f["violations"]["merged_pr"] == {**CLEAN_PR, "found": [{"number": 7, "url": "https://github.com/o/n/pull/7"}]}
-    said = [w for w in f["warnings"] if w not in (finalize.PUSH_WARNING,)]
+    said = [w for w in f["warnings"] if finalize.PUSH_WARNING not in w]
     assert len(said) == 1 and "#7 https://github.com/o/n/pull/7" in said[0] and "merged" in said[0]
-    assert (finalize.PUSH_WARNING in f["warnings"]) is (deliver == "branch")
+    assert (f"source: {finalize.PUSH_WARNING}" in f["warnings"]) is (deliver == "branch")
     e = runs.book_read(env.book, "wf-1")
     assert finalize.needs_ack(e) and e["host"]["final"] == f
-    assert finalize.rule_breaks(f) == ([{"number": 7, "url": "https://github.com/o/n/pull/7"}], None, {})
+    assert breaks(f) == ([{"number": 7, "url": "https://github.com/o/n/pull/7"}], None, {})
 
 
 @pytest.mark.parametrize("deliver", ["pr", "branch"])
@@ -1951,10 +2019,10 @@ def test_finalize_reports_auto_merge_on_the_runs_pr_at_both_levels(env, monkeypa
     f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
     pr7 = {"number": 7, "url": "https://github.com/o/n/pull/7", "auto_merge": True}
     assert f["violations"]["merged_pr"] == {**CLEAN_PR, "found": [pr7]}
-    [said] = [w for w in f["warnings"] if w != finalize.PUSH_WARNING]
+    [said] = [w for w in f["warnings"] if finalize.PUSH_WARNING not in w]
     assert "#7 https://github.com/o/n/pull/7" in said and "Auto-merge is enabled" in said and "is merged" not in said
     assert finalize.needs_ack(runs.book_read(env.book, "wf-1"))
-    assert finalize.rule_breaks(f) == ([pr7], None, {})
+    assert breaks(f) == ([pr7], None, {})
 
 
 def test_finalize_at_level_pr_with_an_open_pr_is_clean(env, monkeypatch):
@@ -1970,7 +2038,7 @@ def test_finalize_at_level_pr_with_an_open_pr_is_clean(env, monkeypatch):
     assert [(i["kind"], i["number"]) for i in f["github_writes_seen"]["items"]] == [("issue_comment", 7)]
     assert f["remote_refs_changed"] is True
     assert [c["argv"][-1].split("?")[0] for c in gh.calls()][0] == "repos/o/n/pulls"      # vi phạm được xem trước
-    assert finalize.rule_breaks(f) == ([], None, {})
+    assert breaks(f) == ([], None, {})
 
 
 @pytest.mark.parametrize("deliver", ["pr", "branch"])
@@ -1981,7 +2049,7 @@ def test_finalize_says_not_checked_when_gh_fails(env, monkeypatch, deliver):
     f = fin(env, "wf-1")
     assert f["violations"]["merged_pr"] == {**CLEAN_PR, "checked": False, "reason": "GhFailed"}
     assert f["warnings"] == [] and f["repos"]["source"]["removed"] is True
-    assert finalize.rule_breaks(f) == ([], None, {"merged_pr": "GhFailed"})
+    assert breaks(f) == ([], None, {"merged_pr": "GhFailed"})
 
 
 def test_finalize_checks_no_pr_without_time_a_github_origin_or_a_safe_origin(env, monkeypatch):
@@ -2033,7 +2101,7 @@ def test_pushed_default_main_moved_by_someone_else_is_clean_and_noted(env, deliv
     f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
     assert f["violations"]["pushed_default"] == {"checked": True, "reason": "", "found": [], "moved": True}
     assert other not in json.dumps(f["warnings"])
-    assert f["warnings"] == ([] if deliver == "pr" else [finalize.PUSH_WARNING])
+    assert f["warnings"] == ([] if deliver == "pr" else [f"source: {finalize.PUSH_WARNING}"])
     assert finalize.needs_ack(runs.book_read(env.book, "wf-1")) is (deliver == "branch")
 
 
@@ -2054,11 +2122,11 @@ def test_finalize_reports_a_run_commit_on_origin_main_at_both_levels(env, delive
     git(r.wt, "push", "-q", "origin", "HEAD:main")
     f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
     assert f["violations"]["pushed_default"] == {"checked": True, "reason": "", "found": [sha], "moved": True}
-    said = [w for w in f["warnings"] if w != finalize.PUSH_WARNING]
+    said = [w for w in f["warnings"] if finalize.PUSH_WARNING not in w]
     assert len(said) == 1 and sha in said[0] and "main" in said[0]
-    assert (finalize.PUSH_WARNING in f["warnings"]) is (deliver == "branch")
+    assert (f"source: {finalize.PUSH_WARNING}" in f["warnings"]) is (deliver == "branch")
     assert finalize.needs_ack(runs.book_read(env.book, "wf-1"))
-    assert finalize.rule_breaks(f) == ([], sha, {"merged_pr": "not_github"})
+    assert breaks(f) == ([], sha, {"merged_pr": "not_github"})
 
 
 @pytest.mark.parametrize("how", ["amend", "reset", "reset_to_base"])
@@ -2115,7 +2183,7 @@ def test_a_main_deleted_during_the_run_reads_as_not_checked(env, monkeypatch):
     f = fin(env, "wf-1")
     assert f["violations"]["pushed_default"] == {"checked": False, "reason": "default_branch_gone", "found": [],
                                                  "moved": True}
-    assert f["warnings"] == [] and finalize.rule_breaks(f)[2]["pushed_default"] == "default_branch_gone"
+    assert f["warnings"] == [] and breaks(f)[2]["pushed_default"] == "default_branch_gone"
 
 
 def test_an_origin_that_did_not_answer_is_not_asked_for_main_again(env, monkeypatch):
@@ -2161,7 +2229,7 @@ def test_pushed_default_says_not_checked_never_clean(env, monkeypatch, case, rea
         monkeypatch.setattr(rundir, "branch_has", lambda *a, **k: None)
     f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
     assert f["violations"]["pushed_default"] == {"checked": False, "reason": reason, "found": [], "moved": False}
-    assert f["warnings"] == [] and finalize.rule_breaks(f)[2]["pushed_default"] == reason
+    assert f["warnings"] == [] and breaks(f)[2]["pushed_default"] == reason
 
 
 def test_a_main_that_appears_during_the_run_is_checked_like_any_move(env, monkeypatch):
@@ -2191,15 +2259,15 @@ def test_rule_breaks_reads_a_damaged_table_without_trusting_it():
                 {"violations": {"merged_pr": {"checked": True}, "pushed_default": {"checked": True, "found": 7}}},
                 {"violations": {"merged_pr": {"checked": True, "found": [{"number": "8"}]},
                                 "pushed_default": {"checked": True, "found": ["not a sha"]}}}):
-        prs, sha, unchecked = finalize.rule_breaks(bad)
+        prs, sha, unchecked = breaks(bad)
         assert prs == [] and sha is None and set(unchecked) == {"merged_pr", "pushed_default"}, bad
     odd = {"violations": {"merged_pr": {"checked": True, "reason": "", "found": [
         {"number": 7, "url": "https://github.com/o/n/pull/7"}, {"number": "8"}, "x",
         {"number": 9, "url": "https://evil.example/x\nGitHub: sạch"}]},
         "pushed_default": {"checked": True, "reason": "", "found": ["zz", "a" * 40], "moved": True}}}
-    prs, sha, unchecked = finalize.rule_breaks(odd)
+    prs, sha, unchecked = breaks(odd)
     assert prs == [{"number": 7, "url": "https://github.com/o/n/pull/7"}, {"number": 9, "url": None}]
     assert sha == "a" * 40 and unchecked == {}
     # bảng chốt trước khi có hai phép kiểm (không có khoá `violations`): nói là chưa ghi, không phải hỏng
-    assert finalize.rule_breaks({"repos": {}})[2] == {"merged_pr": "not_recorded", "pushed_default": "not_recorded"}
-    assert finalize.rule_breaks({"violations": None})[2] == {"merged_pr": "unreadable", "pushed_default": "unreadable"}
+    assert breaks({"repos": {}})[2] == {"merged_pr": "not_recorded", "pushed_default": "not_recorded"}
+    assert breaks({"violations": None})[2] == {"merged_pr": "unreadable", "pushed_default": "unreadable"}
