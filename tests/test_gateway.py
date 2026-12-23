@@ -1825,6 +1825,24 @@ def test_host_config_returns_the_checked_values(state, home_repo):
         gateway._host_config("cl", host_cfg(home_repo, max_deliver="merge"))
 
 
+@pytest.mark.parametrize("names, clash", [
+    (("app", "app.diff"), True), (("app.commits", "app"), True), (("app", "lib", "lib.diff"), True),
+    (("app", "lib.diff"), False), (("app.diff",), False), (("app", "app.diffs"), False),
+])
+def test_repo_names_that_collide_in_the_review_copy_are_refused(tmp_path, home_repo, names, clash):
+    """`review/<repo>.diff` và `.commits` nằm cạnh `review/<repo>/`: repo tên `app.diff` chiếm chỗ diff của `app`."""
+    repos = {}
+    for n in names:
+        (home_repo.with_name(n) / ".git").mkdir(parents=True)
+        repos[n] = {"source": str(home_repo.with_name(n))}
+    cfg = {"mode": "host", "repos": repos}
+    if clash:
+        with pytest.raises(ValueError, match="clash in the review copy"):
+            gateway._host_config("cl", cfg)
+    else:
+        assert list(gateway._host_config("cl", cfg)["repos"]) == list(names)
+
+
 def test_host_config_accepts_one_to_eight_repos(tmp_path, home_repo):
     repos = {}
     for n in [home_repo.name, *(f"r{i}" for i in range(2, 10))]:

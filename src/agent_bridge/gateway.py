@@ -335,6 +335,10 @@ def _host_config(name: str, cfg: dict) -> dict:
         if type(t) is not int or not 1 <= t <= options.CHECK_TIMEOUT_MAX:
             raise ValueError(f"check_timeout must be 1-{options.CHECK_TIMEOUT_MAX}")
         out[rname] = {"source": Path(src), "check_cmd": cmd, "check_timeout": t}
+    for n in out:   # hostexec.snapshot ghi review/<repo>/, review/<repo>.diff và review/<repo>.commits cạnh nhau
+        clash = {f"{n}.diff", f"{n}.commits"} & out.keys()
+        if clash:
+            raise ValueError(f"repo names {n} and {min(clash)} clash in the review copy; put them in two workspaces")
     primary = cfg.get("primary", next(iter(out)))
     if not isinstance(primary, str) or primary not in out:
         raise ValueError("primary must be one of the repos")
