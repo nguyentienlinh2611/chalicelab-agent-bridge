@@ -2002,6 +2002,32 @@ def host_state(state, clock, tmp_path, monkeypatch):
     return hs
 
 
+# Tên repo của `host_state_multi(n)`, theo thứ tự cấu hình (không phải thứ tự chữ cái); repo đầu là repo chính.
+MULTI = (WS, "chalicelab-trading", "chalicelab-advisor", "chalicelab-admin", "chalicelab-datafeed",
+         "chalicelab-market-lake", "chalicelab-quant", "chalicelab-deploy")
+
+
+@pytest.fixture
+def host_state_multi(host_state, state, tmp_path):
+    """`host_state_multi(n)`: `host_state` với workspace `cl` có n repo thật nhỏ, mỗi repo một bare `origin` riêng.
+    `hs.repos[tên]` có `source`, `origin`, `base` (đầu main của origin). Chỉ repo chính có lệnh kiểm."""
+    def make(n: int):
+        hs = host_state
+        hs.repos = {WS: types.SimpleNamespace(source=hs.source, origin=hs.origin, base=hs.origin_main)}
+        for name in MULTI[1:n]:
+            origin, source = tmp_path / f"{name}.git", hs.source.parent / name
+            subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+            subprocess.run(["git", "clone", "-q", str(origin), str(source)], check=True, capture_output=True)
+            base = put(source, {"README.md": f"{name}\n"}, "base")
+            sh(source, "push", "-q", "origin", "main")
+            hs.repos[name] = types.SimpleNamespace(source=source, origin=origin, base=base)
+        set_workspaces(state, cl={"mode": "host", "write": True, "repos": {
+            name: {"source": str(r.source), **({"check_cmd": "pytest -q"} if name == WS else {})}
+            for name, r in hs.repos.items()}})
+        return hs
+    return make
+
+
 def hstart(**kw):
     return gateway.start_workflow(workspace="cl", **({"objective": "x", "criteria": "y"} | kw
                                                       if "continue_run" not in kw else kw))
@@ -2075,6 +2101,56 @@ def test_host_first_call_fetches_and_shows_repos_and_deliver(host_state):
     assert after == {**before, "heads": after["heads"]} and after["heads"] == before["heads"]   # chỉ origin/main đổi
 
 
+def test_first_call_fetches_eight_repos_in_parallel(host_state_multi, monkeypatch):
+    hs = host_state_multi(8)
+
+    def fetch(source, *, timeout):
+        assert timeout == 45                                # hạn riêng của mỗi lệnh; hạn chung là FETCH_SECONDS
+        time.sleep(0.3)
+        return hs.repos[source.name].base
+    monkeypatch.setattr(rundir, "fetch", fetch)
+    t0 = time.monotonic()
+    r = hstart()
+    assert time.monotonic() - t0 < 1.5                      # tuần tự là 2,4 giây chỉ riêng fetch
+    assert r["status"] == "approval_required"
+    assert [(x["name"], x["base"]) for x in r["plan"]["repos"]] == [(n, x.base) for n, x in hs.repos.items()]
+    assert json.loads(hs.attempts[-1]["inputs"]["repos"]) == {n: x.base for n, x in hs.repos.items()}
+
+
+def test_fetch_failure_names_the_repo(host_state_multi, monkeypatch):
+    """Repo hỏng đầu tiên theo tên; không có kế hoạch, không nộp gì. Chữ của lỗi lạ chỉ để lại tên lớp trong sổ."""
+    hs = host_state_multi(4)
+
+    def refused() -> str:
+        with pytest.raises(gateway.Refused) as e:
+            hstart()
+        assert not list(gateway.PENDING.glob("*.json")) and not hs.attempts and not hs.telegram
+        return str(e.value)
+    trading, advisor = hs.repos["chalicelab-trading"], hs.repos["chalicelab-advisor"]
+    trading.origin.rename(trading.origin.with_name("gone.git"))
+    assert refused() == ("git fetch failed in chalicelab-trading: fetching chalicelab-trading failed; the run is "
+                         "refused")
+    sh(advisor.source, "config", "url.https://u:secret@h.example/.insteadOf", "/nowhere/")
+    text = refused()                                        # đứng sau trong cấu hình, đứng trước theo tên
+    assert text.startswith("git fetch failed in chalicelab-advisor: ") and "url.*.insteadof" in text
+    assert "secret" not in text
+    real, release = rundir.fetch, threading.Event()
+
+    def fetch(source, **kw):
+        if source.name == "chalicelab-advisor":
+            raise OSError(5, "boom", "/srv/private")
+        return real(source, **kw)
+    monkeypatch.setattr(rundir, "fetch", fetch)
+    text = refused()
+    assert text.startswith("git fetch failed in chalicelab-advisor: ") and "boom" not in text and "/srv" not in text
+    assert "OSError" not in text and audit()[-1]["error"].endswith("| OSError") and "boom" not in json.dumps(audit())
+    monkeypatch.setattr(rundir, "fetch", lambda source, **kw: release.wait(10))
+    monkeypatch.setattr(gateway, "FETCH_SECONDS", 0.1)      # hạn chung
+    text = refused()
+    release.set()
+    assert text == "git fetch failed in chalicelab-admin: it did not finish within 0.1 seconds; the run is refused"
+
+
 def test_host_recall_uses_approved_base_without_fetching(host_state):
     hs = host_state
     hstart()
@@ -2091,7 +2167,8 @@ def test_host_recall_uses_approved_base_without_fetching(host_state):
     assert h["repos"] == {WS: {"source": str(hs.source), "base": hs.first_base}} and h["primary"] == WS
     assert h["run_dir"] == str(runs.RUNS_ROOT / r["run_id"]) and h["branch"] == f"agent/{r['run_id']}"
     assert h["checks"] == {WS: ["pytest -q", 300]} == json.loads(submitted_inputs(hs)["checks"])
-    assert re.fullmatch(r"[0-9a-f]{64}", h["remote_refs_before"]) and h["git_global_before"].startswith("sha256:")
+    assert re.fullmatch(r"[0-9a-f]{64}", h["remote_refs_before"][WS])
+    assert h["git_global_before"][WS].startswith("sha256:")
     assert h["containers_before"] == ["c-a"] and h["source_before"][WS] == rundir.source_state(hs.source)
     assert h["running_until"] == NOW + 1 + options.CAO_KILL_SECONDS and h["finalized_at"] is None
     wt = runs.RUNS_ROOT / r["run_id"] / WS
@@ -3795,12 +3872,12 @@ def test_a_run_closed_between_the_ack_gate_and_the_lock_still_needs_its_ack(host
     hs.clock.now += 1
     real = gateway._host_pre
 
-    def pre(primary):
+    def pre(sources):
         sh(hs.source, "config", "core.hooksPath", "/tmp/planted")
         result(a.id, status="approved", mode="host")
         finalize.finalize(gateway.BOOK, a.id, now=hs.clock.now, result_of=gateway._result_file)
         assert finalize.needs_ack(runs.book_read(gateway.BOOK, a.id))
-        return real(primary)
+        return real(sources)
     monkeypatch.setattr(gateway, "_host_pre", pre)
     with pytest.raises(gateway.Refused, match=f"finish {a.id}"):
         hstart(objective="other")
@@ -4177,14 +4254,89 @@ def test_a_new_host_run_records_the_head_of_origins_main(host_state):
     """`_host_pre` ghi đầu refs/heads/main của origin cạnh `remote_refs_before`: mốc của vi phạm "push lên main"."""
     run = started_host_run(host_state)
     h = runs.book_read(gateway.BOOK, run.id)["host"]
-    assert h["remote_main_before"] == host_state.origin_main and h["remote_refs_before"]
+    assert h["remote_main_before"] == {WS: host_state.origin_main} and h["remote_refs_before"][WS]
 
 
 def test_host_pre_says_when_origin_has_no_main_or_cannot_be_read(host_state, monkeypatch):
-    monkeypatch.setattr(rundir, "remote_heads", lambda *a, **k: {"refs/heads/trunk": "a" * 40})
-    assert gateway._host_pre(host_state.source)["remote_main_before"] == ""
-    monkeypatch.setattr(rundir, "remote_heads", lambda *a, **k: None)
-    assert gateway._host_pre(host_state.source)["remote_main_before"] is None
+    monkeypatch.setattr(rundir, "remote_view", lambda *a, **k: {"digest": "d", "heads": {"refs/heads/trunk": "a" * 40}})
+    got = gateway._host_pre({WS: host_state.source})
+    assert got["remote_main_before"] == {WS: ""} and got["remote_refs_before"] == {WS: "d"}
+    monkeypatch.setattr(rundir, "remote_view", lambda *a, **k: None)
+    got = gateway._host_pre({WS: host_state.source})
+    assert got["remote_main_before"] == got["remote_refs_before"] == {WS: None}
+
+
+BEFORE = ("remote_refs_before", "remote_main_before", "git_global_before", "git_global_keys_before")
+
+
+@pytest.mark.parametrize("approved", ["before the call", "during the call"])
+def test_host_pre_is_per_repo(host_state_multi, monkeypatch, approved):
+    """Sổ run giữ bốn số đo "trước run" của từng repo, mỗi repo một `ls-remote`; cả khi kế hoạch được duyệt giữa lần
+    đọc thử ngoài khoá và khoá (số đo khi đó lấy trong khoá). `includeIf` làm cấu hình chung của một repo khác các
+    repo kia."""
+    hs = host_state_multi(3)
+    trading = hs.repos["chalicelab-trading"]
+    (Path.home() / "trading.inc").write_text("[pull]\n\trebase = true\n")
+    with open(Path.home() / ".gitconfig", "a") as f:
+        f.write(f'[includeIf "gitdir:{trading.source}/"]\n\tpath = ~/trading.inc\n')
+    counted = []
+    monkeypatch.setattr(rundir, "containers", lambda: counted.append(1) or ["c-a"])
+    hstart()
+    if approved == "before the call":
+        approve_all()
+    else:
+        find, seen = runs.pending_find, []
+
+        def pending_find(*a):
+            got = find(*a)
+            seen.append(got)
+            if len(seen) == 1:                      # lần đọc thử: chưa duyệt; Linh bấm Duyệt ngay sau đó
+                assert got["approved_at"] is None
+                approve_all()
+            return got
+        monkeypatch.setattr(runs, "pending_find", pending_find)
+    real, asked = rundir._remote_git, []
+    monkeypatch.setattr(rundir, "_remote_git", lambda path, *a, **k: asked.append((Path(path).name, a)) or real(path, *a, **k))
+    hs.clock.now += 1
+    out = hstart()
+    assert out["status"] == "started", out
+    assert sorted(asked) == sorted((n, ("ls-remote", "origin")) for n in hs.repos) and counted == [1]
+    h = runs.book_read(gateway.BOOK, out["run_id"])["host"]
+    assert list(h["repos"]) == list(hs.repos) and h["containers_before"] == ["c-a"]
+    assert all(list(h[f]) == list(hs.repos) for f in BEFORE)
+    for n, r in hs.repos.items():
+        assert runs.before_of(h, "remote_refs_before", n) == rundir.remote_refs(r.source)
+        assert runs.before_of(h, "remote_main_before", n) == r.base
+        assert runs.before_of(h, "git_global_before", n) == rundir.git_global_state(r.source)
+        assert runs.before_of(h, "git_global_keys_before", n) == rundir.git_global_keys(r.source)
+        assert ("pull.rebase" in h["git_global_keys_before"][n]) is (r is trading)
+    assert len(set(h["remote_refs_before"].values())) == 3 and len(set(h["git_global_before"].values())) == 2
+
+
+def test_host_pre_of_a_late_or_broken_repo_is_none_for_that_repo_only(monkeypatch):
+    """Quá hạn chung hay hỏng: đủ tên repo, cả bốn giá trị là None (lúc chốt đọc là "không kiểm được"), repo khác
+    không mất số đo."""
+    release = threading.Event()
+
+    def view(source, *, timeout):
+        if source.name == "late":
+            release.wait(10)
+        if source.name == "broken":
+            raise OSError("no")
+        return {"digest": source.name, "heads": {"refs/heads/main": "a" * 40}}
+    monkeypatch.setattr(rundir, "remote_view", view)
+    monkeypatch.setattr(rundir, "git_global_state", lambda s: "sha256:g")
+    monkeypatch.setattr(rundir, "git_global_keys", lambda s: {})
+    monkeypatch.setattr(rundir, "containers", lambda: None)
+    monkeypatch.setattr(finalize, "REMOTE_REFS_TIMEOUT", -4.6)      # hạn chung là số này + 5: còn 0,4 giây
+    t0 = time.monotonic()
+    got = gateway._host_pre({n: Path("/x") / n for n in ("late", "ok", "broken")})
+    assert time.monotonic() - t0 < 5
+    release.set()
+    none = {"late": None, "broken": None}
+    assert got == {"remote_refs_before": {"ok": "ok", **none}, "remote_main_before": {"ok": "a" * 40, **none},
+                   "git_global_before": {"ok": "sha256:g", **none}, "git_global_keys_before": {"ok": {}, **none},
+                   "containers_before": None}
 
 
 @pytest.mark.parametrize("deliver", ["pr", "branch", None])

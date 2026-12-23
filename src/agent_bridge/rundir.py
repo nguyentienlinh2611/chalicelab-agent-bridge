@@ -766,26 +766,37 @@ def origin_github(source: Path, env: Mapping | None = None) -> tuple[str, str] |
     return owner, name
 
 
-def remote_refs(source: Path, *, timeout: int = 20, env: Mapping | None = None) -> str | None:
-    """sha256 (64 hex, chữ thường) của mọi dòng `git ls-remote origin`, đã sắp xếp. Đổi khi bất kỳ ref nào trên origin
-    đổi; không phụ thuộc thứ tự git in. Hỏng hay quá hạn thì None."""
+def _heads(lines: list[bytes]) -> dict[str, str]:
+    """{tên ref: SHA} của các dòng `refs/heads/*` trong câu trả lời `ls-remote`."""
+    out = {}
+    for line in lines:
+        sha, _, ref = line.partition(b"\t")
+        if ref.startswith(b"refs/heads/") and _HEX40.fullmatch(sha.decode(errors="replace")):
+            out[ref.decode(errors="replace")] = sha.decode()
+    return out
+
+
+def remote_view(source: Path, *, timeout: int = 20, env: Mapping | None = None) -> dict | None:
+    """Một lần `git ls-remote origin` cho mọi câu hỏi về origin ở một thời điểm: `{"digest", "heads"}`. digest: sha256
+    (64 hex, chữ thường) của mọi dòng, đã sắp xếp; đổi khi bất kỳ ref nào trên origin đổi, không phụ thuộc thứ tự git
+    in; sổ run giữ nó, nên cách tính không được đổi. heads: như `remote_heads`. Hỏng hay quá hạn thì None."""
     p = _remote_git(source, "ls-remote", "origin", timeout=timeout, env=env)
     if not _ok(p):
         return None
-    return hashlib.sha256(b"\n".join(sorted(p.stdout.splitlines()))).hexdigest()
+    lines = p.stdout.splitlines()
+    return {"digest": hashlib.sha256(b"\n".join(sorted(lines))).hexdigest(), "heads": _heads(lines)}
+
+
+def remote_refs(source: Path, *, timeout: int = 20, env: Mapping | None = None) -> str | None:
+    """Phần `digest` của `remote_view`. Hỏng hay quá hạn thì None."""
+    view = remote_view(source, timeout=timeout, env=env)
+    return None if view is None else view["digest"]
 
 
 def remote_heads(source: Path, *, timeout: int = 20, env: Mapping | None = None) -> dict[str, str] | None:
     """{tên ref: SHA} của mọi nhánh trên origin (`ls-remote --heads`, đã ghim chương trình tới remote). Hỏng thì None."""
     p = _remote_git(source, "ls-remote", "--heads", "origin", timeout=timeout, env=env)
-    if not _ok(p):
-        return None
-    out = {}
-    for line in p.stdout.splitlines():
-        sha, _, ref = line.partition(b"\t")
-        if _HEX40.fullmatch(sha.decode(errors="replace")):
-            out[ref.decode(errors="replace")] = sha.decode()
-    return out
+    return _heads(p.stdout.splitlines()) if _ok(p) else None
 
 
 def git_global_state(source: Path | str | None = None, env: Mapping | None = None) -> str:

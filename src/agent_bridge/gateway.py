@@ -41,7 +41,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from agent_bridge import cao, finalize, ledger, options, rundir, runs, telegram
+from agent_bridge import cao, finalize, ledger, options, parallel, rundir, runs, telegram
 from agent_bridge.redact import redact
 
 STATE = cao.STATE
@@ -1343,15 +1343,44 @@ def _ack_gate(workspace: str) -> None:
             raise Refused(ACK_NEEDED.format(run_id=e["run_id"]))
 
 
-def _host_pre(primary: Path) -> dict:
-    """Các số đo lúc tạo run, gọi NGOÀI khoá (mỗi ls-remote tới origin có thể mất tới 10 giây). Cùng môi trường mà
-    finalize dùng lúc so (env None). `remote_main_before`: đầu nhánh main của origin (SHA; "" khi origin không có
-    nhánh đó; None khi không đọc được), mốc của vi phạm "commit của run lên main" (spec 18.4)."""
-    heads = rundir.remote_heads(primary, timeout=finalize.REMOTE_REFS_TIMEOUT)
-    return {"remote_refs_before": rundir.remote_refs(primary, timeout=finalize.REMOTE_REFS_TIMEOUT),
-            "remote_main_before": None if heads is None else heads.get(finalize.DEFAULT_REF, ""),
-            "git_global_before": rundir.git_global_state(primary),
-            "git_global_keys_before": rundir.git_global_keys(primary), "containers_before": rundir.containers()}
+FETCH_SECONDS = 45      # hạn chung khi fetch mọi repo của một run; mỗi lệnh fetch cũng có đúng hạn này
+
+
+def _fetch_all(sources: dict[str, Path]) -> dict[str, str]:
+    """Đầu `origin/main` vừa fetch của từng repo, mọi repo cùng lúc. Một repo hỏng hay quá hạn thì Refused, nêu repo
+    hỏng đầu tiên theo tên. Chữ của RunDirError là câu cố định, đưa ra được; lỗi lạ chỉ để lại tên lớp trong sổ."""
+    got = parallel.each(sources, lambda n: rundir.fetch(sources[n], timeout=45),
+                        deadline=time.monotonic() + FETCH_SECONDS)
+    for n in sorted(got):
+        e = got[n]
+        if isinstance(e, rundir.RunDirError):
+            raise Refused(f"git fetch failed in {n}: {e}")
+        if isinstance(e, TimeoutError):
+            raise Refused(f"git fetch failed in {n}: it did not finish within {FETCH_SECONDS} seconds; the run is "
+                          "refused")
+        if isinstance(e, BaseException):
+            raise Refused(f"git fetch failed in {n}: internal error, the run is refused; see the gateway audit log",
+                          detail=type(e).__name__)
+    return got
+
+
+def _host_pre(sources: dict[str, Path]) -> dict:
+    """Các số đo lúc tạo run, gọi NGOÀI khoá khi được. Bốn trường đầu là {repo: giá trị}, đủ tên mọi repo, đo cùng lúc
+    dưới một hạn chung; repo quá hạn hay hỏng có None ở cả bốn. Cùng môi trường mà finalize dùng lúc so (env None).
+    `remote_main_before`: đầu nhánh main của origin (SHA; "" khi origin trả lời mà không có nhánh đó; None khi không
+    đọc được), mốc của vi phạm "commit của run lên main" (spec 18.4). `git_global_*` theo repo vì mỗi repo có
+    `includeIf` riêng. `containers_before` là của cả máy."""
+    def one(name: str) -> dict:
+        view = rundir.remote_view(sources[name], timeout=finalize.REMOTE_REFS_TIMEOUT)
+        return {"remote_refs_before": None if view is None else view["digest"],
+                "remote_main_before": None if view is None else view["heads"].get(finalize.DEFAULT_REF, ""),
+                "git_global_before": rundir.git_global_state(sources[name]),
+                "git_global_keys_before": rundir.git_global_keys(sources[name])}
+
+    got = parallel.each(sources, one, deadline=time.monotonic() + finalize.REMOTE_REFS_TIMEOUT + 5)
+    return {**{f: {n: None if isinstance(r, BaseException) else r[f] for n, r in got.items()}
+               for f in ("remote_refs_before", "remote_main_before", "git_global_before", "git_global_keys_before")},
+            "containers_before": rundir.containers()}
 
 
 def _undo_host(made: dict, *, sure: bool) -> bool:
@@ -1454,7 +1483,7 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
                 bases = cont["bases"]
                 pin = {n: rundir.state(cont["run_dir"] / n, bases[n]) for n in names}
             else:
-                bases, pin = {n: rundir.fetch(sources[n], timeout=45) for n in names}, None
+                bases, pin = _fetch_all(sources), None
         except rundir.RunDirError as e:
             raise Refused(str(e)) from None
         fixed = {**common, "base": bases[primary], "repos": json.dumps(bases),
@@ -1479,7 +1508,7 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
                             **({"ignored_agent_files": [redact(runs.plain_line(f)) for f in pin[n]["ignored_agent"]]}
                                if pin else {})} for n in names], "plan_hint": chosen["plan_hint"]}
     ctx = {"cont": cont, "sources": sources}
-    pre = _host_pre(sources[primary]) if probe is not None and probe["approved_at"] is not None else None
+    pre = _host_pre(sources) if probe is not None and probe["approved_at"] is not None else None
     # Mục 13: lượt nối tiếp giữ khoá chuỗi từ kiểm H29 tới khi ghi sổ xong; `finalize.clean` giữ cùng khoá khi gỡ.
     chain_hold = contextlib.ExitStack()
     with _START, runs.lock(PENDING), chain_hold:
@@ -1518,7 +1547,7 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
             run_id = f"wf-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{secrets.token_hex(2)}"
             made = None
             if ready:   # chỉ kế hoạch đã duyệt mới tạo worktree và dòng sổ (R5)
-                pre = pre or _host_pre(sources[primary])
+                pre = pre or _host_pre(sources)
                 made = _make_host_run(workspace, run_id, inputs, ctx, pre)
             chain_hold.close()      # dòng sổ đã có: clean thấy run đang chạy; nhả trước khi nộp (cổng cần khoá này)
             try:

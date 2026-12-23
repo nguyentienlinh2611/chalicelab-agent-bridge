@@ -1,5 +1,6 @@
 """Lớp git của thư mục run: fetch chỉ đổi origin/main, worktree trên nhánh agent/<run>, ghim trạng thái mà không ghi gì
 vào repo thật. Mọi repo ở đây là repo tạm dưới tmp_path; cấu hình git toàn cục của máy không được đọc."""
+import hashlib
 import os
 import socket
 import subprocess
@@ -341,6 +342,25 @@ def test_remote_refs_is_none_when_origin_is_unreachable(origin_and_source):
     o = origin_and_source
     git(o.source, "remote", "set-url", "origin", str(o.tmp / "nowhere.git"))
     assert rundir.remote_refs(o.source) is None
+    assert rundir.remote_view(o.source) is None
+
+
+def test_remote_view_answers_both_questions_with_one_call(origin_and_source, monkeypatch):
+    """Một `ls-remote origin` cho cả băm mọi ref lẫn đầu các nhánh: `heads` không lẫn HEAD, tag, tag đã bóc hay ref
+    khác, và băm đúng như cách tính cũ (sổ run mở trước bản này đem so với nó lúc chốt)."""
+    o = origin_and_source
+    git(o.seed, "tag", "-a", "v1", "-m", "v1")
+    git(o.seed, "push", "-q", "origin", "v1", "main:refs/pull/1/head", "main:refs/heads/agent/wf-1")
+    lines = git(o.source, "ls-remote", "origin").splitlines()
+    assert {x.split("\t")[1] for x in lines} == {"HEAD", "refs/heads/main", "refs/heads/agent/wf-1", "refs/pull/1/head",
+                                                 "refs/tags/v1", "refs/tags/v1^{}"}
+    real, asked = rundir._remote_git, []
+    monkeypatch.setattr(rundir, "_remote_git", lambda path, *a, **k: asked.append(a) or real(path, *a, **k))
+    view = rundir.remote_view(o.source)
+    assert asked == [("ls-remote", "origin")]
+    assert view == {"digest": hashlib.sha256("\n".join(sorted(lines)).encode()).hexdigest(),
+                    "heads": {"refs/heads/main": o.base, "refs/heads/agent/wf-1": o.base}}
+    assert rundir.remote_refs(o.source) == view["digest"] and rundir.remote_heads(o.source) == view["heads"]
 
 
 def test_remote_branch_absent_present_unknown(origin_and_source):
