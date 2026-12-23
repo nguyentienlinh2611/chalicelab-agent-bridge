@@ -17,10 +17,12 @@ một công cụ, không công cụ nào duyệt được), mỗi lần duyệt 
 dừng để hỏi Linh rồi chạy nối tiếp. Bản đầu cho ChatGPT chuyển mã sáu số tới `approve_plan`; ngày 11/12/2026
 ChatGPT từ chối chuyển mã, nên từ 12/12/2026 thay bằng nút Telegram. Đã có kiểm thử (Telegram thay bằng bản giả,
 chưa gọi Telegram thật); điều đã thấy trên ChatGPT ghi ở `docs/evidence/2026-12-10-stage1-acceptance.md`.
-Chặng 2 (12/2026): workspace `host`, người làm chạy ngoài hộp bằng tài khoản của Linh, **không cách ly**, một repo,
+Chặng 2 (12/2026): workspace `host`, người làm chạy ngoài hộp bằng tài khoản của Linh, **không cách ly**,
 hai mức giao `branch` và `pr` (mục "Chế độ `host`" dưới đây). Đã có kiểm thử, các phép đo trước khi viết mã
-(`docs/evidence/2026-12-14-stage2-measurements.md`) và vài run thật ở mức `branch` (15–16/12/2026); bảng nghiệm thu chưa
-xong. Mức `pr` và bản bỏ bộ chặn lệnh (18/12/2026) mới thử với GitHub giả.
+(`docs/evidence/2026-12-14-stage2-measurements.md`) và run thật từ 15/12/2026, gồm một run mức `pr` ngày 19/12
+(`docs/evidence/2026-12-14-stage2-acceptance.md`).
+Chặng 3 (12/2026): một run `host` làm trên 1–8 repo. Đã có kiểm thử và phép đo
+(`docs/evidence/2026-12-22-stage3-measurements.md`); **chưa có run `host` thật nào trên nhiều repo**.
 Đọc theo thứ tự: `docs/poc-results.md` → `docs/architecture.md` → `docs/cao-integration.md` →
 `docs/threat-model.md` → `docs/implementation-plan.md`.
 
@@ -252,12 +254,19 @@ python3 deploy/box.py run -- sh -c 'for f in ~/.aws/cli-agent-orchestrator/agent
 ## Chế độ `host` (chặng 2): KHÔNG cách ly
 
 Workspace `"mode": "host"` chạy người làm (Claude Code) **ngoài hộp**, trên máy, bằng tài khoản, thư mục nhà và đăng
-nhập Claude của Linh, trong worktree của một repo thật ở nhánh `agent/<mã run>`. Lớp bọc `claude` trong hộp chuyển
+nhập Claude của Linh, trong worktree của repo thật (mỗi repo một worktree) ở nhánh `agent/<mã run>`. Lớp bọc
+`claude` trong hộp chuyển
 bước của người làm sang cổng chạy lệnh (`src/agent_bridge/hostexec.py`, socket của `systemd --user`). CAO, tmux, kịch
-bản và người soát vẫn trong hộp. Chặng 2: một repo mỗi workspace, hai mức giao. `branch` (mặc định):
+bản và người soát vẫn trong hộp. Một workspace có 1–8 repo (từ chặng 3), hai mức giao. `branch` (mặc định):
 việc nằm lại trên nhánh ở máy. `pr`: người làm được push đúng nhánh `agent/<mã run>`, mở và sửa PR từ nhánh đó, bình
 luận, tạo và sửa issue, cập nhật bảng dự án, khi mục tiêu hay tiêu chí yêu cầu. Không mức nào cho gộp: người vận hành
-tự gộp trên GitHub. Đọc `docs/threat-model.md`, mục "Chế độ `host`: KHÔNG cách ly", trước khi bật. Tóm tắt:
+tự gộp trên GitHub. Đọc `docs/threat-model.md`, mục "Chế độ `host`: KHÔNG cách ly", trước khi bật.
+
+**Nhiều repo trong một run.** Mỗi repo một worktree, cùng tên nhánh `agent/<mã run>`. Người làm đứng ở worktree của repo
+`primary`, cổng thêm các worktree khác bằng `--add-dir`. Người soát nhận bản để soát và diff của mọi repo, mỗi repo chạy
+lệnh kiểm riêng, lúc chốt xem từng repo. Một repo fetch hỏng thì cả run bị từ chối.
+
+Tóm tắt rủi ro:
 
 - Người làm có mọi quyền của tài khoản Linh: quản trị cụm prod, đọc Secret, push và merge trên GitHub, `.env`, khoá
   SSH và AWS, **root trên máy qua nhóm `docker` và `lxd`**. Run được khởi động từ xa và không ai nhìn từng bước. Hộp không
@@ -268,6 +277,9 @@ tự gộp trên GitHub. Đọc `docs/threat-model.md`, mục "Chế độ `host
   `git push --force` gõ thẳng. Mọi giới hạn khác (trừ `sudo`) là lời dặn: không đặt lệnh thật, không phá prod, không push hay ghi lên GitHub quá mức giao, không bao giờ gộp, không đụng checkout chính, không ghi vào ghi nhớ, trong profile
   `claude_host_executor`. Thư mục run không hiện hộp hỏi tin thư mục, nên hook và cài đặt `.claude/` đã commit trong
   repo được nạp mà không ai thấy. `NoNewPrivileges=yes` của unit cổng chỉ chặn `sudo`, không chặn `docker`.
+- `--add-dir` không thêm quyền nào cho người làm (nó đã chạy bằng tài khoản của Linh). Hook, cài đặt và `CLAUDE.md` tự
+  nạp là của repo `primary`, nhưng theo tài liệu Claude Code, thư mục thêm vào cũng đem theo skill, lệnh, subagent trong
+  `.claude/` và khoá `enabledPlugins` của cài đặt (chưa đo ở đây). Đọc `.claude/` của mọi repo khai trong workspace.
 - Phần không bị Landlock giới hạn của hộp (máy chủ CAO, tmux, kịch bản `review_loop`, lớp bọc `claude` gọi cổng) được
   tin cho một run `host`: nó chọn lúc mở phiên người làm, và thứ nó gõ vào phiên cũng như Linh gõ, kể cả một lệnh ở
   chế độ shell (`!`) của Claude Code, không qua `auto`. Cổng chỉ giới hạn: mỗi run tối đa 1 + `max_rounds` phiên
@@ -290,12 +302,14 @@ tự gộp trên GitHub. Đọc `docs/threat-model.md`, mục "Chế độ `host
   push chết (lách được); ghi qua `gh` chỉ bị cấm bằng lời dặn. Người vận hành chấp nhận điều này ngày 18/12/2026.
 - Lúc chốt run (`finish`), code tìm hai vi phạm ở cả hai mức: PR của nhánh run đã gộp hay đang bật tự gộp; đầu nhánh
   `main` của origin là một commit mà nhánh run đang có hay từng có. Thấy thì run `host` kế tiếp bị giữ tới khi chạy
-  `finish`; không có gì được hoàn lại. Đã ghi danh Telegram thì có thêm tin "CẢNH BÁO" ngay khi run được chốt; gửi hỏng
-  thì lần đọc kết quả sau gửi lại, tới khi chạy `finish`. Không thấy: PR từ nhánh khác, repo khác, push vào nhánh khác,
+  `finish`; không có gì được hoàn lại. Hai phép tìm này làm cho mọi repo của run. Đã ghi danh Telegram thì có thêm tin "CẢNH BÁO" ngay khi run được chốt; gửi hỏng
+  thì lần đọc kết quả sau gửi lại, tới khi chạy `finish`. Không thấy: PR từ nhánh khác, repo ngoài run, push vào nhánh khác,
   commit của run trên `main` đã có commit khác nằm trên, commit trên `main` làm ngoài nhánh run (ví dụ một lần gộp làm
   trên nhánh khác ở máy), và mọi việc sau lúc chốt. Không kiểm được thì nói là không kiểm được.
-- `github_writes_seen` liệt kê những gì tài khoản GitHub của người vận hành đã làm trên repo chính trong lúc run mở. Nó có
-  thể trễ hay thiếu, gồm cả việc người vận hành tự làm, và không chặn gì.
+- `github_writes_seen` liệt kê những gì tài khoản GitHub của người vận hành đã làm trên từng repo của run trong lúc run
+  mở. Nó có thể trễ hay thiếu, gồm cả việc người vận hành tự làm, và không chặn gì.
+- `prs` liệt kê, theo từng repo, PR của nhánh run kèm CI của commit đầu PR. Các lời gọi GitHub của mọi repo chạy cùng lúc
+  dưới một hạn chung; repo không trả lời kịp đọc là không kiểm được.
 - **Lệnh của người làm được gửi tới ChatGPT**: `get_execution_evidence` trả 500 lần gọi công cụ cuối (câu lệnh, đường
   dẫn, URL hay chữ tìm kiếm, cắt ở 300 ký tự; không có kết quả lệnh). Sổ này lấy từ bản ghi phiên của chính
   người làm, nên nó sửa được. Bí mật được che cố hết sức: **một mật khẩu ngắn gõ trên dòng lệnh vẫn có thể tới ChatGPT** (các dạng đã biết là
@@ -354,7 +368,7 @@ python3 deploy/hostexec_units.py status    # socket "active (listening)", các p
 ls -l STATE/exec/exec.sock                 # quyền srw-------
 ```
 
-Thêm workspace vào `gateway.json` (đúng một repo; `source` là checkout chính dưới `~/Documents`, không phải worktree;
+Thêm workspace vào `gateway.json` (1–8 repo; `source` là checkout chính dưới `~/Documents`, không phải worktree;
 tên repo bằng tên thư mục), và tạo `STATE/workspaces/<tên>/` là thư mục rỗng (không phải repo; người soát đứng ở đó,
 bản để soát nằm ở `review/` bên trong):
 
@@ -362,8 +376,16 @@ bản để soát nằm ở `review/` bên trong):
 {"workspaces": {"<tên>": {"mode": "host", "write": false, "max_deliver": "branch", "max_rounds": 2,
                          "step_timeout": 900, "primary": "<repo>",
                          "repos": {"<repo>": {"source": "/home/<người dùng>/Documents/<repo>",
-                                              "check_cmd": "", "check_timeout": 300}}}}}
+                                              "check_cmd": "python3 -B -m unittest -q", "check_timeout": 300},
+                                   "<repo-khác>": {"source": "/home/<người dùng>/Documents/<repo-khác>",
+                                                   "check_cmd": "npm test", "check_timeout": 300}}}}}
 ```
+
+Mẫu có hai repo; khai được tối đa 8. `primary` là thư mục người làm đứng, và là repo mà `CLAUDE.md` cùng cài đặt
+`.claude/` tự được nạp (không khai thì là repo đầu tiên). Không phép kiểm nào chỉ làm cho repo chính: mỗi repo có
+`check_cmd` riêng và được xem lúc chốt. Lệnh kiểm của mọi repo cộng vào thời lượng dài nhất của run (trần 8.400 giây):
+tám repo mà repo nào cũng có lệnh kiểm 300 giây thì ngay mặc định 2 vòng, 900 giây đã là 8.700 giây và gateway không
+khởi động.
 
 `max_rounds` ở đây là số vòng mặc định khi ChatGPT không chọn (trần vẫn 1–5 và 8.400 giây). `check_cmd` để trống thì
 không chạy lệnh kiểm. Lệnh kiểm chạy ngoài hộp bằng quyền của Linh, nên kế hoạch chờ duyệt (terminal và Telegram) hiện
