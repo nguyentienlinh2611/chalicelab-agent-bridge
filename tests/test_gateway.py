@@ -2103,15 +2103,16 @@ def test_host_first_call_fetches_and_shows_repos_and_deliver(host_state):
 
 def test_first_call_fetches_eight_repos_in_parallel(host_state_multi, monkeypatch):
     hs = host_state_multi(8)
+    together = threading.Barrier(8, timeout=5)              # chỉ qua được khi cả tám đang chạy cùng lúc
 
     def fetch(source, *, timeout):
-        assert timeout == 45                                # hạn riêng của mỗi lệnh; hạn chung là FETCH_SECONDS
-        time.sleep(0.3)
+        assert timeout == gateway.FETCH_SECONDS             # hạn riêng của mỗi lệnh bằng hạn chung
+        together.wait()
         return hs.repos[source.name].base
     monkeypatch.setattr(rundir, "fetch", fetch)
     t0 = time.monotonic()
     r = hstart()
-    assert time.monotonic() - t0 < 1.5                      # tuần tự là 2,4 giây chỉ riêng fetch
+    assert time.monotonic() - t0 < 20
     assert r["status"] == "approval_required"
     assert [(x["name"], x["base"]) for x in r["plan"]["repos"]] == [(n, x.base) for n, x in hs.repos.items()]
     assert json.loads(hs.attempts[-1]["inputs"]["repos"]) == {n: x.base for n, x in hs.repos.items()}
@@ -4264,6 +4265,8 @@ def test_host_pre_says_when_origin_has_no_main_or_cannot_be_read(host_state, mon
     monkeypatch.setattr(rundir, "remote_view", lambda *a, **k: None)
     got = gateway._host_pre({WS: host_state.source})
     assert got["remote_main_before"] == got["remote_refs_before"] == {WS: None}
+    assert got["git_global_before"][WS].startswith("sha256:")          # hai số đo cấu hình vẫn được giữ
+    assert isinstance(got["git_global_keys_before"][WS], dict)
 
 
 BEFORE = ("remote_refs_before", "remote_main_before", "git_global_before", "git_global_keys_before")
@@ -4313,13 +4316,17 @@ def test_host_pre_is_per_repo(host_state_multi, monkeypatch, approved):
     assert len(set(h["remote_refs_before"].values())) == 3 and len(set(h["git_global_before"].values())) == 2
 
 
-def test_host_pre_of_a_late_or_broken_repo_is_none_for_that_repo_only(monkeypatch):
+def test_host_pre_of_a_late_or_broken_repo_is_none_for_that_repo_only(tmp_path, monkeypatch):
     """Quá hạn chung hay hỏng: đủ tên repo, cả bốn giá trị là None (lúc chốt đọc là "không kiểm được"), repo khác
     không mất số đo."""
-    release = threading.Event()
+    monkeypatch.setenv("HOME", str(tmp_path))                  # luồng muộn không được đọc cấu hình git thật
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    release, running = threading.Event(), []
 
     def view(source, *, timeout):
+        assert timeout == finalize.REMOTE_REFS_TIMEOUT
         if source.name == "late":
+            running.append(threading.current_thread())
             release.wait(10)
         if source.name == "broken":
             raise OSError("no")
@@ -4333,6 +4340,8 @@ def test_host_pre_of_a_late_or_broken_repo_is_none_for_that_repo_only(monkeypatc
     got = gateway._host_pre({n: Path("/x") / n for n in ("late", "ok", "broken")})
     assert time.monotonic() - t0 < 5
     release.set()
+    running[0].join(5)                                         # hết luồng trước khi bản giả bị gỡ
+    assert not running[0].is_alive()
     none = {"late": None, "broken": None}
     assert got == {"remote_refs_before": {"ok": "ok", **none}, "remote_main_before": {"ok": "a" * 40, **none},
                    "git_global_before": {"ok": "sha256:g", **none}, "git_global_keys_before": {"ok": {}, **none},

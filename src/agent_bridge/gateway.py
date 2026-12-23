@@ -1349,7 +1349,7 @@ FETCH_SECONDS = 45      # hạn chung khi fetch mọi repo của một run; mỗ
 def _fetch_all(sources: dict[str, Path]) -> dict[str, str]:
     """Đầu `origin/main` vừa fetch của từng repo, mọi repo cùng lúc. Một repo hỏng hay quá hạn thì Refused, nêu repo
     hỏng đầu tiên theo tên. Chữ của RunDirError là câu cố định, đưa ra được; lỗi lạ chỉ để lại tên lớp trong sổ."""
-    got = parallel.each(sources, lambda n: rundir.fetch(sources[n], timeout=45),
+    got = parallel.each(sources, lambda n: rundir.fetch(sources[n], timeout=FETCH_SECONDS),
                         deadline=time.monotonic() + FETCH_SECONDS)
     for n in sorted(got):
         e = got[n]
