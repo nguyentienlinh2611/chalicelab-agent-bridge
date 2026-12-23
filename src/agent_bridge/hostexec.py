@@ -427,7 +427,8 @@ def _drop_others(review_fd: int, keep: set[str], priv: int, trash: list[str]) ->
 
 def snapshot(entry: dict, ws_dir: Path) -> dict:
     """Ghi `review/<repo>/` (nội dung đúng commit đầu nhánh run), `review/<repo>.diff` (base..head, tối đa `DIFF_MAX`
-    byte rồi dòng `[cut]`) và `review/<repo>.commits` cho mọi repo của run.
+    byte rồi dòng `[cut]`) và `review/<repo>.commits` (tối đa `rundir.LIST_MAX` commit mới nhất; chạm trần thì thêm dòng
+    `[cut]`: có thể còn nữa) cho mọi repo của run.
 
     Mọi thứ được dựng trong `PRIVATE/<run>.d/export-<ngẫu nhiên>` trước; chỉ khi cả bộ dựng xong mới đổi chỗ vào
     `review/`: bản cũ đổi tên sang PRIVATE (rename không đi theo symlink: một symlink chỉ bị dời đi) rồi mới bị xoá ở
@@ -443,10 +444,10 @@ def snapshot(entry: dict, ws_dir: Path) -> dict:
     for name, spec in host["repos"].items():
         row, source = table[name], Path(spec["source"])
         if row["head"] is None:
-            raise Refused("the run branch is missing")
+            raise Refused(f"the run branch is missing in {name}")
         files, size = _tree_size(source, row["head"])
         if files > SNAPSHOT_MAX_FILES or size > SNAPSHOT_MAX_BYTES:
-            raise Refused("snapshot too large")
+            raise Refused(f"snapshot too large in {name}")
         plan.append((name, source, row))
     priv = _run_private(run_id)
     work = f"export-{secrets.token_hex(8)}"
@@ -472,6 +473,8 @@ def snapshot(entry: dict, ws_dir: Path) -> dict:
                 changed = _git_out(source, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only",
                                    "-z", base, head)
                 commits = [runs.plain_line(c) for c in row["commits"]]
+                if len(commits) >= rundir.LIST_MAX:
+                    commits.append("[cut]")
                 _write_new(wfd, f"{name}.commits", "".join(c + "\n" for c in commits).encode())
                 repos[name] = {"base": base, "head": head,
                                "files_changed": sum(1 for f in changed.split(b"\0") if f),

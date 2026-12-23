@@ -390,13 +390,14 @@ def state(worktree: Path, base: str) -> dict:
     head = _sha(worktree, "HEAD")
     paths = _status(worktree)
     ignored = _ignored_agent(worktree)
+    err = RunDirError(f"reading the worktree state of {Path(worktree).name} failed")    # tên thư mục = tên repo
     if head is None or paths is None or ignored is None:
-        raise RunDirError("reading the worktree state failed")
+        raise err
     h = hashlib.sha256(b"base " + base.encode() + b"\0head " + head.encode() + b"\0")
     try:
         root = os.open(worktree, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError:
-        raise RunDirError("reading the worktree state failed") from None
+        raise err from None
     try:
         for rel in sorted(set(paths) | set(ignored)):
             h.update(rel + b"\0" + _entry(root, rel) + b"\0")

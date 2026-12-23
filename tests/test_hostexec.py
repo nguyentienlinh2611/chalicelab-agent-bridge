@@ -557,7 +557,7 @@ def test_snapshot_over_the_cap_keeps_the_old_one(gate, monkeypatch, cap, over, a
     (gate.review / REPO / "OLD").write_text("old")
     monkeypatch.setattr(hostexec, cap, over)                     # cây có 3 tệp, 19 byte
     out = gate.ask({"v": 1, "job": "snapshot", "run_id": RUN})
-    assert out == {"ok": False, "error": "snapshot too large"}
+    assert out == {"ok": False, "error": f"snapshot too large in {REPO}"}
     assert os.listdir(gate.review / REPO) == ["OLD"] and not (gate.review / f"{REPO}.diff").exists()
     monkeypatch.setattr(hostexec, cap, at)
     assert gate.ask({"v": 1, "job": "snapshot", "run_id": RUN})["ok"] is True          # đúng trần thì qua
@@ -568,6 +568,25 @@ def test_diff_is_cut_at_the_cap(gate, monkeypatch):
     gate.ask({"v": 1, "job": "snapshot", "run_id": RUN})
     text = (gate.review / f"{REPO}.diff").read_bytes()
     assert text.startswith(b"diff --git") and text.endswith(b"\n[cut]\n") and len(text) == 40 + len(b"\n[cut]\n")
+
+
+@pytest.mark.parametrize("more, cut", [(1, False), (2, True), (3, True)])
+def test_a_commit_list_that_may_be_cut_says_so(gate, monkeypatch, more, cut):
+    """rundir giữ tối đa LIST_MAX commit và không nói có cắt không: chạm trần là có thể còn nữa. Run có sẵn một commit."""
+    monkeypatch.setattr(rundir, "LIST_MAX", 3)
+    for i in range(more):
+        git(gate.wt, "commit", "-q", "--allow-empty", "-m", f"c{i}")
+    gate.ask({"v": 1, "job": "snapshot", "run_id": RUN})
+    lines = (gate.review / f"{REPO}.commits").read_text().splitlines()
+    assert (lines[-1] == "[cut]") is cut and lines[0].endswith(f" c{more - 1}")
+    assert len(lines) == min(more + 1, 3) + cut and lines.count("[cut]") == cut
+
+
+def test_a_missing_run_branch_is_refused_by_repository(gate):
+    git(gate.wt, "checkout", "-q", "--detach")
+    git(gate.source, "branch", "-D", f"agent/{RUN}")
+    out = gate.ask({"v": 1, "job": "snapshot", "run_id": RUN})
+    assert out == {"ok": False, "error": f"the run branch is missing in {REPO}"}
 
 
 def test_worker_text_is_shown_plain(gate):

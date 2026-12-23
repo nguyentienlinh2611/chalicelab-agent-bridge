@@ -5105,3 +5105,212 @@ def test_every_cut_run_level_list_is_said_on_its_own_line(host_state):
     (gateway.RESULTS / f"{run.id}.json").unlink()
     assert gateway.get_workflow_result(run_id=run.id)["closed_by_server"]["truncated"] is None
     assert "global_config_changed" in gateway.get_workflow_result.__doc__
+
+
+# ---------------------------------------------------------------- một repo thật nằm trong nhiều workspace
+
+TRADING, ADVISOR = MULTI[1:3]
+
+
+@pytest.fixture
+def shared_repo(host_state_multi, state):
+    """Ba workspace host: `cl` có repo chính và TRADING, `one` chỉ có TRADING (cùng thư mục nguồn), `far` chỉ có ADVISOR
+    (không chung repo nào với hai cái kia)."""
+    hs = host_state_multi(3)
+
+    def ws(*names):
+        return {"mode": "host", "write": True, "repos": {n: {"source": str(hs.repos[n].source)} for n in names}}
+    set_workspaces(state, cl=ws(WS, TRADING) | {"primary": WS}, one=ws(TRADING), far=ws(ADVISOR))
+    for name in ("one", "far"):
+        (state.root / "workspaces" / name).mkdir()
+    return hs
+
+
+def start_in(workspace, **kw):
+    return gateway.start_workflow(workspace=workspace, **(kw or {"objective": "x", "criteria": "y"}))
+
+
+def run_in(hs, workspace, **kw):
+    """Một run host đã duyệt và đang chạy ở `workspace`; trả mã run."""
+    start_in(workspace, **kw)
+    approve_all()
+    hs.clock.now += 1
+    out = start_in(workspace, **kw)
+    assert out["status"] == "started", out
+    return out["run_id"]
+
+
+def close_in(hs, run_id, **res):
+    result(run_id, **{"status": "approved", "mode": "host", **res})
+    cao_state(hs, run_id, "completed")
+    finalize.finalize(gateway.BOOK, run_id, now=hs.clock.now, result_of=gateway._result_file)
+    hs.clock.now += 1
+    return runs.book_read(gateway.BOOK, run_id)
+
+
+def plant(hs):
+    """Người làm cài hook vào .git/config chung của TRADING."""
+    sh(hs.repos[TRADING].source, "config", "core.hooksPath", "/tmp/planted")
+
+
+def test_an_unseen_run_of_another_workspace_holds_a_run_on_the_same_repository(shared_repo, state):
+    """Repo TRADING ở cả `cl` lẫn `one`: run của `cl` cài hook vào .git/config của nó, chưa ai xem. Run mới ở `one` sẽ
+    ghi cấu hình có hook đó làm mốc "trước run", nên cũng bị giữ, cả khi `cl` đã bị bỏ khỏi gateway.json; `far` không
+    chung repo thì không."""
+    hs = shared_repo
+    run = run_in(hs, "cl")
+    plant(hs)
+    e = close_in(hs, run)
+    assert e["host"]["final"]["source_changed"] == [TRADING] and finalize.needs_ack(e)
+    with pytest.raises(gateway.Refused, match=f"finish {run}") as here:
+        start_in("cl")
+    assert f"run {run} of this workspace ended" in str(here.value)
+    with pytest.raises(gateway.Refused, match=f"finish {run}") as there:
+        start_in("one")
+    assert f"run {run} of workspace cl, which shares a repository with this one," in str(there.value)
+    assert start_in("far")["status"] == "approval_required"
+    cfg = json.loads((state.root / "gateway.json").read_text())
+    del cfg["workspaces"]["cl"]
+    (state.root / "gateway.json").write_text(json.dumps(cfg))
+    with pytest.raises(gateway.Refused, match=f"finish {run}"):
+        start_in("one")
+    assert gateway._human(["finish", run]) == 0
+    assert start_in("one")["status"] == "approval_required"
+
+
+def test_an_unseen_run_of_another_workspace_holds_a_continuation(shared_repo):
+    hs = shared_repo
+    chain = run_in(hs, "one")
+    put(runs.RUNS_ROOT / chain / TRADING, {"work.txt": "w\n"}, "agent work")
+    assert not finalize.needs_ack(close_in(hs, chain, status="escalated:needs_input", question="A hay B?",
+                                           asked_at_step="implement-1"))
+    other = run_in(hs, "cl", objective="other", criteria="y")
+    plant(hs)
+    close_in(hs, other)
+    with pytest.raises(gateway.Refused, match=f"finish {other}") as e:
+        start_in("one", continue_run=chain, answer="A")
+    assert "workspace cl" in str(e.value)
+    assert gateway._human(["finish", other]) == 0
+    assert start_in("one", continue_run=chain, answer="A")["status"] == "approval_required"
+
+
+def test_a_run_of_another_workspace_closed_before_the_lock_still_holds(shared_repo, monkeypatch):
+    """Phép kiểm trong khoá xét cùng tập run: run ở `cl` chốt sau khi lời gọi ở `one` đã qua phép kiểm ngoài khoá."""
+    hs = shared_repo
+    a = run_in(hs, "cl")
+    hs.unlisted.add(a)
+    hs.clock.now += 300
+    start_in("one")
+    approve_all()
+    hs.clock.now += 1
+    real = gateway._host_pre
+
+    def pre(sources):
+        plant(hs)
+        assert finalize.needs_ack(close_in(hs, a))
+        return real(sources)
+    monkeypatch.setattr(gateway, "_host_pre", pre)
+    with pytest.raises(gateway.Refused, match=f"finish {a}"):
+        start_in("one")
+    assert runs.book_of(gateway.BOOK, "one") == []
+
+
+def test_reminders_of_a_shared_repository_go_out_from_either_workspace(shared_repo):
+    """Lời nhắc Telegram đi cho đúng tập run mà phép kiểm xét: run sạch có lần ghi GitHub được nhắc khi `one` bắt đầu,
+    không khi `far` bắt đầu; run giữ `one` lại vì ref trên origin đổi cũng gửi cảnh báo push từ đó."""
+    hs = shared_repo
+    run = run_in(hs, "cl")
+    close_in(hs, run)
+    _set_final(run, github_writes_seen={WS: {**_SEEN, "items": []}, TRADING: _SEEN})
+    assert start_in("far")["status"] == "approval_required" and hs.warnings == []
+    assert start_in("one")["status"] == "approval_required"
+    assert len(hs.warnings) == 1 and run in hs.warnings[0] and f"{TRADING}: thấy 2 lần ghi GitHub" in hs.warnings[0]
+    _set_final(run, remote_refs_changed={WS: False, TRADING: True})
+    with pytest.raises(gateway.Refused, match=f"finish {run}"):
+        start_in("one")
+    assert len(hs.warnings) == 2 and f"{TRADING}: ref trên origin đã đổi" in hs.warnings[1]
+
+
+def test_a_row_of_stage_2_holds_by_its_source_directory(shared_repo):
+    """Dòng sổ và bảng chốt của chặng 2 (mỗi trường một giá trị) ở workspace khác: so theo thư mục nguồn. Đường dẫn đi
+    qua symlink được phân giải; thư mục không còn thì so bằng chữ, không hỏng, và không giữ run của repo khác."""
+    hs = shared_repo
+    source, rid = hs.repos[TRADING].source, "wf-old"
+
+    def old(at):
+        flat = {"base": hs.repos[TRADING].base, "head": "a" * 40, "commits": [], "diff_stat": "", "uncommitted": [],
+                "agent_files": [], "removed": True}
+        host = {"repos": {TRADING: {"source": str(at), "base": hs.repos[TRADING].base}}, "primary": TRADING,
+                "run_dir": str(runs.RUNS_ROOT / rid), "branch": f"agent/{rid}", "checks": {},
+                "remote_refs_before": "0" * 64, "remote_main_before": "1" * 40, "git_global_before": EMPTY_HASH,
+                "git_global_keys_before": {"user.name": "1f"}}
+        final = {"repos": {TRADING: flat}, "remote_branch": {TRADING: "absent"}, "remote_refs_changed": False,
+                 "violations": _breaks(prs=[_PR7]), "source_changed": [], "warnings": [finalize.MERGED_WARNING]}
+        with runs.lock(gateway.BOOK):
+            runs.book_write(gateway.BOOK, rid, workspace="gone", inputs={"deliver": "pr"}, chain=rid,
+                            now=hs.clock.now - 9000, host=host)
+            runs.book_update(gateway.BOOK, rid, finalized_at=hs.clock.now - 8000, final=final)
+        assert finalize.needs_ack(runs.book_read(gateway.BOOK, rid))
+    alias = source.parent / "alias"
+    alias.symlink_to(source)
+    for at in (source, alias):
+        old(at)
+        with pytest.raises(gateway.Refused, match=f"finish {rid}") as e:
+            start_in("one")
+        assert "workspace gone" in str(e.value)
+        assert start_in("far", objective=at.name, criteria="y")["status"] == "approval_required"
+    old(source.parent / "no-longer-there")
+    assert start_in("one")["status"] == "approval_required"
+
+
+# ---------------------------------------------------------------- câu từ chối và cảnh báo nêu tên repo
+
+def test_an_unreadable_worktree_is_named_when_a_continuation_is_refused(host_state_multi):
+    hs = host_state_multi(2)
+    chain = asked_host_run(hs)
+    (runs.RUNS_ROOT / chain.id / TRADING / ".git").unlink()
+    hs.clock.now += 1
+    with pytest.raises(gateway.Refused, match=f"reading the worktree state of {TRADING} failed"):
+        hstart(continue_run=chain.id, answer="A")
+
+
+def test_an_unreadable_source_is_named_when_a_run_cannot_be_prepared(host_state_multi, monkeypatch):
+    hs = host_state_multi(2)
+    hstart()
+    approve_all()
+    hs.clock.now += 1
+    before, real = git_snapshot(hs), rundir.source_state
+
+    def broken(source):
+        if source.name == TRADING:
+            raise rundir.RunDirError("reading the repository state failed")
+        return real(source)
+    monkeypatch.setattr(rundir, "source_state", broken)
+    with pytest.raises(gateway.Refused, match=rf"the state of repository {TRADING} could not be read") as e:
+        hstart()
+    assert WS not in str(e.value) and "nothing was submitted" in str(e.value)
+    line = next(x for x in reversed(audit()) if x["tool"] == "start_workflow")
+    assert f"{TRADING}: RunDirError: reading the repository state failed" in line["error"]
+    assert git_snapshot(hs) == before
+
+
+def test_finish_and_the_result_name_the_repository_that_could_not_be_read(host_state_multi, capsys):
+    """Một worktree hỏng làm trống bảng đầu nhánh của cả run: `finish` và ChatGPT nêu đúng repo hỏng."""
+    hs = host_state_multi(3)
+    run = started_host_run(hs)
+    (runs.RUNS_ROOT / run.id / TRADING / ".git").unlink()
+    result(run.id, status="approved", mode="host")
+    cao_state(hs, run.id, "completed")
+    f = finalize.finalize(gateway.BOOK, run.id, now=hs.clock.now, result_of=gateway._result_file)
+    said = f"{TRADING}: {finalize.HEADS_UNREADABLE}"
+    assert f["repos"] is None and said in f["warnings"]
+    assert said in gateway.get_workflow_result(run_id=run.id)["result"]["warnings"]
+    assert gateway._human(["finish", run.id]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    at = lines.index("Không đọc được bảng đầu nhánh.")
+    assert lines[at + 1].startswith(f"{TRADING}: không đọc được worktree, nhánh của run hay repo thật")
+    assert not lines[at + 2].startswith((f"{WS}: không đọc được", f"{ADVISOR}: không đọc được"))
+    _set_final(run.id, warnings=[finalize.HEADS_PASSED])
+    assert gateway._human(["finish", run.id]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "đọc riêng từng repo thì được" in lines[lines.index("Không đọc được bảng đầu nhánh.") + 1]

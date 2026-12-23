@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -259,6 +260,98 @@ def test_heads_error_removes_nothing_and_still_finalizes(env, monkeypatch):
     assert f["kept_reason"] == "the branch table could not be read"
     assert r.wt.is_dir() and has_branch(env, r.branch)
     assert runs.book_read(env.book, "wf-1")["host"]["finalized_at"] == T + 10
+
+
+def _no_git_file(env, r):
+    (r.wts["second"] / ".git").unlink()
+
+
+def _corrupt_index(env, r):
+    gitdir = git(r.wts["second"], "rev-parse", "--absolute-git-dir")
+    (Path(gitdir) / "index").write_bytes(b"not an index")
+
+
+def _source_renamed(env, r):
+    env.repos["second"].source.rename(env.repos["second"].source.with_name("moved"))
+
+
+@pytest.mark.parametrize("damage", [_no_git_file, _corrupt_index, _source_renamed])
+def test_the_repository_that_cannot_be_read_is_named(env, damage):
+    """Một repo hỏng: bảng đầu nhánh của cả run vẫn trống (đóng), và cảnh báo nêu đúng repo đó, không repo nào khác."""
+    r = env.start("wf-1", repos=("source", "second", "third"))
+    damage(env, r)
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert f["repos"] is None and f["kept_reason"] == finalize.KEPT_UNREADABLE
+    assert [w for w in f["warnings"] if w.endswith((finalize.HEADS_UNREADABLE, finalize.HEADS_PASSED))] \
+        == [f"second: {finalize.HEADS_UNREADABLE}"]
+    assert finalize.needs_ack(runs.book_read(env.book, "wf-1"))
+
+
+def test_a_run_directory_without_permission_still_closes(env):
+    """Người làm chmod thư mục run: lỗi quyền cũng là "không đọc được", không làm hỏng việc chốt."""
+    r = env.start("wf-1", repos=("source", "second"))
+    os.chmod(r.run_dir, 0)
+    try:
+        f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    finally:
+        os.chmod(r.run_dir, 0o700)
+    assert f["repos"] is None and f["warnings"] == [f"{n}: {finalize.HEADS_UNREADABLE}" for n in ("source", "second")]
+    assert finalize.needs_ack(runs.book_read(env.book, "wf-1"))
+
+
+def test_a_passing_error_of_the_branch_table_is_said(env, monkeypatch):
+    """Lần đọc chung hỏng mà từng repo đọc lại được: nói đúng vậy, không đổ cho repo nào; bảng vẫn trống. Tám repo được
+    đọc lại cùng lúc: rào chỉ qua khi cả tám đang chạy."""
+    env.start("wf-1", repos=EIGHT)
+    together, real = threading.Barrier(8, timeout=5), rundir.heads
+
+    def heads(run_dir, repos, branch):
+        if len(repos) > 1:
+            raise rundir.RunDirError("reading the branch table for repo-0 failed")
+        together.wait()
+        return real(run_dir, repos, branch)
+    monkeypatch.setattr(rundir, "heads", heads)
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert f["repos"] is None and f["warnings"] == [finalize.HEADS_PASSED]
+    assert finalize.needs_ack(runs.book_read(env.book, "wf-1"))
+
+
+def test_a_repository_that_does_not_answer_counts_as_unreadable(env, monkeypatch):
+    """Đọc lại từng repo có hạn chung: repo treo thì bị nêu tên, việc chốt không chờ nó. Hạn đó không quá phần còn lại
+    của FINALIZE_BUDGET."""
+    env.start("wf-1", repos=("source", "second"))
+    host = runs.book_read(env.book, "wf-1")["host"]
+    stuck, real = threading.Event(), rundir.heads
+
+    def heads(run_dir, repos, branch):
+        if len(repos) > 1:
+            raise rundir.RunDirError("reading the branch table for second failed")
+        if "second" in repos:
+            stuck.wait(20)
+        return real(run_dir, repos, branch)
+    monkeypatch.setattr(rundir, "heads", heads)
+    try:
+        t0 = time.monotonic()
+        assert finalize._unreadable_heads(host, time.monotonic() + 0.3) == [f"second: {finalize.HEADS_UNREADABLE}"]
+        assert time.monotonic() - t0 < 2                        # phần còn lại của ngân sách, không phải HEADS_AGAIN
+        monkeypatch.setattr(finalize, "HEADS_AGAIN", 0.3)
+        t0 = time.monotonic()
+        f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+        assert time.monotonic() - t0 < 10
+    finally:
+        stuck.set()
+    assert f["repos"] is None and f["warnings"] == [f"second: {finalize.HEADS_UNREADABLE}"]
+
+
+def test_the_minimal_table_keeps_the_names_of_unreadable_repositories(env, monkeypatch):
+    monkeypatch.setattr(runs, "BOOK_MAX", 100_000)
+    monkeypatch.setattr(runs, "BOOK_RESERVE", 30_000)
+    monkeypatch.setattr(finalize, "_sessions", lambda run_id, ids=None: ["s" * 100] * 2000)
+    r = env.start("wf-1", repos=("source", "second"))
+    _no_git_file(env, r)
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert f["error"] == "final_too_large" and f["repos"] is None
+    assert f["warnings"] == [f"second: {finalize.HEADS_UNREADABLE}", finalize.FINAL_TOO_LARGE]
 
 
 def test_head_none_alone_never_removes(env, monkeypatch):

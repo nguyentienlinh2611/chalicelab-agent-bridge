@@ -195,7 +195,7 @@ LEDGER_NO_SESSION = ("no executor session was recorded for this run, so the comm
 BOOK_UNREADABLE = ("the run book on the server has an entry that cannot be read (run {run_id}), so the server cannot tell "
                    "what that run changed and refuses new host runs. The user runs python -m agent_bridge.gateway "
                    "finish {run_id} at the machine to see what to do")
-ACK_NEEDED = ("run {run_id} of this workspace ended with something the user must look at on the server (a change to the "
+ACK_NEEDED = ("run {run_id} of {where} ended with something the user must look at on the server (a change to the "
               "real repository, a change on origin, a warning, or a branch table that could not be read). The user "
               "runs python -m agent_bridge.gateway finish {run_id} at the machine; then call start_workflow again")
 
@@ -1352,23 +1352,39 @@ def _warn_github(run_id: str) -> None:
     _telegram(lambda: telegram.notify_text(text), "telegram:github_warning", {"run_id": run_id})
 
 
-def _ack_gate(workspace: str) -> None:
-    """Run `host` kế tiếp của workspace bị từ chối khi một run trước đã chốt có điều Linh phải xem mà Linh chưa chạy
-    `finish` (finalize.needs_ack): cấu hình cài vào trong run N không thành nền được chấp nhận của run N+1. Một tệp sổ
+def _real(path: str | Path) -> str:
+    """Đường dẫn thật để so hai thư mục nguồn; không phân giải được (đã gỡ, vòng symlink) thì so bằng chữ của nó."""
+    try:
+        return os.path.realpath(path, strict=True)
+    except (OSError, ValueError):
+        return str(path)
+
+
+def _ack_gate(workspace: str, sources: dict[str, Path]) -> None:
+    """Run `host` kế tiếp bị từ chối khi một run trước đã chốt có điều Linh phải xem mà Linh chưa chạy `finish`
+    (finalize.needs_ack): cấu hình cài vào trong run N không thành nền được chấp nhận của run N+1. "Run trước" là run
+    của workspace này, và của mọi workspace khác (kể cả workspace không còn trong gateway.json) có chung một thư mục
+    nguồn với `sources`: một repo thật nằm trong hai workspace vẫn chỉ có một `.git/config` và một origin. Một tệp sổ
     run không đọc được (của bất kỳ workspace nào) cũng chặn: không biết run đó đã đổi gì (C1). G3: lời nhắc Telegram
     (vi phạm, lần ghi GitHub) đi cho mọi run đã chốt, trước phép kiểm `needs_ack`: lần ghi GitHub cố ý không giữ run
     kế tiếp, nên run chốt sạch mà không ai đọc kết quả vẫn phải được nhắc. Mỗi run một lần (dấu trong dòng sổ)."""
     bad = _unreadable_rows()
     if bad:
         raise Refused(BOOK_UNREADABLE.format(run_id=runs.plain_line(bad[0])[:100]))
-    for e in _host_rows(workspace):
+    wanted = {_real(p) for p in sources.values()}
+    for e in finalize._host_rows(BOOK):
+        own = e["workspace"] == workspace
+        if not own and wanted.isdisjoint(_real(r["source"]) for r in e["host"]["repos"].values()):
+            continue
         # ponytail: mỗi run đã chốt được đọc lại hai lần ở mỗi start_workflow (kể cả run không có gì để nhắc); sổ
         # lớn tới mức thấy chậm thì lọc trước bằng `e` (đã có dấu, hay bảng chốt không có gì để nhắc)
         if e["host"].get("final") is not None:
             _warn_github(e["run_id"])
         if finalize.needs_ack(e):
             _warn_push(e["run_id"], approved=False)     # chỉ gửi khi bảng chốt thấy ref của một repo đã đổi
-            raise Refused(ACK_NEEDED.format(run_id=e["run_id"]))
+            raise Refused(ACK_NEEDED.format(run_id=e["run_id"], where="this workspace" if own else
+                                            f"workspace {runs.plain_line(e['workspace'])[:80]}, which shares a "
+                                            "repository with this one,"))
 
 
 FETCH_SECONDS = 45      # hạn chung khi fetch mọi repo của một run; mỗi lệnh fetch cũng có đúng hạn này
@@ -1448,8 +1464,11 @@ def _make_host_run(workspace: str, run_id: str, inputs: dict, ctx: dict, pre: di
         except rundir.RunDirError as e:   # create tự gỡ thứ nó đã tạo
             raise Refused(f"{e}; nothing was submitted and this approval is used up, so call start_workflow again "
                           "for a new plan") from None
+    source_before, reading = {}, ""
     try:   # sau fetch và sau create: không thì `tracking` báo đổi giả và finalize bỏ qua origin
-        source_before = {n: rundir.source_state(Path(r["source"])) for n, r in made["repos"].items()}
+        for reading, r in made["repos"].items():
+            source_before[reading] = rundir.source_state(Path(r["source"]))
+        reading = ""
         host = {"repos": made["repos"], "primary": inputs["primary"], "run_dir": str(made["run_dir"]),
                 "branch": made["branch"], "checks": json.loads(inputs["checks"]), "source_before": source_before,
                 **pre}
@@ -1458,9 +1477,10 @@ def _make_host_run(workspace: str, run_id: str, inputs: dict, ctx: dict, pre: di
                             chain=run_id if cont is None else cont["chain"], now=_now(), host=host)
     except (OSError, ValueError, rundir.RunDirError) as e:
         _undo_host(made, sure=True)   # chưa có dòng sổ: gỡ hỏng thì chỉ sổ kiểm toán ghi
-        raise Refused("the run could not be prepared on the server (run book or repository state), so nothing was "
-                      "submitted and this approval is used up; see the gateway audit log",
-                      detail=f"{type(e).__name__}: {e}"[:300]) from None
+        what = f"the state of repository {reading} could not be read" if reading else "the run book could not be written"
+        raise Refused(f"the run could not be prepared on the server ({what}), so nothing was submitted and this "
+                      "approval is used up; see the gateway audit log",
+                      detail=f"{reading + ': ' if reading else ''}{type(e).__name__}: {e}"[:300]) from None
     return made
 
 
@@ -1492,9 +1512,9 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
     if busy:
         raise Refused(f"a workflow is already running: {busy[0]}")
     _cooldown(listed)
-    _ack_gate(workspace)
     primary = h["primary"]
     sources = {n: h["repos"][n]["source"] for n in names}
+    _ack_gate(workspace, sources)
     # Khoá so khớp tệp chờ (R6): không gồm gốc và state_pin, nên lời gọi lại tìm được kế hoạch mà không fetch lại.
     common = {"objective": objective, "criteria": criteria, "check_cmd": "", "max_rounds": rounds, **opts,
               "decisions": json.dumps([*cont["decisions"], [cont["question"], answer]], ensure_ascii=False)
@@ -1563,7 +1583,7 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
                     raise Refused("the run directory changed after the plan was made; call start_workflow again "
                                   "to get a new plan to approve")
             if ready:   # I1, N6: trong khoá, trước khi giành lượt duyệt; mọi thứ đọc ngoài khoá có thể đã cũ
-                _ack_gate(workspace)
+                _ack_gate(workspace, sources)
                 _busy_in_lock()
             if pend:  # tiêu lượt duyệt TRƯỚC khi tạo hay nộp, như chặng 1
                 try:
@@ -2458,6 +2478,12 @@ def _final_lines(e: dict) -> list[str]:
         out.append(f"Lỗi lúc chốt: {f['error']}")
     if f.get("repos") is None and "repos" in f:
         out.append("Không đọc được bảng đầu nhánh.")
+        said = f.get("warnings") or []
+        out += [f"{n}: không đọc được worktree, nhánh của run hay repo thật (hỏng, bị dời, hay không trả lời kịp). Xem "
+                "chúng trên máy." for n in h["repos"] if f"{n}: {finalize.HEADS_UNREADABLE}" in said]
+        if finalize.HEADS_PASSED in said:
+            out.append("Ngay sau đó đọc riêng từng repo thì được: lỗi thoáng qua, không rõ repo nào. Xem các repo trên "
+                       "máy.")
     for name, r in (f.get("repos") or {}).items():
         head = (r.get("head") or "?")[:12]
         # None: bảng chốt cũ (hay sổ bị sửa), không biết danh sách nào bị cắt

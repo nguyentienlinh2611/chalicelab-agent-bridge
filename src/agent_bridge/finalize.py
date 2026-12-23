@@ -140,6 +140,13 @@ RULE_FOUND_MAX = 10     # PR giữ lại của mỗi repo trong bảng chốt (v
 REMOTE_SKIPPED = ("The server did not contact origin: the repository's shared git settings or the user's global git "
                   "settings changed during the run, could not be compared, or the executor may still be running. "
                   "Whether anything was pushed is unknown; check the remote.")
+HEADS_UNREADABLE = ("the branch table of this repository could not be read when the run was closed: its worktree, the "
+                    "run's branch or the real repository is damaged, moved or did not answer in time, so the closing "
+                    "table has no repository rows. Look at them on the server.")
+HEADS_PASSED = ("The branch table could not be read when the run was closed, although each repository could be read on "
+                "its own right after, so the closing table has no repository rows. Look at the repositories on the "
+                "server.")
+HEADS_AGAIN = 5         # giây tối đa để hỏi lại từng repo (git trên máy) khi bảng đầu nhánh chung không đọc được
 KEPT_RUNNING = "executor still running"
 KEPT_UNREADABLE = "the branch table could not be read"
 KEPT_ASKED = "the caller asked to keep the worktrees"
@@ -959,6 +966,16 @@ def _remove_empty(host: dict, table: dict) -> dict[str, bool]:
     return removed
 
 
+def _unreadable_heads(host: dict, until: float) -> list[str]:
+    """Bảng đầu nhánh chung vừa hỏng: hỏi lại từng repo cùng lúc, trả một cảnh báo cho mỗi repo không đọc được (repo
+    không trả lời kịp cũng là không đọc được). Không repo nào hỏng khi hỏi riêng thì nói đúng thế, không đổ cho repo
+    nào. Chỉ để nêu tên: bảng của run vẫn là không đọc được."""
+    wait = min(HEADS_AGAIN, until - time.monotonic())
+    got = parallel.each(host["repos"], lambda n: rundir.heads(Path(host["run_dir"]), {n: host["repos"][n]},
+                                                              host["branch"]), deadline=time.monotonic() + wait)
+    return [f"{n}: {HEADS_UNREADABLE}" for n, v in got.items() if isinstance(v, BaseException)] or [HEADS_PASSED]
+
+
 def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now: float,
              result_of: Callable[[str], dict | None], env: Mapping | None = None, question: bool = False,
              finished_at: float | None = None) -> dict:
@@ -966,7 +983,7 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
     `env`: môi trường cho lời gọi tới origin và GitHub, như `rundir.remote_view`. `finished_at`: lúc CAO báo run xong
     (epoch), khi biết; khoảng xem GitHub kết thúc ở min(now, finished_at + GITHUB_AFTER_FINISH), để một run
     chết được chốt nhiều ngày sau không tính việc của Linh trong những ngày đó."""
-    t_start = time.monotonic()
+    end = time.monotonic() + FINALIZE_BUDGET
     with runs.lock(book):
         entry = runs.book_read(book, run_id)
         if entry is None or entry.get("mode") != "host":
@@ -985,10 +1002,12 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
                 again = runs.book_read(book, run_id)
                 if again is not None and again["host"].get("final") is not None:
                     return again["host"]["final"]
+        unread: list[str] = []
         try:
             table = rundir.heads(Path(host["run_dir"]), host["repos"], host["branch"])
-        except rundir.RunDirError:
+        except (rundir.RunDirError, OSError):       # OSError: người làm đổi quyền thư mục run; vẫn phải chốt được
             table, reason = None, reason if reason == KEPT_RUNNING else KEPT_UNREADABLE
+            unread = _unreadable_heads(host, end)
         src = {n: Path(spec["source"]) for n, spec in host["repos"].items()}
         # trước khi gỡ nhánh rỗng: reflog mất cùng nhánh
         made = {n: rundir.branch_log(p, host["branch"]) for n, p in src.items()}
@@ -1012,7 +1031,6 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
         safe = {n: got and _remote_safe(changes.get(n, []), runs.before_of(host, "git_global_before", n), p, env)
                 for n, p in src.items()}
         at = {n: _origin_repo(p, safe[n], env) for n, p in src.items()}     # đọc cấu hình: ngay cạnh phép kiểm đó
-        end = t_start + FINALIZE_BUDGET
         views = {n: None for n in src} | _origin_views({n: p for n, p in src.items() if safe[n]}, end, env)
         before_refs = {n: runs.before_of(host, "remote_refs_before", n) for n in src}
         pushed = {n: None if before_refs[n] is None or v is None else v["digest"] != before_refs[n]
@@ -1046,7 +1064,7 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
             "kept_worktrees": bool(reason),
             "kept_reason": reason,
             # mức `pr`: nhánh của run trên origin là việc mong đợi, không cảnh báo (spec 18.4); vi phạm thì luôn có
-            "warnings": [f"{n}: {PUSH_WARNING}" for n, v in pushed.items() if v and not level_pr(entry)]
+            "warnings": unread + [f"{n}: {PUSH_WARNING}" for n, v in pushed.items() if v and not level_pr(entry)]
             + [f"{n}: {REMOTE_SKIPPED}" for n, ok in safe.items() if not ok]
             + rule_warnings({"violations": rules}, host),
         }
@@ -1078,7 +1096,8 @@ def needs_ack(entry: dict) -> bool:
     """Run đã chốt mà Linh chưa xem bảng bằng `finish`, trong khi bảng có điều cần xem: repo thật đổi, có cảnh báo
     (kể cả hai vi phạm của spec 18.4), không đọc được bảng đầu nhánh, hoặc ref trên origin của một repo bất kỳ đổi hay
     không so được. Điều cuối không tính ở mức `pr` (`level_pr`): ở đó nhánh của run trên origin là việc mong đợi. Task
-    10 từ chối run host kế tiếp của workspace khi run trước còn `needs_ack`."""
+    10 từ chối run host kế tiếp của workspace, và của mọi workspace có chung một thư mục nguồn với run đó, khi run
+    trước còn `needs_ack` (gateway._ack_gate)."""
     h = entry.get("host") or {}
     if h.get("finalized_at") is None or h.get("acknowledged_at") is not None:
         return False
