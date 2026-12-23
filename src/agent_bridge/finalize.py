@@ -728,7 +728,7 @@ def _pushed_default(host: dict, primary: Path, remote_ok: bool, answers: bool, e
     commit của run nằm dưới một commit khác không hiện ở đây."""
     def out(reason: str = "", found: list | None = None, moved: bool = False) -> dict:
         return {"checked": not reason, "reason": reason, "found": found or [], "moved": moved}
-    before = host.get("remote_main_before")
+    before = runs.before_of(host, "remote_main_before", host["primary"])
     if not remote_ok:
         return out("remote_unsafe")
     if not isinstance(before, str):
@@ -849,8 +849,9 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
                                             for n, r in table.items()}
         config: dict[str, list[str]] = {}
         changes = _source_changes(host, config)  # trước mọi lệnh tới origin: quyết định có được gọi origin không
-        remote_ok = got and _remote_safe(changes, host.get("git_global_before"), primary, env)
-        before_refs = host.get("remote_refs_before")
+        remote_ok = got and _remote_safe(changes, runs.before_of(host, "git_global_before", host["primary"]),
+                                         primary, env)
+        before_refs = runs.before_of(host, "remote_refs_before", host["primary"])
         after_refs = rundir.remote_refs(primary, timeout=REMOTE_REFS_TIMEOUT, env=env) \
             if before_refs and remote_ok else None
         pushed = None if before_refs is None or after_refs is None else after_refs != before_refs
@@ -878,7 +879,7 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
             "source_changed_parts": changes,
             "config_changed": config,
             # N3: khoá chung không bị từ chối, nhưng Linh phải biết khoá nào đổi (needs_ack)
-            "global_config_changed": _changed_keys(host.get("git_global_keys_before"),
+            "global_config_changed": _changed_keys(runs.before_of(host, "git_global_keys_before", host["primary"]),
                                                    rundir.git_global_keys(primary, env)),
             "memory_changed": _memory_changed(host),
             "memory_note": MEMORY_NOTE,
@@ -1103,10 +1104,10 @@ def _clean_chain(last: dict, repos: dict[str, str], ask: Callable[[str], bool], 
             now = None
         b = before.get(name) if isinstance(before.get(name), dict) else {}
         # băm `gitdir` không gồm tệp .git/config: so thêm phần `config` theo khoá, trừ khoá push để lại của các nhánh run
+        global_before = runs.before_of(last, "git_global_before", name)   # dòng cũ: repo phụ không có số, không gọi
         safe = (now is not None and b.get("gitdir") == now["gitdir"] and isinstance(b.get("config"), dict)
                 and _clean_config(b, branch) == _clean_config(now, branch)
-                and last.get("git_global_before") is not None
-                and rundir.git_global_state(src, env) == last["git_global_before"])
+                and global_before is not None and rundir.git_global_state(src, env) == global_before)
         heads = rundir.remote_heads(src, env=env) if safe else None
         why = ("ls-remote tới origin hỏng" if safe else
                "cấu hình git của repo hay cấu hình git chung đã đổi từ lúc run bắt đầu, hoặc không so được; "

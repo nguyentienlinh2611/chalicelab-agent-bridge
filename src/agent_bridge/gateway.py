@@ -299,8 +299,8 @@ def _host_config(name: str, cfg: dict) -> dict:
     if not NAME.fullmatch(name):
         raise ValueError("workspace name is not valid")
     repos = cfg.get("repos")
-    if not isinstance(repos, dict) or len(repos) != 1:
-        raise ValueError("a host workspace has exactly one repo before stage 3")
+    if not isinstance(repos, dict) or not 1 <= len(repos) <= runs.MAX_HOST_REPOS:
+        raise ValueError(f"a host workspace has 1-{runs.MAX_HOST_REPOS} repos")
     if "check_cmd" in cfg:
         raise ValueError("check_cmd belongs to each repo, not to the workspace")
     deliver = cfg.get("max_deliver", "branch")

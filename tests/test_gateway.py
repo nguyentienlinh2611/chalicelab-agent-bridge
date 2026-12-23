@@ -1775,8 +1775,8 @@ def set_workspaces(state, **extra):
 
 @pytest.mark.parametrize("cfg, msg", [
     ({"mode": "lab"}, "mode must be box or host"),
-    ({"mode": "host", "repos": {}}, "exactly one repo before stage 3"),
-    ({"mode": "host", "repos": {"a": {}, "b": {}}}, "exactly one repo before stage 3"),
+    ({"mode": "host", "repos": {}}, "1-8 repos"),
+    ({"mode": "host", "repos": {"a": {}, "b": {}}}, "source must be a git repository"),
     ({"mode": "host", "max_deliver": "merge", "repos": "<one>"}, "max_deliver merge is not available before stage 4"),
     ({"mode": "host", "max_deliver": "yolo", "repos": "<one>"}, "max_deliver must be one of"),
     ({"mode": "host", "max_deliver": ["pr"], "repos": "<one>"}, "max_deliver must be one of"),
@@ -1823,6 +1823,22 @@ def test_host_config_returns_the_checked_values(state, home_repo):
     gateway._check_config()
     with pytest.raises(ValueError, match="max_deliver merge is not available before stage 4"):
         gateway._host_config("cl", host_cfg(home_repo, max_deliver="merge"))
+
+
+def test_host_config_accepts_one_to_eight_repos(tmp_path, home_repo):
+    repos = {}
+    for n in [home_repo.name, *(f"r{i}" for i in range(2, 10))]:
+        (home_repo.parent / n / ".git").mkdir(parents=True, exist_ok=True)
+        repos[n] = {"source": str(home_repo.parent / n)}
+    first = lambda k: dict(list(repos.items())[:k])
+    two = gateway._host_config("cl", {"mode": "host", "repos": first(2), "primary": "r2"})
+    assert two["primary"] == "r2" and list(two["repos"]) == ["r", "r2"]
+    assert len(gateway._host_config("cl", {"mode": "host", "repos": first(8)})["repos"]) == 8
+    for bad in (first(9), {}, None, []):
+        with pytest.raises(ValueError, match="a host workspace has 1-8 repos"):
+            gateway._host_config("cl", {"mode": "host", "repos": bad})
+    with pytest.raises(ValueError, match="primary must be one of the repos"):
+        gateway._host_config("cl", {"mode": "host", "repos": first(2), "primary": "r3"})
 
 
 def test_a_symlinked_runs_root_stops_the_gateway_only_with_a_host_workspace(state, home_repo, monkeypatch):

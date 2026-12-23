@@ -164,6 +164,34 @@ def _abs(v: object) -> bool:
     return isinstance(v, str) and "\0" not in v and Path(v).is_absolute()
 
 
+MAX_HOST_REPOS = 8
+# Trường "trước run" của `host` -> kiểu của một giá trị. Mỗi trường có hai dạng: một giá trị (chặng 2, của repo
+# `primary`) hoặc {tên repo: giá trị hay None}.
+_BEFORE = {"remote_refs_before": str, "remote_main_before": str, "git_global_before": str,
+           "git_global_keys_before": dict}
+
+
+def _per_repo(field: str, v: object) -> bool:
+    """`v` ở dạng theo repo. `git_global_keys_before` của chặng 2 đã là dict ({khoá git: băm}): rỗng hay có giá trị
+    chuỗi là dạng cũ."""
+    return isinstance(v, dict) and (_BEFORE[field] is str or (bool(v) and not any(isinstance(x, str) for x in v.values())))
+
+
+def before_of(h: dict, field: str, repo: str):
+    """Số đo lúc tạo run của `repo`, hay None khi không có. Dạng một giá trị chỉ thuộc về repo `primary`."""
+    v = h.get(field)
+    if _per_repo(field, v):
+        return v.get(repo)
+    return v if repo == h["primary"] else None
+
+
+def _before_ok(h: dict, field: str) -> bool:
+    v, one = h.get(field), _BEFORE[field]
+    if _per_repo(field, v):
+        return v.keys() <= h["repos"].keys() and all(x is None or isinstance(x, one) for x in v.values())
+    return v is None or isinstance(v, one)
+
+
 def _host_ok(h: object, chain: str) -> bool:
     """Khuôn của `host`. Sai một chỗ thì cả dòng sổ bỏ: `clean` xoá theo `run_dir`, không tin dòng sổ hỏng."""
     if not isinstance(h, dict) or not _abs(h.get("run_dir")) or Path(h["run_dir"]) != RUNS_ROOT / chain:
@@ -177,15 +205,14 @@ def _host_ok(h: object, chain: str) -> bool:
             and all(isinstance(n, str) and rundir._NAME.fullmatch(n) and isinstance(r, dict) and _abs(r.get("source"))
                     and isinstance(r.get("base"), str) and _HEX40.fullmatch(r["base"]) for n, r in repos.items())
             and all(isinstance(n, str) and isinstance(c, list) and len(c) == 2 and isinstance(c[0], str)
-                    and type(c[1]) is int and 1 <= c[1] <= 1800 for n, c in checks.items())
+                    and type(c[1]) is int and 1 <= c[1] <= 1800 and n in repos for n, c in checks.items())
             and _time(h.get("running_until")) and _time(h.get("started_at"))
             and (h.get("finalized_at") is None or _time(h["finalized_at"]))
             and (h.get("containers_before") is None
                  or (isinstance(h["containers_before"], list) and all(isinstance(x, str) for x in h["containers_before"])))
             and isinstance(h.get("source_before"), dict)
             and (h.get("final") is None or isinstance(h["final"], dict))
-            and (h.get("remote_refs_before") is None or isinstance(h["remote_refs_before"], str))
-            and (h.get("git_global_before") is None or isinstance(h["git_global_before"], str))
+            and all(_before_ok(h, f) for f in _BEFORE)
             and (h.get("acknowledged_at") is None or _time(h["acknowledged_at"])))
 
 
