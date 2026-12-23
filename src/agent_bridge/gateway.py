@@ -812,8 +812,8 @@ def list_workspaces() -> dict:
     the executor works on the server with the user's account, in a fresh worktree per run on a branch
     agent/<run_id> from origin/main; the entry lists repos (pass one as `repo` to get_git_diff and
     read_workspace_file), primary (the repo whose worktree the executor starts in), max_deliver (the highest delivery
-    level a run may use, and the level a run gets when start_workflow passes no deliver: branch means the work stays on a local branch on the server and nothing is
-    pushed or written to GitHub; pr means the executor may also push the run's own branch, open and edit a pull
+    level a run may use, and the level a run gets when start_workflow passes no deliver: branch means the work stays
+    on a local branch on the server and nothing is pushed or written to GitHub; pr means the executor may also push the run's own branch, open and edit a pull
     request from it, comment on issues and pull requests, create and edit issues and update the project board, when
     the objective or a criterion asks for it; no level lets a run merge, merging is always the user's own step),
     default_rounds, and open_questions (every chain that stopped with a question; any of them can be continued)."""

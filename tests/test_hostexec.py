@@ -867,6 +867,12 @@ def test_gate_adds_dirs_for_other_worktrees_only(gate, claude_ready):
                          "--add-dir", str(gate.run_dir / "chalicelab-trading")]
     assert argv.count("--add-dir") == 2 and argv[-6:-4] == ["--settings", hostexec.SETTINGS_JSON]
     assert claude_ready.seen["cwd"] == gate.run_dir / REPO
+    # repo chính nằm giữa thứ tự tên: "bỏ cái đầu" hay "bỏ cái cuối" không qua được
+    gate.book(repos={n: spec for n in ("chalicelab-zulu", REPO, "chalicelab-admin")})
+    r = gate.ask({**claude_ready.header, "step": "implement-2"})
+    assert r["ok"] is True, r["error"]
+    assert claude_ready.seen["argv"][-4:] == ["--add-dir", str(gate.run_dir / "chalicelab-admin"),
+                                              "--add-dir", str(gate.run_dir / "chalicelab-zulu")]
 
 
 def test_box_add_dir_is_refused(gate, claude_ready):

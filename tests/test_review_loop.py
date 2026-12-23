@@ -713,6 +713,12 @@ def test_host_lead_lists_every_worktree(wf, monkeypatch):
     p = calls[0]["prompt"]
     assert "- ~/Documents/chalicelab-runs/wf-0/chalicelab-workspace (primary, you start here)\n" in p
     assert "chalicelab-runs/t1/" not in p and "AGENTS.md and CLAUDE.md" not in p
+    three = {**HOST, "repos": json.dumps({"chalicelab-admin": A, WS: A, "chalicelab-trading": A})}   # repo chính ở giữa
+    _, calls = run(wf, monkeypatch, THREE, inputs=three,
+                   gate=gate_ok(repos=("chalicelab-admin", WS, "chalicelab-trading")))
+    assert ("- ~/Documents/chalicelab-runs/t1/chalicelab-admin\n"
+            "- ~/Documents/chalicelab-runs/t1/chalicelab-workspace (primary, you start here)\n"
+            "- ~/Documents/chalicelab-runs/t1/chalicelab-trading\n") in calls[0]["prompt"]
 
 
 def test_host_continuation_lead_uses_state_pin_not_git(wf, monkeypatch):
