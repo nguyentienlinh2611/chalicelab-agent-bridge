@@ -1123,16 +1123,24 @@ def _host_rows(book: Path) -> list[dict]:
                   key=lambda r: (r["submitted_at"], r["run_id"]))
 
 
-def _claude_json_has(paths: list[str]) -> list[str]:
-    """Đường dẫn nào trong `paths` có mục dự án trong ~/.claude.json. Chỉ đọc khoá `projects`, không in gì khác."""
+def _claude_projects() -> dict:
+    """Khoá `projects` của ~/.claude.json, {} khi không đọc được. Tệp có thông tin đăng nhập: không trả gì khác."""
     try:
         fd = os.open(Path.home() / ".claude.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
         with os.fdopen(fd, "rb") as f:
             d = json.loads(f.read(50_000_000)) if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else None
     except (OSError, ValueError, RecursionError):
-        return []
+        return {}
     projects = d.get("projects") if isinstance(d, dict) else None
-    return [p for p in paths if isinstance(projects, dict) and p in projects]
+    return projects if isinstance(projects, dict) else {}
+
+
+def untrusted(sources: dict[str, Path]) -> list[str]:
+    """Repo nào Linh chưa tin trong Claude Code (tin gắn theo thư mục gốc của repo, worktree được tính theo). Claude
+    Code từ 2.1.326 dừng ở một hộp hỏi khi `--add-dir` tới repo như thế, mà CAO không trả lời được hộp đó.
+    Định dạng tệp không có trong tài liệu: không thấy một dự án nào được tin thì coi như không biết, trả []."""
+    ok = {p for p, v in _claude_projects().items() if isinstance(v, dict) and v.get("hasTrustDialogAccepted") is True}
+    return [n for n, p in sources.items() if ok.isdisjoint((str(p), os.path.realpath(p)))] if ok else []
 
 
 def _worktree_branches(src: Path) -> dict[str, str | None] | None:
@@ -1328,7 +1336,8 @@ def _clean_chain(last: dict, repos: dict[str, str], ask: Callable[[str], bool], 
         proj = _project_dir(p)
         if os.path.lexists(proj):
             out.append(f"Còn thư mục dự án của Claude: {proj} (không xoá; tự xoá nếu muốn).")
-    for p in _claude_json_has(places):
+    projects = _claude_projects()
+    for p in sorted(projects.keys() & set(places)):
         out.append(f"Còn mục dự án {p} trong ~/.claude.json (không sửa; tự gỡ nếu muốn).")
     return out
 

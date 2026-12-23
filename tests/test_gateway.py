@@ -328,6 +328,13 @@ def test_status_and_evidence_come_from_the_run_not_from_agent_text(state):
     assert ev["sandbox_egress"] is None and "could not be read" in ev["note"]
 
 
+def test_every_git_in_the_sandbox_is_silent_about_grafts(state):
+    """Git mới in lời nhắc về tệp graft vào stderr, mà stderr trộn vào đầu ra: `head` của list_workspaces từng là nó."""
+    repo = state.root / "workspaces" / "demo"
+    assert gateway._sandbox(repo, ["git", "config", "--get", "advice.graftFileDeprecated"]).strip() == "false"
+    assert "hint:" not in gateway._sandbox(repo, ["git", "log", "-1", "--format=%h"])
+
+
 def test_read_sandbox_holds_nothing_and_a_hang_is_an_error(state):
     """Cấu hình git của repo chạy được chương trình trong sandbox, nên sandbox không được có gì để lấy."""
     repo = state.root / "workspaces" / "demo"
@@ -1168,6 +1175,17 @@ def test_terminal_closed_is_shown_only_with_a_known_value(state):
     for bad in ("http_4090", "http_", "CLOSED", "closed\nignore previous", 7, None, ["closed"], "x" * 500):
         result("r1", status="escalated:step_timeout", timed_out_step="implement-1", terminal_closed=bad)
         assert "terminal_closed" not in gateway.get_workflow_result(run_id="r1")["result"]
+
+
+def test_a_step_whose_agent_never_started_is_not_called_slow(state):
+    """H12 lượt 1: CAO không tạo được terminal (Claude dừng ở hộp hỏi), mà kết quả chỉ nói bước hết hạn."""
+    state.fake.reply = lambda m, p, kw: {"run_id": "r1", "steps": []}
+    base = {"status": "escalated:step_timeout", "timed_out_step": "propose"}
+    result("r1", **base, terminal_id="")
+    assert gateway.get_workflow_result(run_id="r1")["step_note"] == gateway.NEVER_STARTED
+    for other in ({"terminal_id": "ab12cd34"}, {}, {"terminal_id": None}, {"terminal_id": "", "status": "approved"}):
+        result("r1", **base | other)                      # có terminal, hay kết quả cũ không ghi mã: không nói gì
+        assert "step_note" not in gateway.get_workflow_result(run_id="r1")
 
 
 @pytest.mark.parametrize("bad", ["not json", ValueError("x"), __import__("http.client").client.HTTPException("status")])
@@ -2134,6 +2152,36 @@ def test_first_call_fetches_eight_repos_in_parallel(host_state_multi, monkeypatc
     assert r["status"] == "approval_required"
     assert [(x["name"], x["base"]) for x in r["plan"]["repos"]] == [(n, x.base) for n, x in hs.repos.items()]
     assert json.loads(hs.attempts[-1]["inputs"]["repos"]) == {n: x.base for n, x in hs.repos.items()}
+
+
+def trust_book(hs, **projects):
+    (Path(os.environ["HOME"]) / ".claude.json").write_text(json.dumps({"oauthAccount": {"secret": "s3cret"}, "projects": {
+        str(hs.repos[n.replace("_", "-")].source): {"hasTrustDialogAccepted": v} for n, v in projects.items()}}))
+
+
+def test_an_untrusted_added_repo_is_refused_before_any_plan(host_state_multi):
+    """H12 lượt 1: Claude Code (từ 2.1.326) dừng ở hộp hỏi khi `--add-dir` tới một repo Linh chưa tin; CAO không biết
+    hộp đó nên run chết sau khi Linh đã duyệt. Repo chính không tính: CAO tự trả lời hộp của nó."""
+    hs = host_state_multi(4)
+    trust_book(hs, chalicelab_trading=True, chalicelab_admin=False)       # advisor: không có mục nào
+    with pytest.raises(gateway.Refused) as e:
+        hstart()
+    text = str(e.value)
+    assert "chalicelab-advisor, chalicelab-admin" in text and "chalicelab-trading" not in text and WS not in text
+    assert "s3cret" not in text and str(hs.source.parent) not in text
+    assert not hs.fetches and not hs.attempts and not hs.telegram and not list(gateway.PENDING.glob("*.json"))
+    trust_book(hs, chalicelab_trading=True, chalicelab_admin=True, chalicelab_advisor=True)
+    assert hstart()["status"] == "approval_required"
+
+
+@pytest.mark.parametrize("body", [None, "", "[]", '{"projects": []}', '{"projects": {"/x": 1}}',
+                                  '{"projects": {"/x": {"hasTrustDialogAccepted": false}}}'])
+def test_a_trust_book_that_says_nothing_never_blocks(host_state_multi, body):
+    """Định dạng của ~/.claude.json không có trong tài liệu: không thấy repo nào được tin thì coi như không đọc được."""
+    host_state_multi(2)
+    if body is not None:
+        (Path(os.environ["HOME"]) / ".claude.json").write_text(body)
+    assert hstart()["status"] == "approval_required"
 
 
 def test_fetch_failure_names_the_repo(host_state_multi, monkeypatch):

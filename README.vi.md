@@ -248,7 +248,9 @@ mới. Gỡ các biến thể profile:
 
 ```bash
 python3 deploy/box.py run -- sh -c 'for f in ~/.aws/cli-agent-orchestrator/agent-store/claude_executor_*.md ~/.aws/cli-agent-orchestrator/agent-store/codex_reviewer_*.md; do [ -e "$f" ] && cao profile remove "$(basename "$f" .md)" --yes; done'
-``` Nối với ChatGPT: `docs/tunnel-setup.md`
+```
+
+Nối với ChatGPT: `docs/tunnel-setup.md`
 (`python3 deploy/tunnel.py up gateway`; bật lần đầu 09/12 sau khi Linh duyệt).
 
 ## Chế độ `host` (chặng 2): KHÔNG cách ly
@@ -277,13 +279,15 @@ Tóm tắt rủi ro:
 - Chế độ `auto` của Claude Code là lớp chặn tự động duy nhất cho hành động của chính người làm (lệnh và công cụ nó tự
   gọi), và không chắc: lúc đo (M3) nó không chặn một lệnh
   `git push --force` gõ thẳng. Mọi giới hạn khác (trừ `sudo`) là lời dặn: không đặt lệnh thật, không phá prod, không push hay ghi lên GitHub quá mức giao, không bao giờ gộp, không đụng checkout chính, không ghi vào ghi nhớ, trong profile
-  `claude_host_executor`. Thư mục run không hiện hộp hỏi tin thư mục, nên hook và cài đặt `.claude/` đã commit trong
+  `claude_host_executor`. CAO tự trả lời hộp hỏi tin thư mục của repo chính, nên hook và cài đặt `.claude/` đã commit trong
   repo được nạp mà không ai thấy. `NoNewPrivileges=yes` của unit cổng chỉ chặn `sudo`, không chặn `docker`.
 - `--add-dir` không thêm quyền nào cho người làm (nó đã chạy bằng tài khoản của Linh). Hook, cài đặt và `CLAUDE.md` tự
   nạp là của repo `primary`, nhưng theo tài liệu Claude Code, thư mục thêm vào cũng đem theo skill, lệnh, subagent trong
   `.claude/` và hai khoá `enabledPlugins`, `extraKnownMarketplaces` của cài đặt (chưa đo ở đây). Plugin được bật theo
   đường đó có thể mang hook và máy chủ MCP riêng, nên đừng coi hook chỉ đến từ repo chính. Đọc `.claude/` của mọi repo
-  khai trong workspace.
+  khai trong workspace. Claude Code từ 2.1.326 hỏi trước khi thêm một repo chưa được tin, và CAO không trả lời được hộp đó:
+  mở `claude` một lần trong thư mục `source` của từng repo phụ và chọn tin. Chưa tin thì `start_workflow` từ chối và nêu tên
+  repo. Tin một repo là cho Claude Code chạy hook và cài đặt của repo đó từ nay về sau.
 - Phần không bị Landlock giới hạn của hộp (máy chủ CAO, tmux, kịch bản `review_loop`, lớp bọc `claude` gọi cổng) được
   tin cho một run `host`: nó chọn lúc mở phiên người làm, và thứ nó gõ vào phiên cũng như Linh gõ, kể cả một lệnh ở
   chế độ shell (`!`) của Claude Code, không qua `auto`. Cổng chỉ giới hạn: mỗi run tối đa 1 + `max_rounds` phiên
@@ -490,7 +494,7 @@ tệp ghi nhớ người làm đã đổi (`memory_changed`), và thứ người
 | Thấy | Nguyên nhân thường gặp |
 |---|---|
 | `box: cờ bị cấm: …` trong pane, agent không lên | Profile thiếu `permissionMode` (Claude) hoặc `codexProfile` (Codex): CAO đã thêm cờ bỏ qua quyền |
-| `Claude Code initialization timed out after 60s` | Claude dừng ở màn hình chào vì `platform.claude.com` bị chặn: thiếu `hasCompletedOnboarding` trong `~/.claude/.claude.json` của hộp |
+| `Claude Code initialization timed out after 60s` | Claude dừng ở một màn hình không ai trả lời. Workspace `box`: màn hình chào vì `platform.claude.com` bị chặn, thiếu `hasCompletedOnboarding` trong `~/.claude/.claude.json` của hộp. Workspace `host`: xem bản ghi terminal trong `STATE/home/.aws/cli-agent-orchestrator/logs/terminal/` (đã gặp: hộp hỏi tin repo của `--add-dir`) |
 | Claude: `Error reading append system prompt file: EACCES` | Lớp bọc claude thiếu `--ro /home/agent/.aws/cli-agent-orchestrator/tmp` |
 | `box: thiếu token Claude` | Chưa có `~/.config/chalicelab/agent-bridge-oauth-token` (chạy `claude setup-token`) |
 | Codex: `bwrap: No permissions to create a new namespace` | Mất `use_legacy_landlock = true` trong `~/.codex/reviewer.config.toml` của hộp |
