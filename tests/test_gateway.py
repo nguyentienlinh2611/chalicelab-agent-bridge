@@ -640,7 +640,7 @@ def test_approve_arguments_show_what_will_run(state, clock):
         "objective": "x", "criteria": "y", "max_rounds": 2, "executor_model": "fable", "executor_effort": "",
         "reviewer_model": "", "reviewer_effort": "", "step_timeout_seconds": 600, "worst_case_minutes": 68,
         "continue_run": "", "question": "", "answer": "", "abandons": "",
-        "mode": "box", "deliver": "", "repos": [], "plan_hint": []}
+        "mode": "box", "deliver": "", "primary": "", "repos": [], "plan_hint": []}
     assert waiting(out["plan_ref"])["show"] == out["plan"]
     assert out["options"]["executor_model"] == "fable"
 
@@ -2759,7 +2759,8 @@ def test_host_evidence_has_gate_log_and_no_egress(host_state):
 def test_list_workspaces_host_entry(host_state):
     out = gateway.list_workspaces()
     by = {w["name"]: w for w in out["workspaces"]}
-    assert by["cl"] == {"name": "cl", "mode": "host", "repos": [WS], "max_deliver": "branch", "default_rounds": 2,
+    assert by["cl"] == {"name": "cl", "mode": "host", "repos": [WS], "primary": WS, "max_deliver": "branch",
+                        "default_rounds": 2,
                         "workflows_enabled": True, "step_timeout": {"default": 900, "min": 120, "max": 900},
                         "open_questions": []}
     assert by["demo"]["mode"] == "box" and "repos" not in by["demo"]
@@ -2770,10 +2771,31 @@ def test_list_workspaces_host_entry(host_state):
         hstart()
 
 
+def test_list_workspaces_shows_primary(host_state_multi):
+    hs = host_state_multi(3)
+    by = {w["name"]: w for w in gateway.list_workspaces()["workspaces"]}
+    assert by["cl"]["primary"] == WS and by["cl"]["repos"] == list(hs.repos) and "primary" not in by["demo"]
+    assert hstart()["plan"]["primary"] == WS
+
+
+def test_a_waiting_plan_without_primary_can_still_be_approved(host_state, monkeypatch, capsys):
+    """Kế hoạch chờ viết trước chặng 3 không có `show["primary"]`: lệnh duyệt ở terminal vẫn in và vẫn duyệt được."""
+    ref = hstart()["plan_ref"]
+    path = gateway.PENDING / f"{ref}.json"
+    d = json.loads(path.read_text())
+    d["show"].pop("primary", None)
+    path.write_text(json.dumps(d))
+    monkeypatch.setattr("builtins.input", lambda *a: "duyet")
+    assert gateway._human(["approve", ref]) == 0
+    assert "Người làm đứng ở" not in capsys.readouterr().out
+    host_state.clock.now += 1
+    assert hstart()["status"] == "started"
+
+
 def test_plan_has_the_same_keys_in_both_modes(host_state):
     box = start()["plan"]
     host = hstart()["plan"]
-    assert len(box) == len(host) == 21 and set(box) == set(host)          # 21: plan_hint (Task 12)
+    assert len(box) == len(host) == 22 and set(box) == set(host)          # 22: primary (chặng 3)
     assert {"mode", "deliver", "repos"} <= set(box) and box["mode"] == "box"
 
 

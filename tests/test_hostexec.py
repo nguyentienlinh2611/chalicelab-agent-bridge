@@ -851,6 +851,28 @@ def test_claude_job_needs_no_hook_file(gate, claude_ready):
     assert claude_ready.seen["argv"][1:3] == ["--permission-mode", "auto"]
 
 
+def test_gate_adds_dirs_for_other_worktrees_only(gate, claude_ready):
+    """Chặng 3: phiên người làm đứng ở repo chính; mỗi worktree còn lại là một cặp `--add-dir <đường dẫn tuyệt đối>`
+    cuối argv, theo tên. Đường dẫn lấy từ sổ run; run một repo không có cờ này."""
+    gate.ask({**claude_ready.header, "step": "propose"})
+    assert "--add-dir" not in claude_ready.seen["argv"]
+    spec = runs.book_read(gateway.BOOK, RUN)["host"]["repos"][REPO]
+    gate.book(repos={n: spec for n in ("chalicelab-trading", REPO, "chalicelab-admin")})     # không theo thứ tự tên
+    r = gate.ask(claude_ready.header)
+    assert r["ok"] is True, r["error"]
+    argv = claude_ready.seen["argv"]
+    assert argv[-4:] == ["--add-dir", str(gate.run_dir / "chalicelab-admin"),
+                         "--add-dir", str(gate.run_dir / "chalicelab-trading")]
+    assert argv.count("--add-dir") == 2 and argv[-6:-4] == ["--settings", hostexec.SETTINGS_JSON]
+    assert claude_ready.seen["cwd"] == gate.run_dir / REPO
+
+
+def test_box_add_dir_is_refused(gate, claude_ready):
+    """Cờ `--add-dir` chỉ do cổng dựng: argv của hộp mang nó là cờ lạ."""
+    r = gate.ask({**claude_ready.header, "argv": [*GOOD, "--add-dir", str(gate.home)]})
+    assert r["ok"] is False and r["error"].startswith("flag not allowed: --add-dir") and claude_ready.seen == {}
+
+
 @pytest.mark.parametrize("deliver, pushed", [("pr", True), ("branch", False), (None, False), ("merge", False),
                                              ("Pr", False), (1, False)])
 def test_claude_session_env_follows_the_level_of_the_run(gate, claude_ready, deliver, pushed):

@@ -62,7 +62,7 @@ import sys
 import termios
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from agent_bridge import cao, finalize, gateway, options, rundir, runs
@@ -168,11 +168,13 @@ def _value_ok(flag: str, value: str, terminal_id: str, model: str, effort: str) 
 
 
 def build_argv(argv: list[str], *, claude: Path, prompt_copy: Path, terminal_id: str, model: str,
-               effort: str) -> list[str]:
+               effort: str, add_dirs: Sequence[Path] = ()) -> list[str]:
     """Argv của phiên người làm, dựng lại từ argv CAO gửi qua hộp. Chỉ nhận từng cặp cờ-giá trị trong danh sách cho
     phép, mỗi cờ một lần; `--permission-mode auto` bắt buộc. Thiếu `--session-id` thì cổng tự sinh. Đường dẫn lời nhắc
     luôn là bản chép của cổng, `--settings` luôn là `SETTINGS_JSON`. `--model`/`--effort`, nếu có, phải đúng bằng
-    `model`/`effort` đã duyệt (`executor_model`/`executor_effort` trong sổ); đã duyệt rỗng thì cờ đó bị từ chối."""
+    `model`/`effort` đã duyệt (`executor_model`/`executor_effort` trong sổ); đã duyệt rỗng thì cờ đó bị từ chối.
+    `add_dirs` là các worktree ngoài repo chính, do cổng lấy từ sổ (hộp gửi `--add-dir` thì bị từ chối như cờ lạ).
+    Cờ này nhận nhiều giá trị nên đứng cuối cùng: không gì được nối sau nó."""
     if not isinstance(terminal_id, str) or not TERMINAL.fullmatch(terminal_id):
         raise Refused("terminal not allowed")
     if not isinstance(argv, list) or not all(isinstance(a, str) for a in argv):
@@ -197,7 +199,10 @@ def build_argv(argv: list[str], *, claude: Path, prompt_copy: Path, terminal_id:
     for flag in ("--model", "--effort"):
         if flag in seen:
             out += [flag, seen[flag]]
-    return out + ["--append-system-prompt-file", str(prompt_copy), "--settings", SETTINGS_JSON]
+    out += ["--append-system-prompt-file", str(prompt_copy), "--settings", SETTINGS_JSON]
+    for d in add_dirs:
+        out += ["--add-dir", str(d)]
+    return out
 
 
 def deliver_level(entry: object) -> str:
@@ -905,8 +910,11 @@ def run_claude(conn: socket.socket, header: dict, entry: dict, *, now: Callable[
     run_id = entry["run_id"]
     prompt_dir = PRIVATE / f"{run_id}.d"
     approved = entry.get("inputs") if isinstance(entry.get("inputs"), dict) else {}
+    host = entry["host"]     # repo và thư mục run không đổi sau khi ghi sổ, nên đọc trước khoá là đủ
+    others = [Path(host["run_dir"]) / n for n in sorted(host["repos"]) if n != host["primary"]]
     full = build_argv(argv, claude=binary, prompt_copy=prompt_dir / f"{terminal}.prompt", terminal_id=terminal,
-                      model=str(approved.get("executor_model") or ""), effort=str(approved.get("executor_effort") or ""))
+                      model=str(approved.get("executor_model") or ""), effort=str(approved.get("executor_effort") or ""),
+                      add_dirs=others)
     with finalize.chain_lock(entry["chain"], CLAIM_WAIT) as got:
         if not got:
             raise Refused("another executor session of this run is still alive")

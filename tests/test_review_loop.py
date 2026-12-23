@@ -696,6 +696,25 @@ def test_host_check_gets_its_own_timeout(wf, monkeypatch):
     assert wf.gate_timeouts == {"snapshot": 60, "check": 645, "finish": 60}   # vòng sửa 1: CHECK_EXTRA 45
 
 
+def test_host_lead_lists_every_worktree(wf, monkeypatch):
+    """Lời dẫn của người làm (mọi bước) liệt kê worktree theo mã CHUỖI, đánh dấu repo chính, và dặn đọc AGENTS.md,
+    CLAUDE.md của repo khác. Run một repo không có câu dặn đó."""
+    two = {**HOST, "repos": json.dumps({WS: A, "chalicelab-trading": A})}
+    _, calls = run(wf, monkeypatch, THREE, inputs=two, gate=gate_ok(repos=(WS, "chalicelab-trading")))
+    execs = [c for c in calls if c["provider"] == "claude_code"]
+    assert len(execs) == 3
+    for c in execs:
+        assert ("The run's worktrees (commit into these only):\n"
+                "- ~/Documents/chalicelab-runs/t1/chalicelab-workspace (primary, you start here)\n"
+                "- ~/Documents/chalicelab-runs/t1/chalicelab-trading\n") in c["prompt"]
+        assert "AGENTS.md and CLAUDE.md" in c["prompt"]
+    _, calls = run(wf, monkeypatch, THREE, inputs={**HOST, "continue_of": "wf-0", "branch": "agent/wf-0"},
+                   gate=gate_ok())
+    p = calls[0]["prompt"]
+    assert "- ~/Documents/chalicelab-runs/wf-0/chalicelab-workspace (primary, you start here)\n" in p
+    assert "chalicelab-runs/t1/" not in p and "AGENTS.md and CLAUDE.md" not in p
+
+
 def test_host_continuation_lead_uses_state_pin_not_git(wf, monkeypatch):
     pin = json.dumps({"chalicelab-workspace": {"head": "b" * 40, "dirty": 2, "digest": "sha256:" + "0" * 64}})
     _, calls = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"],

@@ -810,8 +810,8 @@ def list_workspaces() -> dict:
     Each workspace has a mode. "box": the agents work in a sandbox; branch and head are its current state. "host":
     the executor works on the server with the user's account, in a fresh worktree per run on a branch
     agent/<run_id> from origin/main; the entry lists repos (pass one as `repo` to get_git_diff and
-    read_workspace_file), max_deliver (the highest delivery level a run may use, and the level a run gets when
-    start_workflow passes no deliver: branch means the work stays on a local branch on the server and nothing is
+    read_workspace_file), primary (the repo whose worktree the executor starts in), max_deliver (the highest delivery
+    level a run may use, and the level a run gets when start_workflow passes no deliver: branch means the work stays on a local branch on the server and nothing is
     pushed or written to GitHub; pr means the executor may also push the run's own branch, open and edit a pull
     request from it, comment on issues and pull requests, create and edit issues and update the project board, when
     the objective or a criterion asks for it; no level lets a run merge, merging is always the user's own step),
@@ -824,7 +824,8 @@ def list_workspaces() -> dict:
                 h = _host_config(name, cfg)
             except ValueError:
                 continue    # gateway không khởi động với cấu hình hỏng; sửa tệp sau đó thì chỉ bỏ workspace này
-            out.append({"name": name, "mode": "host", "repos": list(h["repos"]), "max_deliver": h["max_deliver"],
+            out.append({"name": name, "mode": "host", "repos": list(h["repos"]), "primary": h["primary"],
+                        "max_deliver": h["max_deliver"],
                         "default_rounds": h["default_rounds"], "workflows_enabled": bool(cfg.get("write")),
                         "step_timeout": _timeout_range(cfg), "open_questions": _open_questions(name)})
         elif NAME.fullmatch(name) and not _is_host(cfg) and not path.is_symlink() and (path / ".git").is_dir():
@@ -1015,7 +1016,7 @@ def start_workflow(*, workspace: str, objective: str = "", criteria: str = "", m
              "step_timeout_seconds": opts["step_timeout"], "worst_case_minutes": worst,
              "continue_run": continue_run if cont else "", "question": cont["question"] if cont else "",
              "answer": answer if cont else "", "abandons": abandons["run_id"] if abandons else "",
-             "mode": "box", "deliver": "", "repos": [], "plan_hint": chosen["plan_hint"]}
+             "mode": "box", "deliver": "", "primary": "", "repos": [], "plan_hint": chosen["plan_hint"]}
     # Mỗi lần duyệt mua đúng một run: nonce mới cho mỗi kế hoạch, nên kế hoạch đã duyệt không chạy lần thứ hai.
     # Nonce và mã kế hoạch của CAO chỉ nằm trong tệp chờ duyệt trên máy, không vào câu trả lời hay sổ.
     # tìm tệp chờ duyệt, lấy tệp, nộp, ghi lại: hai lời gọi (hai luồng hay hai tiến trình, kể cả terminal đang đánh
@@ -1500,7 +1501,7 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
                  "criteria": criteria, "max_rounds": rounds, **{k: opts[k] for k in _PICKS},
                  "step_timeout_seconds": opts["step_timeout"], "worst_case_minutes": worst,
                  "continue_run": continue_run if cont else "", "question": cont["question"] if cont else "",
-                 "answer": answer if cont else "", "abandons": "", "mode": "host", "deliver": level,
+                 "answer": answer if cont else "", "abandons": "", "mode": "host", "deliver": level, "primary": primary,
                  "repos": [{"name": n, "base": bases[n], "uncommitted": pin[n]["dirty"] if pin else 0,
                             "head": pin[n]["head"] if pin else "",
                             "check": [redact(runs.plain_line(checks[n][0]))[:200], checks[n][1]]

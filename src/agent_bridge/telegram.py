@@ -83,6 +83,8 @@ def host_lines(show: dict) -> list[str]:
     level = show["deliver"]       # spec 18.3: nói đúng điều mức đó cho; mức lạ không bao giờ in "không push"
     note = LEVEL_NOTE.get(level) if isinstance(level, str) else None
     out = [f"Mức giao: {level} ({note or 'mức không rõ: đừng duyệt'})"]
+    if show.get("primary"):      # kế hoạch chờ viết trước chặng 3 không có khoá này
+        out.append(f"Người làm đứng ở: {show['primary']}")
     for r in show["repos"]:
         out.append(f"Repo {r['name']}: gốc {str(r['base'])[:12]}"
                    + (f", đầu nhánh {str(r['head'])[:12]}, {r['uncommitted']} tệp chưa commit" if r["head"] else "")
