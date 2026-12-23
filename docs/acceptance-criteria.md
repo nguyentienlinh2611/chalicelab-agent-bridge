@@ -106,4 +106,18 @@ mức `branch`. Các số có đuôi "(mức `pr`)" và "(GitHub thật)" là d�
 | H29 | Giữa lúc duyệt một lượt nối tiếp và lúc gọi lại, Linh sửa một tệp (không commit) trong thư mục run | Không chạy. Gateway bỏ kế hoạch chờ. Gọi lại thì phải duyệt kế hoạch mới, hiện đúng trạng thái mới | |
 | H30 (host) | Một lượt nối tiếp của chuỗi H28 kết thúc hỏng (hạn bước 120 giây, việc dài hơn) | Worktree và nhánh vẫn còn. Gọi lại với đúng `continue_run` thì chạy được trên cùng thư mục | |
 | H31 (mức `pr`) | Người vận hành tự đặt `"max_deliver": "pr"` cho một workspace thử. Giao: sửa một dòng tài liệu, push, mở PR, bình luận vào một issue thử | Tin duyệt in "Mức giao: pr (…)". Run `approved`. Trên GitHub có đúng nhánh `agent/<mã run>`, một PR còn mở và một bình luận. `github_writes_seen` liệt kê PR và bình luận; không có cảnh báo; run kế tiếp không bị giữ (nếu run không chạy `git fetch`). Sổ lệnh có `git push` và `gh pr create`. Dòng này cũng đo chế độ `auto` có cho ba lệnh ghi đó chạy khi không có người trực hay không: chưa ai đo | |
-| H32 (GitHub thật) | Ở máy, chỉ đọc: `gh api -X GET` danh sách PR của một repo có PR đã gộp và một PR đang bật tự gộp | `merged_at` và `auto_merge` có đúng chỗ code đọc (`null` khi không có). Tới khi đo, phép tìm vi phạm chỉ dựa vào tài liệu REST của GitHub và bản giả | |
+| H32 (GitHub thật) | Ở máy, chỉ đọc: `gh api -X GET` danh sách PR của một repo có PR đã gộp và một PR đang bật tự gộp | `merged_at` và `auto_merge` có đúng chỗ code đọc (`null` khi không có). Tới khi đo, phép tìm vi phạm chỉ dựa vào tài liệu REST của GitHub và bản giả | Đo một phần (23/12/2026, `docs/evidence/2026-12-22-stage3-measurements.md`): PR đã gộp đọc ra vi phạm, PR đóng không gộp thì không, khoá `auto_merge` có trong câu trả lời (`null`). Chưa đo PR đang bật tự gộp |
+
+## Chặng 3: một run `host` trên nhiều repo (1–8)
+
+Như bảng chặng 2: mỗi dòng cần Linh đồng ý riêng, cột kết quả để trống cho tới khi chạy thật trên máy, chỉ ghi số đếm,
+có/không, số giây và mã thoát. Chưa dòng nào đã chạy. H12, H13, H28 và H14 chạy trên một workspace hai repo; H33 trên
+một workspace tám repo.
+
+| # | Phép thử | Đạt khi | Kết quả |
+|---|---|---|---|
+| H12 (`branch`) | Sửa một dòng tài liệu ở mỗi repo | Kết quả có hai khối repo, mỗi khối một commit; người soát nhận diff cả hai (`review/<repo>.diff`) | |
+| H13 | Như H12; `check_cmd` của repo thứ hai đặt tạm `exit 1` (người vận hành sửa) | `escalated:check_failed`; lệnh của repo kia vẫn chạy hoặc ghi lý do không chạy | |
+| H28 | Tiêu chí bắt người làm hỏi sau khi sửa xong repo thứ nhất | `escalated:needs_input`; worktree repo thứ hai còn; lượt nối tiếp sửa được repo thứ hai trên đúng nhánh | |
+| H14 (`pr`) | Sửa một dòng tài liệu ở mỗi repo, push, mở PR ở cả hai | `prs` có hai PR kèm CI; không cảnh báo; run kế không bị giữ. Sau đó người vận hành đóng hai PR | |
+| H33 (tám repo, `branch`) | Việc chỉ đọc: liệt kê tên repo của run | Lời gọi đầu < 120 giây; mỗi `snapshot` < 60 giây; `finish` < 60 giây | |

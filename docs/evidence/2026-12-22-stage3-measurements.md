@@ -54,6 +54,8 @@ xoá nhánh): 0,06 giây. Sau khi đo, cả tám repo thật không có nhánh `
 Không symlink, không submodule. Trần mỗi repo `SNAPSHOT_MAX_FILES` = 50.000 tệp và `SNAPSHOT_MAX_BYTES` =
 209.715.200 byte: không repo nào quá; repo lớn nhất (workspace) dùng 2,1 % số tệp và 29,3 % số byte.
 
+0,59 giây là riêng `export_tree`, với cache đã ấm (`git ls-tree` vừa chạy ngay trước để đếm tệp và byte).
+
 **Quyết định:** 0,59 giây ≤ 20 giây → **giữ "xuất mọi repo mỗi lượt"**, không thêm Task "chỉ xuất lại repo có đầu
 nhánh đổi".
 
@@ -73,13 +75,19 @@ Số byte JSON `ensure_ascii` của `rundir.source_state(source)` và `rundir.gi
 | chalicelab-deploy | 8.652 | 8.209 | 192 |
 | **Tổng** | **86.575** | | **1.536** |
 
-Cộng hai cột: **88.111 byte**, bằng 11,0 % của `runs.BOOK_MAX` (800.000). Repo lớn nhất dùng 35,2 % trần
-`CONFIG_BYTES_MAX` (100.000 byte mỗi repo). Sổ hiện chỉ ghi `git_global_keys` một lần cho mỗi run (của repo chính), nên
-tổng trên là cận trên. Đọc mỗi repo mất dưới 0,2 giây.
+Cộng hai cột: **88.111 byte**. Repo lớn nhất dùng 35,2 % trần `CONFIG_BYTES_MAX` (100.000 byte mỗi repo). Đọc mỗi repo
+mất dưới 0,2 giây.
 
-**Ghi nhận:** trạng thái tám repo vừa trong sổ. Phần `config` chiếm gần hết và lớn lên theo số mục trong
-`.git/config` của repo: trần riêng từng repo là 100.000 byte, tám repo cùng chạm trần thì vượt `BOOK_MAX`. Hôm nay còn
-cách xa (tổng 88.111 byte).
+Số này **không phải cận trên** của một dòng sổ:
+
+- `runs._write` ghi JSON với `indent=1`, nên `source_state` của tám repo lúc lưu khoảng 94 KB, không phải 86,6 KB.
+- Một dòng sổ còn các trường khác.
+- Lúc đo, trần khi nộp run là `BOOK_MAX - BOOK_RESERVE` = 734.464 byte, không phải 800.000. Tám repo cùng ở trần
+  100.000 byte thì riêng `source_state` đã vượt trần đó.
+
+**Đã thay:** `runs.BOOK_MAX` = 4.000.000 byte, `runs.BOOK_RESERVE` = 1.000.000 byte (dòng lúc nộp tối đa 3.000.000 byte),
+trần đọc `runs._MAX_FILE` = 5.000.000 byte. Phần `config` chiếm gần hết `source_state` và lớn lên theo số mục trong
+`.git/config` của repo.
 
 ## M16: `--add-dir` dưới chế độ `auto`
 
@@ -109,5 +117,23 @@ Giới hạn của phép đo:
 
 - `-p` không có ai trả lời câu hỏi quyền, nên không giống phiên tty mà cổng chạy. Phép thử thật là H12 ở nghiệm thu.
 - Hai repo thử nằm dưới `/tmp`; thư mục run thật nằm dưới `~/Documents/chalicelab-runs`.
-- Ở lần 2, việc ghi đi qua `Bash`. Phép đo không cho biết công cụ `Write`/`Edit` ghi ra ngoài thư mục làm việc thì ra
-  sao khi không có `--add-dir`.
+- Không có `--settings` của cổng, không có lời nhắc của người làm, và các hook của máy đang bật.
+- Đo thêm ngày 23/12, cùng cách dựng: công cụ `Write` và `Edit` vào `../b`, chế độ `auto`, ghi được cả khi có lẫn khi
+  không có `--add-dir`, 0 lần bị từ chối.
+
+## Câu trả lời thật của GitHub (23/12/2026)
+
+Mã của nhánh này ở `e3b0077`, chỉ `gh api -X GET`, trên PR thật trong các repo của người vận hành. `branch_prs` chỉ nhận
+nhánh dạng `agent/<mã run>`, nên riêng script thử đã nới mẫu tên nhánh; mã của cầu nối không đổi.
+
+| Hàm | Trường hợp | Đọc ra |
+|---|---|---|
+| `branch_prs` | PR đóng không gộp | không vi phạm, trạng thái `closed` |
+| `branch_prs` | PR đã gộp | vi phạm 1: tìm thấy |
+| `branch_prs` | nhánh không có PR | đã kiểm, rỗng |
+| `check_runs` | năm commit: không có check, đạt, hỏng | `none`, `success`, `failure` (kèm tên check hỏng) đúng |
+| `check_runs` | SHA không tồn tại | `unknown` |
+
+Khoá `auto_merge` có trong câu trả lời (`null`). Ba lời gọi có bấm giờ: 0,66 đến 0,73 giây.
+
+Chưa đo: PR đang bật tự gộp, check đang chạy.
