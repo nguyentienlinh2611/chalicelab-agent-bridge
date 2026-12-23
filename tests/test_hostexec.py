@@ -719,13 +719,15 @@ def test_finish_without_a_live_executor_removes_the_empty_worktree(gate):
     git(gate.source, "update-ref", f"refs/heads/agent/{RUN}", gate.base)
     r = gate.ask({"v": 1, "job": "finish", "run_id": RUN})
     assert r["ok"] is True and r["kept_reason"] == "" and r["repos"][REPO]["removed"] is True
+    assert r["remote_refs_changed"] == {REPO: None} and r["remote_branch"] == {REPO: "unknown"}      # theo repo
 
 
 def test_finish_sends_the_violation_message_after_it_has_answered(gate, monkeypatch):
     """F4: cổng chốt run trên đường thường, nên nó cũng gửi tin "CẢNH BÁO"; không chờ ChatGPT đọc kết quả. Gửi SAU khi đã
     trả lời hộp: một Telegram chậm không ăn vào hạn 60 giây của hộp, và lỗi lúc gửi không đổi câu trả lời."""
     pr7 = {"checked": True, "reason": "", "found": [{"number": 7, "url": None}], "truncated": False}
-    monkeypatch.setattr(finalize, "_merged_pr", lambda *a: pr7)
+    monkeypatch.setattr(finalize, "_github_round", lambda host, at, *a: {
+        n: {"merged_pr": pr7, "prs": [], "github_writes_seen": finalize._github_unchecked("not_github")} for n in at})
     a, b = socket.socketpair()
     answered, sent = [], []
 

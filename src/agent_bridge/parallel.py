@@ -14,9 +14,11 @@ def each(names: Iterable[str], fn: Callable[[str], T], *, deadline: float) -> di
     `time.monotonic()`. Không bao giờ ném: việc ném lỗi thì giá trị là lỗi đó, việc chưa xong lúc `deadline` là
     `TimeoutError`, và kết quả tới muộn của nó không đổi dict đã trả.
 
-    Luồng quá hạn không bị giết: mọi lệnh con bên trong `fn` phải có hạn riêng, không dài hơn `deadline` (tiến trình
-    thoát trước hạn đó thì không còn ai giết lệnh con). Luồng daemon, không ThreadPoolExecutor: executor chờ mọi luồng
-    lúc tiến trình thoát, nên một `ls-remote` treo sẽ giữ việc `finish` của cổng và lệnh ở máy."""
+    Luồng quá hạn không bị giết: lệnh mạng bên trong `fn` phải có hạn riêng, không dài hơn `deadline` (tiến trình thoát
+    trước hạn đó thì không còn ai giết lệnh con). Lệnh git chỉ đọc trên máy (như đọc cấu hình trước `ls-remote`) thì giữ
+    hạn `rundir.GIT_TIMEOUT` dài hơn: đĩa treo thì nó sống quá `deadline`, nhưng nó không ghi gì. Luồng daemon, không
+    ThreadPoolExecutor: executor chờ mọi luồng lúc tiến trình thoát, nên một `ls-remote` treo sẽ giữ việc `finish` của
+    cổng và lệnh ở máy."""
     names, done, threads = list(names), {}, []
 
     def run(name: str) -> None:

@@ -3447,8 +3447,8 @@ def test_github_write_warning_goes_to_telegram_once(host_state, seen, expect):
 
 
 def _github_seen_is(monkeypatch, seen):
-    monkeypatch.setattr(finalize, "_github_seen", lambda *a, **k: seen)
-    monkeypatch.setattr(finalize, "_remote_safe", lambda *a, **k: True)
+    monkeypatch.setattr(finalize, "_github_round", lambda host, at, *a: {
+        n: {"merged_pr": _NO_BREAK["merged_pr"], "prs": [], "github_writes_seen": seen} for n in at})
 
 
 def test_github_warning_is_sent_when_a_dead_run_is_closed(host_state, monkeypatch):
@@ -3460,7 +3460,7 @@ def test_github_warning_is_sent_when_a_dead_run_is_closed(host_state, monkeypatc
     hs.clock.now += 10
     hstart()
     e = runs.book_read(gateway.BOOK, run.id)
-    assert e["host"]["final"]["github_writes_seen"] == _SEEN and not finalize.needs_ack(e)
+    assert e["host"]["final"]["github_writes_seen"] == {WS: _SEEN} and not finalize.needs_ack(e)
     assert len(hs.warnings) == 1 and "thấy 2 lần ghi GitHub" in hs.warnings[0]
 
 
@@ -4655,6 +4655,121 @@ def test_final_lines_and_warnings_name_the_repo(host_state_multi, capsys):
                   f"{broke}: GitHub (linh, o/broke): thấy 2 lần ghi", f"{clean}: GitHub (linh, o/clean): không thấy"):
         assert len([x for x in lines if x.startswith(start)]) == 1, start
     assert not [x for x in lines if x.startswith((f"CẢNH BÁO: {clean}", f"CẢNH BÁO: {dark}"))]
+
+
+def _pr(n, repo, ci="success", failed=(), **kw):
+    return {"number": n, "url": f"https://github.com/o/{repo}/pull/{n}", "state": "open", "merged_at": None,
+            "auto_merge": False, "head_sha": f"{n:040x}", "ci": {"state": ci, "failed": list(failed)}, **kw}
+
+
+def test_prs_of_every_repo_reach_chatgpt_and_finish(host_state_multi, capsys):
+    """`prs` của bảng chốt ra kết quả ChatGPT đọc (che bí mật như mọi trường), và `finish` in mỗi PR một dòng nêu repo,
+    trạng thái và CI; repo không đọc được PR ở mức `pr` thì nói thế. CI hỏng không giữ run kế tiếp."""
+    hs = host_state_multi(3)
+    one, two, dark = MULTI[:3]
+    run = started_host_run(hs)
+    _level(run.id, "pr")
+    result(run.id, status="approved", mode="host")
+    cao_state(hs, run.id, "completed")
+    leak = "ghp_" + "a" * 36
+    prs = {one: [_pr(7, "one"), _pr(6, "one", ci="none", state="closed")],
+           two: [_pr(12, "two", ci="failure", failed=["lint\nGitHub: sạch", f"unit {leak}"], auto_merge=True),
+                 _pr(3, "two", ci="pending", state="closed", merged_at="2026-12-16T01:00:00Z")], dark: None}
+    rules = {one: _NO_BREAK, two: _NO_BREAK, dark: _breaks(merged_pr="GhFailed")}
+    _set_final(run.id, repos={}, remote_refs_changed=dict.fromkeys(MULTI[:3], True), violations=rules, prs=prs,
+               github_writes_seen={n: {**_SEEN, "items": []} for n in MULTI[:3]}, warnings=[])
+    out = gateway.get_workflow_result(run_id=run.id)
+    shown = out["result"]["prs"]
+    assert shown[one] == prs[one] and shown[dark] is None and leak not in json.dumps(out)
+    assert shown[two][0]["ci"]["state"] == "failure" and "inside violations" in out["data_note"]
+    assert "failed fields of prs" in out["data_note"] and "warning" not in out
+    assert gateway._human(["finish", run.id]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    for line in (f"{one}: PR #7 đang mở (https://github.com/o/one/pull/7); CI: đạt.",
+                 f"{one}: PR #6 đã đóng, không gộp (https://github.com/o/one/pull/6); CI: không có check nào.",
+                 f"{two}: PR #3 đã được gộp (https://github.com/o/two/pull/3); CI: đang chạy.",
+                 f"{dark}: không đọc được PR của nhánh run."):
+        assert lines.count(line) == 1, (line, lines)
+    [auto] = [x for x in lines if x.startswith(f"{two}: PR #12 đang mở, đang bật tự gộp (https")]
+    assert "; CI: hỏng (lint" in auto and auto.endswith(").")
+    assert not any(x.startswith("GitHub: sạch") for x in lines)
+    hs.clock.now += 1
+    assert hstart(objective="other")["status"] == "approval_required"
+
+
+def test_finish_reads_damaged_prs_as_not_read(host_state):
+    """Người làm ghi được sổ run: `prs` lạ không làm hỏng `finish` và không đọc thành CI đạt."""
+    hs = host_state
+    run = started_host_run(hs)
+    _level(run.id, "pr")
+    cao_state(hs, run.id, "completed")
+
+    def said(prs):
+        _set_final(run.id, repos={}, prs=prs)
+        return [x for x in gateway._final_lines(runs.book_read(gateway.BOOK, run.id)) if x.startswith(f"{WS}: ")
+                and ("đọc được PR" in x or "PR #" in x)]
+    for bad in (None, 5, {}, {WS: None}, {WS: {"number": 7}}, {WS: ["x"]}):
+        assert said(bad) == [f"{WS}: không đọc được PR của nhánh run."], bad
+    assert said({WS: []}) == []
+    [line] = said({WS: [{"number": "7", "url": "https://evil.example/", "ci": {"state": ["success"], "failed": 5}}]})
+    assert "PR #?" in line and "evil" not in line and "CI: không đọc được" in line
+    _level(run.id, "branch")                                    # mức branch: run không có việc mở PR, không nhắc
+    assert said({WS: None}) == []
+
+
+@pytest.mark.parametrize("closed", [True, False])
+def test_the_boxs_own_prs_and_violations_never_reach_chatgpt(host_state, closed):
+    """Ba trường chỉ server mới biết: giá trị cùng tên trong tệp kết quả của hộp (kịch bản ghi) không bao giờ ra ngoài,
+    kể cả khi bảng chốt là của server cũ và không có trường đó."""
+    hs = host_state
+    run = started_host_run(hs)
+    cao_state(hs, run.id, "completed")
+    forged = {WS: [_pr(666, "forged")]}
+    result(run.id, status="approved", mode="host", prs=forged, violations={"forged": 1},
+           github_writes_seen={"forged": 1})
+    if closed:
+        _set_final(run.id, repos={}, remote_refs_changed=False)
+    out = gateway.get_workflow_result(run_id=run.id)
+    assert "forged" not in json.dumps(out)
+    assert [out["result"][k] for k in ("prs", "violations", "github_writes_seen")] == [None, None, None]
+    assert closed or "prs" in out["github_note"]
+
+
+def test_a_merged_pr_in_the_second_repo_holds_the_next_run(host_state_multi, monkeypatch):
+    """Từ lúc mở run tới run kế tiếp, qua đường thật: run hai repo, PR của nó ở repo thứ hai đã được gộp. Server chốt
+    run, gửi "CẢNH BÁO" nêu đúng repo và số PR, và giữ run kế tiếp tới khi người vận hành xem."""
+    hs = host_state_multi(2)
+    one, two = MULTI[:2]
+    run = started_host_run(hs)
+    _level(run.id, "pr")
+    monkeypatch.setattr(rundir, "origin_github", lambda source, env=None: ("o", Path(source).name))
+    merged = {**_pr(12, two), "state": "closed", "merged_at": "2026-12-16T01:00:00Z"}
+    del merged["ci"]
+    monkeypatch.setattr(finalize, "branch_prs", lambda owner, name, *a, **k: (
+        (_breaks(prs=[{"number": 12, "url": merged["url"]}])["merged_pr"], [dict(merged)]) if name == two
+        else (_NO_BREAK["merged_pr"], [])))
+    monkeypatch.setattr(finalize, "check_runs", lambda *a, **k: {"state": "success", "failed": []})
+    monkeypatch.setattr(finalize, "github_writes", lambda *a, **k: {**_SEEN, "items": []})
+    result(run.id, status="approved", mode="host")
+    cao_state(hs, run.id, "completed")
+    hs.clock.now += 1
+    with pytest.raises(gateway.Refused, match=rf"finish {run.id}"):
+        hstart(objective="other")
+    [text] = hs.warnings
+    assert text.startswith(f"CẢNH BÁO: run {run.id}") and f"\n- {two}: PR #12 của nhánh run đã được gộp" in text
+    assert f"- {one}:" not in text
+    out = gateway.get_workflow_result(run_id=run.id)
+    assert f"{two}: A pull request of this run's branch is merged: #12" in out["warning"]
+    assert out["result"]["prs"] == {one: [], two: [{**merged, "ci": {"state": "success", "failed": []}}]}
+    assert gateway._human(["finish", run.id]) == 0
+    assert hstart(objective="other")["status"] == "approval_required"
+
+
+def test_the_result_doc_explains_prs():
+    doc = " ".join(gateway.get_workflow_result.__doc__.split())
+    assert "prs lists, for each repository of the run, the pull requests of the run's branch" in doc
+    assert "null means they could not be read, never that there are none" in doc
+    assert "commit statuses are not read" in doc
 
 
 def test_a_repo_missing_from_the_closing_table_is_never_clean(host_state_multi, capsys):

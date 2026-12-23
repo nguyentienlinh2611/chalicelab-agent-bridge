@@ -1056,7 +1056,8 @@ def test_host_agent_files_unknown_is_none_never_empty(wf, monkeypatch, rows):   
 
 def test_host_agent_files_from_every_repo_and_safety_keys(wf, monkeypatch):          # R02-R05
     two = {**HOST, "repos": json.dumps({WS: A, "chalicelab-trading": A}), "checks": ""}
-    base = gate_ok(repos=(WS, "chalicelab-trading"), final={"remote_refs_changed": True, "warnings": ["w"],
+    refs = {WS: False, "chalicelab-trading": None}              # chặng 3: theo repo, đi qua hộp nguyên vẹn
+    base = gate_ok(repos=(WS, "chalicelab-trading"), final={"remote_refs_changed": refs, "warnings": ["w"],
                                                             "kept_reason": "r"})
 
     def g(job, **kw):
@@ -1066,7 +1067,7 @@ def test_host_agent_files_from_every_repo_and_safety_keys(wf, monkeypatch):     
         return r
     out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=two, gate=g)
     assert out["agent_instruction_files"] == ["chalicelab-trading/CLAUDE.md", f"{WS}/AGENTS.md"]
-    assert (out["remote_refs_changed"], out["warnings"], out["kept_reason"]) == (True, ["w"], "r")
+    assert (out["remote_refs_changed"], out["warnings"], out["kept_reason"]) == (refs, ["w"], "r")
     out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=two,
                  gate=gate_ok(repos=(WS, "chalicelab-trading")))
     assert out["agent_instruction_files"] == [f"{WS}/AGENTS.md"]    # repo không đổi tệp nào: danh sách rỗng là biết
