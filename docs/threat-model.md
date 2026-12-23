@@ -18,7 +18,7 @@ Từ chặng 2 có workspace `"mode": "host"`. Ở đó **người làm (Claude 
 trong hộp chuyển bước của người làm sang cổng chạy lệnh (`src/agent_bridge/hostexec.py`, một socket của
 `systemd --user`), và cổng chạy Claude Code trên máy, bằng tài khoản, thư mục nhà và đăng nhập Claude của Linh, trong
 một worktree của repo thật ở nhánh `agent/<mã run>`. CAO, tmux, kịch bản và người soát (Codex) vẫn ở trong hộp.
-Mỗi workspace `host` có một repo và một trong hai mức giao (`max_deliver` trong `gateway.json`):
+Mỗi workspace `host` có 1–8 repo (từ chặng 3) và một trong hai mức giao (`max_deliver` trong `gateway.json`):
 
 - `branch` (mặc định): việc nằm lại trên nhánh ở máy. Một lệnh push tới `origin` hỏng vì URL push trỏ vào đường dẫn
   không có; ghi lên GitHub thì chỉ bị cấm bằng lời dặn.
@@ -35,6 +35,11 @@ của spec 10/12, mục 7):
   push và merge trên GitHub, đọc `.env` có token, khoá SSH, khoá AWS, và **root trên máy qua nhóm `docker` và `lxd`**.
   Một trang web, một issue, một dòng log lái được nó (hay nó tự hiểu sai) thì hậu quả mang đúng tầm quyền đó. Khác
   với một phiên Claude Code Linh tự mở: run được khởi động từ xa và không ai nhìn từng bước.
+- **Run nhiều repo:** cổng thêm mọi worktree của run ngoài repo chính bằng `--add-dir`, theo sổ run. Việc này không
+  thêm quyền nào: người làm đã chạy bằng tài khoản của Linh. Việc này có đem thêm cấu hình đã commit: theo tài liệu
+  Claude Code, thư mục thêm vào nạp skill, lệnh, subagent trong `.claude/` và hai khoá `enabledPlugins`,
+  `extraKnownMarketplaces` của cài đặt ở đó (chưa đo ở đây). Plugin được bật theo đường đó có thể mang hook và máy chủ
+  MCP riêng, nên đừng coi hook chỉ đến từ repo chính. `CLAUDE.md` tự nạp vẫn chỉ của repo chính.
 - **Hộp không còn là ranh giới cho người làm**, chỉ cho người soát và cho các workspace `box` (như `poc1`). Không dòng
   nào trong T1–T25 áp cho người làm `host`: các dòng đó dựa vào việc người làm ở trong hộp.
 - **Phần không bị giới hạn của hộp được tin cho một run `host`.** Máy chủ CAO, tmux, kịch bản `review_loop.py` và
@@ -101,22 +106,22 @@ GitHub đầy đủ của người đó, nên GitHub không phân biệt đượ
   mọi mức, đây là thứ duy nhất của cầu nối cấm `gh pr merge`. Một quyền viết sẵn trong tài liệu của repo (ví dụ "tự gộp
   khi soát sạch") được dặn là không phải quyền của run. Lệnh ghi lên cụm máy cũng chỉ dựa vào lời dặn và `auto`.
 
-Lúc chốt, ở cả hai mức, code tìm hai vi phạm (`violations`), không dựa vào lời kể của người làm:
+Lúc chốt, ở cả hai mức, code tìm hai vi phạm (`violations`) ở mọi repo của run, không dựa vào lời kể của người làm:
 
 1. `merged_pr`: một PR từ nhánh của run đã được gộp, hay còn mở mà đang bật tự gộp.
 2. `pushed_default`: đầu nhánh `main` của origin đã đổi và là một commit mà nhánh của run đang có hay từng có (đọc cả
    nhật ký nhánh của git, nên sửa lại hay bỏ commit đó ở nhánh không làm mất dấu).
 
-Thấy vi phạm thì kết quả trả ChatGPT mang `warning`, và run `host` kế tiếp của workspace bị giữ tới khi chạy
-`finish <mã run>` ở máy. Đã ghi danh Telegram thì người vận hành nhận thêm tin "CẢNH BÁO" ngay khi run được chốt; gửi
-hỏng thì lần đọc kết quả sau gửi lại, tới khi `finish` đã chạy ở máy; chưa ghi danh thì không có tin nào.
-Trạng thái của run không đổi và không có gì được hoàn lại:
-trên một repo mà gộp là triển khai thì lúc đó đã muộn. Phép kiểm không làm được thì kết quả nói "không kiểm được",
-không bao giờ là sạch.
+Thấy vi phạm thì kết quả trả ChatGPT mang `warning`, và run `host` kế tiếp của workspace, hay của workspace khác có
+chung repo, bị giữ tới khi chạy `finish <mã run>` ở máy. Đã ghi danh Telegram thì người vận hành nhận thêm tin "CẢNH
+BÁO" ngay khi run được chốt; gửi hỏng thì lần đọc kết quả sau gửi lại, tới khi `finish` đã chạy ở máy; chưa ghi danh thì
+không có tin nào. Đây là phát hiện sau khi việc đã xảy ra, không phải chặn trước. Trạng thái của run không đổi và không
+có gì được hoàn lại: trên một repo mà gộp là triển khai thì lúc đó đã muộn. Phép kiểm không làm được thì kết quả nói
+"không kiểm được", không bao giờ là sạch.
 
 **Không thấy được:**
 
-- gộp một PR không phải từ nhánh của run, PR mở từ một bản fork, và mọi việc trên repo khác: chỉ repo chính của run
+- gộp một PR không phải từ nhánh của run, PR mở từ một bản fork, và mọi việc trên repo ngoài run: chỉ các repo của run
   được đọc;
 - push vào một nhánh khác không phải `main`, và commit của run trên `main` khi đã có commit khác nằm trên nó. Nhánh
   chính được tìm theo đúng tên `main`; repo không có nhánh đó, hay nhánh đó bị xoá trong lúc run, thì phép kiểm thứ hai
@@ -128,9 +133,10 @@ không bao giờ là sạch.
 - mọi thứ người làm cố ý giấu: nó sửa được sổ run và cấu hình của `gh`.
 
 `github_writes_seen` là danh sách để đọc lại, không phải lớp chặn: lúc chốt, gateway đọc bằng lời gọi GET những gì tài
-khoản GitHub của người vận hành đã làm trên **repo chính của run** trong lúc run mở (PR, issue, bình luận, sự kiện
+khoản GitHub của người vận hành đã làm trên **từng repo của run** trong lúc run mở (PR, issue, bình luận, sự kiện
 push). Danh sách có thể trễ hay thiếu (`complete: false` khi một trang đầy; Events API của GitHub tới muộn), gồm cả việc
-người vận hành tự làm trong khoảng đó, và không gồm repo khác, bảng dự án hay gist. Ở mức `branch` có mục thì có tin
+người vận hành tự làm trong khoảng đó, và không gồm repo ngoài run, bảng dự án hay gist. Các lời gọi GitHub của mọi
+repo chạy cùng lúc dưới một hạn chung; repo không kịp đọc là "không kiểm được". Ở mức `branch` có mục thì có tin
 Telegram; ở mức `pr` đó là việc mong đợi. Danh sách rỗng không có nghĩa là không có gì được ghi.
 
 ### Lệnh của người làm được gửi tới ChatGPT
@@ -153,9 +159,9 @@ của lệnh. `get_execution_evidence` trả cho ChatGPT tối đa 500 mục cu�
 | Lớp | Làm gì | Giới hạn |
 |---|---|---|
 | Cổng chạy lệnh | Chỉ phục vụ run `host` đã duyệt còn đang chạy (dòng sổ run, dấu có hạn: giờ nộp + 8.700 giây), bốn việc cố định (`claude`, `snapshot`, `check`, `finish`); tự dựng argv và môi trường, không lấy biến nào của hộp; từ chối `--dangerously-skip-permissions`, `bypassPermissions` và `--disallowedTools`. Đóng kết nối là giết cả nhóm tiến trình của phiên; unit đặt `KillMode=control-group`, và cổng quét cgroup của nó tới trống trước khi nhả khoá chuỗi | Một tiến trình rời unit bằng `systemd-run --user` (hay một dịch vụ người dùng khác, hay một container Docker) nằm ngoài tầm của cổng. Cổng chỉ chạy khi Linh đăng nhập (`Linger=no`, Quyết định R29) |
-| Ai gọi được cổng | Hộp gắn thư mục `STATE/exec` chỉ đọc ở `/run/bridge/exec`. Người soát và người làm của `poc1` chạy dưới Landlock `--no-unix`, không tạo được socket unix (đã đo cho hộp ở T19; kiểm thử hộp H6 cho cổng chạy lúc nghiệm thu, chưa chạy) | Người làm `host` gọi được cổng của chính nó, như mọi tiến trình cùng uid trên máy |
-| Sổ run hỏng chặn mọi run `host` | Một dòng sổ không đọc được (hỏng, sai khuôn, quá 1 MB), hay **bất kỳ tệp `*.json` lạ nào** trong `gateway/runs/`, làm gateway từ chối mọi run `host` mới: không biết run đó đã đổi gì. `finish <mã run>` ở máy nói vậy; Linh chuyển tệp đó ra khỏi thư mục sổ để mở lại. Cái giá: gateway quên run đó (không bao giờ chốt, worktree và nhánh `agent/` của nó không còn ai theo dõi), nên xem tay tệp, worktree và nhánh trước khi chuyển | Người làm ghi được sổ, nên nó cũng tự gỡ được chặn này |
-| Run cần xem chặn run kế tiếp | Run đã chốt có repo thật đổi, cảnh báo (gồm hai vi phạm gộp và push nhánh chính), khoá cấu hình git chung đổi, bảng đầu nhánh không đọc được, hay ở mức `branch` ref trên origin đổi hoặc không so được: run `host` kế tiếp của workspace bị từ chối tới khi người vận hành chạy `finish <mã run>` ở máy | Khoá gắn với workspace, chưa với repo nguồn |
+| Ai gọi được cổng | Hộp gắn thư mục `STATE/exec` chỉ đọc ở `/run/bridge/exec`. Người soát và người làm của `poc1` chạy dưới Landlock `--no-unix`, không tạo được socket unix (đã đo cho hộp ở T19; H6 đạt ngày 16/12/2026, `docs/evidence/2026-12-14-stage2-acceptance.md`) | Người làm `host` gọi được cổng của chính nó, như mọi tiến trình cùng uid trên máy |
+| Sổ run hỏng chặn mọi run `host` | Một dòng sổ không đọc được (hỏng, sai khuôn, quá `runs._MAX_FILE`), hay **bất kỳ tệp `*.json` lạ nào** trong `gateway/runs/`, làm gateway từ chối mọi run `host` mới: không biết run đó đã đổi gì. `finish <mã run>` ở máy nói vậy; Linh chuyển tệp đó ra khỏi thư mục sổ để mở lại. Cái giá: gateway quên run đó (không bao giờ chốt, worktree và nhánh `agent/` của nó không còn ai theo dõi), nên xem tay tệp, worktree và nhánh trước khi chuyển | Người làm ghi được sổ, nên nó cũng tự gỡ được chặn này |
+| Run cần xem chặn run kế tiếp | Run đã chốt có repo thật đổi, cảnh báo (gồm hai vi phạm gộp và push nhánh chính), khoá cấu hình git chung đổi, bảng đầu nhánh không đọc được, hay ở mức `branch` ref trên origin đổi hoặc không so được: run `host` kế tiếp của workspace đó, và của mọi workspace khác có chung một thư mục nguồn (so đường dẫn thật, kể cả khi workspace cũ đã bỏ khỏi `gateway.json`), bị từ chối tới khi người vận hành chạy `finish <mã run>` ở máy | Chỉ so thư mục nguồn: hai bản clone của cùng một repo GitHub là hai repo khác nhau ở đây, nên thứ run trước đổi trên origin không giữ run ở bản kia |
 | Cấu hình git của repo thật | Gateway fetch `origin/main` trước mỗi run mới, bằng quyền của Linh. Khoá cấu hình git của repo có thể chạy chương trình hay đổi hướng remote (`core.gitProxy`, `core.askPass`, `core.alternateRefsCommand`, `url.*` kể cả `url.*.insteadOf`, `credential.*`, `http.*`, `protocol.*`, `remote.origin.{vcs,proxy,proxyAuthMethod,receivepack}`) làm fetch từ chối tới khi Linh gỡ khoá đó. Mọi lệnh tới origin ghim upload-pack, `core.sshCommand=/usr/bin/ssh` và tắt `ext::`; git chạy từ `/usr/bin` với `PATH=/usr/bin:/bin` | Khoá cấu hình git **chung** (`~/.gitconfig` và tệp include) đổi trong lúc run chỉ được nêu tên ở `finish`, không bị từ chối, và cần Linh xác nhận (`finish`) trước run kế tiếp. `remote.origin.url` bị đổi hướng chỉ được báo. Không che `~/.ssh/config` hay cấu hình hệ thống |
 | Tệp chỉ dẫn agent | Tệp agent bị `.gitignore` (`.claude/settings.local.json`, …) trong worktree được liệt kê trên kế hoạch và ghim cho lượt nối tiếp: đổi sau khi duyệt thì phải duyệt lại | Không ghim (khe đã biết): tệp chỉ dẫn agent đã commit nhưng bị đặt `skip-worktree` hay `assume-unchanged`, và `CLAUDE*.md` nằm trong thư mục run (ngoài worktree). Đổi `~/.claude/CLAUDE.md` hay `~/.claude/settings.json` không được báo. Thư mục run không hiện hộp hỏi tin thư mục (đo M3), nên hook và cài đặt `.claude/` **đã commit** trong repo được nạp mà không ai thấy, chạy bằng quyền của Linh |
 | Bản để soát | Chỉ nội dung đã commit ở đầu nhánh, dựng từ `git ls-tree` + `cat-file` trong thư mục riêng của cổng rồi đổi tên vào `review/`; symlink thành tệp chữ; tệp ngoài git chỉ có tên. `safe.bareRepository=explicit` trong `~/.gitconfig` của hộp và trong `confined/git`, nên một cây có dạng repo trần trong bản để soát không làm `git` của hộp chạy `core.fsmonitor` của nó. Khoá này chỉ chặn git tự nhận repo trần; `GIT_DIR`, `--git-dir` hay một `-c safe.bareRepository=all` đặt sau vẫn mở được | Xem dòng "gộp thứ chưa push" ở trên |
@@ -285,9 +291,10 @@ ChatGPT có thể vẫn gọi theo danh sách công cụ cũ (xem `docs/tunnel-s
   (`docs/evidence/2026-12-10-stage1-acceptance.md`).
 - ChatGPT có hỏi người dùng trước khi gọi công cụ ghi không; hành vi khi công cụ trả lời gần hạn 120 giây.
 - Chặng 2 (`host`) trên máy thật: cổng đã cài và vài run ở mức `branch` đã chạy (15–16/12/2026), nhưng bảng H của chặng
-  2 trong `docs/acceptance-criteria.md` chưa xong. Bản 18/12 (không bộ chặn lệnh, mức `pr`) mới có kiểm thử với GitHub
-  giả: chưa đo chế độ `auto` có cho `git push` lên GitHub, `gh pr create`, `gh issue comment` hay không, và chưa đọc câu
-  trả lời thật của GitHub cho phép tìm PR đã gộp (H31, H32).
+  2 trong `docs/acceptance-criteria.md` chưa ghi đủ kết quả. Một run mức `pr` ngày 19/12 (H31) cho thấy chế độ `auto`
+  không chặn `git push`, `gh pr create`, `gh issue comment`. Câu trả lời thật của GitHub cho phép tìm PR đã gộp đã đọc
+  ngày 23/12/2026 (H32), trừ PR đang bật tự gộp.
+- Chặng 3: chưa có run `host` thật nào trên nhiều repo.
 
 ## Điều kiện trước khi cho chạy trên repo thật
 
@@ -318,7 +325,7 @@ lớp có thật đã được thử trên máy thật.
       Cấm gộp và duyệt từng kế hoạch giữ nguyên.
 - [ ] Cổng đã cài (`python3 deploy/hostexec_units.py install`) và các dòng H của chặng 2 trong
       `docs/acceptance-criteria.md` đạt trên máy thật, kể cả H6 (người soát không nối được cổng).
-- [ ] Workspace `host` có đúng một repo, `max_deliver` là `"branch"` cho tới khi người vận hành tự nâng lên
+- [ ] Workspace `host` chỉ khai repo cần làm (1–8), `max_deliver` là `"branch"` cho tới khi người vận hành tự nâng lên
       `"pr"`, và `write: false` cho tới khi người vận hành tự bật; agent không bao giờ đổi hai khoá này.
 - [ ] Thư mục `gateway/runs/` không có tệp `*.json` nào ngoài dòng sổ hợp lệ, và cấu hình git của repo không có khoá
       bị từ chối (mục "Những gì có thật"), nếu không mọi run `host` bị từ chối.

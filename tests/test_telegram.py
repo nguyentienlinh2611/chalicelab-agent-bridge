@@ -152,6 +152,13 @@ def test_plan_text_host_shows_level_and_each_repo_base():
     assert box == telegram.plan_text(REF, SHOW) and "Mức giao" not in box
 
 
+def test_host_lines_name_the_primary():
+    out = telegram.host_lines({**HOST, "primary": "chalicelab-workspace"})
+    assert "Người làm đứng ở: chalicelab-workspace" in out and out[0].startswith("Mức giao: ")
+    for old in (HOST, {**HOST, "primary": ""}):          # kế hoạch chờ viết trước chặng 3 không có khoá này
+        assert not any(line.startswith("Người làm đứng ở") for line in telegram.host_lines(old))
+
+
 PR_LINE = "Mức giao: pr (được push nhánh của run, mở PR, bình luận; không gộp)"
 HINT_HEAD = ("Gợi ý (không chặn): các dòng dưới đây của mục tiêu hay tiêu chí có vẻ đòi một việc run này không được làm "
              "(push hay ghi lên GitHub khi mức giao là branch; gộp ở mọi mức). Run có thể dừng giữa chừng vì thế; cân "

@@ -283,3 +283,47 @@ def test_host_row_names_and_branch_must_be_the_runs(tmp_path):
         assert runs.book_read(tmp_path, "wf-2") is None, bad
     write_raw(tmp_path, "wf-2", {**e, "host": {**h, "git_global_before": "sha256:ab", "acknowledged_at": 1e6}})
     assert runs.book_read(tmp_path, "wf-2") is not None
+
+
+BEFORE = ("remote_refs_before", "remote_main_before", "git_global_before")
+
+
+def two_repos(h):
+    return {**h["repos"], "chalicelab-trading": {"source": "/home/u/Documents/chalicelab-trading", "base": "b" * 40}}
+
+
+def test_host_book_accepts_per_repo_before_fields(tmp_path):
+    e = host_book(tmp_path)
+    h = {**e["host"], "repos": two_repos(e["host"])}
+    w, t = "chalicelab-workspace", "chalicelab-trading"
+    good = {**{f: {w: "abc", t: None} for f in BEFORE}, "git_global_keys_before": {w: {"user.name": "1f"}, t: None}}
+    write_raw(tmp_path, "wf-ok", {**e, "host": {**h, **good, "remote_main_before": {w: "", t: None}}})
+    got = runs.book_read(tmp_path, "wf-ok")["host"]
+    assert [runs.before_of(got, "remote_refs_before", n) for n in (w, t, "other")] == ["abc", None, None]
+    assert [runs.before_of(got, "remote_main_before", n) for n in (w, t)] == ["", None]   # "" khác None
+    assert runs.before_of(got, "git_global_before", w) == "abc"
+    assert [runs.before_of(got, "git_global_keys_before", n) for n in (w, t)] == [{"user.name": "1f"}, None]
+    bad = [{f: v} for f in BEFORE for v in ({"không có trong repos": "x"}, 123, {w: 3}, ["x"])]
+    bad += [{"git_global_keys_before": v} for v in ({"không có trong repos": None}, {w: 3}, 123, "x")]
+    bad += [{"checks": {"not-a-repo": ["c", 60]}}]
+    for patch in bad:
+        write_raw(tmp_path, "wf-2", {**e, "host": {**h, **patch}})
+        assert runs.book_read(tmp_path, "wf-2") is None, patch
+
+
+def test_stage2_book_row_still_reads(tmp_path):
+    e = host_book(tmp_path)
+    h = {**e["host"], "repos": two_repos(e["host"])}
+    w, t = "chalicelab-workspace", "chalicelab-trading"
+    # Khoá git chung của chặng 2 đã là dict ({khoá: băm}); khoá trùng tên repo cũng không đổi cách đọc.
+    for keys in ({"user.name": "1f", "…": "2e"}, {t: "1f"}, {}, None):
+        old = {**{f: "abc" for f in BEFORE}, "git_global_keys_before": keys}
+        write_raw(tmp_path, "wf-old", {**e, "host": {**h, **old}})
+        got = runs.book_read(tmp_path, "wf-old")["host"]
+        for f in BEFORE:
+            assert runs.before_of(got, f, w) == "abc" and runs.before_of(got, f, t) is None
+        assert runs.before_of(got, "git_global_keys_before", w) == keys
+        assert runs.before_of(got, "git_global_keys_before", t) is None
+    write_raw(tmp_path, "wf-none", {**e, "host": h})                      # dòng không có trường nào trong bốn
+    got = runs.book_read(tmp_path, "wf-none")["host"]
+    assert all(runs.before_of(got, f, w) is None for f in (*BEFORE, "git_global_keys_before"))

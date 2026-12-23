@@ -22,10 +22,10 @@ import re
 import signal
 import stat
 import subprocess
+import time
 import threading
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Literal
 
 # GIT_NO_REPLACE_OBJECTS, GIT_GRAFT_FILE: worktree dùng chung ref với repo thật, nên người làm chạy được `git replace`
 # (hay ghi info/grafts) từ worktree của mình; không có hai biến này thì log, diff, ls-tree, cat-file cho thấy nội dung
@@ -66,7 +66,7 @@ _CHUNK = 1 << 20
 
 
 class RunDirError(Exception):
-    pass
+    repo: str | None = None     # repo làm hỏng một phép đọc nhiều repo (`heads`), khi biết
 
 
 def _trusted_git(candidates: tuple[str, ...] = ("/usr/bin/git", "/bin/git")) -> str | None:
@@ -189,8 +189,13 @@ def risky_config(path: Path | str) -> list[str] | None:
 def _remote_git(path: Path | str, *args: str, timeout: float = GIT_TIMEOUT,
                 env: Mapping | None = None) -> subprocess.CompletedProcess | None:
     """Một lệnh tới origin (`fetch` hay `ls-remote`, args[0]) với chương trình nói với remote đã ghim. Cấu hình repo
-    có khoá `_RISKY` (hay không đọc được) thì không chạy, trả None."""
+    có khoá `_RISKY` (hay không đọc được) thì không chạy, trả None. `timeout` tính từ lúc gọi, cả phần đọc cấu hình
+    trên máy: lệnh mạng chỉ còn phần sau đó, hết thì không chạy."""
+    end = time.monotonic() + timeout
     if risky_config(path) != []:
+        return None
+    timeout = end - time.monotonic()
+    if timeout <= 0:
         return None
     cmd, *rest = args
     return _run([_git_bin(), *GIT_FLAGS, *REMOTE_FLAGS, "-C", str(path), cmd, UPLOAD_PACK, *rest], timeout=timeout,
@@ -385,13 +390,14 @@ def state(worktree: Path, base: str) -> dict:
     head = _sha(worktree, "HEAD")
     paths = _status(worktree)
     ignored = _ignored_agent(worktree)
+    err = RunDirError(f"reading the worktree state of {Path(worktree).name} failed")    # tên thư mục = tên repo
     if head is None or paths is None or ignored is None:
-        raise RunDirError("reading the worktree state failed")
+        raise err
     h = hashlib.sha256(b"base " + base.encode() + b"\0head " + head.encode() + b"\0")
     try:
         root = os.open(worktree, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError:
-        raise RunDirError("reading the worktree state failed") from None
+        raise err from None
     try:
         for rel in sorted(set(paths) | set(ignored)):
             h.update(rel + b"\0" + _entry(root, rel) + b"\0")
@@ -570,6 +576,7 @@ def heads(run_dir: Path, repos: dict, branch: str) -> dict[str, dict]:
         head = _sha(source, f"refs/heads/{branch}")
         # Git hỏng hay quá hạn là lỗi, không phải một bảng trống: agent_files rỗng phải nghĩa là "không đổi".
         err = RunDirError(f"reading the branch table for {name} failed")
+        err.repo = name
         commits, diff_stat, changed = [], "", []
         if head is not None:
             log = _git(source, "log", "--no-show-signature", "--no-color", f"--max-count={LIST_MAX}",
@@ -583,7 +590,12 @@ def heads(run_dir: Path, repos: dict, branch: str) -> dict[str, dict]:
             commits = _text(log.stdout).splitlines()[:LIST_MAX]
             diff_stat = _text(stat_.stdout)
             changed = [f for f in names.stdout.split(b"\0") if f]
-        dirty = _status(wt) if wt.is_dir() else []
+        try:    # không dùng `is_dir()`: từ Python 3.14 nó trả False cả khi không được phép nhìn, tức đọc thành "sạch"
+            dirty = _status(wt) if stat.S_ISDIR(os.stat(wt).st_mode) else []
+        except (FileNotFoundError, NotADirectoryError):
+            dirty = []
+        except OSError:
+            raise err from None
         if dirty is None:
             raise err
         agent = sorted({_text(f) for f in changed + dirty if _is_agent_file(f)})
@@ -732,17 +744,6 @@ def containers() -> list[str] | None:
     return p.stdout.decode(errors="replace").split() if _ok(p) else None
 
 
-def remote_branch(source: Path, branch: str, env: Mapping | None = None) -> Literal["absent", "present", "unknown"]:
-    """Nhánh `branch` có trên origin không (`ls-remote --heads`, hạn 20 giây). Không hỏi được thì `unknown`."""
-    if not isinstance(branch, str) or not branch or branch.startswith("-"):
-        return "unknown"
-    ref = f"refs/heads/{branch}".encode()
-    p = _remote_git(source, "ls-remote", "--heads", "origin", ref.decode(), timeout=20, env=env)
-    if not _ok(p):
-        return "unknown"
-    return "present" if any(line.split(b"\t")[-1] == ref for line in p.stdout.splitlines()) else "absent"
-
-
 _GH_PART = r"[A-Za-z0-9._-]{1,100}"
 _GITHUB_URL = re.compile(rf"(?:https://github\.com/|git@github\.com:)({_GH_PART})/({_GH_PART})")
 
@@ -766,26 +767,31 @@ def origin_github(source: Path, env: Mapping | None = None) -> tuple[str, str] |
     return owner, name
 
 
-def remote_refs(source: Path, *, timeout: int = 20, env: Mapping | None = None) -> str | None:
-    """sha256 (64 hex, chữ thường) của mọi dòng `git ls-remote origin`, đã sắp xếp. Đổi khi bất kỳ ref nào trên origin
-    đổi; không phụ thuộc thứ tự git in. Hỏng hay quá hạn thì None."""
+def _heads(lines: list[bytes]) -> dict[str, str]:
+    """{tên ref: SHA} của các dòng `refs/heads/*` trong câu trả lời `ls-remote`."""
+    out = {}
+    for line in lines:
+        sha, _, ref = line.partition(b"\t")
+        if ref.startswith(b"refs/heads/") and _HEX40.fullmatch(sha.decode(errors="replace")):
+            out[ref.decode(errors="replace")] = sha.decode()
+    return out
+
+
+def remote_view(source: Path, *, timeout: float = 20, env: Mapping | None = None) -> dict | None:
+    """Một lần `git ls-remote origin` cho mọi câu hỏi về origin ở một thời điểm: `{"digest", "heads"}`. digest: sha256
+    (64 hex, chữ thường) của mọi dòng, đã sắp xếp; đổi khi bất kỳ ref nào trên origin đổi, không phụ thuộc thứ tự git
+    in; sổ run giữ nó, nên cách tính không được đổi. heads: như `remote_heads`. Hỏng hay quá hạn thì None."""
     p = _remote_git(source, "ls-remote", "origin", timeout=timeout, env=env)
     if not _ok(p):
         return None
-    return hashlib.sha256(b"\n".join(sorted(p.stdout.splitlines()))).hexdigest()
+    lines = p.stdout.splitlines()
+    return {"digest": hashlib.sha256(b"\n".join(sorted(lines))).hexdigest(), "heads": _heads(lines)}
 
 
 def remote_heads(source: Path, *, timeout: int = 20, env: Mapping | None = None) -> dict[str, str] | None:
     """{tên ref: SHA} của mọi nhánh trên origin (`ls-remote --heads`, đã ghim chương trình tới remote). Hỏng thì None."""
     p = _remote_git(source, "ls-remote", "--heads", "origin", timeout=timeout, env=env)
-    if not _ok(p):
-        return None
-    out = {}
-    for line in p.stdout.splitlines():
-        sha, _, ref = line.partition(b"\t")
-        if _HEX40.fullmatch(sha.decode(errors="replace")):
-            out[ref.decode(errors="replace")] = sha.decode()
-    return out
+    return _heads(p.stdout.splitlines()) if _ok(p) else None
 
 
 def git_global_state(source: Path | str | None = None, env: Mapping | None = None) -> str:

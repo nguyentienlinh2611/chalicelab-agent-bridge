@@ -557,7 +557,7 @@ def test_snapshot_over_the_cap_keeps_the_old_one(gate, monkeypatch, cap, over, a
     (gate.review / REPO / "OLD").write_text("old")
     monkeypatch.setattr(hostexec, cap, over)                     # cây có 3 tệp, 19 byte
     out = gate.ask({"v": 1, "job": "snapshot", "run_id": RUN})
-    assert out == {"ok": False, "error": "snapshot too large"}
+    assert out == {"ok": False, "error": f"snapshot too large in {REPO}"}
     assert os.listdir(gate.review / REPO) == ["OLD"] and not (gate.review / f"{REPO}.diff").exists()
     monkeypatch.setattr(hostexec, cap, at)
     assert gate.ask({"v": 1, "job": "snapshot", "run_id": RUN})["ok"] is True          # đúng trần thì qua
@@ -568,6 +568,25 @@ def test_diff_is_cut_at_the_cap(gate, monkeypatch):
     gate.ask({"v": 1, "job": "snapshot", "run_id": RUN})
     text = (gate.review / f"{REPO}.diff").read_bytes()
     assert text.startswith(b"diff --git") and text.endswith(b"\n[cut]\n") and len(text) == 40 + len(b"\n[cut]\n")
+
+
+@pytest.mark.parametrize("more, cut", [(1, False), (2, True), (3, True)])
+def test_a_commit_list_that_may_be_cut_says_so(gate, monkeypatch, more, cut):
+    """rundir giữ tối đa LIST_MAX commit và không nói có cắt không: chạm trần là có thể còn nữa. Run có sẵn một commit."""
+    monkeypatch.setattr(rundir, "LIST_MAX", 3)
+    for i in range(more):
+        git(gate.wt, "commit", "-q", "--allow-empty", "-m", f"c{i}")
+    gate.ask({"v": 1, "job": "snapshot", "run_id": RUN})
+    lines = (gate.review / f"{REPO}.commits").read_text().splitlines()
+    assert (lines[-1] == "[cut]") is cut and lines[0].endswith(f" c{more - 1}")
+    assert len(lines) == min(more + 1, 3) + cut and lines.count("[cut]") == cut
+
+
+def test_a_missing_run_branch_is_refused_by_repository(gate):
+    git(gate.wt, "checkout", "-q", "--detach")
+    git(gate.source, "branch", "-D", f"agent/{RUN}")
+    out = gate.ask({"v": 1, "job": "snapshot", "run_id": RUN})
+    assert out == {"ok": False, "error": f"the run branch is missing in {REPO}"}
 
 
 def test_worker_text_is_shown_plain(gate):
@@ -719,13 +738,15 @@ def test_finish_without_a_live_executor_removes_the_empty_worktree(gate):
     git(gate.source, "update-ref", f"refs/heads/agent/{RUN}", gate.base)
     r = gate.ask({"v": 1, "job": "finish", "run_id": RUN})
     assert r["ok"] is True and r["kept_reason"] == "" and r["repos"][REPO]["removed"] is True
+    assert r["remote_refs_changed"] == {REPO: None} and r["remote_branch"] == {REPO: "unknown"}      # theo repo
 
 
 def test_finish_sends_the_violation_message_after_it_has_answered(gate, monkeypatch):
     """F4: cổng chốt run trên đường thường, nên nó cũng gửi tin "CẢNH BÁO"; không chờ ChatGPT đọc kết quả. Gửi SAU khi đã
     trả lời hộp: một Telegram chậm không ăn vào hạn 60 giây của hộp, và lỗi lúc gửi không đổi câu trả lời."""
     pr7 = {"checked": True, "reason": "", "found": [{"number": 7, "url": None}], "truncated": False}
-    monkeypatch.setattr(finalize, "_merged_pr", lambda *a: pr7)
+    monkeypatch.setattr(finalize, "_github_round", lambda host, at, *a: {
+        n: {"merged_pr": pr7, "prs": [], "github_writes_seen": finalize._github_unchecked("not_github")} for n in at})
     a, b = socket.socketpair()
     answered, sent = [], []
 
@@ -849,6 +870,34 @@ def test_claude_job_needs_no_hook_file(gate, claude_ready):
     assert "hooks" not in settings and "disableAllHooks" not in settings
     assert settings["permissions"] == {"disableBypassPermissionsMode": "disable"}
     assert claude_ready.seen["argv"][1:3] == ["--permission-mode", "auto"]
+
+
+def test_gate_adds_dirs_for_other_worktrees_only(gate, claude_ready):
+    """Chặng 3: phiên người làm đứng ở repo chính; mỗi worktree còn lại là một cặp `--add-dir <đường dẫn tuyệt đối>`
+    cuối argv, theo tên. Đường dẫn lấy từ sổ run; run một repo không có cờ này."""
+    gate.ask({**claude_ready.header, "step": "propose"})
+    assert "--add-dir" not in claude_ready.seen["argv"]
+    spec = runs.book_read(gateway.BOOK, RUN)["host"]["repos"][REPO]
+    gate.book(repos={n: spec for n in ("chalicelab-trading", REPO, "chalicelab-admin")})     # không theo thứ tự tên
+    r = gate.ask(claude_ready.header)
+    assert r["ok"] is True, r["error"]
+    argv = claude_ready.seen["argv"]
+    assert argv[-4:] == ["--add-dir", str(gate.run_dir / "chalicelab-admin"),
+                         "--add-dir", str(gate.run_dir / "chalicelab-trading")]
+    assert argv.count("--add-dir") == 2 and argv[-6:-4] == ["--settings", hostexec.SETTINGS_JSON]
+    assert claude_ready.seen["cwd"] == gate.run_dir / REPO
+    # repo chính nằm giữa thứ tự tên: "bỏ cái đầu" hay "bỏ cái cuối" không qua được
+    gate.book(repos={n: spec for n in ("chalicelab-zulu", REPO, "chalicelab-admin")})
+    r = gate.ask({**claude_ready.header, "step": "implement-2"})
+    assert r["ok"] is True, r["error"]
+    assert claude_ready.seen["argv"][-4:] == ["--add-dir", str(gate.run_dir / "chalicelab-admin"),
+                                              "--add-dir", str(gate.run_dir / "chalicelab-zulu")]
+
+
+def test_box_add_dir_is_refused(gate, claude_ready):
+    """Cờ `--add-dir` chỉ do cổng dựng: argv của hộp mang nó là cờ lạ."""
+    r = gate.ask({**claude_ready.header, "argv": [*GOOD, "--add-dir", str(gate.home)]})
+    assert r["ok"] is False and r["error"].startswith("flag not allowed: --add-dir") and claude_ready.seen == {}
 
 
 @pytest.mark.parametrize("deliver, pushed", [("pr", True), ("branch", False), (None, False), ("merge", False),
@@ -1766,3 +1815,42 @@ def test_docs_say_the_box_is_trusted_and_the_gate_caps_sessions(doc, phrases):
     text = (DOCS / doc).read_text()
     for p in phrases:
         assert p in text, (doc, p)
+
+
+def test_snapshot_removes_review_copies_of_other_repos(gate, tmp_path):
+    """Chặng 3: `review/` chỉ còn thứ của các repo trong run này; bản của repo khác (run trước) không để người soát
+    đọc nhầm là hiện tại. Không đi theo symlink."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("k")
+    old = gate.review / "old-repo"
+    old.mkdir(parents=True)
+    (old / "a.py").write_text("stale")
+    (old / "link").symlink_to(outside, target_is_directory=True)
+    for name in ("old-repo.diff", "old-repo.commits", "stray.txt"):
+        (gate.review / name).write_text("stale")
+    (gate.review / "linked").symlink_to(outside, target_is_directory=True)
+    (gate.review / "linked.diff").symlink_to(outside / "keep.txt")
+    assert gate.ask({"v": 1, "job": "snapshot", "run_id": RUN})["ok"] is True
+    assert sorted(os.listdir(gate.review)) == [REPO, f"{REPO}.commits", f"{REPO}.diff"]
+    assert os.listdir(outside) == ["keep.txt"] and (outside / "keep.txt").read_text() == "k"
+    assert os.listdir(gate.state / "run" / "hostexec" / f"{RUN}.d") == []
+
+
+def test_a_review_leftover_that_cannot_be_removed_fails_the_snapshot(gate, monkeypatch):
+    for name in ("old\nrepo", "other.diff"):
+        (gate.review / name).mkdir(parents=True)
+    real = os.rename
+
+    def rename(src, dst, **kw):
+        if src == "old\nrepo":
+            raise PermissionError(13, "denied")
+        return real(src, dst, **kw)
+    monkeypatch.setattr(hostexec.os, "rename", rename)
+    out = gate.ask({"v": 1, "job": "snapshot", "run_id": RUN})
+    assert out == {"ok": False, "error": "an old review copy could not be removed"}
+    assert not (gate.review / "other.diff").exists()                  # thứ dời được thì vẫn dời
+    # bản mới đã vào chỗ TRƯỚC khi dọn mục lạ: một mục kẹt không để `review/` thiếu bản của run này
+    assert {REPO, f"{REPO}.diff", f"{REPO}.commits"} <= set(os.listdir(gate.review))
+    [line] = [json.loads(x) for x in hostexec.LOG.read_text().splitlines()]
+    assert line["job"] == "snapshot" and line["entry"] == "old\\u000arepo"      # sổ cổng nói mục nào kẹt

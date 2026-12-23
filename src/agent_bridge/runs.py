@@ -29,13 +29,17 @@ INPUT_BUDGET = 32_768 - 512     # CAO từ chối input quá 32.768 byte; chừa
 QUESTION_MAX = 1000             # như deploy/box/workflows/review_loop.py
 _REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")   # như gateway.NAME: không "/", không bắt đầu bằng "."
 _PLAN = re.compile(r"plan-v2:[0-9a-f]{64}")
-_MAX_FILE = 1_000_000
+_MAX_FILE = 5_000_000
 # Ngân sách một dòng sổ run, dưới trần đọc: dòng quá _MAX_FILE thì book_read bỏ nó, và mọi lớp bảo vệ `host` dựa vào
 # dòng sổ (cổng xác nhận, ẩn màn hình người làm, `finish`) thành mở (C1). Nên ghi thì từ chối trước.
-BOOK_MAX = 800_000
+# 4 triệu byte: tám repo mang hai băm cấu hình tới rundir.CONFIG_BYTES_MAX mỗi repo (~2 triệu byte) đã ở dòng lúc nộp.
+# Không chia trần băm đó cho số repo: cấu hình thật đo được ~10,8 KB mỗi repo, sát 100 KB / 8, và khoá quá trần bị gộp
+# làm lúc chốt báo đổi cấu hình sai rồi không gọi origin.
+BOOK_MAX = 4_000_000
 # book_write chừa chỗ này cho mọi lần ghi sau của gateway (finalized_at, bảng chốt tối thiểu, push_warned_at,
 # acknowledged_at): một dòng ghi sát BOOK_MAX từng làm finalized_at không ghi được, run không bao giờ được chốt (N2).
-BOOK_RESERVE = 65_536
+# Bảng tối thiểu của tám repo ở trần (PR, tên check hỏng, lần ghi GitHub) đo được chừng 700 KB (finalize._SMALL).
+BOOK_RESERVE = 1_000_000
 _HEX40 = re.compile(r"[0-9a-f]{40}")
 # Thư mục run của workspace `host`; `clean` xoá theo nó nên `_book_ok` đòi đúng RUNS_ROOT/<chuỗi>.
 RUNS_ROOT = Path.home() / "Documents" / "chalicelab-runs"
@@ -164,6 +168,34 @@ def _abs(v: object) -> bool:
     return isinstance(v, str) and "\0" not in v and Path(v).is_absolute()
 
 
+MAX_HOST_REPOS = 8
+# Trường "trước run" của `host` -> kiểu của một giá trị. Mỗi trường có hai dạng: một giá trị (chặng 2, của repo
+# `primary`) hoặc {tên repo: giá trị hay None}.
+_BEFORE = {"remote_refs_before": str, "remote_main_before": str, "git_global_before": str,
+           "git_global_keys_before": dict}
+
+
+def _per_repo(field: str, v: object) -> bool:
+    """`v` ở dạng theo repo. `git_global_keys_before` của chặng 2 đã là dict ({khoá git: băm}): rỗng hay có giá trị
+    chuỗi là dạng cũ."""
+    return isinstance(v, dict) and (_BEFORE[field] is str or (bool(v) and not any(isinstance(x, str) for x in v.values())))
+
+
+def before_of(h: dict, field: str, repo: str):
+    """Số đo lúc tạo run của `repo`, hay None khi không có. Dạng một giá trị chỉ thuộc về repo `primary`."""
+    v = h.get(field)
+    if _per_repo(field, v):
+        return v.get(repo)
+    return v if repo == h["primary"] else None
+
+
+def _before_ok(h: dict, field: str) -> bool:
+    v, one = h.get(field), _BEFORE[field]
+    if _per_repo(field, v):
+        return v.keys() <= h["repos"].keys() and all(x is None or isinstance(x, one) for x in v.values())
+    return v is None or isinstance(v, one)
+
+
 def _host_ok(h: object, chain: str) -> bool:
     """Khuôn của `host`. Sai một chỗ thì cả dòng sổ bỏ: `clean` xoá theo `run_dir`, không tin dòng sổ hỏng."""
     if not isinstance(h, dict) or not _abs(h.get("run_dir")) or Path(h["run_dir"]) != RUNS_ROOT / chain:
@@ -177,15 +209,14 @@ def _host_ok(h: object, chain: str) -> bool:
             and all(isinstance(n, str) and rundir._NAME.fullmatch(n) and isinstance(r, dict) and _abs(r.get("source"))
                     and isinstance(r.get("base"), str) and _HEX40.fullmatch(r["base"]) for n, r in repos.items())
             and all(isinstance(n, str) and isinstance(c, list) and len(c) == 2 and isinstance(c[0], str)
-                    and type(c[1]) is int and 1 <= c[1] <= 1800 for n, c in checks.items())
+                    and type(c[1]) is int and 1 <= c[1] <= 1800 and n in repos for n, c in checks.items())
             and _time(h.get("running_until")) and _time(h.get("started_at"))
             and (h.get("finalized_at") is None or _time(h["finalized_at"]))
             and (h.get("containers_before") is None
                  or (isinstance(h["containers_before"], list) and all(isinstance(x, str) for x in h["containers_before"])))
             and isinstance(h.get("source_before"), dict)
             and (h.get("final") is None or isinstance(h["final"], dict))
-            and (h.get("remote_refs_before") is None or isinstance(h["remote_refs_before"], str))
-            and (h.get("git_global_before") is None or isinstance(h["git_global_before"], str))
+            and all(_before_ok(h, f) for f in _BEFORE)
             and (h.get("acknowledged_at") is None or _time(h["acknowledged_at"])))
 
 

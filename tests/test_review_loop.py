@@ -696,6 +696,31 @@ def test_host_check_gets_its_own_timeout(wf, monkeypatch):
     assert wf.gate_timeouts == {"snapshot": 60, "check": 645, "finish": 60}   # vòng sửa 1: CHECK_EXTRA 45
 
 
+def test_host_lead_lists_every_worktree(wf, monkeypatch):
+    """Lời dẫn của người làm (mọi bước) liệt kê worktree theo mã CHUỖI, đánh dấu repo chính, và dặn đọc AGENTS.md,
+    CLAUDE.md của repo khác. Run một repo không có câu dặn đó."""
+    two = {**HOST, "repos": json.dumps({WS: A, "chalicelab-trading": A})}
+    _, calls = run(wf, monkeypatch, THREE, inputs=two, gate=gate_ok(repos=(WS, "chalicelab-trading")))
+    execs = [c for c in calls if c["provider"] == "claude_code"]
+    assert len(execs) == 3
+    for c in execs:
+        assert ("The run's worktrees (commit into these only):\n"
+                "- ~/Documents/chalicelab-runs/t1/chalicelab-workspace (primary, you start here)\n"
+                "- ~/Documents/chalicelab-runs/t1/chalicelab-trading\n") in c["prompt"]
+        assert "AGENTS.md and CLAUDE.md" in c["prompt"]
+    _, calls = run(wf, monkeypatch, THREE, inputs={**HOST, "continue_of": "wf-0", "branch": "agent/wf-0"},
+                   gate=gate_ok())
+    p = calls[0]["prompt"]
+    assert "- ~/Documents/chalicelab-runs/wf-0/chalicelab-workspace (primary, you start here)\n" in p
+    assert "chalicelab-runs/t1/" not in p and "AGENTS.md and CLAUDE.md" not in p
+    three = {**HOST, "repos": json.dumps({"chalicelab-admin": A, WS: A, "chalicelab-trading": A})}   # repo chính ở giữa
+    _, calls = run(wf, monkeypatch, THREE, inputs=three,
+                   gate=gate_ok(repos=("chalicelab-admin", WS, "chalicelab-trading")))
+    assert ("- ~/Documents/chalicelab-runs/t1/chalicelab-admin\n"
+            "- ~/Documents/chalicelab-runs/t1/chalicelab-workspace (primary, you start here)\n"
+            "- ~/Documents/chalicelab-runs/t1/chalicelab-trading\n") in calls[0]["prompt"]
+
+
 def test_host_continuation_lead_uses_state_pin_not_git(wf, monkeypatch):
     pin = json.dumps({"chalicelab-workspace": {"head": "b" * 40, "dirty": 2, "digest": "sha256:" + "0" * 64}})
     _, calls = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"],
@@ -1023,6 +1048,15 @@ def test_host_unverified_finish_never_approves(wf, monkeypatch):                
     for g in (bad_base, no_row, gate_ok(final={"repos": "x"})):
         out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST, gate=g)
         assert out["status"] == "escalated:unverified"
+    pair = (WS, "chalicelab-trading")                          # chỉ hàng của repo phụ sai gốc: cũng chưa kiểm được
+    def second_bad(job, **kw):
+        r = gate_ok(repos=pair)(job, **kw)
+        if job == "finish":
+            r["repos"]["chalicelab-trading"]["base"] = "c" * 40
+        return r
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"],
+                 inputs={**HOST, "repos": json.dumps(dict.fromkeys(pair, A))}, gate=second_bad)
+    assert out["status"] == "escalated:unverified" and out["agent_instruction_files"] is None
     out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST,
                  gate=gate_ok(final={"kept_reason": "the run stopped with a question for the user"}))
     assert out["status"] == "approved"                        # lý do giữ khác: đầu nhánh vẫn đã kiểm
@@ -1037,7 +1071,8 @@ def test_host_agent_files_unknown_is_none_never_empty(wf, monkeypatch, rows):   
 
 def test_host_agent_files_from_every_repo_and_safety_keys(wf, monkeypatch):          # R02-R05
     two = {**HOST, "repos": json.dumps({WS: A, "chalicelab-trading": A}), "checks": ""}
-    base = gate_ok(repos=(WS, "chalicelab-trading"), final={"remote_refs_changed": True, "warnings": ["w"],
+    refs = {WS: False, "chalicelab-trading": None}              # chặng 3: theo repo, đi qua hộp nguyên vẹn
+    base = gate_ok(repos=(WS, "chalicelab-trading"), final={"remote_refs_changed": refs, "warnings": ["w"],
                                                             "kept_reason": "r"})
 
     def g(job, **kw):
@@ -1047,7 +1082,7 @@ def test_host_agent_files_from_every_repo_and_safety_keys(wf, monkeypatch):     
         return r
     out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=two, gate=g)
     assert out["agent_instruction_files"] == ["chalicelab-trading/CLAUDE.md", f"{WS}/AGENTS.md"]
-    assert (out["remote_refs_changed"], out["warnings"], out["kept_reason"]) == (True, ["w"], "r")
+    assert (out["remote_refs_changed"], out["warnings"], out["kept_reason"]) == (refs, ["w"], "r")
     out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=two,
                  gate=gate_ok(repos=(WS, "chalicelab-trading")))
     assert out["agent_instruction_files"] == [f"{WS}/AGENTS.md"]    # repo không đổi tệp nào: danh sách rỗng là biết
@@ -1279,15 +1314,22 @@ def test_an_unreadable_name_list_reads_unknown(wf, monkeypatch):                
     assert "(names only): unknown; not exported: symbolic links unknown, submodules unknown" in p and "[]" not in p
 
 
-def test_reviewer_uncommitted_names_are_capped(wf, monkeypatch):
+@pytest.mark.parametrize("n, total, names, links", [(199, "199 uncommitted files", "149 more", "179 more"),
+                                                     (200, "200+ uncommitted files", "150+ more", "180+ more")])
+def test_reviewer_uncommitted_names_are_capped(wf, monkeypatch, n, total, names, links):
+    """Cổng gửi tối đa 200 tên mỗi danh sách và không nói có cắt không: chạm trần thì lời dặn không được nêu số đó như
+    tổng."""
     def g(job, **kw):
         r = gate_ok()(job, **kw)
         if job == "snapshot":
-            r["repos"][WS]["uncommitted"] = [f"f{i}.py" for i in range(200)]
+            r["repos"][WS]["uncommitted"] = [f"f{i}.py" for i in range(n)]
+            r["repos"][WS]["symlinks"] = [f"l{i}" for i in range(n)]
         return r
     _, calls = run(wf, monkeypatch, ["VERDICT: APPROVE", "VERDICT: APPROVE"], inputs=HOST, gate=g)
     p = calls[-1]["prompt"]
-    assert "200 uncommitted files" in p and "f49.py" in p and "f50.py" not in p and "150 more" in p
+    assert f"changed; {total} in the worktree" in p and "f49.py" in p and "f50.py" not in p
+    assert f", and {names};" in p and f", and {links}, submodules" in p
+    assert "a line [cut] lists only the newest commits" in p and "a plus sign" in p
 
 
 def test_k_snapshot_carries_the_review_step(wf, monkeypatch):                              # S03
@@ -1389,10 +1431,11 @@ def test_k_gate_client_refuses_a_reply_cut_before_its_newline(wf, monkeypatch): 
 
 
 def test_gate_constants_cover_the_gate_worst_case(wf):
-    from agent_bridge import finalize, hostexec, options
+    from agent_bridge import finalize, hostexec, options, rundir
     # check của cổng: chờ khoá chuỗi + lệnh + KILL_GRACE + 1 giây đọc nốt + một nhịp pump 0,5 giây
     assert wf.CHECK_EXTRA >= hostexec.CLAIM_WAIT + hostexec.KILL_GRACE + 1.0 + 0.5
     assert wf.CHECK_TIMEOUT_MAX == options.CHECK_TIMEOUT_MAX and wf.KEPT_RUNNING == finalize.KEPT_RUNNING
+    assert wf.LIST_MAX == rundir.LIST_MAX
 
 
 # ---------------------------------------------------------------- Task 12: dấu xung đột với luật (mục 17.1)

@@ -62,7 +62,7 @@ import sys
 import termios
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from agent_bridge import cao, finalize, gateway, options, rundir, runs
@@ -168,11 +168,13 @@ def _value_ok(flag: str, value: str, terminal_id: str, model: str, effort: str) 
 
 
 def build_argv(argv: list[str], *, claude: Path, prompt_copy: Path, terminal_id: str, model: str,
-               effort: str) -> list[str]:
+               effort: str, add_dirs: Sequence[Path] = ()) -> list[str]:
     """Argv của phiên người làm, dựng lại từ argv CAO gửi qua hộp. Chỉ nhận từng cặp cờ-giá trị trong danh sách cho
     phép, mỗi cờ một lần; `--permission-mode auto` bắt buộc. Thiếu `--session-id` thì cổng tự sinh. Đường dẫn lời nhắc
     luôn là bản chép của cổng, `--settings` luôn là `SETTINGS_JSON`. `--model`/`--effort`, nếu có, phải đúng bằng
-    `model`/`effort` đã duyệt (`executor_model`/`executor_effort` trong sổ); đã duyệt rỗng thì cờ đó bị từ chối."""
+    `model`/`effort` đã duyệt (`executor_model`/`executor_effort` trong sổ); đã duyệt rỗng thì cờ đó bị từ chối.
+    `add_dirs` là các worktree ngoài repo chính, do cổng lấy từ sổ (hộp gửi `--add-dir` thì bị từ chối như cờ lạ).
+    Cờ này nhận nhiều giá trị nên đứng cuối cùng: không gì được nối sau nó."""
     if not isinstance(terminal_id, str) or not TERMINAL.fullmatch(terminal_id):
         raise Refused("terminal not allowed")
     if not isinstance(argv, list) or not all(isinstance(a, str) for a in argv):
@@ -197,7 +199,10 @@ def build_argv(argv: list[str], *, claude: Path, prompt_copy: Path, terminal_id:
     for flag in ("--model", "--effort"):
         if flag in seen:
             out += [flag, seen[flag]]
-    return out + ["--append-system-prompt-file", str(prompt_copy), "--settings", SETTINGS_JSON]
+    out += ["--append-system-prompt-file", str(prompt_copy), "--settings", SETTINGS_JSON]
+    for d in add_dirs:
+        out += ["--add-dir", str(d)]
+    return out
 
 
 def deliver_level(entry: object) -> str:
@@ -398,13 +403,39 @@ def _swap(item: str, new_fd: int, review_fd: int, priv: int, trash: list[str]) -
             trash.append(old)
 
 
+def _drop_others(review_fd: int, keep: set[str], priv: int, trash: list[str]) -> None:
+    """Dời mọi mục của `review/` ngoài `keep` sang PRIVATE (rename không đi theo symlink). Dời hết những gì dời được
+    rồi mới báo mục không dời được: tên các mục đó vào sổ cổng (`log_extra`), không vào câu trả lời cho hộp."""
+    stuck = []
+    for item in os.listdir(review_fd):
+        if item in keep:
+            continue
+        old = f"old-{secrets.token_hex(8)}"
+        try:
+            os.rename(item, old, src_dir_fd=review_fd, dst_dir_fd=priv)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            stuck.append(item)
+        else:
+            trash.append(old)
+    if stuck:
+        e = Refused("an old review copy could not be removed")
+        e.log_extra = {"entry": runs.plain_line(", ".join(stuck))[:200]}
+        raise e
+
+
 def snapshot(entry: dict, ws_dir: Path) -> dict:
     """Ghi `review/<repo>/` (nội dung đúng commit đầu nhánh run), `review/<repo>.diff` (base..head, tối đa `DIFF_MAX`
-    byte rồi dòng `[cut]`) và `review/<repo>.commits` cho mọi repo của run.
+    byte rồi dòng `[cut]`) và `review/<repo>.commits` (tối đa `rundir.LIST_MAX` commit mới nhất; chạm trần thì thêm dòng
+    `[cut]`: có thể còn nữa) cho mọi repo của run.
 
     Mọi thứ được dựng trong `PRIVATE/<run>.d/export-<ngẫu nhiên>` trước; chỉ khi cả bộ dựng xong mới đổi chỗ vào
     `review/`: bản cũ đổi tên sang PRIVATE (rename không đi theo symlink: một symlink chỉ bị dời đi) rồi mới bị xoá ở
-    đó, bản mới đổi tên vào chỗ (R28). Hỏng hay quá trần giữa chừng: `review/` như cũ, bản dựng dở bị xoá."""
+    đó, bản mới đổi tên vào chỗ (R28). Hỏng hay quá trần giữa chừng: `review/` như cũ, bản dựng dở bị xoá.
+
+    Sau khi bản mới đã vào chỗ, mọi mục khác trong `review/` (bản của repo ngoài run này) cũng dời đi như vậy. Mục
+    không dời được thì việc hỏng: người soát không được đọc nó như bản hiện tại."""
     host, run_id = entry["host"], entry["run_id"]
     if not isinstance(entry.get("workspace"), str) or not rundir._NAME.fullmatch(entry["workspace"]):
         raise Refused("the workspace directory is not safe")
@@ -413,10 +444,10 @@ def snapshot(entry: dict, ws_dir: Path) -> dict:
     for name, spec in host["repos"].items():
         row, source = table[name], Path(spec["source"])
         if row["head"] is None:
-            raise Refused("the run branch is missing")
+            raise Refused(f"the run branch is missing in {name}")
         files, size = _tree_size(source, row["head"])
         if files > SNAPSHOT_MAX_FILES or size > SNAPSHOT_MAX_BYTES:
-            raise Refused("snapshot too large")
+            raise Refused(f"snapshot too large in {name}")
         plan.append((name, source, row))
     priv = _run_private(run_id)
     work = f"export-{secrets.token_hex(8)}"
@@ -442,6 +473,8 @@ def snapshot(entry: dict, ws_dir: Path) -> dict:
                 changed = _git_out(source, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only",
                                    "-z", base, head)
                 commits = [runs.plain_line(c) for c in row["commits"]]
+                if len(commits) >= rundir.LIST_MAX:
+                    commits.append("[cut]")
                 _write_new(wfd, f"{name}.commits", "".join(c + "\n" for c in commits).encode())
                 repos[name] = {"base": base, "head": head,
                                "files_changed": sum(1 for f in changed.split(b"\0") if f),
@@ -450,9 +483,10 @@ def snapshot(entry: dict, ws_dir: Path) -> dict:
                                "submodules": [runs.plain_line(f) for f in exported["submodules"]][:rundir.LIST_MAX]}
             rfd = _review_fd(ws_dir)
             try:
-                for name, _, _ in plan:
-                    for item in (name, f"{name}.diff", f"{name}.commits"):
-                        _swap(item, wfd, rfd, priv, trash)
+                mine = [item for name, _, _ in plan for item in (name, f"{name}.diff", f"{name}.commits")]
+                for item in mine:
+                    _swap(item, wfd, rfd, priv, trash)
+                _drop_others(rfd, set(mine), priv, trash)
             finally:
                 os.close(rfd)
         finally:
@@ -905,8 +939,11 @@ def run_claude(conn: socket.socket, header: dict, entry: dict, *, now: Callable[
     run_id = entry["run_id"]
     prompt_dir = PRIVATE / f"{run_id}.d"
     approved = entry.get("inputs") if isinstance(entry.get("inputs"), dict) else {}
+    host = entry["host"]     # repo và thư mục run không đổi sau khi ghi sổ, nên đọc trước khoá là đủ
+    others = [Path(host["run_dir"]) / n for n in sorted(host["repos"]) if n != host["primary"]]
     full = build_argv(argv, claude=binary, prompt_copy=prompt_dir / f"{terminal}.prompt", terminal_id=terminal,
-                      model=str(approved.get("executor_model") or ""), effort=str(approved.get("executor_effort") or ""))
+                      model=str(approved.get("executor_model") or ""), effort=str(approved.get("executor_effort") or ""),
+                      add_dirs=others)
     with finalize.chain_lock(entry["chain"], CLAIM_WAIT) as got:
         if not got:
             raise Refused("another executor session of this run is still alive")
@@ -1072,7 +1109,7 @@ def serve(conn: socket.socket, *, now: Callable[[], float] = time.time) -> int:
                     gateway._warn_github(run_id)
             rc = 0
     except Refused as e:
-        extra["error_class"] = "Refused"
+        extra.update(getattr(e, "log_extra", {}), error_class="Refused")
         _send_error(conn, job, str(e))
     except Exception as e:      # noqa: BLE001 — lỗi nội bộ: chữ của nó không ra khỏi cổng, kể cả vào sổ
         extra["error_class"] = type(e).__name__

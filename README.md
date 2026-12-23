@@ -180,7 +180,7 @@ MCP gateway (outside the sandbox, same machine)
 | `get_agent_conversation` | no | What an agent wrote in a step (for a timed-out step with no transcript yet, its live screen), or in an `ask_agent` conversation (paginated) |
 | `cancel_workflow` | yes | Stop a running workflow |
 | `get_git_diff`, `read_workspace_file` | no | Read the repository, in a sandbox that sees only that workspace (box mode; host: see Host mode) |
-| `get_execution_evidence` | no | Check-command exit code, verdict and commit per round, outbound connections (box mode). A host run has no `sandbox_egress`; it has the gate's job log, GitHub activity on the primary repository (`github_writes_seen`) and the executor's own commands (`commands`, self-reported; see [Host mode](#host-mode-stage-2-the-executor-is-not-isolated)) |
+| `get_execution_evidence` | no | Check-command exit code, verdict and commit per round, outbound connections (box mode). A host run has no `sandbox_egress`; it has the gate's job log, GitHub activity on each repository of the run (`github_writes_seen`) and the executor's own commands (`commands`, self-reported; see [Host mode](#host-mode-stage-2-the-executor-is-not-isolated)) |
 | `ask_agent`, `send_agent_message` | yes | Ask the read-only reviewer a question about a workspace |
 
 Deliberately **not** exposed: arbitrary commands, arbitrary directories, raw process or terminal control,
@@ -230,9 +230,9 @@ of a host workspace the branch and the pull request are on GitHub before anyone 
 Since stage 2 (December 2026) a workspace can have `"mode": "host"`. There **Claude Code does not run in the
 sandbox.** The `claude` wrapper in the sandbox hands each executor step to an exec gate outside it
 (`src/agent_bridge/hostexec.py`, a `systemd --user` socket), and the gate runs Claude Code on the machine, with the
-owner's own account, home directory and Claude sign-in, in a git worktree of a real repository on a branch
-`agent/<run id>`. CAO, tmux, the workflow script and the reviewer (Codex) stay in the sandbox. Stage 2 has one
-repository per host workspace and two delivery levels:
+owner's own account, home directory and Claude sign-in, in git worktrees of real repositories (one each) on a branch
+`agent/<run id>`. CAO, tmux, the workflow script and the reviewer (Codex) stay in the sandbox. A host workspace has
+1–8 repositories (since stage 3) and two delivery levels:
 
 | | `branch` (default) | `pr` |
 |---|---|---|
@@ -244,6 +244,15 @@ A level is a permission, not a step: no pull request is opened unless the object
 **You merge, on GitHub.** "Never merge" is a rule in the executor's instructions plus a check when the run closes, not a
 wall: the executor uses your full GitHub login. On 18 December 2026 the operator of this project accepted that and had
 the bridge's own command blocker removed.
+
+**Several repositories in one run (stage 3).** One run can change up to 8 repositories at once. Every repository gets
+its own worktree on the same branch name, `agent/<run id>`. The executor starts in the `primary` repository's worktree
+and the gate adds the other worktrees with `--add-dir`. The reviewer gets a review copy and a diff of every repository,
+a repository's own check command runs if it has one and the run committed there, and closing looks at each of them. If
+one repository cannot be fetched before the run, the whole run is refused. A repository whose branch has no commits and
+no uncommitted files at close loses its worktree and branch, unless the run keeps its worktrees, for example because it
+stopped to ask you a question. **No host run on more than one repository has been made for real yet**: this is covered
+by tests and by measurements (`docs/evidence/2026-12-22-stage3-measurements.md`).
 
 Read this before you enable it. Everything in [Security model](#security-model) is about the sandbox; for a host
 executor most of it does not hold:
@@ -261,6 +270,12 @@ executor most of it does not hold:
   write Claude's memory) is an instruction in the `claude_host_executor` profile, not enforced by the OS. Run directories get no folder-trust
   prompt, so `.claude/` hooks and settings committed in the repository load unseen and run with your rights.
   `NoNewPrivileges=yes` on the gate's unit stops `sudo` and setuid programs; it does not stop `docker` or `lxd`.
+- **More repositories, more committed configuration.** `--add-dir` gives the executor no right it did not have (it
+  already runs as the owner). The hooks, settings and `CLAUDE.md` that load by themselves are those of the primary
+  repository, but according to Claude Code's documentation an added directory also brings its `.claude/` skills,
+  commands and subagents, and the `enabledPlugins` and `extraKnownMarketplaces` keys of its settings (not measured
+  here). A plugin enabled that way can carry its own hooks and MCP servers, so do not assume hooks come from the primary
+  repository only. Read `.claude/` in every repository you list.
 - **The sandbox's unconfined parts are trusted for a host run.** cao-server, tmux, the `review_loop` script and the
   `claude` wrapper that calls the gate do not run under Landlock, they decide when an executor session starts, and what they type into it counts as typed by you, including a
   Claude Code shell-mode (`!`) command, which bypasses `auto`. The
@@ -286,23 +301,25 @@ executor most of it does not hold:
   `origin/main`, the workspace's `agent/<run>` branches, recorded base commits and full SHAs that are ancestors of
   those.
 
-What finalizing a run reports (`finish`, at the end of the run and at the machine): changes to the real checkout
+What finalizing a run reports (`finish`, at the end of the run and at the machine): changes to the real checkouts
 (`source_changed`), changed memory files (`memory_changed`), changed git config keys, new containers, changed refs on
-origin (expected at level `pr`), and:
+origin (expected at level `pr`), the pull requests of the run's branch with the CI of their head commit (`prs`), and the
+two items below. What concerns a repository is reported per repository. The GitHub calls of all repositories run at the
+same time under one time limit; a repository that does not answer in time reads as not checked.
 
-- **Two broken rules, looked for by code at both levels** (`violations`): a pull request of the run's branch is merged, or
-  is open with auto-merge enabled; or the head of origin's `main` is now a commit that the run's branch has or had. Either
-  one puts a warning in the result and holds the workspace's next host run until you run `finish`. If Telegram is
-  enrolled, you also get a message "CẢNH BÁO" when the run is closed; if it could not be sent, it is tried again the next time
-  the result is read, until you run `finish`.
-  It is found after the fact and nothing is undone. Not seen: merging a pull request from any other branch, anything on another
-  repository, a push to another branch, a run commit on `main` under a later commit, a commit on `main` that was made
-  outside the run's branch (a merge made on another local branch, for example), a merge after the run closed. Your
-  own merge of the run's pull request while the run is open also shows. A check that could not be made is reported as
-  not checked, never as clean.
-- **GitHub activity on the run's primary repository** (`github_writes_seen`): pull requests, issues, comments and push
+- **Two broken rules, looked for by code at both levels** (`violations`): a pull request of the run's branch is merged,
+  or is open with auto-merge enabled; or the head of origin's `main` is now a commit that the run's branch has or had.
+  Either one puts a warning in the result and holds the next host run on that workspace, or on another one that shares a
+  repository with it, until you run `finish`. If Telegram is enrolled, you also get a message "CẢNH BÁO" when the run is
+  closed; if it could not be sent, it is tried again the next time the result is read, until you run `finish`. It is
+  looked for in every repository of the run, found after the fact, and nothing is undone. Not seen: merging a pull
+  request from any other branch, anything on a repository outside the run, a push to another branch, a run commit on
+  `main` under a later commit, a commit on `main` that was made outside the run's branch (a merge made on another local
+  branch, for example), a merge after the run closed. Your own merge of the run's pull request while the run is open
+  also shows. A check that could not be made is reported as not checked, never as clean.
+- **GitHub activity on each repository of the run** (`github_writes_seen`): pull requests, issues, comments and push
   events by your account while the run was open, read with GET calls. It blocks nothing, can be late or incomplete,
-  includes what you did yourself, and leaves out other repositories, project boards and gists.
+  includes what you did yourself, and leaves out repositories outside the run, project boards and gists.
 - **The executor's commands** (`commands` in `get_execution_evidence`): **ChatGPT receives the last 500 tool calls** of
   the run (command, file path, URL, or search text, cut at 300 characters, with an error flag; no output). They come from the
   executor's own session transcript, which it can edit. Secrets are masked on a best-effort basis: **a short password
@@ -323,10 +340,12 @@ Other behaviour to know:
   book directory to reopen. The cost: the gateway then forgets that run (never finalized, its worktree and `agent/`
   branch no longer tracked), so inspect them by hand first. Before enabling host mode the first time, list the file
   names in `gateway/runs/` (names only, do not read them).
-- **A finished run that changed something you must look at** (the real checkout, a warning such as a merged pull request,
-  a changed global git config key, an unreadable branch table; at level `branch` also changed refs on origin) blocks the next host run of the
-  workspace until you run `finish <run id>` at the machine. A `git fetch` inside a run still moves your repository's
-  `refs/remotes/origin/*`, so that run reads as "source changed" and needs `finish`.
+- **A finished run that changed something you must look at** (the real checkout, a warning such as a merged pull
+  request, a changed global git config key, an unreadable branch table; at level `branch` also changed refs on origin)
+  blocks the next host run of the workspace, and of every other workspace that lists one of the same `source`
+  directories, until you run `finish <run id>` at the machine. The refusal names the run and its workspace. If one
+  repository made the branch table unreadable, `finish` and the result name that repository. A `git fetch` inside a run
+  still moves your repository's `refs/remotes/origin/*`, so that run reads as "source changed" and needs `finish`.
 - **After upgrading the bridge**, with no run active: run `hostexec_units.py install`, `sh deploy/setup.sh` (profiles) and
   the workflow script's `PUT` again, then restart the sandbox and the tunnel. A run recorded before the upgrade of
   18 December 2026 and closed after it reads "gitdir changed" and asks for `finish` once. Its push
@@ -371,27 +390,37 @@ python3 deploy/hostexec_units.py status    # socket "active (listening)", runnin
 ls -l STATE/exec/exec.sock                 # mode srw-------
 ```
 
-Add the workspace to `gateway.json` (one repository; `source` is the main checkout under `~/Documents`, the
+Add the workspace to `gateway.json` (1–8 repositories; `source` is the main checkout under `~/Documents`, the
 repository's folder name is its key) and create `STATE/workspaces/<name>/` as an empty directory (not a repository):
 
 ```json
 {"workspaces": {"<name>": {"mode": "host", "write": false, "max_deliver": "branch", "max_rounds": 2,
                           "step_timeout": 900, "primary": "<repo>",
-                          "repos": {"<repo>": {"source": "/home/<you>/Documents/<repo>", "check_cmd": "",
-                                               "check_timeout": 300}}}}}
+                          "repos": {"<repo>": {"source": "/home/<you>/Documents/<repo>",
+                                               "check_cmd": "python3 -B -m unittest -q", "check_timeout": 300},
+                                    "<other-repo>": {"source": "/home/<you>/Documents/<other-repo>",
+                                                     "check_cmd": "npm test", "check_timeout": 300}}}}}
 ```
+
+The sample has two repositories; up to 8 are allowed. `primary` is the directory the executor starts in, and the one
+whose `CLAUDE.md` and `.claude/` settings load by themselves (without the key, the first repository listed). Nothing is
+special about the primary at check or close time: each repository may have its own `check_cmd` (run only if that
+repository got new commits), and every repository is looked at when the run closes.
 
 `max_rounds` here is the default when ChatGPT does not choose, not a ceiling (the limits stay 1–5 rounds and 8,400
 seconds). An empty `check_cmd` runs no check. A check runs outside the sandbox with your rights, so the plan you
 approve (terminal and Telegram) shows each repository's check command and its timeout. The longest a host run can take is
 `(2 + 2r)(t + 30) + 60·(r + 2) + Σ(check timeout + 45) + 120` seconds (Σ over repositories with a check), still capped
-at 8,400: the defaults above (2 rounds, 900 s, a 300 s check) give 6,285 s; 3 rounds still fit, 4 do not.
+at 8,400: the sample above (2 rounds, 900 s, two 300 s checks) gives 6,630 s; 3 rounds (8,550 s) do not fit. With
+eight repositories that each have a 300 s check, even 2 rounds give 8,700 s and the gateway refuses to start: shorten
+the checks or the steps.
 
 Then restart the sandbox (it pins the new workspace's `.codex`/`.agents` and mounts the gate's directory), run
 `sh deploy/setup.sh` (installs `claude_host_executor` and its five effort variants), install the workflow script again
 (`PUT /workflows/review_loop`, see `README.vi.md`), and restart the tunnel; refresh the ChatGPT connection because the
 tool schema changed (`deliver`, `repo`, `ref`). Keep `"write": false` until you have read this section; turning it on
-is your decision. Each run creates `~/Documents/chalicelab-runs/<chain>/<repo>/`, a worktree on `agent/<run id>`.
+is your decision. Each run creates, for every repository, `~/Documents/chalicelab-runs/<chain>/<repo>/`, a worktree on
+`agent/<run id>`.
 
 **Turning on level `pr`:** edit `"max_deliver": "pr"` for that workspace in `gateway.json` yourself. It takes
 effect at the next call; no restart is needed. An agent never does this. From then on every new run of the workspace
@@ -411,11 +440,33 @@ Commands at the machine:
 | `python -m agent_bridge.gateway clean <run id>` / `clean --all` | Removes the run's worktrees and `agent/` branches, the gate's private folder for that run (`STATE/run/hostexec/<run id>.d`) and its command ledger (`STATE/run/commands/<run id>.json`); asks before deleting an unmerged branch (type `xoa`), never offers to delete a pushed one; lists, but does not touch, the run's entry in `~/.claude.json` and `~/.claude/projects/`. `clean --all` also lists folders in `~/Documents/chalicelab-runs/` that have no book row (the bridge failed between creating the worktree and writing the row) with the two git commands to remove them by hand; it deletes nothing there |
 | `python -m agent_bridge.gateway screen <run id> <step>` | Reads an executor step's screen at the machine (no gateway tool returns it) |
 
-**Rolling back:** make sure no host run is running (cancel it from ChatGPT or wait), remove the host workspace from
-`gateway.json` and restart the tunnel. While the new code is still there, finalize every host run: a dead,
-unfinalized run is only finalized by the next `start_workflow` (there will be none) or by `finish`, and `clean --all`
-skips unfinalized runs silently (`finish` on a `box` run only says there is no such host run). Re-run the loop until
-no `finish` refuses; for a run CAO still reports running, cancel it from ChatGPT or wait out its window:
+**Rolling back from stage 3 to stage 2** (host mode stays): stage 2 cannot read the run-book rows that stage 3 writes.
+One such row left in `gateway/runs/` makes it refuse every host run, `finish` exits with an error for that run and
+`clean` does not clean it.
+
+1. Make sure no host run is running (cancel it from ChatGPT or wait).
+2. While the new code is still there, `finish` every run and then clean, with the loop and the `clean --all` below.
+3. Move the rows that stage 3 wrote to a directory you keep. Stage 2 forgets those runs: a branch that `clean --all`
+   kept is then yours to delete, and their chains cannot be continued. Rows of stage 2 and of `box` runs stay:
+
+   ```bash
+   book="${BRIDGE_STATE:-$HOME/.local/share/chalicelab-agent-bridge}/gateway"
+   mkdir -p "$book/runs-stage3"
+   grep -lE '^  "remote_refs_before": \{' "$book"/runs/*.json | xargs -r -d '\n' mv -t "$book/runs-stage3/"
+   ```
+4. In `gateway.json`, leave one repository in every host workspace, and point `primary` at it (or drop the key): with
+   more, the stage 2 gateway does not start. In `workspaces/<name>/review/` of the state directory, delete the review
+   copies of the repositories you dropped (`<repo>/`, `<repo>.diff`, `<repo>.commits`): stage 2 does not remove them, and
+   its reviewer would read them.
+5. Check out the stage 2 commit (`d9a1436`), restart the sandbox and the tunnel, and install that commit's workflow
+   script (`PUT /workflows/review_loop`). The units and the profiles are the same in both stages. Then `clean --all` once
+   more: it names any row that stage 2 cannot read ("dòng sổ không đọc được"); move that file out too.
+
+**Rolling back host mode entirely:** make sure no host run is running (cancel it from ChatGPT or wait), remove the host
+workspace from `gateway.json` and restart the tunnel. While the new code is still there, finalize every host run: a
+dead, unfinalized run is only finalized by the next `start_workflow` (there will be none) or by `finish`, and
+`clean --all` skips unfinalized runs silently (`finish` on a `box` run only says there is no such host run). Re-run the
+loop until no `finish` refuses; for a run CAO still reports running, cancel it from ChatGPT or wait out its window:
 
 ```bash
 for f in "${BRIDGE_STATE:-$HOME/.local/share/chalicelab-agent-bridge}"/gateway/runs/*.json; do
@@ -444,10 +495,14 @@ Approval through Telegram buttons, one approval per run, the longest-run ceiling
 continuation (stage 1, December 2026) are covered by tests, with a fake Telegram; nothing has called the real
 Telegram yet. What was seen on ChatGPT, including the refusal to pass on a code on 11 December 2026, is recorded
 in `docs/evidence/2026-12-10-stage1-acceptance.md`. Stage 1 covers the sandboxed `box` workspaces only. Stage 2 (host mode, one repository) is covered by
-tests and by measurements taken before the code was written (`docs/evidence/2026-12-14-stage2-measurements.md`). A few
-real runs at level `branch` were made on 15–16 December 2026; its acceptance table is not finished. Level `pr`, the
-checks at close and the removal of the command blocker (18 December 2026) have been tested only against a fake GitHub:
-nobody has measured yet whether Claude Code's `auto` mode lets an unattended `git push` or `gh pr create` through. What follows was measured before stage 1:
+tests, by measurements taken before the code was written (`docs/evidence/2026-12-14-stage2-measurements.md`) and by real
+runs from 15 December 2026 on, including one at level `pr` on 19 December in which Claude Code's `auto` mode let an
+unattended `git push`, `gh pr create` and `gh issue comment` through
+(`docs/evidence/2026-12-14-stage2-acceptance.md`). Stage 3 (1–8 repositories in one run) is covered by tests and by
+measurements (`docs/evidence/2026-12-22-stage3-measurements.md`); no host run on several repositories has been made yet.
+The GitHub calls that look for merged pull requests and read CI were run read-only against real GitHub on 23 December
+2026; an open pull request with auto-merge enabled and a check still running were not seen there. What follows was
+measured before stage 1:
 
 - ChatGPT.com reached the gateway through the tunnel, asked the reviewer a question, and started three
   workflow runs on a throwaway repository. Each run needed the human approval, finished as `approved`, and
