@@ -1,12 +1,16 @@
-"""Luật thuần của nút Gộp (merge.py): không mạng, không trạng thái."""
+"""merge.py: luật thuần của nút Gộp, rồi đọc PR và hai lần ghi GitHub qua `gh` giả (không mạng, không trạng thái)."""
+import ast
 import copy
 import json
+import time
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
+from test_finalize import fake_gh
 
-from agent_bridge import merge
+from agent_bridge import finalize, merge
 
 H = "a1b2c3d4e5" + "0" * 30        # commit đang xét
 OTHER = "f6e7d8c9b0" + "1" * 30    # commit khác
@@ -316,3 +320,286 @@ def test_unstable_is_explained_by_ci(ci, mergeable, want):
 def test_repo_rules_rejects_patterns_that_never_match(pattern):
     with pytest.raises(ValueError):
         merge.repo_rules({"never": [pattern], "ci": True})
+
+
+# ---------------------------------------------------------------- đọc PR và hai lần ghi GitHub
+
+MERGE_SHA = "c" * 40
+BASE = "repos/o/n"
+SIX = [f"{BASE}/pulls/7", f"{BASE}/pulls/7/files?per_page=100", f"{BASE}/pulls/7/reviews?per_page=100",
+       f"{BASE}/issues/7/comments?per_page=100", f"{BASE}/commits/{H}/check-runs?per_page=100",
+       f"{BASE}/commits/{H}/status?per_page=100"]
+LIST = f"{BASE}/pulls?head=o:agent/r&state=all&per_page=100"
+
+
+def listed(n: int = 7, sha: str = H, state: str = "open", merged_at: str | None = None) -> dict:
+    """Một phần tử của danh sách PR của nhánh."""
+    return {"number": n, "state": state, "merged_at": merged_at, "auto_merge": None,
+            "html_url": f"https://github.com/o/n/pull/{n}", "head": {"ref": "agent/r", "sha": sha}}
+
+
+def api_pr(**kw) -> dict:
+    """`GET pulls/7` đúng hình dạng thật: PR chưa gộp vẫn có `merge_commit_sha` (commit gộp thử)."""
+    return {"number": 7, "html_url": "https://github.com/o/n/pull/7", "title": "Sửa tài liệu", "state": "open",
+            "merged": False, "merge_commit_sha": "d" * 40, "draft": False, "base": {"ref": "main"},
+            "head": {"ref": "agent/r", "sha": H, "repo": {"full_name": "o/n"}}, "auto_merge": None,
+            "mergeable": True, "mergeable_state": "clean", "changed_files": 1, "additions": 1, "deletions": 0} | kw
+
+
+def merged_pr(sha: str = H) -> dict:
+    return api_pr(state="closed", merged=True, merge_commit_sha=MERGE_SHA, mergeable=None, mergeable_state="unknown",
+                  head={"ref": "agent/r", "sha": sha, "repo": {"full_name": "o/n"}})
+
+
+def github(tmp_path, **kw):
+    return fake_gh(tmp_path, **{
+        "pulls": [listed()], "pr": api_pr(), "files": [{"filename": "docs/a.md", "status": "modified"}],
+        "checks": {H: [{"name": "test", "status": "completed", "conclusion": "success"}]},
+        "pr_comments": [receipt(H, 100)]} | kw)
+
+
+def paths(gh) -> list[str]:
+    return [c["argv"][-1] for c in gh.calls()]
+
+
+def test_read_facts(tmp_path):
+    gh = github(tmp_path)
+    facts = merge.read(CAND, gh=gh.path)
+    assert facts == {
+        "prs_open": 1,
+        "pr": {"number": 7, "url": "https://github.com/o/n/pull/7", "title": "Sửa tài liệu", "state": "open",
+               "merged": False, "merge_sha": None, "draft": False, "base": "main", "head_ref": "agent/r",
+               "head_sha": H, "head_repo": "o/n", "auto_merge": False, "mergeable": True, "mergeable_state": "clean",
+               "changed_files": 1, "additions": 1, "deletions": 0},
+        "files": [{"filename": "docs/a.md", "previous_filename": None}],
+        "ci": {"state": "success", "failed": []}, "statuses": {"state": "pending", "total": 0}, "codex": "clean"}
+    assert merge.blockers(CAND, facts, now=NIGHT) == {}
+    calls = paths(gh)
+    assert calls[0] == LIST and sorted(calls[1:]) == sorted(SIX)
+    assert all(c["argv"][:5] == ["api", "-X", "GET", "--hostname", "github.com"] and len(c["argv"]) == 6
+               for c in gh.calls())
+
+
+def test_read_uses_finalize_gh_at_call_time(tmp_path, monkeypatch):
+    monkeypatch.setattr(finalize, "GH", github(tmp_path).path)
+    assert merge.read(CAND)["codex"] == "clean"
+
+
+def test_read_runs_the_six_calls_at_once(tmp_path):
+    gh = github(tmp_path, sleep=1.0)
+    start = time.monotonic()
+    assert "error" not in merge.read(CAND, gh=gh.path)
+    assert time.monotonic() - start < 5          # nối tiếp thì hơn 7 giây
+
+
+def test_read_has_one_budget_for_all_calls(tmp_path, monkeypatch):
+    """Mỗi lời gọi 4 giây, dưới hạn riêng; cả lượt chỉ 6 giây, nên sáu lời gọi sau danh sách PR không kịp."""
+    monkeypatch.setattr(merge, "READ_BUDGET", 6)
+    start = time.monotonic()
+    facts = merge.read(CAND, gh=github(tmp_path, sleep=4.0).path)
+    assert set(facts) == {"error"} and time.monotonic() - start < 8
+
+
+def test_read_names_the_new_and_old_file_name_and_the_fork(tmp_path):
+    gh = github(tmp_path, files=[{"filename": "docs/x.py", "previous_filename": "src/orders/x.py"}],
+                pr=api_pr(head={"ref": "agent/r", "sha": H, "repo": None}, auto_merge={"merge_method": "merge"},
+                          title="a\nb\x1b" + "x" * 1000))
+    facts = merge.read(CAND, gh=gh.path)
+    assert facts["files"] == [{"filename": "docs/x.py", "previous_filename": "src/orders/x.py"}]
+    assert facts["pr"]["head_repo"] is None and facts["pr"]["auto_merge"] is True
+    title = facts["pr"]["title"]
+    assert "\n" not in title and "\x1b" not in title and len(title) <= 300
+
+
+@pytest.mark.parametrize("fail", ["pulls", "pr", "files", "pr_reviews", "pr_comments", "status"])
+def test_read_fails_closed_on_a_failed_call(tmp_path, fail):
+    facts = merge.read(CAND, gh=github(tmp_path, fail=[fail]).path)
+    assert set(facts) == {"error"}
+    assert "SECRETSTDERR" not in facts["error"] and "Not Found" not in facts["error"]
+    assert set(merge.blockers(CAND, facts, now=NIGHT)) == {"unreadable"}
+
+
+def test_read_fails_closed_when_check_runs_fail(tmp_path):
+    facts = merge.read(CAND, gh=github(tmp_path, fail=["checks"]).path)
+    assert set(merge.blockers(CAND, facts, now=NIGHT)) == {"unreadable"}
+
+
+def without(d: dict, key: str) -> dict:
+    return {k: v for k, v in d.items() if k != key}
+
+
+@pytest.mark.parametrize("kw", [
+    {"raw": {"pr": "{hỏng"}}, {"raw": {"pr": "[]"}},
+    *[{"pr": without(api_pr(), key)} for key in api_pr() if key != "merge_commit_sha"],
+    {"pr": api_pr(number=8)}, {"pr": api_pr(state="lạ")}, {"pr": api_pr(merged=None)},
+    {"pr": api_pr(draft=0)}, {"pr": api_pr(base={})}, {"pr": api_pr(mergeable="true")},
+    {"pr": api_pr(mergeable_state=None)}, {"pr": api_pr(changed_files=True)}, {"pr": api_pr(title=None)},
+    {"pr": api_pr(html_url="javascript:x")}, {"pr": api_pr(head={"ref": "agent/r", "sha": H})},
+    {"pr": api_pr(head={"ref": "agent/r", "sha": "x", "repo": None})},
+    {"pr": merged_pr() | {"merge_commit_sha": None}},
+    {"raw": {"files": '{"message": "x"}'}}, {"files": [{"filename": 3}]}, {"files": [{}]},
+    {"files": [{"filename": "a", "previous_filename": 3}]},
+    {"raw": {"pr_reviews": "{}"}}, {"raw": {"pr_comments": "[1]"}},
+    {"pr_reviews": [review(OTHER, 1)] * 100}, {"pr_comments": [receipt(H, 100)] * 100},
+    {"raw": {"status": "[]"}}, {"status": {"state": "success"}}, {"status": {"state": 1, "total_count": 0}},
+    {"status": {"state": "success", "total_count": True}},
+    {"pulls": [listed(i, state="closed") for i in range(1, 101)]},
+])
+def test_read_fails_closed_on_a_strange_answer(tmp_path, kw):
+    assert set(merge.read(CAND, gh=github(tmp_path, **kw).path)) == {"error"}
+
+
+def test_read_leaves_a_full_file_page_to_blockers(tmp_path):
+    files = [{"filename": f"docs/{i}.md"} for i in range(100)]
+    facts = merge.read(CAND, gh=github(tmp_path, files=files, pr=api_pr(changed_files=101)).path)
+    assert set(merge.blockers(CAND, facts, now=NIGHT)) == {"files_incomplete"}
+
+
+def test_read_never_raises(tmp_path):
+    gh = github(tmp_path)
+    for cand in ({}, CAND | {"head": None}, CAND | {"head": "../.."}, CAND | {"owner": ".."}):
+        assert set(merge.read(cand, gh=gh.path)) == {"error"}
+    assert gh.calls() == []
+    assert set(merge.read(CAND, gh=str(tmp_path / "no-such-gh"))) == {"error"}
+
+
+@pytest.mark.parametrize("pulls, code", [([listed(7), listed(8)], "pr_shape"), ([], "no_pr"),
+                                         ([listed(state="closed", sha=OTHER)], "no_pr")])
+def test_read_without_one_open_pr_reads_only_the_list(tmp_path, pulls, code):
+    gh = github(tmp_path, pulls=pulls)
+    facts = merge.read(CAND, gh=gh.path)
+    assert facts["pr"] is None and set(merge.blockers(CAND, facts, now=NIGHT)) == {code}
+    assert paths(gh) == [LIST]
+
+
+def test_read_a_closed_pr_reads_only_that_pr(tmp_path):
+    """PR đã gộp thắng PR bị đóng cùng đầu nhánh."""
+    at = "2026-12-01T00:00:00Z"
+    gh = github(tmp_path, pulls=[listed(9, state="closed"), listed(7, state="closed", merged_at=at)], pr=merged_pr())
+    facts = merge.read(CAND, gh=gh.path)
+    assert facts["prs_open"] == 0 and facts["pr"]["merged"] is True and facts["pr"]["merge_sha"] == MERGE_SHA
+    assert paths(gh) == [LIST, f"{BASE}/pulls/7"]
+
+
+def test_read_returns_a_pr_closed_between_the_two_reads(tmp_path):
+    facts = merge.read(CAND, gh=github(tmp_path, pr=api_pr(state="closed")).path)
+    assert facts["prs_open"] == 1 and facts["pr"]["state"] == "closed"
+
+
+def test_ping_is_literal(tmp_path):
+    gh = github(tmp_path, write={"code": 0, "out": "{}"})
+    assert merge.ping_codex(CAND, 7, gh=gh.path) is True
+    assert [[gh.path, *c["argv"]] for c in gh.calls()] == [
+        [gh.path, "api", "-X", "POST", "--hostname", "github.com", "repos/o/n/issues/7/comments", "-f",
+         "body=@codex review"]]
+
+
+def test_ping_failure_is_false(tmp_path, monkeypatch):
+    assert merge.ping_codex(CAND, 7, gh=github(tmp_path).path) is False
+    assert merge.ping_codex(CAND, 7, gh=str(tmp_path / "no-such-gh")) is False
+
+
+BAD_TARGETS = [(CAND | {"owner": ".."}, 7), (CAND | {"name": "n/pulls"}, 7), (CAND, 0), (CAND, -1), (CAND, True),
+               (CAND, "7"), ({}, 7)]
+
+
+@pytest.mark.parametrize("cand, number", BAD_TARGETS)
+def test_no_write_on_a_bad_target(tmp_path, cand, number):
+    gh = github(tmp_path, write={"code": 0})
+    assert merge.ping_codex(cand, number, gh=gh.path) is False
+    assert merge.merge_pr(cand, number, gh=gh.path)[0] == "refused"
+    assert gh.calls() == []
+
+
+def test_merge_argv(tmp_path):
+    gh = github(tmp_path, write={"code": 0, "out": "{}", "pr": merged_pr()})
+    assert merge.merge_pr(CAND, 7, gh=gh.path) == ("merged", MERGE_SHA)
+    put, reread = [c["argv"] for c in gh.calls()]
+    assert put == ["api", "-X", "PUT", "--hostname", "github.com", "repos/o/n/pulls/7/merge", "-f", f"sha={H}",
+                   "-f", "merge_method=merge"]
+    assert reread == ["api", "-X", "GET", "--hostname", "github.com", "repos/o/n/pulls/7"]
+
+
+@pytest.mark.parametrize("head", ["", H[:39], H + "0", "main", H.upper(), None])
+def test_merge_needs_a_full_commit(tmp_path, head):
+    gh = github(tmp_path, write={"code": 0})
+    assert merge.merge_pr(CAND | {"head": head}, 7, gh=gh.path)[0] == "refused"
+    assert gh.calls() == []
+
+
+def answer(status: str, message: str = "Head branch was modified. Review and try the merge again.") -> dict:
+    return {"code": 1, "out": json.dumps({"message": message, "status": status})}
+
+
+@pytest.mark.parametrize("status", ["409", "405"])
+def test_merge_refused(tmp_path, status):
+    what, why = merge.merge_pr(CAND, 7, gh=github(tmp_path, write=answer(status)).path)
+    assert what == "refused" and status in why and "Head branch was modified" in why
+    assert "SECRETSTDERR" not in why
+
+
+def test_merge_refusal_text_is_cleaned_and_cut(tmp_path):
+    gh = github(tmp_path, write=answer("405", "a\nb\x1b" + "x" * 5000))
+    why = merge.merge_pr(CAND, 7, gh=gh.path)[1]
+    assert "\n" not in why and "\x1b" not in why and len(why) < 250
+
+
+@pytest.mark.parametrize("write", [
+    {"code": 0, "out": "{}"}, {"code": 1}, {"code": 1, "out": "<html>"}, {"code": 1, "out": "[]"},
+    answer("502"), {"code": 1, "out": json.dumps({"status": 409})}])
+def test_merge_without_a_clear_refusal_is_unknown(tmp_path, write):
+    """PR đọc lại còn mở mà GitHub không nói từ chối: lệnh gộp có thể còn đang chạy bên đó."""
+    assert merge.merge_pr(CAND, 7, gh=github(tmp_path, write=write).path) == ("unknown", "")
+
+
+def test_merge_answer_lost_but_merged(tmp_path, monkeypatch):
+    monkeypatch.setattr(merge, "MERGE_TIMEOUT", 1)
+    gh = github(tmp_path, write={"code": 0, "sleep": 5, "pr": merged_pr()})
+    start = time.monotonic()
+    assert merge.merge_pr(CAND, 7, gh=gh.path) == ("merged", MERGE_SHA)
+    assert time.monotonic() - start < 4
+    assert [c["argv"][2] for c in gh.calls()] == ["PUT", "GET"]     # không gửi lệnh gộp lần hai
+
+
+def test_unmerged_pull_request_has_a_test_merge_commit(tmp_path):
+    gh = github(tmp_path, write=answer("405"), pr=api_pr(merge_commit_sha=MERGE_SHA))
+    what, why = merge.merge_pr(CAND, 7, gh=gh.path)
+    assert what == "refused" and MERGE_SHA not in why
+    assert merge.read(CAND, gh=gh.path)["pr"]["merge_sha"] is None
+
+
+def test_merged_at_another_head_is_not_our_merge(tmp_path):
+    gh = github(tmp_path, write={"code": 0, "pr": merged_pr(OTHER)})
+    what, why = merge.merge_pr(CAND, 7, gh=gh.path)
+    assert what == "refused" and MERGE_SHA not in why
+
+
+@pytest.mark.parametrize("write", [{"code": 0, "sleep": 5}, {"code": 0}, answer("409")])
+def test_merge_unknown(tmp_path, monkeypatch, write):
+    monkeypatch.setattr(merge, "MERGE_TIMEOUT", 1)
+    assert merge.merge_pr(CAND, 7, gh=github(tmp_path, write=write, fail=["pr"]).path) == ("unknown", "")
+
+
+def gh_api_argvs(tree: ast.AST) -> list[list]:
+    """Mọi danh sách hay bộ viết thẳng trong mã có phần tử "api": một lời gọi `gh api`."""
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.List | ast.Tuple):
+            parts = [e.value if isinstance(e, ast.Constant) else None for e in node.elts]
+            if "api" in parts:
+                found.append(parts)
+    return found
+
+
+def test_only_merge_module_writes():
+    src = Path(__file__).parents[1] / "src"
+    methods = {}
+    for path in src.rglob("*.py"):
+        for parts in gh_api_argvs(ast.parse(path.read_text())):
+            assert "-X" in parts, f"{path.name}: `gh api` không nói phương thức thì có thể thành POST"
+            method = parts[parts.index("-X") + 1]
+            methods.setdefault(path.name, []).append(method)
+            if method == "GET":
+                assert not {"-f", "-F", "--field", "--raw-field", "--input", "--method"} & set(parts), path.name
+    assert sorted(methods.pop("merge.py")) == ["POST", "PUT"]
+    assert methods and all(m == "GET" for found in methods.values() for m in found)

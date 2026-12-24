@@ -1,4 +1,5 @@
-"""Nút Gộp trên Telegram: luật quyết định một PR đã đủ điều kiện gộp chưa. Ở đây chưa có mạng, chưa có trạng thái.
+"""Nút Gộp trên Telegram: luật quyết định một PR đã đủ điều kiện gộp chưa, đọc PR, và hai lần ghi GitHub duy nhất
+của cầu nối (gọi Codex, gộp đúng một commit). Ở đây chưa có trạng thái.
 
 Mọi thứ đọc từ GitHub là dữ liệu không tin được: thiếu, lạ hay sai dạng thì không bao giờ đọc thành đạt."""
 from __future__ import annotations
@@ -6,11 +7,13 @@ from __future__ import annotations
 import json
 import math
 import re
+import time as clock
+from collections.abc import Mapping
 from datetime import datetime, time, timedelta
 from fnmatch import fnmatchcase
 from zoneinfo import ZoneInfo
 
-from agent_bridge import runs
+from agent_bridge import finalize, parallel, rundir, runs
 
 ALWAYS_NEVER = (".github/*",)          # PR sửa CI của chính nó thì "CI xanh" vô nghĩa
 TRADING_REPO = "chalicelab-trading"    # tên repo trên GitHub, không phải tên trong cấu hình
@@ -25,6 +28,8 @@ TELL_AFTER = {
     "files_incomplete": 0, "conflict": 0, "not_mergeable": 10 * 60, "ci_failed": 0, "ci_pending": 60 * 60,
     "ci_missing": 10 * 60, "codex_findings": 0, "codex_limit": 0, "codex_waiting": 30 * 60,
 }
+READ_BUDGET = 25        # giây cho mọi lời gọi đọc của một PR, chạy song song
+MERGE_TIMEOUT = 30
 
 _NEVER_MAX = 100
 _DETAIL_MAX = 300
@@ -205,3 +210,169 @@ def blockers(cand: dict, facts: dict, *, now: float) -> dict[str, str]:
     if codex != "clean":
         out[{"findings": "codex_findings", "limit": "codex_limit"}.get(codex, "codex_waiting")] = ""
     return out
+
+
+# ---------------------------------------------------------------- GitHub: đọc một PR
+
+def _repo_path(cand: dict, number: int = 1) -> str | None:
+    """`repos/<chủ>/<tên>` khi mọi thứ đi vào đường dẫn đều hợp lệ; không thì None và không gọi gì."""
+    owner, name = cand.get("owner"), cand.get("name")
+    ok = finalize._repo_ok(owner, name) and type(number) is int and number > 0
+    return f"repos/{owner}/{name}" if ok else None
+
+
+def _is_commit(sha: object) -> bool:
+    return isinstance(sha, str) and bool(rundir._HEX40.fullmatch(sha))
+
+
+def _need(ok: bool) -> None:
+    if not ok:
+        raise finalize.BadAnswer()
+
+
+def _pr(answer: object, number: int) -> dict:
+    """`PR` từ `GET pulls/<number>`. Thiếu trường hay sai dạng thì ném. `merge_commit_sha` chỉ được đọc khi đã gộp:
+    PR chưa gộp cũng có, đó là commit gộp thử của GitHub."""
+    _need(isinstance(answer, dict))
+    head, base, merged = answer["head"], answer["base"], answer["merged"]
+    repo, auto, mergeable = head["repo"], answer["auto_merge"], answer["mergeable"]
+    full = None if repo is None else repo["full_name"]
+    texts = (answer["title"], base["ref"], head["ref"], answer["mergeable_state"], *(() if repo is None else (full,)))
+    counts = [answer[k] for k in ("changed_files", "additions", "deletions")]
+    url, sha, state, draft = finalize._url(answer["html_url"]), head["sha"], answer["state"], answer["draft"]
+    _need(type(answer["number"]) is int and answer["number"] == number and url is not None and _is_commit(sha)
+          and state in ("open", "closed") and isinstance(merged, bool) and isinstance(draft, bool)
+          and isinstance(mergeable, bool | None) and all(isinstance(t, str) for t in texts)
+          and all(type(n) is int and n >= 0 for n in counts))
+    merge_sha = answer["merge_commit_sha"] if merged else None
+    _need(not merged or _is_commit(merge_sha))
+    return {"number": number, "url": url, "title": _clean(answer["title"]), "state": state, "merged": merged,
+            "merge_sha": merge_sha, "draft": draft, "base": _clean(base["ref"]), "head_ref": _clean(head["ref"]),
+            "head_sha": sha, "head_repo": None if full is None else _clean(full), "auto_merge": auto is not None,
+            "mergeable": mergeable, "mergeable_state": _clean(answer["mergeable_state"]),
+            "changed_files": counts[0], "additions": counts[1], "deletions": counts[2]}
+
+
+def _files(answer: object) -> list[dict]:
+    """Tên để nguyên văn (luật cấm so trên đó). Trang đầy để `blockers` xử: số đọc được khác `changed_files`."""
+    out = [{"filename": f.get("filename"), "previous_filename": f.get("previous_filename")}
+           for f in finalize._elements(answer)]
+    _need(all(isinstance(f["filename"], str) and isinstance(f["previous_filename"], str | None) for f in out))
+    return out
+
+
+def _whole_page(answer: object) -> list[dict]:
+    """Góp ý và bình luận chỉ đọc một trang: trang đầy là có thể còn dấu mới hơn chưa thấy."""
+    out = finalize._elements(answer)
+    _need(len(out) < finalize.GITHUB_PAGE)
+    return out
+
+
+def _statuses(answer: object) -> dict:
+    _need(isinstance(answer, dict) and isinstance(answer.get("state"), str)
+          and type(answer.get("total_count")) is int and answer["total_count"] >= 0)
+    return {"state": _clean(answer["state"]), "total": answer["total_count"]}
+
+
+def read(cand: dict, *, gh: str | None = None, env: Mapping | None = None) -> dict:
+    """`facts` cho `blockers`: tìm PR của nhánh, rồi sáu lời gọi GET cùng lúc, tất cả trong READ_BUDGET giây. Chỉ một
+    PR đã đóng (đầu đúng commit đang xét) thì chỉ đọc PR đó. Không bao giờ ném: hỏng thì `{"error": ...}`."""
+    try:
+        return _read(cand, finalize.GH if gh is None else gh, env)
+    except Exception as e:  # noqa: BLE001 — câu trả lời là dữ liệu lạ: mọi lỗi là "không đọc được"
+        return {"error": f"đọc GitHub hỏng ({type(e).__name__})"}
+
+
+def _read(cand: dict, gh: str, env: Mapping | None) -> dict:
+    deadline = clock.monotonic() + READ_BUDGET
+    base, head = _repo_path(cand), cand["head"]
+    if base is None or not _is_commit(head):
+        return {"error": "tên repo hay commit của nhánh không hợp lệ"}
+    rule, prs = finalize.branch_prs(cand["owner"], cand["name"], cand["branch"], gh=gh, env=env,
+                                    timeout=finalize.GITHUB_TIMEOUT, budget=READ_BUDGET)
+    if prs is None:
+        return {"error": f"không đọc được danh sách PR của nhánh ({rule['reason']})"}
+    opened = [p for p in prs if p["state"] == "open"]
+    facts = {"prs_open": len(opened), "pr": None, "files": [], "ci": {"state": "unknown", "failed": []},
+             "statuses": {"state": "unknown", "total": 0}, "codex": "none"}
+    # PR đang mở, hay PR đã đóng có đầu đúng commit này (đã gộp trước, rồi số lớn trước)
+    same = opened or sorted((p for p in prs if p["head_sha"] == head), key=lambda p: p["merged_at"] is None)
+    if len(opened) > 1 or not same:
+        return facts
+    number, genv, page = same[0]["number"], finalize._gh_env(env), f"?per_page={finalize.GITHUB_PAGE}"
+
+    def get(path: str, parse):
+        return parse(finalize._gh_get(path, gh, finalize.GITHUB_TIMEOUT, deadline, genv))
+
+    calls = {"PR": lambda: get(f"{base}/pulls/{number}", lambda a: _pr(a, number))}
+    if opened:
+        calls |= {
+            "danh sách tệp": lambda: get(f"{base}/pulls/{number}/files{page}", _files),
+            "góp ý": lambda: get(f"{base}/pulls/{number}/reviews{page}", _whole_page),
+            "bình luận": lambda: get(f"{base}/issues/{number}/comments{page}", _whole_page),
+            "CI": lambda: finalize.check_runs(cand["owner"], cand["name"], head, gh=gh, env=env,
+                                              timeout=finalize.GITHUB_TIMEOUT, budget=deadline - clock.monotonic()),
+            "commit status": lambda: get(f"{base}/commits/{head}/status{page}", _statuses)}
+    got = parallel.each(calls, lambda what: calls[what](), deadline=deadline + finalize.ROUND_MARGIN)
+    for what, value in got.items():
+        if isinstance(value, BaseException):
+            return {"error": f"đọc {what} hỏng ({type(value).__name__})"}
+    if not opened:
+        return facts | {"pr": got["PR"]}
+    return facts | {"pr": got["PR"], "files": got["danh sách tệp"], "ci": got["CI"], "statuses": got["commit status"],
+                    "codex": codex_verdict(head, got["bình luận"], got["góp ý"], since=cand["since"])}
+
+
+# ---------------------------------------------------------------- GitHub: hai lần ghi duy nhất của cầu nối
+
+def ping_codex(cand: dict, number: int, *, gh: str | None = None, env: Mapping | None = None) -> bool:
+    """Bình luận đúng chữ `@codex review`. `-f` gửi nguyên văn; `-F` sẽ hiểu `@` là tên tệp."""
+    base = _repo_path(cand, number)
+    if base is None:
+        return False
+    argv = [finalize.GH if gh is None else gh, "api", "-X", "POST", "--hostname", "github.com",
+            f"{base}/issues/{number}/comments", "-f", "body=@codex review"]
+    try:
+        return finalize._gh_run(argv, finalize.GITHUB_TIMEOUT, finalize._gh_env(env))[0] == 0
+    except Exception:  # noqa: BLE001 — không gửi được thì người gọi thử lại hay báo Linh
+        return False
+
+
+def merge_pr(cand: dict, number: int, *, gh: str | None = None, env: Mapping | None = None) -> tuple[str, str]:
+    """Gộp PR đúng ở commit `cand["head"]` (`sha=`: GitHub từ chối khi đầu PR đã đổi). ("merged", commit gộp) |
+    ("refused", lý do ngắn) | ("unknown", ""). Gửi một lần, rồi luôn đọc lại PR và tin PR, không tin mã thoát."""
+    base, head = _repo_path(cand, number), cand.get("head")
+    if base is None or not _is_commit(head):
+        return "refused", "tên repo, số PR hay commit không hợp lệ"
+    gh, genv = finalize.GH if gh is None else gh, finalize._gh_env(env)
+    argv = [gh, "api", "-X", "PUT", "--hostname", "github.com", f"{base}/pulls/{number}/merge", "-f", f"sha={head}",
+            "-f", "merge_method=merge"]
+    try:
+        code, out = finalize._gh_run(argv, MERGE_TIMEOUT, genv)
+    except Exception:  # noqa: BLE001 — quá hạn hay hỏng: lệnh có thể đã tới GitHub, đọc lại mới biết
+        code, out = None, b""
+    try:
+        deadline = clock.monotonic() + finalize.GITHUB_TIMEOUT
+        pr = _pr(finalize._gh_get(f"{base}/pulls/{number}", gh, finalize.GITHUB_TIMEOUT, deadline, genv), number)
+    except Exception:  # noqa: BLE001
+        return "unknown", ""
+    if pr["merged"]:
+        return (("merged", pr["merge_sha"]) if pr["head_sha"] == head
+                else ("refused", "PR đã được gộp ở một commit khác"))
+    why = _refusal(code, out)
+    return ("refused", why) if why else ("unknown", "")
+
+
+def _refusal(code: int | None, out: bytes) -> str:
+    """Lý do GitHub từ chối (mã 4xx trong thân trả lời); "" khi không có câu từ chối rõ: mất mạng, 5xx, hay lời gọi
+    báo thành công mà PR còn mở. Khi đó chưa biết lệnh gộp có còn chạy bên GitHub hay không."""
+    if not code:
+        return ""
+    try:
+        answer = json.loads(out)
+        status, message = answer["status"], answer.get("message")
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return ""
+    if not isinstance(status, str) or not re.fullmatch(r"4[0-9]{2}", status):
+        return ""
+    return f"GitHub trả {status}" + (f": {_clean(message)[:150]}" if isinstance(message, str) else "")
