@@ -122,7 +122,8 @@ def plan_text(ref: str, show: dict) -> str:
         f"cả run dài nhất khoảng {s['worst_case_minutes']} phút",
     ]
     if s["continue_run"]:
-        lines += [f"Nối tiếp run {s['continue_run']}", "", "Câu hỏi của người làm:", s["question"], "",
+        who = "cầu nối" if s.get("question_by_bridge") else "người làm"     # tệp chờ duyệt cũ không có cờ này
+        lines += [f"Nối tiếp run {s['continue_run']}", "", f"Câu hỏi của {who}:", s["question"], "",
                   "Câu trả lời (ChatGPT chuyển):", s["answer"]]
     if s["abandons"]:
         lines += ["", f"Run mới này bỏ dở câu hỏi đang mở của run {s['abandons']}."]

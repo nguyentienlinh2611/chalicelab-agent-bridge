@@ -137,6 +137,13 @@ def test_plan_text_continuation_shows_question_and_answer():
     assert text.index("bỏ dở") < text.index("Mục tiêu:")
 
 
+def test_plan_text_says_when_the_bridge_asked():
+    show = {**SHOW, "continue_run": "wf-20261212-101010-abcd", "question": "Pull request #7 …", "answer": "Sửa."}
+    asked, by_bridge = telegram.plan_text(REF, show), telegram.plan_text(REF, {**show, "question_by_bridge": True})
+    assert "Câu hỏi của người làm:\nPull request #7" in asked            # tệp chờ duyệt cũ không có cờ
+    assert by_bridge == asked.replace("Câu hỏi của người làm:", "Câu hỏi của cầu nối:")
+
+
 HOST = {**SHOW, "head": "", "uncommitted_files": 0, "mode": "host", "deliver": "branch",
         "repos": [{"name": "chalicelab-workspace", "base": "d" * 40, "uncommitted": 0, "head": ""}]}
 
