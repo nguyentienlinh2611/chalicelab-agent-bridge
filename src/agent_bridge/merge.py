@@ -1,5 +1,6 @@
 """Nút Gộp trên Telegram: luật quyết định một PR đã đủ điều kiện gộp chưa, đọc PR, hai lần ghi GitHub duy nhất của
-cầu nối (gọi Codex, gộp đúng một commit), và bản ghi của từng PR cùng lượt xem lại (`tick`).
+cầu nối (gọi Codex, gộp đúng một commit), bản ghi của từng PR cùng lượt xem lại (`tick`), và lần bấm (`press`,
+`decline`). Không bấm thì không gộp: chỉ `press` gọi `merge_pr`, chỉ `approver.handle` gọi `press`.
 
 Mọi thứ đọc từ GitHub là dữ liệu không tin được: thiếu, lạ hay sai dạng thì không bao giờ đọc thành đạt.
 
@@ -547,6 +548,27 @@ def _where(rec: dict) -> str:
             "declined": "bạn đã chọn không gộp."}[state]
 
 
+def press_text(out: str, rec: dict) -> str:
+    """Câu trả lời cho một lần bấm Gộp hay Không gộp. `rec` rỗng khi không còn bản ghi."""
+    again = "Nút sẽ được gửi lại khi đủ điều kiện."
+    if out == "merged":
+        return merged_text(rec)
+    if out == "blocked":
+        return f"{notice_text(rec, rec['why'])}\n{again}"
+    who = f"{_called(rec)} của {rec['name']}" if rec else "PR này"
+    if out == "already" or (out == "gone" and rec.get("state") == "declined"):
+        return f"{who}: {_where(rec)}"
+    return {
+        "refused": f"Không gộp được {who}: {rec.get('detail', '').rstrip('.')}. {again}",
+        "unknown": f"{who}: chưa biết đã gộp hay chưa, tôi sẽ xem lại rồi báo bạn.",
+        "busy": f"{who} đang được gộp từ một lần bấm trước. Tôi sẽ báo kết quả.",
+        "declined": f"Đã ghi: không gộp {who} ở commit {rec.get('head', '')[:10]}. Tôi không gửi lại nút cho commit "
+                    "này; muốn gộp thì bạn gộp trên GitHub.",
+        "gone": f"Nút của {who} không còn hiệu lực: run đã có lượt mới, đã được dọn hay đã chốt quá {WATCH_DAYS} ngày, "
+                "hoặc cấu hình không còn cho gộp repo này bằng nút. Muốn gộp thì bạn gộp trên GitHub.",
+    }[out]      # kết quả lạ: KeyError, không bao giờ nói "đã gộp"
+
+
 def offer_text(cand: dict, facts: dict, others: list[dict]) -> str:
     """Chữ của tin có nút. `others`: bản ghi các PR khác của cùng run; repo đã đổi mà không có nút nằm ở `cand`."""
     pr, names, agent = facts["pr"], [f["filename"] for f in facts["files"]], cand["agent_files"]
@@ -671,3 +693,74 @@ def _offer(cand: dict, facts: dict, cands: list[dict], root: Path, now: float, o
     if sent:        # gửi trước, ghi sau: chết ở giữa thì chỉ gửi trùng một tin, không mất nút
         _save(root, rec, now, state="offered", offered_at=now, next_at=now + PACE_SLOW)
     note("merge_offer", rec, t0, None if sent else "not sent")
+
+
+# ---------------------------------------------------------------- lần bấm của Linh
+
+_PAST = {"declined": "gone", "merged": "already", "closed": "already", "merging": "busy"}
+
+
+def _claim(root: Path, ref: str, now: float, **fields) -> tuple[str | None, dict]:
+    """Đổi bản ghi còn `waiting` hay `offered`: (None, bản ghi mới), hoặc (vì sao không đổi được, bản ghi). Thua một
+    lượt xem hay một lần bấm khác thì đọc lại rồi xét lại."""
+    while rec := load(root, ref):
+        if rec["state"] in _PAST:
+            return _PAST[rec["state"]], rec
+        if new := _save(root, rec, now, **fields):
+            return None, new
+    return "gone", {}
+
+
+def press(ref: str, find: Callable[[str], dict | None], *, root: Path, now: Callable[[], float],
+          gh: str | None = None) -> tuple[str, dict]:
+    """Linh bấm Gộp. `find(ref)` đọc lại cấu hình và sổ để tìm ứng viên; giành bản ghi (`merging`) rồi mới đọc PR, xét
+    lại mọi luật theo giờ lúc này, và chỉ gộp khi không còn mã nào, kể cả các mã không rút nút (KEEP_OFFER).
+    ("merged" | "blocked" | "refused" | "unknown" | "busy" | "already" | "gone", bản ghi). Bản ghi trả về có thể thêm
+    `detail` (câu từ chối của GitHub, cho Linh) và `cause` (tên máy của lỗi, chỉ cho sổ kiểm toán)."""
+    cand = find(ref)
+    if cand is None:
+        return "gone", load(root, ref) or {}
+    at = now()
+    out, rec = _claim(root, ref, at, state="merging", merging_at=at)
+    if out is not None:
+        return out, rec
+
+    def settle(**fields) -> dict:
+        """Ghi kết quả. Không ghi được (lượt xem đã đổi bản ghi, đĩa hỏng) thì Linh vẫn phải nhận đúng kết quả."""
+        try:
+            new = _save(root, rec, now(), **fields)
+        except Exception as e:  # noqa: BLE001
+            print(f"merge: {ref}: {type(e).__name__}", file=sys.stderr, flush=True)
+            new = None
+        return new or {**rec, **fields}
+
+    seen: dict = {}
+    try:
+        facts = read(cand, gh=gh)
+        if (pr := facts.get("pr")) is not None:
+            seen = {"number": pr["number"], "url": pr["url"]}
+        why = blockers(cand, facts, now=now())
+        if not why and abs(now() - at) > STUCK:     # máy ngủ giữa chừng: dữ kiện cũ, và `tick` đã coi lần bấm là chết
+            why = {"unreadable": "đọc quá lâu"}
+    except Exception as e:  # noqa: BLE001 — chưa gọi API gộp: về `waiting`, Linh vẫn được trả lời
+        facts, why = {"cause": type(e).__name__}, {"unreadable": "lỗi khi đọc"}
+    if why:
+        new = {**seen, "state": "waiting", "why": why}
+        rec = settle(**new, next_at=_next({**rec, **new}, now()))
+        return "blocked", {**rec, **({"cause": facts["cause"]} if "cause" in facts else {})}
+    try:
+        out, detail = merge_pr(cand, seen["number"], gh=gh)
+    except Exception as e:  # noqa: BLE001 — lệnh gộp có thể đã tới GitHub: để `merging`, `tick` đọc lại PR
+        return "unknown", {**rec, **seen, "cause": type(e).__name__}
+    if out == "merged":
+        return out, settle(**seen, state="merged", why={}, since={}, merged_sha=detail)
+    if out == "refused":
+        new = {**seen, "state": "waiting", "why": {}, "since": {}}
+        return out, {**settle(**new, next_at=_next({**rec, **new}, now())), "detail": detail}
+    return "unknown", {**rec, **seen}
+
+
+def decline(ref: str, *, root: Path, now: float) -> str:
+    """Linh bấm Không gộp: commit này không có nút nữa. "declined" | "already" | "busy" | "gone"."""
+    out, rec = _claim(root, ref, now, state="declined")
+    return "declined" if rec.get("state") == "declined" else out
