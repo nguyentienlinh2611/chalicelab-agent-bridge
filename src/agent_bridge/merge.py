@@ -4,6 +4,7 @@ Mọi thứ đọc từ GitHub là dữ liệu không tin được: thiếu, l�
 from __future__ import annotations
 
 import json
+import math
 import re
 from datetime import datetime, time, timedelta
 from fnmatch import fnmatchcase
@@ -39,13 +40,13 @@ def repo_rules(v: object) -> dict | None:
     if v is None:
         return None
     if not isinstance(v, dict) or set(v) != {"never", "ci"}:
-        raise ValueError('"merge" phải có đúng hai khoá "never" và "ci"')
+        raise ValueError('merge must have exactly the keys "never" and "ci"')
     never = v["never"]
     if (not isinstance(never, list) or len(never) > _NEVER_MAX
             or not all(isinstance(p, str) and p and not p.startswith("/") for p in never)):
-        raise ValueError(f'"merge.never" phải là tối đa {_NEVER_MAX} mẫu đường dẫn không rỗng, không bắt đầu bằng "/"')
+        raise ValueError(f'merge.never must be a list of at most {_NEVER_MAX} non-empty path patterns not starting with "/"')
     if not isinstance(v["ci"], bool):
-        raise ValueError('"merge.ci" phải là true hoặc false')
+        raise ValueError("merge.ci must be true or false")
     return v
 
 
@@ -108,11 +109,17 @@ def _comment_mark(head: str, c: dict) -> tuple[object, str | None]:
 
 
 def codex_verdict(head: str, comments: list, reviews: list, *, since: float) -> str:
-    """"clean" | "findings" | "running" | "limit" | "none" cho commit `head`, chỉ tính dấu từ `since`."""
+    """"clean" | "findings" | "running" | "limit" | "none" cho commit `head`, chỉ tính dấu từ `since`. Góp ý không đọc
+    được giờ thì coi là mới nhất: bỏ nó là để một tin sạch cũ hơn thắng."""
     marks = [_comment_mark(head, c) for c in comments if _from_codex(c)]
-    marks += [(r.get("submitted_at"), "findings") for r in reviews if _from_codex(r) and r.get("commit_id") == head]
     found = [(at, _RANK[kind], kind) for text, kind in marks
              if kind and (at := _epoch(text)) is not None and at >= since]
+    for r in reviews:
+        if _from_codex(r) and r.get("commit_id") == head:
+            at = _epoch(r.get("submitted_at"))
+            at = math.inf if at is None else at
+            if at >= since:
+                found.append((at, _RANK["findings"], "findings"))
     # "đang chạy" chỉ dùng khi chưa có phán quyết; "hết lượt" chỉ thắng khi mới hơn
     pool = ([m for m in found if m[2] in ("clean", "findings")] or [m for m in found if m[2] == "running"])
     pool += [m for m in found if m[2] == "limit"]

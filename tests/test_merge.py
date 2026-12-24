@@ -66,6 +66,11 @@ CASES = [
      [state(H, 100, status="running", findings=None)], [review(H, 50)], "findings"),
     ("hết lượt rồi đang chạy lại", [limit(50), state(H, 100, status="running", findings=None)], [], "running"),
     ("trạng thái của commit khác", [state(OTHER, 100, status="completed", findings=False)], [], "none"),
+    ("góp ý không đọc được giờ thắng mọi tin sạch",
+     [receipt(H, 100)], [review(H, 50) | {"submitted_at": "hôm qua"}], "findings"),
+    ("góp ý thiếu giờ, có hết lượt mới hơn", [limit(100)], [review(H, 50) | {"submitted_at": None}], "findings"),
+    ("góp ý không đọc được giờ của commit khác", [receipt(H, 100)],
+     [review(OTHER, 50) | {"submitted_at": "hôm qua"}], "clean"),
     ("completed mà không nói có góp ý hay không", [state(H, 100, status="completed", findings=None)], [], "none"),
 ]
 
@@ -84,6 +89,10 @@ def test_codex_verdict_drops_malformed_entries():
            comment(marker + '{"code_review": 3} -->', 100), comment(marker + "[" * 100_000 + " -->", 100)]
     assert merge.codex_verdict(H, bad, bad, since=T0) == "none"
     assert merge.codex_verdict(H, bad + [receipt(H, 100)], bad, since=T0) == "clean"
+    # tin sạch, đang chạy, hết lượt mà không đọc được giờ thì bỏ
+    untimed = [c | {"created_at": "x", "updated_at": "x"}
+               for c in (receipt(H, 100), state(H, 100, status="running", findings=None), limit(100))]
+    assert merge.codex_verdict(H, untimed, [], since=T0) == "none"
 
 
 def test_repo_rules():
