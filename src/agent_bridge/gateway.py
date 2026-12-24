@@ -835,7 +835,8 @@ def list_workspaces() -> dict:
     the run's own branch, open and edit a pull request from it, comment on issues and pull requests, create and edit
     issues and update the project board, when the objective or a criterion asks for it; merge means pr plus one
     pull request into main for each repository the run changed; no level lets a run merge,
-    merging is always the user's own step), default_rounds, and open_questions (every chain that stopped with a
+    merging is always the user's own step), merge_button (the repos for which the server may offer the user a Merge
+    button in Telegram after an approved run at level merge; empty when none), default_rounds, and open_questions (every chain that stopped with a
     question; any of them can be continued)."""
     out = []
     for name, cfg in sorted(_config().items()):
@@ -847,6 +848,8 @@ def list_workspaces() -> dict:
                 continue    # gateway không khởi động với cấu hình hỏng; sửa tệp sau đó thì chỉ bỏ workspace này
             out.append({"name": name, "mode": "host", "repos": list(h["repos"]), "primary": h["primary"],
                         "max_deliver": h["max_deliver"],
+                        "merge_button": sorted(n for n, r in h["repos"].items() if r["merge"] is not None)
+                        if h["max_deliver"] == "merge" else [],     # chỉ tên: mẫu cấm và `ci` ở lại máy
                         "default_rounds": h["default_rounds"], "workflows_enabled": bool(cfg.get("write")),
                         "step_timeout": _timeout_range(cfg), "open_questions": _open_questions(name)})
         elif NAME.fullmatch(name) and not _is_host(cfg) and not path.is_symlink() and (path / ".git").is_dir():
@@ -1803,6 +1806,78 @@ def merge_candidates(now: float) -> list[dict]:
     return out
 
 
+def _merge_states(entry: dict | None) -> dict | None:
+    """{repo: (trạng thái, bản ghi hay None, commit đầu nhánh)} của nút Gộp cho mọi repo của một run; None khi run không
+    ở mức `merge` hay chưa chốt. Chỉ ứng viên của chính run này mới còn nút (`waiting`, `offered`); repo khác chỉ lấy
+    lại bản ghi cùng chuỗi, cùng commit mà lần bấm hay GitHub đã đụng tới (`merge._PAST`). Ném khi không đọc được cấu
+    hình hay bản ghi: người gọi nói là không biết."""
+    if (entry is None or entry.get("mode") != "host" or entry["inputs"].get("deliver") != "merge"
+            or entry["host"].get("finalized_at") is None):
+        return None
+    h, table = entry["host"], (entry["host"].get("final") or {}).get("repos")
+    table = table if isinstance(table, dict) else {}
+    with contextlib.suppress(FileNotFoundError):    # `glob` trong `of_chain` nuốt lỗi: thư mục hỏng trông như rỗng
+        os.listdir(MERGES)
+    records = merge.of_chain(MERGES, entry["chain"])
+    refs = {c["repo"]: c["ref"] for c in merge_candidates(_now()) if c["run_id"] == entry["run_id"]}
+    out = {}
+    for name, spec in h["repos"].items():
+        row = table.get(name)
+        head = row.get("head") if isinstance(row, dict) else None
+        if head == spec["base"]:
+            state, rec = "unchanged", None
+        elif name in refs:
+            rec = next((r for r in records if r["ref"] == refs[name]), None)
+            state = rec["state"] if rec else "waiting"
+        else:
+            rec = next((r for r in reversed(records)
+                        if r["repo"] == name and r["head"] == head and r["state"] in merge._PAST), None)
+            state = rec["state"] if rec else "no_button"
+        out[name] = (state, rec, head)
+    return out
+
+
+def _merge_result(run_id: str, entry: dict | None) -> dict | None:
+    """Khối `merge` của `get_workflow_result`, chỉ từ sổ run và bản ghi của cầu nối. Không chi tiết, không `ref` (đó là
+    dữ liệu nút), không đường dẫn. Hỏng ở đâu cũng là None, không làm hỏng cả kết quả."""
+    try:
+        states = _merge_states(entry)
+        if states is None:
+            return None
+        approved, out = _approved_heads(run_id), {}
+        for name, (state, rec, head) in states.items():
+            r, sha = rec or {}, (rec or {}).get("merged_sha")
+            out[name] = {
+                "pr": r.get("number"), "url": r.get("url"), "state": state,
+                "waiting_for": sorted(r.get("why", {})) if state in ("waiting", "offered") else [],
+                "reviewed_commit": head if state not in ("unchanged", "no_button") and approved.get(name) == head
+                else None,
+                "merged_commit": sha,
+                "merged_by": "bridge" if state == "merged" else "outside" if state == "closed" and sha else None}
+        return out
+    except Exception as e:  # noqa: BLE001 — chỉ tên lớp; None nghĩa là không biết
+        print(f"merge: {run_id}: {type(e).__name__}", file=sys.stderr, flush=True)
+        return None
+
+
+def _merge_lines(entry: dict) -> list[str]:
+    """Mỗi repo một dòng của `finish`: nút Gộp đang ở đâu (lần xem sau cùng của luồng xem lại)."""
+    try:
+        states = _merge_states(entry)
+    except Exception as e:  # noqa: BLE001
+        return [f"Nút Gộp: không đọc được trạng thái ({type(e).__name__})."]
+    out = []
+    for name, (state, rec, _) in (states or {}).items():
+        if state == "unchanged":
+            out.append(f"Nút Gộp, repo {name}: không có commit mới, không có gì để gộp.")
+        elif state == "no_button":
+            out.append(f"Nút Gộp, repo {name}: không có nút cho repo này; cần gộp thì bạn gộp trên GitHub.")
+        else:       # chưa có bản ghi: `_where` nói "chưa xem được"
+            rec = rec or {"state": state, "next_at": None, "number": None}
+            out.append(f"Nút Gộp, repo {name}, {merge._called(rec)}: {merge._where(rec)}")
+    return out
+
+
 def _step_order(step: dict) -> tuple:
     sid = step.get("id", "")
     if sid == "propose":
@@ -1882,7 +1957,22 @@ def get_workflow_result(*, run_id: str) -> dict:
     entry per repository; repositories outside the run, project boards and gists are not checked, so an empty list
     never means nothing was written. A run closed by an older server has one value for violations,
     github_writes_seen and remote_refs_changed instead of one per repository: it is about its main repository only,
-    and prs is null for the whole run."""
+    and prs is null for the whole run.
+    result.merge says, for each repository of a finished run at delivery level merge, where the merge of its pull
+    request stands: pr, url, state, waiting_for, reviewed_commit (the commit the reviewer approved), merged_commit and
+    merged_by (bridge: the user pressed the button; outside: merged on GitHub). state is unchanged (the run committed
+    nothing there), no_button (the server offers no button for it), waiting (not yet mergeable by button), offered
+    (the user has the button), merging (pressed, not confirmed yet), merged, declined (the user chose not to merge) or
+    closed (merged outside the bridge when merged_commit is set, else closed without merging). waiting_for lists short
+    codes for what still blocks it, to explain to the user in their language: needs_ack (the user must first look at
+    the run on the server), unreadable (GitHub could not be read completely), no_pr (no open pull request from the
+    run's branch), pr_shape (more than one pull request, a draft, not into main, from a fork or with auto-merge),
+    head_moved (the pull request head is not the reviewed commit), forbidden_path (it changes files the button may not
+    merge), files_incomplete (not all changed files could be listed), conflict, not_mergeable (GitHub has not said it
+    can be merged), ci_failed, ci_pending, ci_missing (checks expected, none ran), codex_findings (the Codex review on
+    GitHub has comments), codex_limit (Codex is out of review quota), codex_waiting (Codex has not finished), and
+    market_open (trading hours). Only the user can merge: the button is in Telegram and no tool can press it.
+    merge is null when the run is not at level merge or not closed yet, and also when it could not be read."""
     r, res = _run(run_id), _result_file(run_id)
     host, entry = _book_entry(run_id, r)
     final = (entry["host"].get("final") if entry is not None and entry.get("mode") == "host" else None) \
@@ -1956,6 +2046,7 @@ def get_workflow_result(*, run_id: str) -> dict:
     closed = shown.pop("terminal_closed", None)   # nhãn từ hộp: chỉ nhận đúng các giá trị kịch bản ghi
     if isinstance(closed, str) and TERMINAL_CLOSED.fullmatch(closed):
         shown["terminal_closed"] = closed
+    shown["merge"] = _merge_result(run_id, entry)     # luôn đè: trường cùng tên của hộp không bao giờ ra ngoài
     return {"run_id": run_id, "state": r.get("state"), "result": _clean(shown), **_needs_input(run_id, res),
             **_policy_conflict(res), **tail, **extra}
 
@@ -2654,7 +2745,7 @@ def _final_lines(e: dict) -> list[str]:
     out += [f"Bản ghi phiên: {x}" for x in f.get("sessions") or []]
     if isinstance(f.get("ledger_error"), str) and f["ledger_error"]:
         out.append(f"Không ghi được sổ lệnh của run ({_line(f['ledger_error'])}).")
-    return out
+    return out + _merge_lines(e)
 
 
 def _clean_ask(target: str):

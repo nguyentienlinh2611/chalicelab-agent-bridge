@@ -2905,7 +2905,7 @@ def test_list_workspaces_host_entry(host_state):
     out = gateway.list_workspaces()
     by = {w["name"]: w for w in out["workspaces"]}
     assert by["cl"] == {"name": "cl", "mode": "host", "repos": [WS], "primary": WS, "max_deliver": "branch",
-                        "default_rounds": 2,
+                        "default_rounds": 2, "merge_button": [],
                         "workflows_enabled": True, "step_timeout": {"default": 900, "min": 120, "max": 900},
                         "open_questions": []}
     assert by["demo"]["mode"] == "box" and "repos" not in by["demo"]
@@ -5668,3 +5668,180 @@ def test_clean_at_the_terminal_drops_the_merge_records(merge_run, monkeypatch, c
     m.hs.clock.now += 86400
     assert gateway._human(["clean", m.id]) == 0
     assert merge.of_chain(gateway.MERGES, m.id) == [] and gateway.merge_candidates(m.hs.clock.now) == []
+
+
+# ---------------------------------------------------------------- kết quả, list_workspaces và finish của nút Gộp
+
+PR_URL = "https://github.com/acme/x/pull/5"
+MERGE_SHA = "a" * 40
+BOXED = {WS: {"state": "merged", "merged_by": "bridge", "merged_commit": "b" * 40}}     # hộp tự ghi: không bao giờ ra
+NOTHING = {"pr": None, "url": None, "reviewed_commit": None, "merged_commit": None, "merged_by": None,
+           "waiting_for": []}
+
+
+def records(m, **by_repo):
+    """Bản ghi nút của hai ứng viên, do `tick` tạo, rồi đặt đè các trường `by_repo[repo]` (`ws`, `trading`)."""
+    cands = gateway.merge_candidates(m.hs.clock.now)
+    merge.tick(cands, root=gateway.MERGES, now=m.hs.clock.now, offer=lambda r, t: True, say=lambda t: True)
+    for c, key in zip(cands, ("ws", "trading")):
+        path = gateway.MERGES / f"{c['ref']}.json"
+        _edit(path, lambda d: d.update(by_repo.get(key, {})))
+        assert merge.load(gateway.MERGES, c["ref"]) is not None
+
+
+def boxed_result(m, heads=None):
+    result(m.id, status="approved", mode="host", merge=BOXED,
+           log=[{"step": "review-1", "heads": heads or m.heads, "verdict": "APPROVE"}])
+
+
+def merge_block(m):
+    return gateway.get_workflow_result(run_id=m.id)["result"]["merge"]
+
+
+def done(state, sha=MERGE_SHA):
+    return {"state": state, "number": 5, "url": PR_URL, "merged_sha": sha, "why": {}, "since": {}}
+
+
+def test_result_has_reviewed_and_merged_commit(merge_run):
+    """H15: commit đã soát và commit đã gộp lấy từ sổ và bản ghi; trường `merge` trong tệp của hộp không ra ngoài."""
+    m = merge_run
+    records(m, ws=done("merged"), trading=done("closed"))
+    boxed_result(m)
+    got = merge_block(m)
+    assert got[WS] == {"pr": 5, "url": PR_URL, "state": "merged", "waiting_for": [], "reviewed_commit": m.heads[WS],
+                       "merged_commit": MERGE_SHA, "merged_by": "bridge"}
+    assert (got[TRADING]["state"], got[TRADING]["merged_by"], got[TRADING]["merged_commit"]) == \
+        ("closed", "outside", MERGE_SHA)
+    records(m, trading=done("closed", None))
+    assert (merge_block(m)[TRADING]["merged_by"], merge_block(m)[TRADING]["merged_commit"]) == (None, None)
+    boxed_result(m, {**m.heads, WS: "f" * 40})          # người soát duyệt commit khác: không nói là đã soát
+    assert merge_block(m)[WS]["reviewed_commit"] is None and merge_block(m)[WS]["merged_commit"] == MERGE_SHA
+    assert "b" * 40 not in json.dumps(gateway.get_workflow_result(run_id=m.id))
+
+
+def test_result_merge_field_of_the_box_never_comes_out(merge_run):
+    """Chưa chốt, sổ không đọc được, hay không có bảng chốt: `merge` là null, không phải chữ của hộp."""
+    m, book = merge_run, gateway.BOOK / f"{merge_run.id}.json"
+    boxed_result(m)
+    good = book.read_text()
+    for what, change in {"chưa chốt": _host(finalized_at=None, final=None), "mức pr": NOT_BOOK["mức pr"]}.items():
+        _edit(book, change)
+        assert merge_block(m) is None, what
+        book.write_text(good)
+    book.write_text("{")
+    assert merge_block(m) is None
+    book.unlink()
+    assert merge_block(m) is None
+    book.write_text(good)
+    (gateway.RESULTS / f"{m.id}.json").unlink()         # không có tệp kết quả: không có khối nào, ở đâu cũng vậy
+    out = gateway.get_workflow_result(run_id=m.id)
+    assert out["result"] is None and "merge" not in out and "merge" not in out["closed_by_server"]
+
+
+def test_result_merge_states(merge_run, state):
+    m = merge_run
+    boxed_result(m)
+    got = merge_block(m)                                        # chưa có bản ghi nào
+    assert got[WS] == got[TRADING] | {"reviewed_commit": m.heads[WS]} == NOTHING | {"state": "waiting",
+                                                                                    "reviewed_commit": m.heads[WS]}
+    assert got[ADVISOR] == NOTHING | {"state": "no_button"} and got[ADMIN] == NOTHING | {"state": "unchanged"}
+
+    why = {"codex_waiting": "bí mật trong chi tiết", "ci_failed": "test"}
+    records(m, ws={"state": "waiting", "why": why, "since": dict.fromkeys(why, 1.0), "number": 5, "url": PR_URL},
+            trading={"state": "offered", "why": {"market_open": ""}, "since": {"market_open": 1.0}})
+    got = merge_block(m)
+    assert got[WS]["waiting_for"] == ["ci_failed", "codex_waiting"] and got[WS]["pr"] == 5
+    assert (got[TRADING]["state"], got[TRADING]["waiting_for"]) == ("offered", ["market_open"])
+    ref = merge.ref_of(m.id, "acme", WS, m.heads[WS])
+    said = json.dumps(got, ensure_ascii=False)
+    assert "bí mật" not in said and ref not in said and str(runs.RUNS_ROOT) not in said
+
+    records(m, ws=done("declined", None), trading=done("merged"))
+    m.cfg["repos"][WS].pop("merge"), m.cfg["repos"][TRADING].pop("merge")
+    m.cfg["max_deliver"] = "pr"                                 # cấu hình đã đổi: không còn ứng viên
+    set_workspaces(state, cl=m.cfg)
+    got = merge_block(m)
+    assert (got[WS]["state"], got[TRADING]["state"], got[TRADING]["merged_commit"]) == ("declined", "merged", MERGE_SHA)
+    for c in merge.of_chain(gateway.MERGES, m.id):              # bản ghi chưa ngã ngũ của repo không còn nút
+        _edit(gateway.MERGES / f"{c['ref']}.json", lambda d: d.update(state="offered", merged_sha=None))
+    got = merge_block(m)
+    assert got[WS] == got[TRADING] == NOTHING | {"state": "no_button"}
+
+
+def test_result_of_a_superseded_run_has_no_button(merge_run):
+    m = merge_run
+    boxed_result(m)
+    records(m)
+    e = m.entry
+    runs.book_write(gateway.BOOK, "r2", workspace="cl", inputs=e["inputs"], chain=m.id, now=m.hs.clock.now,
+                    host=e["host"])
+    assert merge_block(m)[WS] == NOTHING | {"state": "no_button"}
+
+
+def test_result_merge_is_null_when_it_cannot_be_read(merge_run, monkeypatch):
+    m = merge_run
+    boxed_result(m)
+    gateway.MERGES.parent.mkdir(parents=True, exist_ok=True)
+    gateway.MERGES.write_text("")                               # không phải thư mục: không đọc được bản ghi
+    out = gateway.get_workflow_result(run_id=m.id)
+    assert out["result"]["merge"] is None and out["result"]["status"] == "approved"
+    gateway.MERGES.unlink()
+
+    def broken(now):
+        raise ValueError("gateway.json")
+    monkeypatch.setattr(gateway, "merge_candidates", broken)
+    assert merge_block(m) is None
+    assert gateway._human(["finish", m.id]) == 0
+
+
+def test_result_docstring_explains_the_merge_block():
+    doc = " ".join(gateway.get_workflow_result.__doc__.split())
+    for word in (*merge.REASONS_VI, *merge.STATES, "unchanged", "no_button", "waiting_for", "reviewed_commit",
+                 "merged_commit", "merged_by"):
+        assert word in doc, word
+    assert "no tool can press it" in doc and "could not be read" in doc
+
+
+def test_list_workspaces_names_buttons_not_paths(merge_run, state):
+    m = merge_run
+
+    def cl():
+        out = gateway.list_workspaces()
+        said = json.dumps(out)
+        assert "src/live" not in said and '"never"' not in said and '"ci"' not in said
+        return {w["name"]: w for w in out["workspaces"]}["cl"]["merge_button"]
+    assert cl() == sorted([WS, TRADING, ADMIN])
+    m.cfg["max_deliver"] = "pr"
+    set_workspaces(state, cl=m.cfg)
+    assert cl() == []
+    assert "merge_button" in gateway.list_workspaces.__doc__
+
+
+def test_finish_prints_the_merge_line(merge_run, capsys):
+    m = merge_run
+    boxed_result(m)
+
+    def said():
+        assert gateway._human(["finish", m.id]) == 0
+        return [x for x in capsys.readouterr().out.splitlines() if x.startswith("Nút Gộp")]
+    assert said() == [
+        f"Nút Gộp, repo {WS}, PR: chưa xem được.",
+        f"Nút Gộp, repo {TRADING}, PR: chưa xem được.",
+        f"Nút Gộp, repo {ADVISOR}: không có nút cho repo này; cần gộp thì bạn gộp trên GitHub.",
+        f"Nút Gộp, repo {ADMIN}: không có commit mới, không có gì để gộp."]
+    records(m, ws=done("merged"),
+            trading={"state": "waiting", "why": {"ci_failed": "test"}, "since": {"ci_failed": 1.0}, "next_at": 1.0,
+                     "number": 6, "url": PR_URL})
+    assert said()[:2] == [f"Nút Gộp, repo {WS}, PR #5: đã gộp.",
+                          f"Nút Gộp, repo {TRADING}, PR #6: chưa gộp được. CI trên PR hỏng."]
+    _edit(gateway.BOOK / f"{m.id}.json", NOT_BOOK["mức pr"])
+    assert said() == []
+
+
+def test_tool_surface_unchanged():
+    """Không công cụ nào thêm vì nút Gộp, và ChatGPT được dặn rằng mức `merge` không cho run gộp."""
+    names = re.findall(r"^@tool\(.*\)\ndef (\w+)", Path(gateway.__file__).read_text(), re.M)
+    assert sorted(names) == sorted(TOOLS) and len(names) == 11
+    doc = " ".join(gateway.start_workflow.__doc__.split())
+    assert "merge each pull request with a button in Telegram" in doc
+    assert "Merging is never part of a run, at any level: the user merges." in doc
