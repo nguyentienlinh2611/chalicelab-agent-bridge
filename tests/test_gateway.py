@@ -5768,6 +5768,51 @@ def test_result_merge_states(merge_run, state):
     assert got[WS] == got[TRADING] == NOTHING | {"state": "no_button"}
 
 
+def test_result_takes_a_record_only_for_the_same_commit(merge_run, state):
+    """Bản ghi `merged` của một commit cũ hơn cùng chuỗi, hay đầu nhánh không biết: không nói commit của run này đã
+    gộp."""
+    m, book = merge_run, gateway.BOOK / f"{merge_run.id}.json"
+    boxed_result(m)
+    records(m, ws=done("merged"))
+    m.cfg["repos"][WS].pop("merge")                             # không còn ứng viên: chỉ còn đường tìm theo commit
+    set_workspaces(state, cl=m.cfg)
+    assert merge_block(m)[WS]["state"] == "merged"
+    good = book.read_text()
+    for what, change in {"commit khác": lambda t: t[WS].update(head="c" * 40),
+                         "không đọc được đầu nhánh": lambda t: t[WS].update(head=None),
+                         "vắng trong bảng chốt": lambda t: t.pop(WS)}.items():
+        _edit(book, lambda d: change(d["host"]["final"]["repos"]))
+        assert merge_block(m)[WS] == NOTHING | {"state": "no_button"}, what
+        book.write_text(good)
+
+
+def test_a_merge_left_half_done_is_not_reported_as_running(merge_run, state, capsys):
+    """Approver chết giữa lần bấm: còn là ứng viên thì `tick` xem lại nên "đang gộp."; hết là ứng viên thì không ai
+    xem lại nữa, `finish` phải nói vậy."""
+    m = merge_run
+    boxed_result(m)
+    records(m, ws={"state": "merging", "merging_at": 1.0, "number": 5, "url": PR_URL, "why": {}, "since": {}})
+
+    def said():
+        assert gateway._human(["finish", m.id]) == 0
+        return next(x for x in capsys.readouterr().out.splitlines() if x.startswith(f"Nút Gộp, repo {WS},"))
+    assert said() == f"Nút Gộp, repo {WS}, PR #5: đang gộp."
+    m.cfg["repos"][WS].pop("merge")
+    set_workspaces(state, cl=m.cfg)
+    assert merge_block(m)[WS]["state"] == "merging"
+    rec = next(r for r in merge.of_chain(gateway.MERGES, m.id) if r["repo"] == WS)
+    lost = merge.press_text("gone", rec).split(": ", 1)[1]
+    assert "không biết đã gộp hay chưa" in lost
+    assert said() == f"Nút Gộp, repo {WS}, PR #5: {lost}"
+
+
+def test_waiting_for_is_empty_once_the_pull_request_is_settled(merge_run):
+    m = merge_run
+    boxed_result(m)
+    records(m, ws=done("merged") | {"why": {"conflict": ""}, "since": {"conflict": 1.0}})
+    assert merge_block(m)[WS]["waiting_for"] == []
+
+
 def test_result_of_a_superseded_run_has_no_button(merge_run):
     m = merge_run
     boxed_result(m)
@@ -5778,7 +5823,7 @@ def test_result_of_a_superseded_run_has_no_button(merge_run):
     assert merge_block(m)[WS] == NOTHING | {"state": "no_button"}
 
 
-def test_result_merge_is_null_when_it_cannot_be_read(merge_run, monkeypatch):
+def test_result_merge_is_null_when_it_cannot_be_read(merge_run, monkeypatch, capsys):
     m = merge_run
     boxed_result(m)
     gateway.MERGES.parent.mkdir(parents=True, exist_ok=True)
@@ -5791,7 +5836,11 @@ def test_result_merge_is_null_when_it_cannot_be_read(merge_run, monkeypatch):
         raise ValueError("gateway.json")
     monkeypatch.setattr(gateway, "merge_candidates", broken)
     assert merge_block(m) is None
+    capsys.readouterr()
     assert gateway._human(["finish", m.id]) == 0
+    said = capsys.readouterr()
+    assert [x for x in said.out.splitlines() if x.startswith("Nút Gộp")] == ["Nút Gộp: không đọc được trạng thái."]
+    assert "ValueError" not in said.out and "ValueError" in said.err       # tên lớp lỗi chỉ ở stderr
 
 
 def test_result_docstring_explains_the_merge_block():
@@ -5800,6 +5849,11 @@ def test_result_docstring_explains_the_merge_block():
                  "merged_commit", "merged_by"):
         assert word in doc, word
     assert "no tool can press it" in doc and "could not be read" in doc
+    for want in ("reviewed_commit is null when the reviewer approved a different commit than the branch head",
+                 "For unchanged and no_button every other field is null or empty",
+                 "waiting_for is empty outside waiting and offered",
+                 "waiting with an empty list means it was not looked at yet or the button is about to be sent"):
+        assert want in doc, want
 
 
 def test_list_workspaces_names_buttons_not_paths(merge_run, state):

@@ -836,8 +836,8 @@ def list_workspaces() -> dict:
     issues and update the project board, when the objective or a criterion asks for it; merge means pr plus one
     pull request into main for each repository the run changed; no level lets a run merge,
     merging is always the user's own step), merge_button (the repos for which the server may offer the user a Merge
-    button in Telegram after an approved run at level merge; empty when none), default_rounds, and open_questions (every chain that stopped with a
-    question; any of them can be continued)."""
+    button in Telegram after an approved run at level merge; empty when none), default_rounds, and open_questions
+    (every chain that stopped with a question; any of them can be continued)."""
     out = []
     for name, cfg in sorted(_config().items()):
         path = WS_ROOT / name
@@ -1807,7 +1807,7 @@ def merge_candidates(now: float) -> list[dict]:
 
 
 def _merge_states(entry: dict | None) -> dict | None:
-    """{repo: (trạng thái, bản ghi hay None, commit đầu nhánh)} của nút Gộp cho mọi repo của một run; None khi run không
+    """{repo: (trạng thái, bản ghi hay None, commit đầu nhánh, còn là ứng viên)} của nút Gộp cho mọi repo của một run; None khi run không
     ở mức `merge` hay chưa chốt. Chỉ ứng viên của chính run này mới còn nút (`waiting`, `offered`); repo khác chỉ lấy
     lại bản ghi cùng chuỗi, cùng commit mà lần bấm hay GitHub đã đụng tới (`merge._PAST`). Ném khi không đọc được cấu
     hình hay bản ghi: người gọi nói là không biết."""
@@ -1833,7 +1833,7 @@ def _merge_states(entry: dict | None) -> dict | None:
             rec = next((r for r in reversed(records)
                         if r["repo"] == name and r["head"] == head and r["state"] in merge._PAST), None)
             state = rec["state"] if rec else "no_button"
-        out[name] = (state, rec, head)
+        out[name] = (state, rec, head, name in refs)
     return out
 
 
@@ -1845,7 +1845,7 @@ def _merge_result(run_id: str, entry: dict | None) -> dict | None:
         if states is None:
             return None
         approved, out = _approved_heads(run_id), {}
-        for name, (state, rec, head) in states.items():
+        for name, (state, rec, head, _) in states.items():
             r, sha = rec or {}, (rec or {}).get("merged_sha")
             out[name] = {
                 "pr": r.get("number"), "url": r.get("url"), "state": state,
@@ -1864,17 +1864,19 @@ def _merge_lines(entry: dict) -> list[str]:
     """Mỗi repo một dòng của `finish`: nút Gộp đang ở đâu (lần xem sau cùng của luồng xem lại)."""
     try:
         states = _merge_states(entry)
-    except Exception as e:  # noqa: BLE001
-        return [f"Nút Gộp: không đọc được trạng thái ({type(e).__name__})."]
+    except Exception as e:  # noqa: BLE001 — tên lớp lỗi là tên máy: không vào dòng cho người đọc
+        print(f"merge: {entry.get('run_id')}: {type(e).__name__}", file=sys.stderr, flush=True)
+        return ["Nút Gộp: không đọc được trạng thái."]
     out = []
-    for name, (state, rec, _) in (states or {}).items():
+    for name, (state, rec, _, current) in (states or {}).items():
         if state == "unchanged":
             out.append(f"Nút Gộp, repo {name}: không có commit mới, không có gì để gộp.")
         elif state == "no_button":
             out.append(f"Nút Gộp, repo {name}: không có nút cho repo này; cần gộp thì bạn gộp trên GitHub.")
         else:       # chưa có bản ghi: `_where` nói "chưa xem được"
             rec = rec or {"state": state, "next_at": None, "number": None}
-            out.append(f"Nút Gộp, repo {name}, {merge._called(rec)}: {merge._where(rec)}")
+            where = merge._lost(rec) if state == "merging" and not current else merge._where(rec)
+            out.append(f"Nút Gộp, repo {name}, {merge._called(rec)}: {where}")
     return out
 
 
@@ -1959,20 +1961,23 @@ def get_workflow_result(*, run_id: str) -> dict:
     github_writes_seen and remote_refs_changed instead of one per repository: it is about its main repository only,
     and prs is null for the whole run.
     result.merge says, for each repository of a finished run at delivery level merge, where the merge of its pull
-    request stands: pr, url, state, waiting_for, reviewed_commit (the commit the reviewer approved), merged_commit and
-    merged_by (bridge: the user pressed the button; outside: merged on GitHub). state is unchanged (the run committed
-    nothing there), no_button (the server offers no button for it), waiting (not yet mergeable by button), offered
-    (the user has the button), merging (pressed, not confirmed yet), merged, declined (the user chose not to merge) or
-    closed (merged outside the bridge when merged_commit is set, else closed without merging). waiting_for lists short
-    codes for what still blocks it, to explain to the user in their language: needs_ack (the user must first look at
-    the run on the server), unreadable (GitHub could not be read completely), no_pr (no open pull request from the
-    run's branch), pr_shape (more than one pull request, a draft, not into main, from a fork or with auto-merge),
-    head_moved (the pull request head is not the reviewed commit), forbidden_path (it changes files the button may not
-    merge), files_incomplete (not all changed files could be listed), conflict, not_mergeable (GitHub has not said it
-    can be merged), ci_failed, ci_pending, ci_missing (checks expected, none ran), codex_findings (the Codex review on
+    request stands: pr, url, state, waiting_for, reviewed_commit (the commit the reviewer approved), merged_commit
+    and merged_by (bridge: the user pressed the button; outside: merged on GitHub). reviewed_commit is null when the
+    reviewer approved a different commit than the branch head. For unchanged and no_button every other field is null
+    or empty. state is unchanged (the run committed nothing there), no_button (the server offers no button for it),
+    waiting (not yet mergeable by button), offered (the user has the button), merging (pressed, not confirmed yet),
+    merged, declined (the user chose not to merge) or closed (merged outside the bridge when merged_commit is set,
+    else closed without merging). waiting_for is empty outside waiting and offered, and waiting with an empty list
+    means it was not looked at yet or the button is about to be sent. It lists short codes for what still blocks it,
+    to explain to the user in their language: needs_ack (the user must first look at the run on the server),
+    unreadable (GitHub could not be read completely), no_pr (no open pull request from the run's branch), pr_shape
+    (more than one pull request, a draft, not into main, from a fork or with auto-merge), head_moved (the pull
+    request head is not the reviewed commit), forbidden_path (it changes files the button may not merge),
+    files_incomplete (not all changed files could be listed), conflict, not_mergeable (GitHub has not said it can be
+    merged), ci_failed, ci_pending, ci_missing (checks expected, none ran), codex_findings (the Codex review on
     GitHub has comments), codex_limit (Codex is out of review quota), codex_waiting (Codex has not finished), and
-    market_open (trading hours). Only the user can merge: the button is in Telegram and no tool can press it.
-    merge is null when the run is not at level merge or not closed yet, and also when it could not be read."""
+    market_open (trading hours). Only the user can merge: the button is in Telegram and no tool can press it. merge
+    is null when the run is not at level merge or not closed yet, and also when it could not be read."""
     r, res = _run(run_id), _result_file(run_id)
     host, entry = _book_entry(run_id, r)
     final = (entry["host"].get("final") if entry is not None and entry.get("mode") == "host" else None) \

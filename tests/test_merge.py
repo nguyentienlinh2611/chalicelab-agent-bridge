@@ -1006,7 +1006,7 @@ def test_offer_names_the_repositories_without_a_button(desk):
     desk.tick(a, b)
     lines = desk.offers[0][1].splitlines()
     at = lines.index("PR khác của cùng run:")
-    assert lines[at + 1:at + 4] == ["- b, PR #7: đủ điều kiện, nút ở tin riêng.",
+    assert lines[at + 1:at + 4] == ["- b, PR #7: đủ điều kiện, nút Gộp gửi ở tin riêng.",
                                     "- lib: không có nút Gộp, bạn gộp trên GitHub.",
                                     "- docs: không có nút Gộp, bạn gộp trên GitHub."]
     desk.tick(cand_(name="z", chain="khác", no_button=["lib"]))      # không còn ứng viên nào khác của run
@@ -1053,7 +1053,7 @@ def test_offer_names_a_sibling_without_its_path_list(desk):
 
 def test_two_ready_pull_requests_in_one_tick(desk):
     desk.tick(cand_(name="a"), cand_(name="b"))
-    assert "- b, PR #7: đủ điều kiện, nút ở tin riêng." in desk.offers[0][1]
+    assert "- b, PR #7: đủ điều kiện, nút Gộp gửi ở tin riêng." in desk.offers[0][1]
     assert "- a, PR #7: đã có nút Gộp ở tin riêng." in desk.offers[1][1]
 
 

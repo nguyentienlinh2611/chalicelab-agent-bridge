@@ -542,11 +542,17 @@ def _where(rec: dict) -> str:
             return "chưa xem được."
         # không kèm chi tiết: nó ở tin riêng của PR đó, còn dòng này ngắn, sẽ cắt giữa một tên tệp
         return (" ".join(["chưa gộp được.", *(REASONS_VI[c].replace(": {}", "") for c in rec["why"])]) if rec["why"]
-                else "đủ điều kiện, nút ở tin riêng.")
+                else "đủ điều kiện, nút Gộp gửi ở tin riêng.")
     if state == "closed":
         return "đã gộp trên GitHub." if rec["merged_sha"] else "đã đóng, không gộp."
     return {"offered": "đã có nút Gộp ở tin riêng.", "merging": "đang gộp.", "merged": "đã gộp.",
             "declined": "bạn đã chọn không gộp."}[state]
+
+
+def _lost(rec: dict) -> str:
+    """Bản ghi kẹt ở `merging` mà không còn ứng viên: `tick` không xem lại, nên không hứa sẽ báo."""
+    return ("không biết đã gộp hay chưa, và tôi không tự xem lại PR này nữa. Bạn xem PR trên GitHub"
+            + (f": {rec['url']}" if rec["url"] else "."))
 
 
 def press_text(out: str, rec: dict) -> str:
@@ -558,8 +564,7 @@ def press_text(out: str, rec: dict) -> str:
         return f"{notice_text(rec, rec['why'])}\n{again}"
     who = f"{_called(rec)} của {rec['name']}" if rec else "PR này"
     if out == "gone" and rec.get("state") == "merging":     # không còn ứng viên thì `tick` cũng không xem lại
-        return (f"{who}: không biết đã gộp hay chưa, và tôi không tự xem lại PR này nữa. Bạn xem PR trên GitHub"
-                + (f": {rec['url']}" if rec["url"] else "."))
+        return f"{who}: {_lost(rec)}"
     if out == "already" or (out == "gone" and rec.get("state") in _PAST):
         return f"{who}: {_where(rec)}"
     return {
