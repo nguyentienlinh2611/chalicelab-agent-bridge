@@ -1320,7 +1320,8 @@ def _github_item(i: dict) -> str:
 
 def _github_said(seen: dict | None, pr: bool, pr_unknown: bool) -> str | None:
     """Câu nhắc về phần GitHub của một repo trong bảng chốt; None khi không có gì để nhắc. `pr`: run được mở PR (mức
-    giao `pr` hay `merge`); `pr_unknown`: cũng không kiểm được PR của nhánh run. `seen` None (repo không có mục đọc được) là không kiểm được."""
+    giao `pr` hay `merge`); `pr_unknown`: cũng không kiểm được PR của nhánh run. `seen` None (repo không có mục đọc được)
+    là không kiểm được."""
     seen = {"reason": "unreadable"} if seen is None else seen
     if seen.get("checked") is not True:
         reason = seen.get("reason") if isinstance(seen.get("reason"), str) else "unreadable"
@@ -1348,7 +1349,8 @@ def _warn_github(run_id: str) -> None:
     số, không nội dung hay URL. Gọi được nhiều lần, từ mọi chỗ gateway có bảng chốt; không bao giờ thành cảnh báo hay
     `needs_ack` (spec 17.2: thấy, không chặn). Mọi chỗ gọi hàm này cũng là chỗ có bảng chốt, nên tin "CẢNH BÁO" về vi
     phạm (`_warn_violation`) đi từ đây, trước và độc lập với lời nhắc. Ở mức giao `pr` hay `merge` lần ghi của run là
-    việc mong đợi: không nhắc danh sách; lời gọi GitHub hỏng thì vẫn nói, vì khi đó cũng không biết PR của run đã bị gộp hay chưa."""
+    việc mong đợi: không nhắc danh sách; lời gọi GitHub hỏng thì vẫn nói, vì khi đó cũng không biết PR của run đã bị gộp
+    hay chưa."""
     _warn_violation(run_id)
     with runs.lock(BOOK):
         e = runs.book_read(BOOK, run_id)

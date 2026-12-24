@@ -39,8 +39,8 @@ spec 18.2): lớp xét lệnh duy nhất là `--permission-mode auto` của Clau
   (người làm chạy bằng uid của người vận hành, xem docstring của `finalize`): `remote.origin.pushurl` trỏ vào đường
   dẫn không có, đặt qua `GIT_CONFIG_*` trong môi trường (`.git/config` không bị sửa; người làm thêm một pushurl khác
   hay đổi remote là lách). Áp cho cả phiên người làm lẫn lệnh kiểm.
-- Mức `pr`: không có lớp đó; người làm được push nhánh của run. Việc cấm gộp và cấm push vào nhánh khác chỉ là luật
-  trong lời dặn, phát hiện sau khi đã xảy ra ở `finalize`.
+- Mức `pr` và `merge`: không có lớp đó; người làm được push nhánh của run. Việc cấm gộp và cấm push vào nhánh khác chỉ
+  là luật trong lời dặn, phát hiện sau khi đã xảy ra ở `finalize`.
 """
 from __future__ import annotations
 

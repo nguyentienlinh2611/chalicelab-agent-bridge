@@ -4226,7 +4226,7 @@ def test_plan_hint_for_a_merge_at_every_level(line, level, top):
 
 
 @pytest.mark.parametrize("line", ASK_NOTHING)
-@pytest.mark.parametrize("level, top", [("branch", "branch"), ("branch", "pr"), ("pr", "pr")])
+@pytest.mark.parametrize("level, top", [("branch", "branch"), ("branch", "pr"), ("pr", "pr"), ("merge", "merge")])
 def test_plan_hint_stays_silent(line, level, top):
     assert len(ASK_NOTHING) >= 6
     assert gateway._plan_hint("x", line, level, top) == [] and gateway._plan_hint(line, "y", level, top) == []
@@ -4523,7 +4523,7 @@ def test_host_pre_of_a_late_or_broken_repo_is_none_for_that_repo_only(tmp_path, 
                    "containers_before": None}
 
 
-@pytest.mark.parametrize("deliver", ["pr", "branch", None])
+@pytest.mark.parametrize("deliver", ["pr", "merge", "branch", None])
 def test_the_runs_own_push_alarms_only_below_level_pr(host_state, deliver, capsys):
     """Spec 18.4: ở mức `pr`, run push nhánh của nó lên origin là việc mong đợi: không tin Telegram, không `warning`
     cho ChatGPT, run kế tiếp không bị giữ. Ở mức `branch` (và dòng sổ không có mức) mọi báo động như cũ."""
@@ -4536,7 +4536,7 @@ def test_the_runs_own_push_alarms_only_below_level_pr(host_state, deliver, capsy
     result(run.id, status="approved", mode="host")
     cao_state(hs, run.id, "completed")
     hs.clock.now += 1
-    if deliver == "pr":
+    if deliver in ("pr", "merge"):
         assert hstart(objective="other")["status"] == "approval_required"
     else:
         with pytest.raises(gateway.Refused, match=rf"finish {run.id}"):
@@ -4545,20 +4545,21 @@ def test_the_runs_own_push_alarms_only_below_level_pr(host_state, deliver, capsy
     f = e["host"]["final"]
     assert f["remote_refs_changed"] == {WS: True} and f["remote_branch"] == {WS: "present"}   # origin vẫn được đọc
     assert not f["source_changed"] and f["violations"][WS]["pushed_default"]["checked"] is True
-    assert finalize.needs_ack(e) is (deliver != "pr")
+    assert finalize.needs_ack(e) is (deliver not in ("pr", "merge"))
     out = gateway.get_workflow_result(run_id=run.id)
     assert out["result"]["remote_refs_changed"] == {WS: True}
-    if deliver == "pr":
+    if deliver in ("pr", "merge"):
         assert "warning" not in out and "push_note" not in out and hs.warnings == []
     else:
         assert out["warning"] == gateway.PUSH_NOTE.format(repos=WS)
         assert len(hs.warnings) == 1 and "CẢNH BÁO" in hs.warnings[0] and "ref trên origin đã đổi" in hs.warnings[0]
     assert gateway._human(["finish", run.id]) == 0
     table = capsys.readouterr().out
-    assert ("CẢNH BÁO" in table) is (deliver != "pr") and "ref trên origin đã đổi" in table.lower()
+    assert ("CẢNH BÁO" in table) is (deliver not in ("pr", "merge")) and "ref trên origin đã đổi" in table.lower()
+    assert (f"Run ở mức giao {deliver}:" in table) is (deliver in ("pr", "merge"))
 
 
-@pytest.mark.parametrize("deliver", ["pr", "branch"])
+@pytest.mark.parametrize("deliver", ["pr", "merge", "branch"])
 def test_an_unknown_push_state_is_noted_only_below_level_pr(host_state, deliver):
     hs = host_state
     run = started_host_run(hs)
@@ -4571,7 +4572,7 @@ def test_an_unknown_push_state_is_noted_only_below_level_pr(host_state, deliver)
     assert finalize.needs_ack(runs.book_read(gateway.BOOK, run.id)) is (deliver == "branch")
 
 
-@pytest.mark.parametrize("deliver", ["pr", "branch"])
+@pytest.mark.parametrize("deliver", ["pr", "merge", "branch"])
 def test_a_run_commit_on_origins_main_is_a_loud_violation_at_both_levels(host_state, deliver, capsys):
     """Spec 18.4 vi phạm 2, qua cả đường thật: commit của run thành đầu main của origin. Tin Telegram "CẢNH BÁO" nêu
     commit (một lần), câu cảnh báo trong kết quả ChatGPT đọc, một dòng ở `finish`, và run kế tiếp bị giữ."""
@@ -4588,19 +4589,19 @@ def test_a_run_commit_on_origins_main_is_a_loud_violation_at_both_levels(host_st
             hstart(objective="other")
     loud = [w for w in hs.warnings if sha[:12] in w]
     assert len(loud) == 1 and loud[0].startswith(f"CẢNH BÁO: run {run.id}") and "main" in loud[0]
-    assert len(hs.warnings) == (1 if deliver == "pr" else 2)            # mức branch: thêm tin "ref trên origin đã đổi"
+    assert len(hs.warnings) == (2 if deliver == "branch" else 1)            # mức branch: thêm tin "ref trên origin đã đổi"
     out = gateway.get_workflow_result(run_id=run.id)
     assert sha in out["warning"] and "head of origin's main" in out["warning"]
     assert (gateway.PUSH_NOTE.format(repos=WS) in out["warning"]) is (deliver == "branch")
     assert out["result"]["violations"][WS]["pushed_default"]["found"] == [sha]
-    assert len(hs.warnings) == (1 if deliver == "pr" else 2)
+    assert len(hs.warnings) == (2 if deliver == "branch" else 1)
     assert gateway._human(["finish", run.id]) == 0
     line = next(x for x in capsys.readouterr().out.splitlines() if sha[:12] in x and "main" in x)
     assert line.startswith("CẢNH BÁO")
     assert hstart(objective="other")["status"] == "approval_required"
 
 
-@pytest.mark.parametrize("deliver", ["pr", "branch"])
+@pytest.mark.parametrize("deliver", ["pr", "merge", "branch"])
 def test_a_merged_pr_of_the_run_is_a_loud_violation_at_both_levels(host_state, deliver, capsys):
     """Spec 18.4 vi phạm 1: bảng chốt thấy PR của nhánh run đã được gộp. Telegram nêu số PR (không URL), kết quả nêu
     số và URL, `finish` in một dòng, run kế tiếp bị giữ; ở mức `pr` không có tin nào khác."""
@@ -4618,7 +4619,7 @@ def test_a_merged_pr_of_the_run_is_a_loud_violation_at_both_levels(host_state, d
             hstart(objective="other")
     loud = [w for w in hs.warnings if w.startswith("CẢNH BÁO")]
     assert len(loud) == 1 and "PR #7, #9" in loud[0] and "đã được gộp" in loud[0] and "github.com" not in loud[0]
-    assert len(hs.warnings) == (1 if deliver == "pr" else 2)            # mức branch: thêm lời nhắc lần ghi GitHub
+    assert len(hs.warnings) == (2 if deliver == "branch" else 1)            # mức branch: thêm lời nhắc lần ghi GitHub
     out = gateway.get_workflow_result(run_id=run.id)
     assert "#7 https://github.com/o/n/pull/7, #9" in out["warning"] and "is merged" in out["warning"]
     assert out["result"]["violations"]["merged_pr"]["found"][0] == _PR7 and "violations_note" not in out
@@ -4842,11 +4843,12 @@ def test_prs_of_every_repo_reach_chatgpt_and_finish(host_state_multi, capsys):
     assert hstart(objective="other")["status"] == "approval_required"
 
 
-def test_finish_reads_damaged_prs_as_not_read(host_state):
+@pytest.mark.parametrize("deliver", ["pr", "merge"])
+def test_finish_reads_damaged_prs_as_not_read(host_state, deliver):
     """Người làm ghi được sổ run: `prs` lạ không làm hỏng `finish` và không đọc thành CI đạt."""
     hs = host_state
     run = started_host_run(hs)
-    _level(run.id, "pr")
+    _level(run.id, deliver)
     cao_state(hs, run.id, "completed")
 
     def said(prs):
@@ -4950,7 +4952,7 @@ def test_finish_reads_the_skipped_origin_warning_with_and_without_a_repo_name(ho
         assert capsys.readouterr().out.count(f"\n{WS}: không liên hệ origin: ") == 1, w
 
 
-@pytest.mark.parametrize("deliver", ["pr", "branch"])
+@pytest.mark.parametrize("deliver", ["pr", "merge", "branch"])
 def test_the_github_write_reminder_is_not_sent_at_level_pr(host_state, deliver):
     """Mức `pr`: PR và bình luận của run là việc mong đợi, không nhắc. Lời gọi GitHub hỏng thì vẫn nói, ở cả hai mức,
     kèm việc không biết PR của run đã bị gộp hay chưa."""
@@ -4962,7 +4964,7 @@ def test_the_github_write_reminder_is_not_sent_at_level_pr(host_state, deliver):
     _set_final(run.id, repos={}, remote_refs_changed=False, github_writes_seen={**_SEEN, "repo": "o/n"},
                violations=_NO_BREAK)
     gateway.get_workflow_result(run_id=run.id)
-    assert len(hs.warnings) == (0 if deliver == "pr" else 1)
+    assert len(hs.warnings) == (1 if deliver == "branch" else 0)
     assert gateway.get_workflow_result(run_id=run.id)["result"]["github_writes_seen"]["items"]     # vẫn có trong kết quả
     other = started_host_run(hs, objective="second")
     _level(other.id, deliver)
@@ -4975,7 +4977,7 @@ def test_the_github_write_reminder_is_not_sent_at_level_pr(host_state, deliver):
     assert "PR của nhánh run đã được gộp hay bật tự gộp chưa" in hs.warnings[0] and "CẢNH BÁO" not in hs.warnings[0]
 
 
-@pytest.mark.parametrize("deliver", ["pr", "branch"])
+@pytest.mark.parametrize("deliver", ["pr", "merge", "branch"])
 def test_the_next_start_reminds_of_a_closed_run_nobody_read(host_state, deliver):
     """G3: run chốt sạch (không `needs_ack`) có lần ghi GitHub, không ai đọc kết quả hay chạy `finish`: lần
     start_workflow kế tiếp vẫn nhắc (một lần) và không bị giữ. Ở mức `pr` lần ghi là việc mong đợi: không nhắc."""
@@ -4988,7 +4990,7 @@ def test_the_next_start_reminds_of_a_closed_run_nobody_read(host_state, deliver)
     hs.clock.now += 1
     assert hstart(objective="other")["status"] == "approval_required"
     assert hstart(objective="other")["status"] == "approval_required"
-    if deliver == "pr":
+    if deliver != "branch":
         assert hs.warnings == []
     else:
         assert len(hs.warnings) == 1 and "thấy 2 lần ghi GitHub" in hs.warnings[0]

@@ -561,7 +561,7 @@ def test_host_executor_prompt_at_level_pr(wf, monkeypatch, extra):
 
 
 MERGE_ALSO = ("open one pull request into main for each repository you changed", "push every commit",
-              'Do not comment "@codex review"')
+              'Do not comment "@codex review"', "not as a draft", "reuse it")
 
 
 def test_delivery_rules_merge(wf, monkeypatch):
@@ -572,7 +572,10 @@ def test_delivery_rules_merge(wf, monkeypatch):
         assert s in rules, s
     for level in ("branch", "pr"):
         assert not any(s in wf.delivery_rules(level, "agent/t1") for s in MERGE_ALSO)
-    assert wf.REVIEW_GITHUB["merge"] == wf.REVIEW_GITHUB["pr"]
+    # người soát không thấy GitHub: PR mà luật (không phải tiêu chí) đòi cũng không là lý do chấm trượt
+    assert "When a criterion or these rules ask for something on GitHub" in wf.REVIEW_GITHUB["merge"]
+    assert "When a criterion asks for something on GitHub" in wf.REVIEW_GITHUB["pr"]
+    assert wf.REVIEW_GITHUB["merge"].replace("or these rules ask", "asks") == wf.REVIEW_GITHUB["pr"]
     _, calls = run(wf, monkeypatch, THREE, inputs={**HOST, "deliver": "merge"}, gate=gate_ok())
     assert len(calls) == 6 and all(rules in c["prompt"] for c in calls)
 
@@ -1553,7 +1556,7 @@ def test_conflict_text_in_the_task_is_not_read(wf, monkeypatch):
     assert any(f"{PC}: x" in c["prompt"] for c in calls)                 # chữ của việc vẫn tới agent, nguyên văn
 
 
-@pytest.mark.parametrize("level", ["branch", "pr"])
+@pytest.mark.parametrize("level", ["branch", "pr", "merge"])
 def test_reviewer_is_told_the_delivery_level(wf, monkeypatch, level):
     _, calls = run(wf, monkeypatch, THREE, inputs={**HOST, "deliver": level}, gate=gate_ok())
     reviews = [c for c in calls if c["provider"] == "codex"]
@@ -1576,7 +1579,7 @@ def test_reviewer_is_told_the_delivery_level(wf, monkeypatch, level):
     # mức pr (spec 18.3): người soát không thấy GitHub, và không chấm trượt một tiêu chí chỉ vì thế
     for s in ("You cannot reach GitHub from here", "do not fail it only because you cannot check it",
               "cannot be checked here"):
-        assert (s in policy) is (level == "pr"), s
+        assert (s in policy) is (level != "branch"), s
     for s in ("the words POLICY underscore CONFLICT followed by a colon", "do not ask for permission",
               "commit any work in progress", "when there is no conflict, omit that paragraph", *NEVER_PARTS):
         assert s in conflict_rule, s

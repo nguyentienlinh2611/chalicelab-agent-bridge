@@ -27,11 +27,11 @@ origin không, đầu nhánh main ở đâu.
 
 Mức giao `pr` và `merge` (spec 18.3, 18.4; `level_pushes`): run được push nhánh của nó, mở PR và bình luận, nên ở đó
 `remote_refs_changed` không thành `PUSH_WARNING` và không tự nó thành `needs_ack`; trường vẫn được ghi. Ở mức `branch`
-(và mọi dòng sổ không đọc được mức) mọi thứ như cũ. Dấu vết của chính lần push không là repo nguồn bị đổi, ở cả
-mọi mức: khoá cấu hình `branch.<nhánh của run>.*` (`_without_own`), tệp `.git/config` trong băm `gitdir` và ref
+(và mọi dòng sổ không đọc được mức) mọi thứ như cũ. Dấu vết của chính lần push không là repo nguồn bị đổi, ở mọi
+mức: khoá cấu hình `branch.<nhánh của run>.*` (`_without_own`), tệp `.git/config` trong băm `gitdir` và ref
 `refs/remotes/<remote>/agent/*` trong `tracking` (`rundir.source_state`). Mọi khoá, tệp, ref khác vẫn bị báo.
 
-Hai vi phạm do code tìm ở mọi repo của run và ở cả hai mức (`violations` của bảng chốt, spec 18.4), không dựa vào lời
+Hai vi phạm do code tìm ở mọi repo của run và ở mọi mức (`violations` của bảng chốt, spec 18.4), không dựa vào lời
 kể của người làm:
 - `merged_pr` (`branch_prs`): một PR có nhánh nguồn là nhánh của run mang `merged_at`, hay còn mở mà đã bật tự gộp
   (`auto_merge` khác null: nó sẽ gộp sau lúc chốt). PR gộp trước lúc run mở không tính. Một lời gọi `gh api -X GET`.
@@ -1100,8 +1100,8 @@ def needs_ack(entry: dict) -> bool:
     """Run đã chốt mà Linh chưa xem bảng bằng `finish`, trong khi bảng có điều cần xem: repo thật đổi, có cảnh báo
     (kể cả hai vi phạm của spec 18.4), không đọc được bảng đầu nhánh, hoặc ref trên origin của một repo bất kỳ đổi hay
     không so được. Điều cuối không tính ở mức `pr`, `merge` (`level_pushes`): ở đó nhánh của run trên origin là việc
-    mong đợi. Task 10 từ chối run host kế tiếp của workspace, và của mọi workspace có chung một thư mục nguồn với run đó, khi run
-    trước còn `needs_ack` (gateway._ack_gate)."""
+    mong đợi. Task 10 từ chối run host kế tiếp của workspace, và của mọi workspace có chung một thư mục nguồn với run
+    đó, khi run trước còn `needs_ack` (gateway._ack_gate)."""
     h = entry.get("host") or {}
     if h.get("finalized_at") is None or h.get("acknowledged_at") is not None:
         return False

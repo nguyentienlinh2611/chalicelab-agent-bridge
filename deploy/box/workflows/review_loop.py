@@ -592,16 +592,18 @@ REVIEW_POLICY = (
     "the rule it runs into. Write that paragraph instead of the VERDICT line: in this case it replaces the VERDICT "
     "line your profile asks for. In every other case never begin a paragraph with that word: when there is no "
     "conflict, omit that paragraph altogether, and do not write it with the word none.{github}")
-# Người soát chạy trong hộp, không ra được máy chủ của kho mã (spec 18.3): việc mức `pr` cho phép ở đó thì nó không kiểm
-# được, và không chấm trượt chỉ vì thế. Ở mức `branch` không có việc nào như vậy được phép.
+# Người soát chạy trong hộp, không ra được máy chủ của kho mã (spec 18.3): việc mức `pr`, `merge` cho phép ở đó thì nó
+# không kiểm được, và không chấm trượt chỉ vì thế. Ở mức `merge` PR do luật giao đòi, không cần tiêu chí nào nêu. Ở mức
+# `branch` không có việc nào như vậy được phép.
+_UNSEEN_GITHUB = (
+    " You cannot reach GitHub from here. When {asks} for something on GitHub that this level allows (a pushed branch, "
+    "a pull request, a comment, an issue, a project board update), do not fail it only because you cannot check it: "
+    "write in your findings that it cannot be checked here, and judge everything else as usual.")
 REVIEW_GITHUB = {
     "branch": "",
-    "pr": (" You cannot reach GitHub from here. When a criterion asks for something on GitHub that this level allows "
-           "(a pushed branch, a pull request, a comment, an issue, a project board update), do not fail it only "
-           "because you cannot check it: write in your findings that it cannot be checked here, and judge "
-           "everything else as usual."),
+    "pr": _UNSEEN_GITHUB.format(asks="a criterion asks"),
+    "merge": _UNSEEN_GITHUB.format(asks="a criterion or these rules ask"),
 }
-REVIEW_GITHUB["merge"] = REVIEW_GITHUB["pr"]
 
 
 def gate_header(job: str, run_id: str, **kw) -> bytes:

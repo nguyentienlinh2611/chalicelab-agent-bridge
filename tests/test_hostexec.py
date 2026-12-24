@@ -427,8 +427,8 @@ def test_claude_env_blocks_the_push_for_every_level_but_pr_and_merge(level):
     ({"inputs": {"max_deliver": "pr"}}, "branch"), (None, "branch"), ("pr", "branch"),
 ])
 def test_the_level_comes_from_the_approved_inputs_of_the_book_entry(entry, level):
-    """Mức giao là `inputs.deliver` của dòng sổ run (thứ gateway ghi lúc Linh duyệt). Chỉ đúng chữ `pr` hay `merge` mới bỏ URL push
-    chết; thiếu, sai kiểu hay mức khác đều tính là `branch`."""
+    """Mức giao là `inputs.deliver` của dòng sổ run (thứ gateway ghi lúc Linh duyệt). Chỉ đúng chữ `pr` hay `merge` mới
+    bỏ URL push chết; thiếu, sai kiểu hay mức khác đều tính là `branch`."""
     assert hostexec.deliver_level(entry) == level
 
 
