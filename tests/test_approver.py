@@ -364,7 +364,13 @@ class Stop:
 
 def test_watch_ticks_every_minute_with_the_candidates(enrolled, state, clock, monkeypatch):
     seen, sent = [], []
-    monkeypatch.setattr(gateway, "merge_candidates", lambda now: [{"now": now}])
+    asked = []
+
+    def candidates(now):
+        asked.append(now)
+        clock.now += 30         # đọc git của mọi run mất thời gian: lượt xem phải bắt đầu bằng giờ sau đó
+        return [{"now": now}]
+    monkeypatch.setattr(gateway, "merge_candidates", candidates)
     monkeypatch.setattr(telegram, "notify_buttons", lambda text, buttons: sent.append((text, buttons)) or True)
     monkeypatch.setattr(telegram, "notify_text", lambda text: sent.append((text, None)) or "chữ")
 
@@ -374,8 +380,10 @@ def test_watch_ticks_every_minute_with_the_candidates(enrolled, state, clock, mo
         audit("merge_offer", {"number": 7}, now, None)
     monkeypatch.setattr(merge, "tick", tick)
     stop = Stop(2)
+    start = clock.now
     WATCH(stop)
-    assert seen == [([{"now": clock.now}], gateway.MERGES, clock.now)] * 2 and stop.waits == [60, 60]
+    assert asked == [start, start + 30] and stop.waits == [60, 60]
+    assert seen == [([{"now": at}], gateway.MERGES, at + 30) for at in asked]
     assert sent[:2] == [("PR #7", [("Gộp", "m:" + "ab" * 8), ("Không gộp", "x:" + "ab" * 8)]), ("tin", None)]
     assert [r["tool"] for r in audit()] == ["merge_offer"] * 2
 

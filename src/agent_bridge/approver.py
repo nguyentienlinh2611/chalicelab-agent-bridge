@@ -122,9 +122,9 @@ def watch(stop: threading.Event) -> None:
     while not stop.is_set():
         try:
             if telegram.load() is not None:
-                now = gateway._now()
-                merge.tick(gateway.merge_candidates(now), root=gateway.MERGES, now=now, offer=_offer,
-                           say=telegram.notify_text, audit=gateway._audit)
+                cands = gateway.merge_candidates(gateway._now())    # đọc git của mọi run: lấy lại giờ sau đó
+                merge.tick(cands, root=gateway.MERGES, now=gateway._now(), offer=_offer, say=telegram.notify_text,
+                           audit=gateway._audit)
         except Exception as e:  # noqa: BLE001
             with contextlib.suppress(Exception):    # stderr hỏng cũng không giết luồng
                 print(f"approver: watch: {type(e).__name__}", file=sys.stderr, flush=True)

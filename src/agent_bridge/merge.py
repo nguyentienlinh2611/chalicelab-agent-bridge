@@ -42,7 +42,7 @@ REASONS_VI = {
     "no_pr": "Không thấy PR nào đang mở từ nhánh của run.",
     "pr_shape": "PR không đúng dạng gộp được bằng nút: {}.",
     "head_moved": "Đầu PR không phải đúng commit mà người soát đã duyệt: {}.",
-    "forbidden_path": "PR đụng tới tệp bạn đã cấm gộp bằng nút: {}.",
+    "forbidden_path": "PR đụng tới tệp không được gộp bằng nút: {}.",
     "files_incomplete": "Không đọc được đủ danh sách tệp của PR: {}.",
     "conflict": "PR xung đột với nhánh main.",
     "not_mergeable": "GitHub chưa xác nhận PR gộp được.",
@@ -68,6 +68,7 @@ STATES = ("waiting", "offered", "merging", "merged", "declined", "closed")
 
 _NEVER_MAX = 100
 _DETAIL_MAX = 300
+_PATH_MAX = 100         # một đường dẫn trong tin, tính bằng đơn vị UTF-16 như Telegram đếm
 _VIETNAM = ZoneInfo("Asia/Ho_Chi_Minh")
 # neo vào đầu bình luận: một bình luận chép lại tin cũ không phải là tin đó
 _RECEIPT = re.compile(r"(?:<!-- codex-review-receipt:v1 -->\s*)?Codex Review: Didn't find any major issues")
@@ -214,7 +215,7 @@ def blockers(cand: dict, facts: dict, *, now: float) -> dict[str, str]:
         out["head_moved"] = _clean(f"PR {str(pr.get('head_sha'))[:10]}, nhánh {str(head)[:10]}, "
                                    f"người soát {str(cand['result_head'])[:10]}")
     if bad_paths := forbidden(files, cand["rules"]["never"]):
-        out["forbidden_path"] = _clean(", ".join(bad_paths))
+        out["forbidden_path"] = _paths(bad_paths, _DETAIL_MAX)
     if type(pr.get("changed_files")) is not int or pr["changed_files"] != len(files):
         out["files_incomplete"] = _clean(f"đọc được {len(files)} trên {pr.get('changed_files')} tệp")
     checks, total, status = ci.get("state"), statuses.get("total"), statuses.get("state")
@@ -315,22 +316,23 @@ def _statuses(answer: object) -> dict:
 
 def read(cand: dict, *, gh: str | None = None, env: Mapping | None = None) -> dict:
     """`facts` cho `blockers`: tìm PR của nhánh, rồi sáu lời gọi GET cùng lúc, tất cả trong READ_BUDGET giây. Chỉ một
-    PR đã đóng (đầu đúng commit đang xét) thì chỉ đọc PR đó. Không bao giờ ném: hỏng thì `{"error": ...}`."""
+    PR đã đóng (đầu đúng commit đang xét) thì chỉ đọc PR đó. Không bao giờ ném: hỏng thì `{"error": chữ cho Linh,
+    "cause": tên máy của lỗi, chỉ cho sổ kiểm toán}`."""
     try:
         return _read(cand, finalize.GH if gh is None else gh, env)
     except Exception as e:  # noqa: BLE001 — câu trả lời là dữ liệu lạ: mọi lỗi là "không đọc được"
-        return {"error": f"đọc GitHub hỏng ({type(e).__name__})"}
+        return {"error": "lỗi khi đọc", "cause": type(e).__name__}
 
 
 def _read(cand: dict, gh: str, env: Mapping | None) -> dict:
     deadline = clock.monotonic() + READ_BUDGET
     base, head = _repo_path(cand), cand["head"]
     if base is None or not _is_commit(head):
-        return {"error": "tên repo hay commit của nhánh không hợp lệ"}
+        return {"error": "tên repo hay commit của nhánh không hợp lệ", "cause": "bad_candidate"}
     rule, prs = finalize.branch_prs(cand["owner"], cand["name"], cand["branch"], gh=gh, env=env,
                                     timeout=finalize.GITHUB_TIMEOUT, budget=READ_BUDGET)
     if prs is None:
-        return {"error": f"không đọc được danh sách PR của nhánh ({rule['reason']})"}
+        return {"error": "danh sách PR của nhánh", "cause": rule["reason"]}
     opened = [p for p in prs if p["state"] == "open"]
     facts = {"prs_open": len(opened), "pr": None, "files": [], "ci": {"state": "unknown", "failed": []},
              "statuses": {"state": "unknown", "total": 0}, "codex": "none"}
@@ -343,7 +345,7 @@ def _read(cand: dict, gh: str, env: Mapping | None) -> dict:
     def get(path: str, parse):
         return parse(finalize._gh_get(path, gh, finalize.GITHUB_TIMEOUT, deadline, genv))
 
-    calls = {"PR": lambda: get(f"{base}/pulls/{number}", lambda a: _pr(a, number))}
+    calls = {"thông tin PR": lambda: get(f"{base}/pulls/{number}", lambda a: _pr(a, number))}
     if opened:
         calls |= {
             "danh sách tệp": lambda: get(f"{base}/pulls/{number}/files{page}", _files),
@@ -355,10 +357,11 @@ def _read(cand: dict, gh: str, env: Mapping | None) -> dict:
     got = parallel.each(calls, lambda what: calls[what](), deadline=deadline + finalize.ROUND_MARGIN)
     for what, value in got.items():
         if isinstance(value, BaseException):
-            return {"error": f"đọc {what} hỏng ({type(value).__name__})"}
+            return {"error": what, "cause": type(value).__name__}
     if not opened:
-        return facts | {"pr": got["PR"]}
-    return facts | {"pr": got["PR"], "files": got["danh sách tệp"], "ci": got["CI"], "statuses": got["commit status"],
+        return facts | {"pr": got["thông tin PR"]}
+    return facts | {"pr": got["thông tin PR"], "files": got["danh sách tệp"], "ci": got["CI"],
+                    "statuses": got["commit status"],
                     "codex": codex_verdict(head, got["bình luận"], got["góp ý"], since=cand["since"])}
 
 
@@ -484,15 +487,32 @@ def _save(root: Path, rec: dict, now: float, **fields) -> dict | None:
 
 # ---------------------------------------------------------------- chữ cho Linh
 
-def _short(text: object, units: int) -> str:
-    """Một dòng đã làm sạch, nhiều nhất `units` đơn vị UTF-16 (cách Telegram đếm), để cả tin luôn vừa một tin."""
+def _units(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _short(text: object, units: int, *, tail: bool = False) -> str:
+    """Một dòng đã làm sạch, nhiều nhất `units` đơn vị UTF-16 (cách Telegram đếm), để cả tin luôn vừa một tin.
+    `tail`: giữ phần cuối, cho đường dẫn (tên tệp nằm ở đó)."""
     out = runs.plain_line(str(text))
-    raw = out.encode("utf-16-le")
-    return out if len(raw) <= 2 * units else raw[:2 * units - 2].decode("utf-16-le", "ignore") + "…"
+    raw, keep = out.encode("utf-16-le"), 2 * units - 2
+    if len(raw) <= 2 * units:
+        return out
+    return "…" + raw[-keep:].decode("utf-16-le", "ignore") if tail else raw[:keep].decode("utf-16-le", "ignore") + "…"
+
+
+def _paths(names: list[str], units: int) -> str:
+    """Nhiều đường dẫn nhất có thể trong `units` đơn vị, không cắt giữa danh sách: phần còn lại chỉ đếm."""
+    shown = [_short(n, _PATH_MAX, tail=True) for n in names]
+    for n in range(len(shown), 0, -1):
+        text = ", ".join(shown[:n]) + (f" và {len(shown) - n} tệp nữa" if n < len(shown) else "")
+        if _units(text) <= units:
+            break
+    return text
 
 
 def reasons(why: dict[str, str]) -> list[str]:
-    return [REASONS_VI[code].format(_short(detail or "không rõ", 100)) for code, detail in why.items()]
+    return [REASONS_VI[code].format(_short(detail or "không rõ", _DETAIL_MAX)) for code, detail in why.items()]
 
 
 def _called(rec: dict) -> str:
@@ -518,7 +538,9 @@ def _where(rec: dict) -> str:
     if state == "waiting":
         if rec["next_at"] is None:
             return "chưa xem được."
-        return " ".join(["chưa gộp được.", *reasons(rec["why"])]) if rec["why"] else "đủ điều kiện, nút ở tin riêng."
+        # không kèm chi tiết: nó ở tin riêng của PR đó, còn dòng này ngắn, sẽ cắt giữa một tên tệp
+        return (" ".join(["chưa gộp được.", *(REASONS_VI[c].replace(": {}", "") for c in rec["why"])]) if rec["why"]
+                else "đủ điều kiện, nút ở tin riêng.")
     if state == "closed":
         return "đã gộp trên GitHub." if rec["merged_sha"] else "đã đóng, không gộp."
     return {"offered": "đã có nút Gộp ở tin riêng.", "merging": "đang gộp.", "merged": "đã gộp.",
@@ -528,17 +550,15 @@ def _where(rec: dict) -> str:
 def offer_text(cand: dict, facts: dict, others: list[dict]) -> str:
     """Chữ của tin có nút. `others`: bản ghi các PR khác của cùng run; repo đã đổi mà không có nút nằm ở `cand`."""
     pr, names, agent = facts["pr"], [f["filename"] for f in facts["files"]], cand["agent_files"]
-    more = "và {} tệp nữa".format
     lines = [f"PR #{pr['number']} của {cand['name']} đủ điều kiện gộp vào main.", _short(pr["title"], 100), pr["url"],
              "", f"Commit đã soát: {cand['head'][:10]}",
              "CI trên PR: đạt." if facts["ci"]["state"] == "success" else "Repo này không có CI trên PR.",
              _short(f"{len(names)} tệp, thêm {pr['additions']} dòng, bớt {pr['deletions']} dòng:", 100),
-             *(f"- {_short(n, 70)}" for n in names[:10])]
+             *(f"- {_short(n, _PATH_MAX, tail=True)}" for n in names[:10])]
     if len(names) > 10:
-        lines.append(f"- {more(len(names) - 10)}")
+        lines.append(f"- và {len(names) - 10} tệp nữa")
     if agent:
-        lines.append("Tệp chỉ dẫn agent bị đổi: " + ", ".join(_short(n, 70) for n in agent[:10])
-                     + (f" {more(len(agent) - 10)}" if len(agent) > 10 else ""))
+        lines.append(f"Tệp chỉ dẫn agent bị đổi: {_paths(agent, 500)}")
     rest = [f"- {r['name']}{'' if r['number'] is None else f', {_called(r)}'}: {_where(r)}" for r in others]
     rest += [f"- {name}: không có nút Gộp, bạn gộp trên GitHub." for name in cand["no_button"]]
     if rest:
@@ -554,6 +574,13 @@ def tick(cands: list[dict], *, root: Path, now: float, offer: Callable[[str, str
     bao giờ gộp. Xem hết mọi PR rồi mới gửi nút, để tin của PR này nói đúng PR kia của cùng run đang ở đâu.
     `offer(ref, chữ)` và `say(chữ)` trả True khi đã gửi; `audit` như `gateway._audit`. Một ứng viên hỏng không chặn
     các ứng viên sau."""
+    start = clock.time()
+
+    def at() -> float:
+        """Giờ lúc xem ứng viên này: một lượt có thể dài hơn STUCK, khi đó giờ đầu lượt làm lần bấm vừa xong trông như
+        đã chết. Đo bằng đồng hồ của `merging_at`, không phải `monotonic`: đồng hồ đó đứng yên khi máy ngủ."""
+        return now + (clock.time() - start)
+
     def note(tool: str, rec: dict, t0: float, error: str | None, **more) -> None:
         if audit is not None:       # luôn gọi sau khi bản ghi đã ghi: sổ kiểm toán hỏng không làm gửi lại tin nào
             audit(tool, {**{k: rec[k] for k in ("ref", "run_id", "repo", "number")}, **more}, t0, error)
@@ -561,15 +588,15 @@ def tick(cands: list[dict], *, root: Path, now: float, offer: Callable[[str, str
     ready = []
     for cand in cands:
         try:
-            if (facts := _look(cand, root, now, say, gh, note)) is not None:
+            if (facts := _look(cand, root, at(), say, gh, note)) is not None:
                 ready.append((cand, facts))
         except Exception as e:  # noqa: BLE001 — chỉ tên lớp: lỗi Telegram có thể mang token
-            print(f"merge: {type(e).__name__}", file=sys.stderr, flush=True)
+            print(f"merge: {cand.get('ref')}: {type(e).__name__}", file=sys.stderr, flush=True)
     for cand, facts in ready:
         try:
-            _offer(cand, facts, cands, root, now, offer, note)
+            _offer(cand, facts, cands, root, at(), offer, note)
         except Exception as e:  # noqa: BLE001
-            print(f"merge: {type(e).__name__}", file=sys.stderr, flush=True)
+            print(f"merge: {cand.get('ref')}: {type(e).__name__}", file=sys.stderr, flush=True)
 
 
 def _next(rec: dict, now: float) -> float:
@@ -627,7 +654,8 @@ def _look(cand: dict, root: Path, now: float, say, gh: str | None, note) -> dict
         told = {"told": [*rec["told"], *due]}
         if sent:
             _save(root, rec, now, **told, next_at=_next({**rec, **told}, now))
-        note("merge_notice", rec, t0, None if sent else "not sent", codes=due)
+        note("merge_notice", rec, t0, None if sent else "not sent", codes=due,
+             **({"cause": facts["cause"]} if "cause" in facts else {}))
     return None if why or stuck else facts
 
 
@@ -635,9 +663,11 @@ def _offer(cand: dict, facts: dict, cands: list[dict], root: Path, now: float, o
     rec = load(root, cand["ref"])
     if rec is None or rec["state"] != "waiting" or rec["why"]:      # đã có nút, hay lần bấm vừa đổi nó
         return
-    others = [load(root, c["ref"]) for c in cands if c.get("chain") == cand["chain"] and c["ref"] != cand["ref"]]
+    # bản ghi mất hay hỏng thì vẫn nói còn PR đó ("chưa xem được")
+    others = [load(root, c["ref"]) or {"name": c["name"], "number": None, "state": "waiting", "next_at": None}
+              for c in cands if c.get("chain") == cand["chain"] and c["ref"] != cand["ref"]]
     t0 = clock.time()
-    sent = offer(rec["ref"], offer_text(cand, facts, [r for r in others if r is not None]))
+    sent = offer(rec["ref"], offer_text(cand, facts, others))
     if sent:        # gửi trước, ghi sau: chết ở giữa thì chỉ gửi trùng một tin, không mất nút
         _save(root, rec, now, state="offered", offered_at=now, next_at=now + PACE_SLOW)
     note("merge_offer", rec, t0, None if sent else "not sent")
