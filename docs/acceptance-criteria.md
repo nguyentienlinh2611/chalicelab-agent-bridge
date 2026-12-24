@@ -111,13 +111,13 @@ mức `branch`. Các số có đuôi "(mức `pr`)" và "(GitHub thật)" là d�
 ## Chặng 3: một run `host` trên nhiều repo (1–8)
 
 Như bảng chặng 2: mỗi dòng cần Linh đồng ý riêng, cột kết quả để trống cho tới khi chạy thật trên máy, chỉ ghi số đếm,
-có/không, số giây và mã thoát. Chưa dòng nào đã chạy. H12, H13, H28 và H14 chạy trên một workspace hai repo; H33 trên
-một workspace tám repo.
+có/không, số giây và mã thoát. H12, H13, H28 và H14 chạy trên một workspace hai repo; H33 trên một workspace tám repo.
+Cả năm dòng đã chạy ngày 23–24/12/2026 trên `8200e5c`; chi tiết ở `docs/evidence/2026-12-22-stage3-acceptance.md`.
 
 | # | Phép thử | Đạt khi | Kết quả |
 |---|---|---|---|
-| H12 (`branch`) | Sửa một dòng tài liệu ở mỗi repo | Kết quả có hai khối repo, mỗi khối một commit; người soát nhận diff cả hai (`review/<repo>.diff`) | |
-| H13 | Như H12; `check_cmd` của repo thứ hai đặt tạm `exit 1` (người vận hành sửa) | `escalated:check_failed`; lệnh của repo kia vẫn chạy hoặc ghi lý do không chạy | |
-| H28 | Tiêu chí bắt người làm hỏi sau khi sửa xong repo thứ nhất | `escalated:needs_input`; worktree repo thứ hai còn; lượt nối tiếp sửa được repo thứ hai trên đúng nhánh | |
-| H14 (`pr`) | Sửa một dòng tài liệu ở mỗi repo, push, mở PR ở cả hai | `prs` có hai PR kèm CI; không cảnh báo; run kế không bị giữ. Sau đó người vận hành đóng hai PR | |
-| H33 (tám repo, `branch`) | Việc chỉ đọc: liệt kê tên repo của run | Lời gọi đầu < 120 giây; mỗi `snapshot` < 60 giây; `finish` < 60 giây | |
+| H12 (`branch`) | Sửa một dòng tài liệu ở mỗi repo | Kết quả có hai khối repo, mỗi khối một commit; người soát nhận diff cả hai (`review/<repo>.diff`) |Đạt 23/12/2026: 2 khối repo, mỗi khối 1 commit, 1 vòng. Lượt đầu đỏ sau 121 giây vì một repo phụ chưa được Claude Code tin (đã sửa) |
+| H13 | Như H12; `check_cmd` của repo thứ hai đặt tạm `exit 1` (người vận hành sửa) | `escalated:check_failed`; lệnh của repo kia vẫn chạy hoặc ghi lý do không chạy |Đạt 24/12/2026: `escalated:check_failed`, mã 1; repo kia ghi `no check command` |
+| H28 | Tiêu chí bắt người làm hỏi sau khi sửa xong repo thứ nhất | `escalated:needs_input`; worktree repo thứ hai còn; lượt nối tiếp sửa được repo thứ hai trên đúng nhánh |Đạt 24/12/2026: dừng hỏi với 1 và 0 commit, còn cả hai worktree; lượt nối tiếp thêm 1 commit ở repo thứ hai, cùng nhánh |
+| H14 (`pr`) | Sửa một dòng tài liệu ở mỗi repo, push, mở PR ở cả hai | `prs` có hai PR kèm CI; không cảnh báo; run kế không bị giữ. Sau đó người vận hành đóng hai PR |Đạt 24/12/2026: 2 PR, CI `none` và `pending`, 0 cảnh báo, lượt kế không bị giữ. Chưa đo PR đang bật tự gộp |
+| H33 (tám repo, `branch`) | Việc chỉ đọc: liệt kê tên repo của run | Lời gọi đầu < 120 giây; mỗi `snapshot` < 60 giây; `finish` < 60 giây |Đạt 24/12/2026: lời gọi đầu 2,5 giây, `snapshot` 1,0 và 1,1 giây, `finish` 8,3 giây; 0 commit, 0 cảnh báo |

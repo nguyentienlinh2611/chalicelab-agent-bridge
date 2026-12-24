@@ -267,15 +267,18 @@ executor most of it does not hold:
   and tools it calls itself), **and it is not reliable:** when measured (M3) it
   did not block a typed `git push --force`. Every other limit except `sudo` (no live orders, nothing destructive on
   production, no push or GitHub write beyond the delivery level, never merge, do not touch the main checkout, do not
-  write Claude's memory) is an instruction in the `claude_host_executor` profile, not enforced by the OS. Run directories get no folder-trust
-  prompt, so `.claude/` hooks and settings committed in the repository load unseen and run with your rights.
+  write Claude's memory) is an instruction in the `claude_host_executor` profile, not enforced by the OS. CAO answers the folder-trust
+  prompt of the primary repository by itself, so `.claude/` hooks and settings committed in the repository load unseen and run with your rights.
   `NoNewPrivileges=yes` on the gate's unit stops `sudo` and setuid programs; it does not stop `docker` or `lxd`.
 - **More repositories, more committed configuration.** `--add-dir` gives the executor no right it did not have (it
   already runs as the owner). The hooks, settings and `CLAUDE.md` that load by themselves are those of the primary
   repository, but according to Claude Code's documentation an added directory also brings its `.claude/` skills,
   commands and subagents, and the `enabledPlugins` and `extraKnownMarketplaces` keys of its settings (not measured
   here). A plugin enabled that way can carry its own hooks and MCP servers, so do not assume hooks come from the primary
-  repository only. Read `.claude/` in every repository you list.
+  repository only. Read `.claude/` in every repository you list. Since 2.1.326 Claude Code asks before it adds a
+  repository you have not trusted, and CAO cannot answer that prompt: open `claude` once in the `source` directory of
+  each repository other than the primary and accept it. Until then `start_workflow` refuses and names the repositories.
+  Trusting a repository lets Claude Code run its hooks and settings from then on.
 - **The sandbox's unconfined parts are trusted for a host run.** cao-server, tmux, the `review_loop` script and the
   `claude` wrapper that calls the gate do not run under Landlock, they decide when an executor session starts, and what they type into it counts as typed by you, including a
   Claude Code shell-mode (`!`) command, which bypasses `auto`. The

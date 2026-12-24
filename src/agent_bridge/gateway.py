@@ -198,6 +198,12 @@ BOOK_UNREADABLE = ("the run book on the server has an entry that cannot be read 
 ACK_NEEDED = ("run {run_id} of {where} ended with something the user must look at on the server (a change to the "
               "real repository, a change on origin, a warning, or a branch table that could not be read). The user "
               "runs python -m agent_bridge.gateway finish {run_id} at the machine; then call start_workflow again")
+NEVER_STARTED = ("the agent of this step never started: the server's CAO could not open its terminal in time (usually the CLI "
+                 "stopped at a startup question, a login or a network error). A longer step_timeout_seconds does not help; "
+                 "the user looks at the CAO log on the server")
+NOT_TRUSTED = ("Claude Code on the server does not trust these repositories yet: {names}. It would stop at a question nobody "
+               "can answer in a run. The user opens claude once in each of them at the machine (the source directory in "
+               "gateway.json), accepts the trust question and leaves; then call start_workflow again")
 
 mcp = MCPServer("chalicelab-agent-bridge", instructions=(
     "ChaliceLab Agent Bridge. Start coding workflows (Claude implements, Codex reviews independently) on "
@@ -455,9 +461,7 @@ def _unreadable_rows() -> list[str]:
 
 _SLOTS = threading.BoundedSemaphore(3)  # ponytail: trần số sandbox chạy cùng lúc; đủ cho một người dùng
 # Mục 3: commit graph và tệp graft (GIT_GRAFT_FILE=/dev/null ở `_sandbox`) có thể nói dối về tổ tiên: tắt cả hai.
-# advice.graftFileDeprecated: git mới in lời nhắc về tệp graft vào stderr, mà `_sandbox` trộn vào đầu ra (diff).
-GIT = ["git", "--no-pager", "-c", "core.quotepath=off", "-c", "core.commitGraph=false",
-       "-c", "advice.graftFileDeprecated=false"]
+GIT = ["git", "--no-pager", "-c", "core.quotepath=off", "-c", "core.commitGraph=false"]
 
 
 def _sandbox(ws: Path, argv: list[str], limit: int = 400_000, timeout: int = 10, env: dict | None = None) -> str:
@@ -475,6 +479,9 @@ def _sandbox(ws: Path, argv: list[str], limit: int = 400_000, timeout: int = 10,
                "--setenv", "GIT_OPTIONAL_LOCKS", "0",
                "--setenv", "GIT_NO_REPLACE_OBJECTS", "1",  # refs/replace giấu được một tệp khỏi diff
                "--setenv", "GIT_GRAFT_FILE", "/dev/null",  # info/grafts cũng vậy (đổi cha của HEAD)
+               # git mới nhắc về tệp graft ra stderr, mà stderr trộn vào đầu ra: tắt cho mọi lệnh git trong sandbox
+               "--setenv", "GIT_CONFIG_COUNT", "1", "--setenv", "GIT_CONFIG_KEY_0", "advice.graftFileDeprecated",
+               "--setenv", "GIT_CONFIG_VALUE_0", "false",
                *[x for k, v in (env or {}).items() for x in ("--setenv", k, v)],
                "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
                "--symlink", "usr/lib64", "/lib64", "--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache",
@@ -1519,6 +1526,9 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
     primary = h["primary"]
     sources = {n: h["repos"][n]["source"] for n in names}
     _ack_gate(workspace, sources)
+    # Repo chính không tính: CAO tự trả lời hộp tin thư mục của nơi người làm đứng.
+    if stuck := finalize.untrusted({n: p for n, p in sources.items() if n != primary}):
+        raise Refused(NOT_TRUSTED.format(names=", ".join(stuck)))
     # Khoá so khớp tệp chờ (R6): không gồm gốc và state_pin, nên lời gọi lại tìm được kế hoạch mà không fetch lại.
     common = {"objective": objective, "criteria": criteria, "check_cmd": "", "max_rounds": rounds, **opts,
               "decisions": json.dumps([*cont["decisions"], [cont["question"], answer]], ensure_ascii=False)
@@ -1829,6 +1839,8 @@ def get_workflow_result(*, run_id: str) -> dict:
                 if isinstance(step, str) and STEP.fullmatch(step) else NO_SCREEN}
     else:
         tail = _screen_tail(run_id, res)
+    if res.get("status") == "escalated:step_timeout" and res.get("terminal_id") == "":
+        tail["step_note"] = NEVER_STARTED
     # câu hỏi và tên bước từ hộp chỉ ra ngoài qua khối đã kiểm; bản sao kết quả không mang chữ thô của chúng
     shown = {k: v for k, v in res.items()
              if k not in ("question", "asked_at_step", "conflict", "conflict_at_step", "conflict_by")}
