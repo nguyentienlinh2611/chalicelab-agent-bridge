@@ -385,6 +385,17 @@ def test_read_uses_finalize_gh_at_call_time(tmp_path, monkeypatch):
     assert merge.read(CAND)["codex"] == "clean"
 
 
+def test_writers_use_finalize_gh_at_call_time(tmp_path, monkeypatch):
+    gh = github(tmp_path, write={"code": 0, "out": "{}", "pr": merged_pr()})
+    monkeypatch.setattr(finalize, "GH", gh.path)
+    assert merge.ping_codex(CAND, 7) is True
+    assert merge.merge_pr(CAND, 7) == ("merged", MERGE_SHA)
+
+
+def test_read_ignores_codex_marks_older_than_the_run(tmp_path):
+    assert merge.read(CAND, gh=github(tmp_path, pr_comments=[receipt(H, -100)]).path)["codex"] == "none"
+
+
 def test_read_runs_the_six_calls_at_once(tmp_path):
     gh = github(tmp_path, sleep=1.0)
     start = time.monotonic()
@@ -401,7 +412,7 @@ def test_read_has_one_budget_for_all_calls(tmp_path, monkeypatch):
 
 
 def test_read_names_the_new_and_old_file_name_and_the_fork(tmp_path):
-    gh = github(tmp_path, files=[{"filename": "docs/x.py", "previous_filename": "src/orders/x.py"}],
+    gh = github(tmp_path, files=[{"filename": "docs/x.py", "status": "renamed", "previous_filename": "src/orders/x.py"}],
                 pr=api_pr(head={"ref": "agent/r", "sha": H, "repo": None}, auto_merge={"merge_method": "merge"},
                           title="a\nb\x1b" + "x" * 1000))
     facts = merge.read(CAND, gh=gh.path)
@@ -437,8 +448,11 @@ def without(d: dict, key: str) -> dict:
     {"pr": api_pr(html_url="javascript:x")}, {"pr": api_pr(head={"ref": "agent/r", "sha": H})},
     {"pr": api_pr(head={"ref": "agent/r", "sha": "x", "repo": None})},
     {"pr": merged_pr() | {"merge_commit_sha": None}},
-    {"raw": {"files": '{"message": "x"}'}}, {"files": [{"filename": 3}]}, {"files": [{}]},
-    {"files": [{"filename": "a", "previous_filename": 3}]},
+    {"raw": {"files": '{"message": "x"}'}}, {"files": [{"filename": 3, "status": "modified"}]}, {"files": [{}]},
+    {"files": [{"filename": "a", "status": "modified", "previous_filename": 3}]},
+    {"files": [{"filename": "docs/x.py", "status": "renamed"}]},
+    {"files": [{"filename": "docs/x.py", "status": "renamed", "previous_filename": None}]},
+    {"files": [{"filename": "docs/x.py"}]}, {"files": [{"filename": "docs/x.py", "status": 1}]},
     {"raw": {"pr_reviews": "{}"}}, {"raw": {"pr_comments": "[1]"}},
     {"pr_reviews": [review(OTHER, 1)] * 100}, {"pr_comments": [receipt(H, 100)] * 100},
     {"raw": {"status": "[]"}}, {"status": {"state": "success"}}, {"status": {"state": 1, "total_count": 0}},
@@ -450,7 +464,7 @@ def test_read_fails_closed_on_a_strange_answer(tmp_path, kw):
 
 
 def test_read_leaves_a_full_file_page_to_blockers(tmp_path):
-    files = [{"filename": f"docs/{i}.md"} for i in range(100)]
+    files = [{"filename": f"docs/{i}.md", "status": "added"} for i in range(100)]
     facts = merge.read(CAND, gh=github(tmp_path, files=files, pr=api_pr(changed_files=101)).path)
     assert set(merge.blockers(CAND, facts, now=NIGHT)) == {"files_incomplete"}
 
@@ -553,11 +567,11 @@ def test_merge_without_a_clear_refusal_is_unknown(tmp_path, write):
 
 
 def test_merge_answer_lost_but_merged(tmp_path, monkeypatch):
-    monkeypatch.setattr(merge, "MERGE_TIMEOUT", 1)
-    gh = github(tmp_path, write={"code": 0, "sleep": 5, "pr": merged_pr()})
+    monkeypatch.setattr(merge, "MERGE_TIMEOUT", 3)
+    gh = github(tmp_path, write={"code": 0, "sleep": 30, "pr": merged_pr()})
     start = time.monotonic()
     assert merge.merge_pr(CAND, 7, gh=gh.path) == ("merged", MERGE_SHA)
-    assert time.monotonic() - start < 4
+    assert time.monotonic() - start < 15
     assert [c["argv"][2] for c in gh.calls()] == ["PUT", "GET"]     # không gửi lệnh gộp lần hai
 
 
@@ -568,15 +582,20 @@ def test_unmerged_pull_request_has_a_test_merge_commit(tmp_path):
     assert merge.read(CAND, gh=gh.path)["pr"]["merge_sha"] is None
 
 
+def test_a_refusal_loses_to_a_pr_that_reads_back_merged(tmp_path):
+    gh = github(tmp_path, write=answer("405") | {"pr": merged_pr()})
+    assert merge.merge_pr(CAND, 7, gh=gh.path) == ("merged", MERGE_SHA)
+
+
 def test_merged_at_another_head_is_not_our_merge(tmp_path):
     gh = github(tmp_path, write={"code": 0, "pr": merged_pr(OTHER)})
     what, why = merge.merge_pr(CAND, 7, gh=gh.path)
     assert what == "refused" and MERGE_SHA not in why
 
 
-@pytest.mark.parametrize("write", [{"code": 0, "sleep": 5}, {"code": 0}, answer("409")])
+@pytest.mark.parametrize("write", [{"code": 0, "sleep": 30}, {"code": 0}, answer("409")])
 def test_merge_unknown(tmp_path, monkeypatch, write):
-    monkeypatch.setattr(merge, "MERGE_TIMEOUT", 1)
+    monkeypatch.setattr(merge, "MERGE_TIMEOUT", 3)
     assert merge.merge_pr(CAND, 7, gh=github(tmp_path, write=write, fail=["pr"]).path) == ("unknown", "")
 
 

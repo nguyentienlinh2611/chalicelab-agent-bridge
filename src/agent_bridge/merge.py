@@ -254,10 +254,14 @@ def _pr(answer: object, number: int) -> dict:
 
 
 def _files(answer: object) -> list[dict]:
-    """Tên để nguyên văn (luật cấm so trên đó). Trang đầy để `blockers` xử: số đọc được khác `changed_files`."""
-    out = [{"filename": f.get("filename"), "previous_filename": f.get("previous_filename")}
-           for f in finalize._elements(answer)]
-    _need(all(isinstance(f["filename"], str) and isinstance(f["previous_filename"], str | None) for f in out))
+    """Tên để nguyên văn (luật cấm so trên đó). Tệp đổi tên mà thiếu tên cũ là không đọc được: đổi tên ra khỏi vùng
+    cấm sẽ lọt. Trang đầy để `blockers` xử: số đọc được khác `changed_files`."""
+    out = []
+    for f in finalize._elements(answer):
+        name, status, old = f.get("filename"), f.get("status"), f.get("previous_filename")
+        _need(isinstance(name, str) and isinstance(status, str)
+              and isinstance(old, str if status == "renamed" else str | None))
+        out.append({"filename": name, "previous_filename": old})
     return out
 
 
@@ -326,7 +330,8 @@ def _read(cand: dict, gh: str, env: Mapping | None) -> dict:
 # ---------------------------------------------------------------- GitHub: hai lần ghi duy nhất của cầu nối
 
 def ping_codex(cand: dict, number: int, *, gh: str | None = None, env: Mapping | None = None) -> bool:
-    """Bình luận đúng chữ `@codex review`. `-f` gửi nguyên văn; `-F` sẽ hiểu `@` là tên tệp."""
+    """Bình luận đúng chữ `@codex review`. `-f` gửi nguyên văn; `-F` sẽ hiểu `@` là tên tệp. False nghĩa là không biết
+    đã gửi được chưa (quá hạn thì bình luận có thể đã đăng), không phải chắc chắn chưa gửi."""
     base = _repo_path(cand, number)
     if base is None:
         return False
@@ -334,7 +339,7 @@ def ping_codex(cand: dict, number: int, *, gh: str | None = None, env: Mapping |
             f"{base}/issues/{number}/comments", "-f", "body=@codex review"]
     try:
         return finalize._gh_run(argv, finalize.GITHUB_TIMEOUT, finalize._gh_env(env))[0] == 0
-    except Exception:  # noqa: BLE001 — không gửi được thì người gọi thử lại hay báo Linh
+    except Exception:  # noqa: BLE001 — không biết đã đăng chưa: người gọi vẫn ghi `pinged_at`, không gọi lần hai
         return False
 
 
