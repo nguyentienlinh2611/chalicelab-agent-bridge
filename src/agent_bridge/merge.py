@@ -29,8 +29,10 @@ TELL_AFTER = {
 _NEVER_MAX = 100
 _DETAIL_MAX = 300
 _VIETNAM = ZoneInfo("Asia/Ho_Chi_Minh")
-_RECEIPT = re.compile(r"\*\*Reviewed commit:\*\*\s*`([0-9a-f]{10,40})`")
-_STATE = re.compile(r"<!-- codex-review-state:v1 (.*?) -->", re.DOTALL)
+# neo vào đầu bình luận: một bình luận chép lại tin cũ không phải là tin đó
+_RECEIPT = re.compile(r"(?:<!-- codex-review-receipt:v1 -->\s*)?Codex Review: Didn't find any major issues")
+_REVIEWED = re.compile(r"^\*\*Reviewed commit:\*\* `([0-9a-f]{10,40})`", re.MULTILINE)
+_STATE = re.compile(r"<!-- codex-pull-request-review-summary -->\s*<!-- codex-review-state:v1 (.*?) -->", re.DOTALL)
 _RANK = {"limit": 0, "running": 1, "clean": 1, "findings": 2}   # cùng giây: số lớn thắng
 
 
@@ -43,8 +45,10 @@ def repo_rules(v: object) -> dict | None:
         raise ValueError('merge must have exactly the keys "never" and "ci"')
     never = v["never"]
     if (not isinstance(never, list) or len(never) > _NEVER_MAX
-            or not all(isinstance(p, str) and p and not p.startswith("/") for p in never)):
-        raise ValueError(f'merge.never must be a list of at most {_NEVER_MAX} non-empty path patterns not starting with "/"')
+            or not all(isinstance(p, str) and p and p == p.strip() and not p.startswith(("/", "./"))
+                       and not p.endswith("/") for p in never)):
+        raise ValueError(f'merge.never must be a list of at most {_NEVER_MAX} path patterns: non-empty, no surrounding '
+                         'whitespace, not starting with "/" or "./", not ending with "/"')
     if not isinstance(v["ci"], bool):
         raise ValueError("merge.ci must be true or false")
     return v
@@ -99,12 +103,12 @@ def _comment_mark(head: str, c: dict) -> tuple[object, str | None]:
     body = c.get("body")
     if not isinstance(body, str):
         return None, None
-    if state := _STATE.search(body):
+    if state := _STATE.match(body):
         return c.get("updated_at"), _state_kind(head, state[1])     # một bình luận, sửa tại chỗ
     if "You have reached your Codex usage limits" in body:
         return c.get("created_at"), "limit"
-    sha = _RECEIPT.search(body)
-    clean = "Didn't find any major issues" in body and sha and head.startswith(sha[1])
+    sha = _REVIEWED.search(body)
+    clean = _RECEIPT.match(body) and sha and head.startswith(sha[1])
     return c.get("created_at"), "clean" if clean else None
 
 
@@ -133,7 +137,7 @@ def _clean(text: object) -> str:
 def blockers(cand: dict, facts: dict, *, now: float) -> dict[str, str]:
     """{mã: chi tiết đã làm sạch} của mọi luật chưa đạt; rỗng là được gửi nút."""
     out: dict[str, str] = {}
-    if cand["needs_ack"] is not False:
+    if cand.get("needs_ack") is not False:
         out["needs_ack"] = ""
     if market_open(cand["name"], now):
         out["market_open"] = ""
@@ -146,6 +150,9 @@ def blockers(cand: dict, facts: dict, *, now: float) -> dict[str, str]:
         return out | {"no_pr": ""}
     if count != 1:
         return out | {"pr_shape": f"có {count} PR đang mở"}
+    # PR có thể vừa bị đóng hay gộp giữa lúc liệt kê và lúc đọc
+    if isinstance(pr, dict) and (pr.get("state") != "open" or pr.get("merged") is not False):
+        return out | {"no_pr": ""}
     files, ci, statuses = facts.get("files"), facts.get("ci"), facts.get("statuses")
     if not (isinstance(pr, dict) and isinstance(ci, dict) and isinstance(statuses, dict) and isinstance(files, list)
             and all(isinstance(f, dict) and isinstance(f.get("filename"), str)
@@ -156,8 +163,9 @@ def blockers(cand: dict, facts: dict, *, now: float) -> dict[str, str]:
     shape = [why for bad, why in (
         (pr.get("draft") is not False, "PR nháp"),
         (pr.get("base") != "main", "đích không phải main"),
+        (pr.get("head_ref") != cand["branch"], "không phải nhánh của chuỗi"),
         (not isinstance(repo, str) or repo.lower() != f"{cand['owner']}/{cand['name']}".lower(), "PR từ bản fork"),
-        (bool(pr.get("auto_merge")), "đang bật tự gộp"),
+        (pr.get("auto_merge") is not False, "đang bật tự gộp"),
     ) if bad]
     if shape:
         out["pr_shape"] = ", ".join(shape)
@@ -167,14 +175,8 @@ def blockers(cand: dict, facts: dict, *, now: float) -> dict[str, str]:
                                    f"người soát {str(cand['result_head'])[:10]}")
     if bad_paths := forbidden(files, cand["rules"]["never"]):
         out["forbidden_path"] = _clean(", ".join(bad_paths))
-    if pr.get("changed_files") != len(files):
+    if type(pr.get("changed_files")) is not int or pr["changed_files"] != len(files):
         out["files_incomplete"] = _clean(f"đọc được {len(files)} trên {pr.get('changed_files')} tệp")
-    mergeable, merge_state = pr.get("mergeable"), pr.get("mergeable_state")
-    if mergeable is False or merge_state == "dirty":
-        out["conflict"] = ""
-    elif mergeable is not True or merge_state != "clean":
-        out["not_mergeable"] = _clean(merge_state)
-
     checks, total, status = ci.get("state"), statuses.get("total"), statuses.get("state")
     if type(total) is not int:
         out["unreadable"] = "commit status"
@@ -188,8 +190,16 @@ def blockers(cand: dict, facts: dict, *, now: float) -> dict[str, str]:
         out["ci_failed"] = _clean(", ".join(map(str, names[:5])) if names else "commit status")
     if checks == "pending" or status == "pending":
         out["ci_pending"] = ""
-    if checks == "none" and cand["rules"]["ci"] is not False:
+    if checks == "none" and cand["rules"].get("ci") is not False:
         out["ci_missing"] = ""
+
+    mergeable, merge_state = pr.get("mergeable"), pr.get("mergeable_state")
+    # "unstable" chỉ là tiếng vọng của CI khi mã CI đã nói rồi
+    echo = merge_state == "unstable" and ("ci_pending" in out or "ci_failed" in out)
+    if mergeable is False or merge_state == "dirty":
+        out["conflict"] = ""
+    elif mergeable is not True or (merge_state != "clean" and not echo):
+        out["not_mergeable"] = _clean(merge_state)
 
     codex = facts.get("codex")
     if codex != "clean":

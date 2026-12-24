@@ -23,14 +23,27 @@ def comment(body: str, at: int, login: str = BOT, type: str = "Bot", updated: in
             "updated_at": iso(at if updated is None else updated), "body": body}
 
 
+MARK = "<!-- codex-review-receipt:v1 -->\n\n"
+SUMMARY = "<!-- codex-pull-request-review-summary -->\n"
+
+
+def receipt_text(sha: str, mark: str = MARK) -> str:
+    return f"{mark}Codex Review: Didn't find any major issues. Swish!\n\n**Reviewed commit:** `{sha[:10]}`\n"
+
+
 def receipt(sha: str, at: int, **kw) -> dict:
-    return comment(f"Codex Review: Didn't find any major issues. Swish!\n\n**Reviewed commit:** `{sha[:10]}`\n", at, **kw)
+    return comment(receipt_text(sha), at, **kw)
+
+
+def quoted(text: str, at: int) -> dict:
+    body = "\n".join("> " + line for line in text.splitlines())
+    return comment(f"{body}\n\nThe finding still stands.", at)
 
 
 def state(sha: str, at: int, *, status: str, findings: bool | None) -> dict:
     data = {"code_review": {"commit_sha": sha, "has_any_findings": findings, "status": status}}
     # một bình luận sửa tại chỗ: tạo từ lâu, giờ của trạng thái là `updated_at`
-    return comment(f"<!-- codex-review-state:v1 {json.dumps(data)} -->\nReviewing", -1000, updated=at)
+    return comment(f"{SUMMARY}<!-- codex-review-state:v1 {json.dumps(data)} -->\nReviewing", -1000, updated=at)
 
 
 def review(sha: str, at: int) -> dict:
@@ -71,6 +84,17 @@ CASES = [
     ("góp ý thiếu giờ, có hết lượt mới hơn", [limit(100)], [review(H, 50) | {"submitted_at": None}], "findings"),
     ("góp ý không đọc được giờ của commit khác", [receipt(H, 100)],
      [review(OTHER, 50) | {"submitted_at": "hôm qua"}], "clean"),
+    ("tin sạch không có dòng đánh dấu", [comment(receipt_text(H, ""), 100)], [], "clean"),
+    ("tin sạch xuống dòng kiểu \\r\\n", [comment(receipt_text(H).replace("\n", "\r\n"), 100)], [], "clean"),
+    ("góp ý chép lại tin sạch cũ", [quoted(receipt_text(H), 200)], [review(H, 100)], "findings"),
+    ("chép lại tin sạch, dòng commit không bị trích", [comment(
+        "The finding still stands.\n\n" + receipt_text(H, ""), 200)], [review(H, 100)], "findings"),
+    ("dòng commit nằm giữa dòng", [comment(
+        receipt_text(H).replace("\n**Reviewed", " **Reviewed").replace("\n\n **", " **"), 100)], [], "none"),
+    ("bình luận chép lại trạng thái máy đọc", [quoted(state(H, 0, status="completed", findings=False)["body"], 200)],
+     [], "none"),
+    ("trạng thái nằm giữa bình luận", [comment(
+        "Xem:\n" + state(H, 0, status="completed", findings=False)["body"], 200)], [], "none"),
     ("completed mà không nói có góp ý hay không", [state(H, 100, status="completed", findings=None)], [], "none"),
 ]
 
@@ -81,7 +105,7 @@ def test_codex_verdict(comments, reviews, want):
 
 
 def test_codex_verdict_drops_malformed_entries():
-    marker = "<!-- codex-review-state:v1 "
+    marker = SUMMARY + "<!-- codex-review-state:v1 "
     bad = [None, 7, "x", {}, {"user": None}, {"user": "bot", "body": "x"},
            {**receipt(H, 100), "body": None}, {**receipt(H, 100), "created_at": None},
            {**receipt(H, 100), "created_at": "hôm qua"}, {**receipt(H, 100), "created_at": "2030-01-01T00:00:00"},
@@ -166,12 +190,16 @@ def test_blockers_all_green_is_empty():
     ("facts.pr.head_repo", "fork/n", "pr_shape"),
     ("facts.pr.head_repo", None, "pr_shape"),
     ("facts.pr.auto_merge", True, "pr_shape"),
+    ("facts.pr.head_ref", "other", "pr_shape"),
+    ("facts.pr.state", "closed", "no_pr"),
+    ("facts.pr.merged", True, "no_pr"),
     ("facts.pr.head_sha", OTHER, "head_moved"),
     ("cand.head", OTHER, "head_moved"),
     ("cand.result_head", OTHER, "head_moved"),
     ("facts.files", [{"filename": "src/orders/a.py"}], "forbidden_path"),
     ("facts.files", [{"filename": ".github/x", "previous_filename": None}], "forbidden_path"),
     ("facts.pr.changed_files", 2, "files_incomplete"),
+    ("facts.pr.changed_files", 0, "files_incomplete"),
     ("facts.pr.mergeable", False, "conflict"),
     ("facts.pr.mergeable_state", "dirty", "conflict"),
     ("facts.pr.mergeable_state", "unknown", "not_mergeable"),
@@ -243,3 +271,48 @@ def test_codes():
         "needs_ack": 0, "unreadable": 1800, "no_pr": 600, "pr_shape": 0, "head_moved": 0, "forbidden_path": 0,
         "files_incomplete": 0, "conflict": 0, "not_mergeable": 600, "ci_failed": 0, "ci_pending": 3600,
         "ci_missing": 600, "codex_findings": 0, "codex_limit": 0, "codex_waiting": 1800}
+
+
+PR_KEYS = ("state", "merged", "draft", "base", "head_ref", "head_sha", "head_repo", "auto_merge", "mergeable",
+           "mergeable_state", "changed_files")
+# (nơi chứa khoá, khoá): mọi thứ mà thiếu hay lạ thì không được đọc thành đạt
+SAFETY = [(("facts", "pr"), k) for k in PR_KEYS] + [(("cand",), "needs_ack"), (("cand", "rules"), "ci")]
+
+
+@pytest.mark.parametrize("value", ["bỏ khoá", None, "false", 0], ids=["missing", "none", "text", "zero"])
+@pytest.mark.parametrize("parents, key", SAFETY, ids=[k for _, k in SAFETY])
+def test_missing_or_odd_value_never_reads_as_ok(parents, key, value):
+    data = {"cand": copy.deepcopy(CAND), "facts": copy.deepcopy(FACTS)}
+    if key == "ci":                     # luật này chỉ có việc khi không có phép kiểm nào
+        data["facts"]["ci"] = {"state": "none", "failed": []}
+    at = data
+    for p in parents:
+        at = at[p]
+    if value == "bỏ khoá":
+        del at[key]
+    else:
+        at[key] = value
+    assert merge.blockers(data["cand"], data["facts"], now=NIGHT)
+
+
+def test_bool_is_not_a_file_count():
+    assert set(blocked("facts.pr.changed_files", True)) == {"files_incomplete"}
+
+
+@pytest.mark.parametrize("ci, mergeable, want", [
+    ({"state": "failure", "failed": ["t"]}, True, {"ci_failed"}),
+    ({"state": "pending", "failed": []}, True, {"ci_pending"}),
+    ({"state": "success", "failed": []}, True, {"not_mergeable"}),
+    ({"state": "none", "failed": []}, True, {"ci_missing", "not_mergeable"}),
+    ({"state": "failure", "failed": ["t"]}, None, {"ci_failed", "not_mergeable"}),
+])
+def test_unstable_is_explained_by_ci(ci, mergeable, want):
+    facts = copy.deepcopy(FACTS) | {"ci": ci}
+    facts["pr"] |= {"mergeable_state": "unstable", "mergeable": mergeable}
+    assert set(merge.blockers(CAND, facts, now=NIGHT)) == want
+
+
+@pytest.mark.parametrize("pattern", ["src/orders/", "./src/*", " src/*", "src/* ", "src/*\n"])
+def test_repo_rules_rejects_patterns_that_never_match(pattern):
+    with pytest.raises(ValueError):
+        merge.repo_rules({"never": [pattern], "ci": True})
