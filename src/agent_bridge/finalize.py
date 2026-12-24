@@ -1344,10 +1344,10 @@ def _clean_chain(last: dict, repos: dict[str, str], ask: Callable[[str], bool], 
 
 
 def clean(book: Path, target: str, *, ask: Callable[[str], bool], now: float,
-          env: Mapping | None = None) -> list[str]:
+          env: Mapping | None = None, merges: Path | None = None) -> list[str]:
     """Dọn worktree, nhánh và thư mục run của một run (`target` là mã run) hay của mọi run `host` đã chốt (`--all`).
     Trả các dòng in cho Linh, tiếng Việt. `ask(câu hỏi)` True nghĩa là Linh đồng ý. Từ chối khi chuỗi còn run đang
-    chạy hay còn phiên người làm giữ khoá chuỗi."""
+    chạy hay còn phiên người làm giữ khoá chuỗi. `merges`: thư mục bản ghi nút Gộp (gateway.MERGES)."""
     rows = _host_rows(book)
     out: list[str] = []
     if target == "--all":
@@ -1390,10 +1390,29 @@ def clean(book: Path, target: str, *, ask: Callable[[str], bool], now: float,
             out.append(f"Chuỗi {chain}:")
             out += _clean_chain(members[-1]["host"], repos, ask, env)
             out += _remove_private(members)
+            if merges is not None and merges.is_dir():
+                out += _drop_merges(merges, chain, Path(members[-1]["host"]["run_dir"]))
     if target == "--all":
         out += _orphan_dirs(book)
     if not chains:
         out.append("Không có run nào để dọn.")
+    return out
+
+
+def _drop_merges(merges: Path, chain: str, run_dir: Path) -> list[str]:
+    """Xoá bản ghi nút Gộp của các repo vừa mất worktree. Repo còn worktree thì vẫn được theo dõi
+    (gateway.merge_candidates), nên bản ghi ở lại: xoá là quên câu "Không gộp" và gửi nút lần nữa."""
+    out = []
+    with runs.lock(merges):
+        for f in sorted(merges.glob("*.json")):
+            d = runs._load(f)
+            repo = d.get("repo") if isinstance(d, dict) and d.get("chain") == chain else None
+            if isinstance(repo, str) and rundir._NAME.fullmatch(repo) and not (run_dir / repo).is_dir():
+                try:
+                    f.unlink()
+                    out.append(f"Bản ghi nút Gộp của {repo} ({f}): đã xoá.")
+                except OSError:
+                    out.append(f"Bản ghi nút Gộp của {repo} ({f}): không xoá được; tự xoá nếu muốn.")
     return out
 
 

@@ -228,6 +228,24 @@ def test_notify_text_sends_plain_parts_without_buttons(conf, monkeypatch):
     assert telegram.notify_text("x") is False
 
 
+# --- notify_buttons ---
+
+def test_notify_buttons_puts_the_row_on_the_last_part_only(conf, monkeypatch):
+    enrolled(conf)
+    rec = Recorder()
+    monkeypatch.setattr(telegram, "api", rec)
+    text = "PR\u202e\n" + vietnamese(6000)
+    assert telegram.notify_buttons(text, [("Gộp", f"m:{REF}"), ("Không gộp", f"x:{REF}")]) is True
+    assert len(rec.calls) >= 2 and all("reply_markup" not in c[2] for c in rec.calls[:-1])
+    assert rec.calls[-1][2]["reply_markup"] == {"inline_keyboard": [[
+        {"text": "Gộp", "callback_data": f"m:{REF}"}, {"text": "Không gộp", "callback_data": f"x:{REF}"}]]}
+    assert all("parse_mode" not in c[2] and "\u202e" not in c[2]["text"] for c in rec.calls)
+    monkeypatch.setattr(telegram, "api", Recorder(fail=telegram.TelegramError("sendMessage: HTTP 400")))
+    assert telegram.notify_buttons("x", [("Gộp", "m:x")]) is False
+    monkeypatch.setattr(telegram, "CONF", conf.parent / "none.json")
+    assert telegram.notify_buttons("x", [("Gộp", "m:x")]) is False
+
+
 # --- notify_plan ---
 
 def test_notify_plan_buttons_on_last_part_only(conf, monkeypatch):

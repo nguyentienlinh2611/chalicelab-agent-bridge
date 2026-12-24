@@ -1,16 +1,21 @@
-"""merge.py: luật thuần của nút Gộp, rồi đọc PR và hai lần ghi GitHub qua `gh` giả (không mạng, không trạng thái)."""
+"""merge.py: luật thuần của nút Gộp, đọc PR và hai lần ghi GitHub qua `gh` giả (không mạng), rồi bản ghi và luồng xem
+lại trên một thư mục tạm."""
 import ast
 import copy
+import fcntl
 import json
+import os
+import stat
 import time
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
 from test_finalize import fake_gh
 
-from agent_bridge import finalize, merge
+from agent_bridge import finalize, merge, runs, telegram
 
 H = "a1b2c3d4e5" + "0" * 30        # commit đang xét
 OTHER = "f6e7d8c9b0" + "1" * 30    # commit khác
@@ -622,3 +627,560 @@ def test_only_merge_module_writes():
                 assert not {"-f", "-F", "--field", "--raw-field", "--input", "--method"} & set(parts), path.name
     assert sorted(methods.pop("merge.py")) == ["POST", "PUT"]
     assert methods and all(m == "GET" for found in methods.values() for m in found)
+
+
+# ---------------------------------------------------------------- bản ghi và luồng xem lại
+
+def cand_(**kw) -> dict:
+    c = copy.deepcopy(CAND) | kw
+    return c | {"ref": merge.ref_of(c["chain"], c["owner"], c["name"], c["head"])}
+
+
+def facts_(name: str = "n", pr: dict | None = None, **kw) -> dict:
+    """Dữ kiện đạt hết của repo `o/<name>`, đổi vài thứ."""
+    f = copy.deepcopy(FACTS) | kw
+    if f["pr"] is not None:
+        f["pr"] |= {"url": f"https://github.com/o/{name}/pull/7", "head_repo": f"o/{name}"} | (pr or {})
+    return f
+
+
+GONE = {"files": [], "ci": {"state": "unknown", "failed": []}, "statuses": {"state": "unknown", "total": 0},
+        "codex": "none", "prs_open": 0}
+MERGED = {"state": "closed", "merged": True, "merge_sha": MERGE_SHA, "mergeable": None, "mergeable_state": "unknown"}
+QUIET = {"codex": "none"}
+
+
+@pytest.fixture
+def desk(tmp_path, monkeypatch):
+    """`tick` với GitHub và Telegram giả: `facts` theo tên repo (dict, lỗi để ném, hay hàm), mọi việc `tick` làm ra
+    được ghi lại. Mỗi lời gọi ra ngoài thử giành khoá của bản ghi: đang giữ khoá lúc gọi mạng thì hỏng."""
+    d = SimpleNamespace(root=tmp_path / "merges", facts={}, reads=[], offers=[], notes=[], pings=[], audits=[],
+                        now=NIGHT, offer_ok=True, say_ok=True, ping_ok=True, during=lambda what: None)
+
+    def outside(what):
+        fd = os.open(d.root / ".lock", os.O_RDWR)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd)
+        d.during(what)
+
+    def read(cand, *, gh=None):
+        outside("read")
+        d.reads.append(cand["name"])
+        f = d.facts.get(cand["name"], facts_(cand["name"]))
+        if isinstance(f, Exception):
+            raise f
+        return copy.deepcopy(f)
+
+    def ping(cand, number, *, gh=None):
+        outside("ping")
+        d.pings.append((cand["run_id"], number))
+        return d.ping_ok
+
+    def offer(ref, text):
+        outside("offer")
+        if d.offer_ok:
+            d.offers.append((ref, text))
+        return d.offer_ok
+
+    def say(text):
+        outside("say")
+        if d.say_ok:
+            d.notes.append(text)
+        return d.say_ok
+
+    def tick(*cands, after=60):
+        d.now += after
+        merge.tick(list(cands or [cand_()]), root=d.root, now=d.now, offer=offer, say=say,
+                   audit=lambda tool, args, t0, error: d.audits.append((tool, args, error)))
+        return merge.load(d.root, (cands or [cand_()])[0]["ref"])
+
+    monkeypatch.setattr(merge, "read", read)
+    monkeypatch.setattr(merge, "ping_codex", ping)
+    monkeypatch.setattr(merge, "merge_pr", lambda *a, **kw: pytest.fail("tick không bao giờ gọi API gộp"))
+    d.tick = tick
+    return d
+
+
+def rewrite(desk, cand=None, **fields) -> dict:
+    """Sửa thẳng tệp bản ghi, như lần bấm nút (Task 5) sẽ làm trong khoá."""
+    ref = (cand or cand_())["ref"]
+    rec = merge.load(desk.root, ref) | fields
+    with runs.lock(desk.root):
+        runs._write(desk.root / f"{ref}.json", rec)
+    return rec
+
+
+def test_ref_is_a_button_key_of_chain_repo_and_commit():
+    ref = merge.ref_of("c", "o", "n", H)
+    assert len(ref) == 16 and set(ref) <= set("0123456789abcdef") and ref == merge.ref_of("c", "o", "n", H)
+    others = [("c2", "o", "n", H), ("c", "o2", "n", H), ("c", "o", "n2", H), ("c", "o", "n", OTHER), ("co", "", "n", H)]
+    assert len({ref, *(merge.ref_of(*x) for x in others)}) == 6
+
+
+def test_record_file(desk):
+    rec = desk.tick()
+    assert set(rec) == {"ref", "chain", "run_id", "workspace", "repo", "owner", "name", "head", "number", "url",
+                        "state", "why", "since", "told", "pinged_at", "offered_at", "merging_at", "merged_sha", "next_at",
+                        "updated_at"}
+    assert {k: rec[k] for k in ("chain", "run_id", "workspace", "repo", "owner", "name", "head", "number", "url")} == {
+        "chain": "c", "run_id": "r", "workspace": "w", "repo": "quant", "owner": "o", "name": "n", "head": H,
+        "number": 7, "url": "https://github.com/o/n/pull/7"}
+    path = desk.root / f"{rec['ref']}.json"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600 and stat.S_IMODE(desk.root.stat().st_mode) == 0o700
+
+
+BROKEN = [("ref", "0" * 16), ("chain", "khác"), ("chain", 1), ("head", "main"), ("state", "lạ"), ("state", ["waiting"]),
+          ("why", []), ("why", {"lạ": ""}), ("why", {"no_pr": 1}), ("since", {"no_pr": "x"}), ("since", None),
+          ("told", "no_pr"), ("told", [1]), ("next_at", "x"), ("next_at", True), ("pinged_at", -1), ("number", "7"),
+          ("url", 5), ("merged_sha", "x"), ("run_id", None), ("offered_at", "bỏ khoá")]
+
+
+@pytest.mark.parametrize("key, value", BROKEN)
+def test_a_broken_record_reads_as_absent(desk, key, value):
+    rec = desk.tick()
+    path = desk.root / f"{rec['ref']}.json"
+    bad = {k: v for k, v in rec.items() if k != key} | ({} if value == "bỏ khoá" else {key: value})
+    path.write_text(json.dumps(bad))
+    assert merge.load(desk.root, rec["ref"]) is None and merge.of_chain(desk.root, "c") == []
+    assert desk.tick()["state"] == "offered"                # làm lại từ đầu, không gãy
+
+
+def test_load_takes_only_a_plain_ref_and_file(desk):
+    ref = desk.tick()["ref"]
+    for bad in ("../x", "", None, "0" * 16):
+        assert merge.load(desk.root, bad) is None
+    path = desk.root / f"{ref}.json"
+    path.write_text("{")
+    assert merge.load(desk.root, ref) is None
+    assert merge.of_chain(desk.root / "none", "c") == []
+
+
+def test_of_chain(desk):
+    a, b, c = cand_(), cand_(name="m", repo="advisor"), cand_(chain="khác")
+    desk.tick(a, b, c)
+    assert {r["ref"] for r in merge.of_chain(desk.root, "c")} == {a["ref"], b["ref"]}
+
+
+def test_every_code_has_a_sentence():
+    assert set(merge.REASONS_VI) == {*merge.TELL_AFTER, "market_open"}
+    said = merge.reasons({code: "chi-tiết {x} 100%" for code in merge.REASONS_VI})
+    assert len(said) == 16 and all(x.endswith(".") and x[0].isupper() for x in said)
+    assert not [x for x in said for code in merge.REASONS_VI if code in x]
+    assert all("{}" not in x for x in merge.reasons(dict.fromkeys(merge.REASONS_VI, "")))
+    assert any("chi-tiết {x} 100%" in x for x in said)
+
+
+def test_ping_once_per_head_and_run(desk):
+    desk.facts["n"] = facts_(**QUIET)
+    assert desk.tick()["pinged_at"] is None and desk.pings == []       # chờ Codex tự soát
+    desk.tick(after=179)
+    assert desk.pings == []
+    rec = desk.tick()
+    assert desk.pings == [("r", 7)] and rec["pinged_at"] == desk.now
+    for _ in range(5):
+        desk.tick(after=600)
+    assert desk.pings == [("r", 7)]
+    assert [(t, a["number"], e) for t, a, e in desk.audits if t == "codex_ping"] == [("codex_ping", 7, None)]
+    again = cand_(run_id="r2")                                         # lượt nối tiếp, cùng commit
+    for _ in range(3):
+        desk.tick(again)
+    assert desk.pings == [("r", 7), ("r2", 7)]
+    assert merge.load(desk.root, again["ref"])["run_id"] == "r2"
+
+
+@pytest.mark.parametrize("facts", [{"codex": "running"}, {"codex": "limit"}, {"codex": "findings"},
+                                   {"codex": "none", "pr": {"head_sha": OTHER}}])
+def test_no_ping(desk, facts):
+    """Codex đang chạy, hết lượt, đã trả lời; hay đầu PR không phải commit này (Codex sẽ soát một commit khác)."""
+    desk.facts["n"] = facts_(**facts)
+    for _ in range(6):
+        desk.tick(after=200)
+    assert desk.pings == []
+
+
+def test_no_ping_without_a_readable_pull_request(desk):
+    for f in ({"error": "x"}, GONE | {"pr": None}):
+        desk.facts["n"] = f
+        for _ in range(4):
+            desk.tick(after=600)
+    assert desk.pings == []
+
+
+@pytest.mark.parametrize("answer", [False, RuntimeError("x")])
+def test_a_ping_of_unknown_fate_is_not_repeated(desk, monkeypatch, capsys, answer):
+    """Quá hạn thì bình luận có thể đã đăng: `pinged_at` được ghi trước lời gọi."""
+    desk.facts["n"] = facts_(**QUIET)
+    desk.tick()
+    calls = []
+
+    def ping(cand, number, *, gh=None):
+        calls.append(merge.load(desk.root, cand["ref"])["pinged_at"])
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(merge, "ping_codex", ping)
+    for _ in range(4):
+        desk.tick(after=200)
+    assert len(calls) == 1 and calls[0] is not None
+    if answer is False:
+        assert [e for t, _, e in desk.audits if t == "codex_ping"] == ["not known to be sent"]
+
+
+def test_tick_reads_and_pings_through_gh(tmp_path):
+    """Cùng đường đi với `gh` thật: một POST duy nhất, đúng chữ, và không có PUT nào."""
+    gh = github(tmp_path, pr_comments=[], write={"code": 0, "out": "{}"})
+    for i in range(6):
+        merge.tick([cand_()], root=tmp_path / "merges", now=NIGHT + 100 * i, offer=lambda r, t: pytest.fail("nút"),
+                   say=lambda t: pytest.fail("tin"), gh=gh.path)
+    writes = [c["argv"] for c in gh.calls() if "GET" not in c["argv"]]
+    assert [w[-3:] for w in writes] == [["repos/o/n/issues/7/comments", "-f", "body=@codex review"]]
+
+
+def test_offer_when_everything_passes(desk):
+    desk.offer_ok = False
+    rec = desk.tick()
+    assert rec["state"] == "waiting" and rec["why"] == {} and rec["offered_at"] is None
+    assert [e for t, _, e in desk.audits if t == "merge_offer"] == ["not sent"]
+    desk.offer_ok = True
+    rec = desk.tick()
+    assert rec["state"] == "offered" and rec["offered_at"] == desk.now and [r for r, _ in desk.offers] == [rec["ref"]]
+    for _ in range(3):
+        desk.tick(after=600)
+    assert len(desk.offers) == 1 and desk.notes == []
+    assert [(a["ref"], a["number"], e) for t, a, e in desk.audits if t == "merge_offer"][-1] == (rec["ref"], 7, None)
+
+
+def test_offer_text(desk):
+    files = [{"filename": f"src/a{i}.py", "previous_filename": None} for i in range(11)]
+    files.append({"filename": "docs/lạ\n\u202e.md", "previous_filename": None})
+    c = cand_(name="chalicelab-quant", agent_files=["AGENTS.md", "docs/CLAUDE.md"])
+    desk.facts[c["name"]] = facts_(c["name"], files=files, pr={
+        "title": "Sửa\n\u202e" + "x" * 1000, "changed_files": 12, "additions": 34, "deletions": 5})
+    desk.tick(c)
+    text = desk.offers[0][1]
+    lines = text.splitlines()
+    assert lines[0] == "PR #7 của chalicelab-quant đủ điều kiện gộp vào main."
+    assert lines[1].startswith("Sửa\\u000a\\u202exxx") and len(lines[1]) == 100 and "\u202e" not in text
+    assert "https://github.com/o/chalicelab-quant/pull/7" in lines
+    assert f"Commit đã soát: {H[:10]}" in text and H[:11] not in text
+    assert "CI trên PR: đạt." in lines and "không có CI" not in text
+    assert "12 tệp, thêm 34 dòng, bớt 5 dòng:" in lines
+    assert [x for x in lines if x.startswith("- src/a")] == [f"- src/a{i}.py" for i in range(10)]
+    assert "- và 2 tệp nữa" in lines and "a10" not in text
+    assert "Tệp chỉ dẫn agent bị đổi: AGENTS.md, docs/CLAUDE.md" in lines
+    assert lines[-1] == "Gộp vào main có thể kích hoạt triển khai." and "PR khác" not in text
+
+
+def test_offer_text_without_ci_and_agent_files(desk):
+    c = cand_(rules={"never": [], "ci": False})
+    desk.facts["n"] = facts_(ci={"state": "none", "failed": []})
+    desk.tick(c)
+    text = desk.offers[0][1]
+    assert "Repo này không có CI trên PR." in text and "đạt" not in text and "chỉ dẫn agent" not in text
+
+
+def test_messages_fit_one_telegram_message(desk):
+    """Mọi thứ dài hết mức, toàn ký tự Telegram đếm là hai: vẫn một tin, không bị cắt làm nhiều phần."""
+    wide = "\U0001f600" * 5000
+    names = ["n" * 98 + f"{i:02}" for i in range(8)]
+    cands = [cand_(name=n, repo=f"r{i}", run_id="r" * 80, workspace="w" * 80, agent_files=[wide] * 50)
+             for i, n in enumerate(names)]
+    long = facts_(names[0], files=[{"filename": wide, "previous_filename": None}] * 99, pr={
+        "number": 999_999_999, "title": wide, "url": "https://github.com/" + "u" * 250, "changed_files": 99,
+        "additions": 10**4000, "deletions": 10**4000})
+    desk.facts[names[0]] = long
+    for n in names[1:]:
+        desk.facts[n] = facts_(n, ci={"state": "failure", "failed": [wide]}, codex="findings", pr={
+            "head_sha": OTHER, "draft": True, "base": "dev", "mergeable": False, "changed_files": 9},
+            files=[{"filename": ".github/" + wide, "previous_filename": None}])
+    desk.tick(*cands)
+    assert len(desk.offers) == 1 and len(desk.notes) == 7
+    for text in (desk.offers[0][1], *desk.notes):
+        assert telegram._units(text) <= telegram.LIMIT and len(telegram.split(text)) == 1
+    assert all(n in desk.offers[0][1] for n in names)
+    every = merge.notice_text(merge.load(desk.root, cands[1]["ref"]), {c: wide for c in merge.REASONS_VI})
+    assert telegram._units(every) <= telegram.LIMIT
+
+
+def test_offer_names_the_other_pull_requests(desk):
+    """Review Focus 3: nút của A nói B đang ở đâu, kể cả khi B được xem sau A trong cùng lượt."""
+    a, b, else_ = cand_(name="a"), cand_(name="b"), cand_(name="z", chain="khác")
+    desk.facts["b"] = facts_("b", codex="findings", ci={"state": "pending", "failed": []})
+    desk.tick(a, b, else_)
+    assert [r for r, _ in desk.offers] == [a["ref"], else_["ref"]]
+    text = desk.offers[0][1]
+    assert "- b, PR #7: chưa gộp được. CI trên PR chưa chạy xong. Codex có góp ý trên PR." in text.splitlines()
+    assert "PR khác" not in desk.offers[1][1] and "- z" not in text
+    desk.facts["b"] = facts_("b")
+    desk.tick(a, b)
+    assert "- a, PR #7: đã có nút Gộp ở tin riêng." in desk.offers[-1][1].splitlines()
+
+
+@pytest.mark.parametrize("fields, said", [
+    ({"state": "merged", "merged_sha": MERGE_SHA}, "đã gộp."), ({"state": "merging"}, "đang gộp."),
+    ({"state": "closed", "merged_sha": MERGE_SHA}, "đã gộp trên GitHub."), ({"state": "closed"}, "đã đóng, không gộp."),
+    ({"state": "declined"}, "bạn đã chọn không gộp."), ({"state": "offered"}, "đã có nút Gộp ở tin riêng.")])
+def test_offer_says_where_a_finished_sibling_is(desk, fields, said):
+    a, b = cand_(name="a"), cand_(name="b")
+    desk.tick(b)
+    rewrite(desk, b, merging_at=desk.now, **fields)
+    desk.tick(a, b)
+    assert f"- b, PR #7: {said}" in desk.offers[-1][1].splitlines()
+
+
+def test_offer_when_a_sibling_could_not_be_looked_at(desk):
+    a, b = cand_(name="a"), cand_(name="b")
+    desk.facts["b"] = RuntimeError("x")
+    desk.tick(a, b)
+    assert "- b: chưa xem được." in desk.offers[0][1].splitlines()
+
+
+def test_two_ready_pull_requests_in_one_tick(desk):
+    desk.tick(cand_(name="a"), cand_(name="b"))
+    assert "- b, PR #7: đủ điều kiện, nút ở tin riêng." in desk.offers[0][1]
+    assert "- a, PR #7: đã có nút Gộp ở tin riêng." in desk.offers[1][1]
+
+
+def test_notice_once_per_reason(desk):
+    desk.facts["n"] = facts_(codex="findings")
+    desk.say_ok = False
+    assert desk.tick()["told"] == []
+    desk.say_ok = True
+    rec = desk.tick()
+    assert rec["told"] == ["codex_findings"] and len(desk.notes) == 1
+    assert desk.notes[0].splitlines()[0] == "PR #7 của n (run r) chưa gộp được:"
+    assert "- Codex có góp ý trên PR." in desk.notes[0] and "codex_findings" not in desk.notes[0]
+    assert "https://github.com/o/n/pull/7" in desk.notes[0]
+    for _ in range(3):
+        desk.tick(after=600)
+    desk.facts["n"] = facts_()
+    desk.tick(after=600)
+    desk.facts["n"] = facts_(codex="findings")
+    assert desk.tick(after=600)["state"] == "waiting"
+    assert len(desk.notes) == 1                             # một lần cho mỗi commit, kể cả mất rồi có lại
+    assert [(a["codes"], e) for t, a, e in desk.audits if t == "merge_notice"] == [
+        (["codex_findings"], "not sent"), (["codex_findings"], None)]
+
+
+def test_a_slow_reason_is_told_only_after_standing_long_enough(desk):
+    pending = facts_(ci={"state": "pending", "failed": []})
+    desk.facts["n"] = pending
+    first = desk.tick()["since"]["ci_pending"]
+    desk.tick(after=3000)
+    desk.facts["n"] = facts_(codex="running")               # CI xong rồi chạy lại: đếm lại từ đầu
+    desk.tick()
+    desk.facts["n"] = pending
+    rec = desk.tick()
+    assert rec["since"] == {"ci_pending": desk.now} and desk.now - first < 3600
+    desk.tick(after=3500)
+    assert desk.notes == []
+    desk.tick(after=100)
+    assert len(desk.notes) == 1 and "CI trên PR chưa chạy xong." in desk.notes[0]
+
+
+def test_an_unreadable_look_does_not_restart_the_clock(desk):
+    """Không đọc được không có nghĩa là lý do cũ đã hết."""
+    pending = facts_(ci={"state": "pending", "failed": []})
+    desk.facts["n"] = pending
+    desk.tick()
+    desk.facts["n"] = {"error": "mạng"}
+    rec = desk.tick(after=1500)
+    assert rec["why"] == {"unreadable": "mạng"} and rec["since"]["unreadable"] == desk.now
+    desk.facts["n"] = pending
+    rec = desk.tick(after=2200)
+    assert set(rec["since"]) == {"ci_pending"} and "CI trên PR chưa chạy xong." in desk.notes[-1]
+
+
+def test_an_unreadable_ci_is_told_as_unreadable(desk):
+    desk.facts["n"] = facts_(ci={"state": "unknown", "failed": []})
+    desk.tick()
+    desk.tick(after=1800)
+    assert len(desk.notes) == 1 and "Chưa đọc được" in desk.notes[0] and desk.offers == []
+
+
+def test_notice_for_a_run_linh_has_not_seen(desk):
+    desk.facts["n"] = GONE | {"pr": None}
+    desk.tick(cand_(needs_ack=True))
+    assert len(desk.notes) == 1 and desk.notes[0].splitlines()[0] == "PR của n (run r) chưa gộp được:"
+    assert "python -m agent_bridge.gateway finish r" in desk.notes[0]
+
+
+def test_market_hours_are_never_told(desk):
+    c = cand_(name="chalicelab-trading")
+    desk.facts[c["name"]] = facts_(c["name"])
+    desk.now = datetime.fromisoformat("2026-12-24T09:00:00+07:00").timestamp()
+    for _ in range(10):
+        rec = desk.tick(c, after=600)
+    assert set(rec["why"]) == {"market_open"} and desk.notes == [] and desk.offers == []
+    desk.now = NIGHT
+    assert desk.tick(c)["state"] == "offered"
+
+
+def test_offer_withdrawn_then_again(desk):
+    assert desk.tick()["state"] == "offered"
+    desk.facts["n"] = facts_(pr={"mergeable": False})
+    rec = desk.tick(after=600)
+    assert rec["state"] == "waiting" and set(rec["why"]) == {"conflict"} and len(desk.notes) == 1
+    desk.facts["n"] = facts_()
+    assert desk.tick(after=600)["state"] == "offered" and len(desk.offers) == 2
+
+
+@pytest.mark.parametrize("before", ["waiting", "offered"])
+@pytest.mark.parametrize("pr, sha, opened", [(MERGED, MERGE_SHA, 0), ({"state": "closed"}, None, 0),
+                                             (MERGED, MERGE_SHA, 1), ({"state": "closed"}, None, 1)])
+def test_merged_or_closed_on_github(desk, before, pr, sha, opened):
+    desk.facts["n"] = facts_() if before == "offered" else facts_(codex="running")
+    assert desk.tick()["state"] == before
+    desk.facts["n"] = facts_(pr=pr, prs_open=opened)
+    rec = desk.tick(after=600)
+    assert (rec["state"], rec["merged_sha"], rec["why"]) == ("closed", sha, {})
+    seen, sent = len(desk.reads), len(desk.offers)
+    desk.facts["n"] = facts_()
+    for _ in range(3):
+        assert desk.tick(after=6000)["state"] == "closed"
+    assert len(desk.reads) == seen and len(desk.offers) == sent and desk.notes == []
+
+
+@pytest.mark.parametrize("state", ["merged", "declined", "closed"])
+def test_finished_records_are_left_alone(desk, state):
+    desk.tick()
+    rec = rewrite(desk, state=state)
+    desk.reads.clear()
+    assert desk.tick(after=6000) == rec and desk.reads == []
+
+
+def test_stuck_merging_is_resolved_by_reading(desk):
+    """Review Focus 2: approver chết hay mất mạng giữa lúc gộp."""
+    desk.tick()
+    at = desk.now
+    rec = rewrite(desk, state="merging", merging_at=at)
+    desk.reads.clear()
+    assert desk.tick(after=60) == rec and desk.tick(after=60) == rec and desk.reads == []
+    desk.facts["n"] = {"error": "mạng"}
+    assert desk.tick(after=1) == rec and desk.reads == ["n"]         # chưa biết đã gộp chưa: để yên
+    desk.facts["n"] = facts_(pr=MERGED, prs_open=0)
+    desk.say_ok = False
+    assert desk.tick()["state"] == "merging"                            # chưa báo được Linh: lượt sau thử lại
+    desk.say_ok = True
+    rec = desk.tick()
+    assert (rec["state"], rec["merged_sha"]) == ("merged", MERGE_SHA)
+    assert desk.notes == [f"Đã gộp PR #7 của n vào main. Commit đã soát {H[:10]}, commit gộp {MERGE_SHA[:10]}."]
+
+
+@pytest.mark.parametrize("facts, state", [
+    (facts_(), "waiting"), (facts_(ci={"state": "unknown", "failed": []}), "waiting"), (GONE | {"pr": None}, "waiting"),
+    (facts_(pr={"state": "closed"}, prs_open=0), "closed")])
+def test_stuck_merging_that_did_not_merge(desk, facts, state):
+    desk.tick()
+    rewrite(desk, state="merging", merging_at=desk.now)
+    desk.facts["n"] = facts
+    assert desk.tick(after=121)["state"] == state
+    if facts == facts_():
+        assert len(desk.offers) == 1 and desk.tick()["state"] == "offered" and len(desk.offers) == 2
+
+
+def test_poll_pace(desk):
+    def next_in():
+        rec = desk.tick(after=601)
+        return rec["next_at"] - desk.now
+    desk.facts["n"] = facts_(codex="running")
+    assert next_in() == 60
+    seen = len(desk.reads)
+    desk.tick(after=59)
+    assert len(desk.reads) == seen
+    desk.tick(after=1)
+    assert len(desk.reads) == seen + 1
+    desk.facts["n"] = facts_(codex="findings")
+    assert next_in() == 600                                 # mọi mã đã báo
+    desk.facts["n"] = facts_(codex="findings", ci={"state": "pending", "failed": []})
+    assert next_in() == 60                                  # còn một mã chưa báo
+    desk.facts["n"] = facts_()
+    assert next_in() == 600 and next_in() == 600            # vừa gửi nút, và các lần xem lại sau đó
+    desk.offer_ok = False
+    desk.facts["n"] = facts_(ci={"state": "pending", "failed": []})
+    desk.tick(after=601)
+    desk.facts["n"] = facts_()
+    assert next_in() == 60                                  # nút gửi hỏng: thử lại ngay lượt sau
+
+
+def test_poll_slows_down_after_two_hours(desk):
+    c = cand_(name="chalicelab-trading")                    # giờ giao dịch không bao giờ thành mã đã báo
+    desk.facts[c["name"]] = facts_(c["name"])
+    desk.now = datetime.fromisoformat("2026-12-24T09:00:00+07:00").timestamp()
+    assert desk.tick(c)["next_at"] == desk.now + 60
+    assert desk.tick(c, after=7200)["next_at"] == desk.now + 60
+    assert desk.tick(c, after=61)["next_at"] == desk.now + 600
+
+
+def test_a_clock_that_went_back_does_not_stop_the_watch(desk):
+    desk.facts["n"] = facts_(codex="running")
+    desk.tick()
+    desk.tick(after=-86400)
+    assert len(desk.reads) == 2
+
+
+PRESS = {"state": "merging", "merging_at": NIGHT}
+
+
+@pytest.mark.parametrize("facts, what", [
+    (facts_(), "read"), (facts_(), "offer"), (facts_(codex="findings"), "read"), (facts_(codex="findings"), "say"),
+    (facts_(pr=MERGED, prs_open=0), "read")])
+def test_a_press_during_the_network_call_wins(desk, facts, what):
+    """Lần bấm đổi bản ghi trong lúc `tick` đang gọi mạng: `tick` không được ghi đè."""
+    desk.facts["n"] = facts_(codex="running")
+    desk.tick()
+    desk.facts["n"] = facts
+    pressed = []
+    desk.during = lambda now_at: pressed.append(rewrite(desk, **PRESS)) if now_at == what and not pressed else None
+    assert desk.tick() == pressed[0] and pressed[0]["state"] == "merging"
+
+
+@pytest.mark.parametrize("press", [PRESS, {"why": {"ci_pending": ""}}])
+def test_a_press_between_the_look_and_the_offer_wins(desk, press):
+    """Mọi PR được xem rồi mới gửi nút: bản ghi có thể đã đổi trong lúc xem PR sau."""
+    a, b = cand_(name="a"), cand_(name="b")
+    desk.during = lambda what: rewrite(desk, a, **press) if len(desk.reads) == 1 and what == "read" else None
+    desk.tick(a, b)
+    assert [r for r, _ in desk.offers] == [b["ref"]]
+
+
+@pytest.mark.parametrize("state", ["merging", "merged", "declined", "closed"])
+def test_a_continuation_does_not_touch_a_record_that_is_past_waiting(desk, state):
+    desk.tick()
+    rec = rewrite(desk, state=state, merging_at=desk.now)
+    assert desk.tick(cand_(run_id="r2")) == rec
+
+
+@pytest.mark.parametrize("pr", [MERGED, {"state": "closed"}])
+def test_a_pull_request_closed_at_another_head_is_not_this_commit(desk, pr):
+    desk.facts["n"] = facts_(pr=pr | {"head_sha": OTHER})
+    rec = desk.tick()
+    assert (rec["state"], set(rec["why"]), rec["merged_sha"]) == ("waiting", {"no_pr"}, None)
+
+
+def test_a_record_dropped_by_clean_is_not_brought_back(desk):
+    ref = cand_()["ref"]
+    desk.during = lambda what: (desk.root / f"{ref}.json").unlink(missing_ok=True) if what == "read" else None
+    assert desk.tick() is None and desk.offers == []
+
+
+def test_one_bad_candidate_does_not_stop_the_rest(desk, capsys):
+    good = cand_(name="good")
+    desk.facts["bad"] = RuntimeError("chữ-của-lỗi")
+    desk.tick(cand_(name="bad"), {}, good)
+    assert [r for r, _ in desk.offers] == [good["ref"]]
+    err = capsys.readouterr().err
+    assert "RuntimeError" in err and "KeyError" in err and "chữ-của-lỗi" not in err
+
+
+def test_a_failed_audit_does_not_repeat_a_message(desk):
+    """Đĩa hay sổ kiểm toán hỏng sau khi đã gửi: bản ghi đã được ghi trước dòng sổ."""
+    for f in (facts_(codex="findings"), facts_()):
+        desk.facts["n"] = f
+        for i in range(3):
+            desk.now += 600
+            merge.tick([cand_()], root=desk.root, now=desk.now, offer=lambda r, t: desk.offers.append(t) or True,
+                       say=lambda t: desk.notes.append(t) or True, audit=lambda *a: (_ for _ in ()).throw(OSError("x")))
+    assert len(desk.notes) == 1 and len(desk.offers) == 1

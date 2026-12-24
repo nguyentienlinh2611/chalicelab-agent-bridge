@@ -8,21 +8,27 @@ Chỉ nhận lần bấm của tài khoản đã ghi danh, trong cuộc trò chu
 không bao giờ chữ của tin. Lỗi Telegram ra stderr chỉ bằng tên lớp lỗi (URL mang token). Không bỏ hàng chờ khi khởi
 động: lần bấm cho kế hoạch còn hạn là hợp lệ, kế hoạch đã hết hạn thì được báo "không còn". Xoá hay đổi tệp ghi danh
 thì approver dừng ở vòng hỏi sau; bật lại bằng cách khởi động lại tunnel.
+
+Một luồng riêng (`watch`) mỗi phút xem lại PR của các run mức `merge` và gửi tin có nút Gộp khi một PR đạt mọi luật
+(agent_bridge.merge). Luồng đó không bao giờ gộp và không bao giờ làm dừng vòng hỏi.
 """
 from __future__ import annotations
 
+import contextlib
 import re
 import sys
+import threading
 import time
 from collections.abc import Callable
 
-from agent_bridge import gateway, runs, telegram
+from agent_bridge import gateway, merge, runs, telegram
 
 DATA = re.compile(r"[ad]:" + gateway.NAME.pattern)  # so bằng fullmatch
 POLL = 50     # giây Telegram giữ một lần getUpdates khi chưa có gì
 WAIT = 60     # timeout của urllib cho lần getUpdates đó: dài hơn POLL
 REPLY = 10    # timeout mỗi lời trả lời một lần bấm
 RETRY = 5     # giây chờ sau một lỗi rồi hỏi lại
+WATCH_EVERY = 60  # giây giữa hai lượt xem lại PR
 FINAL = ("approved", "already", "denied", "gone")  # kết quả cuối: gỡ nút. cao_down/cao_error: giữ nút để bấm lại
 
 
@@ -106,6 +112,25 @@ def handle(update: dict, conf: dict, *, api=telegram.api) -> None:
             print(f"approver: {method}: {type(e).__name__}", file=sys.stderr, flush=True)
 
 
+def _offer(ref: str, text: str) -> bool:
+    return telegram.notify_buttons(text, [("Gộp", f"m:{ref}"), ("Không gộp", f"x:{ref}")])
+
+
+def watch(stop: threading.Event) -> None:
+    """Xem lại PR của các run mức `merge` mỗi WATCH_EVERY giây tới khi `stop`. Lỗi nào cũng chỉ in tên lớp rồi đi tiếp:
+    luồng chết là nút không bao giờ tới mà không ai biết. Chưa ghi danh thì không đọc và không gửi gì."""
+    while not stop.is_set():
+        try:
+            if telegram.load() is not None:
+                now = gateway._now()
+                merge.tick(gateway.merge_candidates(now), root=gateway.MERGES, now=now, offer=_offer,
+                           say=telegram.notify_text, audit=gateway._audit)
+        except Exception as e:  # noqa: BLE001
+            with contextlib.suppress(Exception):    # stderr hỏng cũng không giết luồng
+                print(f"approver: watch: {type(e).__name__}", file=sys.stderr, flush=True)
+        stop.wait(WATCH_EVERY)
+
+
 def main(*, api=telegram.api, sleep: Callable[[float], object] = time.sleep) -> int:
     """Vòng long polling; chỉ dừng khi chưa (hay không còn) ghi danh, hoặc Ctrl-C. Không bao giờ thoát vì lỗi mạng."""
     conf = telegram.load()
@@ -113,7 +138,8 @@ def main(*, api=telegram.api, sleep: Callable[[float], object] = time.sleep) -> 
         print("approver: chưa ghi danh Telegram (python -m agent_bridge.gateway telegram-enroll); không làm gì.",
               file=sys.stderr, flush=True)
         return 0
-    offset = None
+    offset, stop = None, threading.Event()
+    threading.Thread(target=watch, args=(stop,), daemon=True).start()   # daemon: lời gọi mạng dở không giữ tiến trình
     try:
         while True:
             if telegram.load() != conf:
@@ -137,6 +163,8 @@ def main(*, api=telegram.api, sleep: Callable[[float], object] = time.sleep) -> 
                     print(f"approver: {type(e).__name__}", file=sys.stderr, flush=True)
     except KeyboardInterrupt:
         return 0
+    finally:
+        stop.set()
 
 
 if __name__ == "__main__":

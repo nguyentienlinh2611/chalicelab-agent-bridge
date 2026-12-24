@@ -2,7 +2,7 @@
 máy đã ghi danh sẽ gửi tin thật mỗi lần test lập kế hoạch. Test cần ghi danh tự đặt CONF của mình."""
 import pytest
 
-from agent_bridge import cao, finalize, gateway, hostexec, telegram
+from agent_bridge import approver, cao, finalize, gateway, hostexec, telegram
 
 
 @pytest.fixture(autouse=True)
@@ -23,7 +23,7 @@ def _never_reach_the_real_bridge(tmp_path, monkeypatch):
     """Không test nào nói với CAO thật hay chạm sổ, tệp chờ duyệt, kết quả của máy (mặc định nằm dưới STATE thật):
     một lời gọi CAO chưa được giả thì gặp socket không có. Test tự đặt các đường dẫn của nó sau fixture này."""
     monkeypatch.setattr(cao, "SOCK", tmp_path / "no-cao" / "cao.sock")
-    for name in ("BOOK", "PENDING", "RESULTS", "AUDIT"):
+    for name in ("BOOK", "PENDING", "MERGES", "RESULTS", "AUDIT"):
         monkeypatch.setattr(gateway, name, tmp_path / "no-real-state" / name.lower())
 
 
@@ -39,3 +39,10 @@ def _never_write_the_real_ledger(tmp_path, monkeypatch):
     """Sổ lệnh (Task 15) nằm dưới STATE thật: mọi test ghi và đọc nó dưới tmp_path."""
     from agent_bridge import ledger
     monkeypatch.setattr(ledger, "COMMANDS", tmp_path / "no-real-state" / "commands")
+
+
+@pytest.fixture(autouse=True)
+def _never_start_the_real_watch(monkeypatch):
+    """`approver.main` bật một luồng xem lại PR. Test của `main` không chạy luồng thật; test của luồng tự gọi hàm gốc
+    (`test_approver.WATCH`)."""
+    monkeypatch.setattr(approver, "watch", lambda stop: None)

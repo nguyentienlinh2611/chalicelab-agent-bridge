@@ -40,7 +40,8 @@ def state(tmp_path, monkeypatch):
     st = tmp_path / "state"
     for name, value in {"STATE": st, "WS_ROOT": st / "workspaces", "RESULTS": st / "home" / "results",
                         "CONFIG": st / "gateway.json", "AUDIT": st / "gateway" / "audit.log",
-                        "PENDING": st / "gateway" / "pending", "BOOK": st / "gateway" / "runs"}.items():
+                        "PENDING": st / "gateway" / "pending", "BOOK": st / "gateway" / "runs",
+                        "MERGES": st / "gateway" / "merges"}.items():
         monkeypatch.setattr(gateway, name, value)
     for name in ("demo", "ro", "unlisted"):
         repo = st / "workspaces" / name
@@ -1964,7 +1965,7 @@ def test_host_source_and_command_rules_each_have_a_guard(state, home_repo, how, 
 
 
 # ---------------------------------------------------------------- workspace `host` (Task 10): công cụ và tin
-from agent_bridge import finalize, options, rundir  # noqa: E402
+from agent_bridge import finalize, merge, options, rundir  # noqa: E402
 
 WS = "chalicelab-workspace"
 EMPTY_HASH = "sha256:" + "0" * 64
@@ -5461,3 +5462,179 @@ def test_finish_and_the_result_name_the_repository_that_could_not_be_read(host_s
     assert gateway._human(["finish", run.id]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert "đọc riêng từng repo thì được" in lines[lines.index("Không đọc được bảng đầu nhánh.") + 1]
+
+
+# ---------------------------------------------------------------- ứng viên của nút Gộp
+
+ADMIN = MULTI[3]
+
+
+@pytest.fixture
+def merge_run(host_state_multi, state):
+    """Một run mức `merge` đã duyệt và đã chốt trên bốn repo: WS và TRADING có commit và có khối `merge`, ADVISOR có
+    commit mà không có khối đó, ADMIN có khối đó mà chỉ có tệp chưa commit (nên còn worktree). `origin` là GitHub (đặt
+    sau khi chốt)."""
+    hs = host_state_multi(4)
+    cfg = {"mode": "host", "write": True, "max_deliver": "merge", "primary": WS, "repos": {
+        n: {"source": str(r.source), **({} if n == ADVISOR else {"merge": RULES})} for n, r in hs.repos.items()}}
+    set_workspaces(state, cl=cfg)
+    run = run_in(hs, "cl", objective="x", criteria="y", deliver="merge")
+    where = runs.RUNS_ROOT / run
+    heads = {WS: put(where / WS, {"a.py": "1\n"}, "work"), ADVISOR: put(where / ADVISOR, {"a.py": "1\n"}, "work"),
+             TRADING: put(where / TRADING, {"AGENTS.md": "x\n"}, "rules"), ADMIN: hs.repos[ADMIN].base}
+    (where / ADMIN / "notes.txt").write_text("x\n")
+    entry = close_in(hs, run, log=[{"step": "review-1", "heads": heads, "verdict": "APPROVE"}])
+    for n, r in hs.repos.items():
+        sh(r.source, "remote", "set-url", "origin", f"https://github.com/acme/{n}.git")
+    return types.SimpleNamespace(id=run, heads=heads, entry=entry, cfg=cfg, hs=hs)
+
+
+def test_candidates(merge_run):
+    m, now = merge_run, merge_run.hs.clock.now
+    got = gateway.merge_candidates(now)
+    assert [c["repo"] for c in got] == [WS, TRADING]
+    assert got[1] == {
+        "ref": merge.ref_of(m.id, "acme", TRADING, m.heads[TRADING]), "chain": m.id, "run_id": m.id, "workspace": "cl",
+        "branch": f"agent/{m.id}", "since": m.entry["submitted_at"], "repo": TRADING, "owner": "acme", "name": TRADING,
+        "head": m.heads[TRADING], "result_head": m.heads[TRADING], "rules": RULES, "needs_ack": False,
+        "agent_files": ["AGENTS.md"]}
+    assert got[0]["agent_files"] == []
+    assert len(gateway.merge_candidates(m.entry["host"]["finalized_at"] + 7 * 86400)) == 2
+
+
+def test_candidate_head_and_reviewed_head_come_from_two_places(merge_run):
+    """Đầu nhánh là của bảng chốt, commit đã soát là của tệp kết quả: lệch nhau thì `blockers` nói, không phải ở đây."""
+    m, other = merge_run, "f" * 40
+    result(m.id, status="approved", log=[{"step": "review-1", "heads": {**m.heads, WS: other}, "verdict": "APPROVE"}])
+    c = gateway.merge_candidates(m.hs.clock.now)[0]
+    assert (c["head"], c["result_head"]) == (m.heads[WS], other)
+    assert "head_moved" in merge.blockers(c, {"prs_open": 1, "pr": {"state": "open", "merged": False,
+                                                                     "head_sha": c["head"]}, "files": [],
+                                              "ci": {}, "statuses": {}}, now=0)
+
+
+def test_a_run_linh_has_not_seen_is_still_a_candidate(merge_run):
+    m = merge_run
+    _set_final(m.id, warnings=["x"])
+    assert [c["needs_ack"] for c in gateway.merge_candidates(m.hs.clock.now)] == [True, True]
+
+
+def _edit(path, change):
+    d = json.loads(path.read_text())
+    change(d)
+    path.write_text(json.dumps(d))
+
+
+def _host(**fields):
+    return lambda d: d["host"].update(fields)
+
+
+def _row(key, value):
+    return lambda d: [r.update({key: value}) for r in d["host"]["final"]["repos"].values()]
+
+
+def _cl(**fields):
+    return lambda d: d["workspaces"]["cl"].update(fields)
+
+
+def _no_sections(d):
+    for r in d["workspaces"]["cl"]["repos"].values():
+        r.pop("merge", None)
+
+
+APPROVED = {"step": "review-1", "heads": {}, "verdict": "APPROVE"}
+NOT_BOOK = {
+    "mức pr": lambda d: d["inputs"].update(deliver="pr"), "không rõ mức": lambda d: d["inputs"].pop("deliver"),
+    "chưa chốt": _host(finalized_at=None), "chốt dở": _host(final=None), "không có bảng": _host(final={"repos": None}),
+    "bảng lạ": _host(final={"repos": {WS: "x", TRADING: None}}), "nhánh đã mất": _row("head", None),
+    "đầu nhánh lạ": _row("head", "main"), "không biết tệp chỉ dẫn": _row("agent_files", None),
+    "tệp chỉ dẫn lạ": _row("agent_files", [1]), "sai khuôn": lambda d: d.pop("chain"),
+}
+NOT_RESULT = {
+    "chưa duyệt": lambda d: d.update(status="escalated:head_moved"), "không có sổ soát": lambda d: d.pop("log"),
+    "sổ soát rỗng": lambda d: d.update(log=[]), "sổ soát lạ": lambda d: d.update(log={"0": APPROVED}),
+    "lượt soát lạ": lambda d: d.update(log=["APPROVE"]),
+    "lượt cuối chưa duyệt": lambda d: d["log"].append({**d["log"][0], "verdict": "REQUEST_CHANGES"}),
+    "không có commit đã soát": lambda d: d["log"][0].pop("heads"),
+    "commit đã soát lạ": lambda d: d["log"][0].update(heads=dict.fromkeys((WS, TRADING), "main")),
+    "commit đã soát sai kiểu": lambda d: d["log"][0].update(heads=[1]),
+    "repo không có tên trong lượt soát": lambda d: d["log"][0].update(heads={}),
+}
+NOT_CONFIG = {
+    "không còn workspace": lambda d: d["workspaces"].pop("cl"), "workspace hộp": _cl(mode="box"),
+    "mức đã hạ": _cl(max_deliver="pr"), "không còn khối merge": _no_sections,
+    "khối merge hỏng": lambda d: d["workspaces"]["cl"]["repos"][TRADING].update(merge={"never": []}),
+    "workspace lạ": lambda d: d["workspaces"].update(cl=[]),
+}
+
+
+def test_not_candidates(merge_run):
+    """Mỗi điều kiện sai một mình thì không còn ứng viên nào."""
+    m = merge_run
+    now = m.hs.clock.now
+    for path, cases in ((gateway.BOOK / f"{m.id}.json", NOT_BOOK), (gateway.RESULTS / f"{m.id}.json", NOT_RESULT),
+                        (gateway.CONFIG, NOT_CONFIG)):
+        good = path.read_text()
+        for what, change in cases.items():
+            _edit(path, change)
+            assert gateway.merge_candidates(now) == [], what
+            path.write_text(good)
+    assert gateway.merge_candidates(m.entry["host"]["finalized_at"] + 7 * 86400 + 1) == []
+    (gateway.RESULTS / f"{m.id}.json").rename(gateway.RESULTS / "x.json")
+    assert gateway.merge_candidates(now) == []
+    (gateway.RESULTS / "x.json").rename(gateway.RESULTS / f"{m.id}.json")
+    assert len(gateway.merge_candidates(now)) == 2
+
+
+def test_not_candidates_by_repository(merge_run, state, tmp_path):
+    """Điều kiện của từng repo chỉ loại repo đó: `origin` không phải GitHub, repo không còn worktree (đã dọn), hay cấu
+    hình trỏ sang một thư mục khác cùng tên."""
+    m, now = merge_run, merge_run.hs.clock.now
+    trading = m.hs.repos[TRADING].source
+    for url in ("https://example.com/acme/x.git", str(tmp_path / "x.git")):
+        sh(trading, "remote", "set-url", "origin", url)
+        assert [c["repo"] for c in gateway.merge_candidates(now)] == [WS]
+    sh(trading, "remote", "remove", "origin")
+    assert [c["repo"] for c in gateway.merge_candidates(now)] == [WS]
+    sh(trading, "remote", "add", "origin", f"git@github.com:acme/{TRADING}.git")
+    assert len(gateway.merge_candidates(now)) == 2
+    copy = trading.parent / "other" / TRADING
+    sh(trading, "clone", "-q", str(trading), str(copy))
+    m.cfg["repos"][TRADING]["source"] = str(copy)
+    set_workspaces(state, cl=m.cfg)
+    assert [c["repo"] for c in gateway.merge_candidates(now)] == [WS]
+    sh(m.hs.source, "worktree", "remove", "--force", str(runs.RUNS_ROOT / m.id / WS))
+    assert gateway.merge_candidates(now) == []
+
+
+def test_only_the_last_run_of_a_chain_is_a_candidate(merge_run):
+    """Lượt nối tiếp đang chạy, hay đã dừng mà chưa duyệt: chuỗi không có ứng viên. Đã duyệt: ứng viên là lượt đó."""
+    m, now = merge_run, merge_run.hs.clock.now
+    e = m.entry
+    runs.book_write(gateway.BOOK, "r2", workspace="cl", inputs=e["inputs"], chain=m.id, now=now, host=e["host"])
+    assert gateway.merge_candidates(now) == []
+    with runs.lock(gateway.BOOK):
+        runs.book_update(gateway.BOOK, "r2", finalized_at=now, final=e["host"]["final"])
+    result("r2", status="escalated:max_rounds", log=[APPROVED | {"heads": m.heads}])
+    assert gateway.merge_candidates(now) == []
+    result("r2", status="approved", log=[APPROVED | {"heads": m.heads}])
+    got = gateway.merge_candidates(now)
+    assert [(c["run_id"], c["chain"], c["since"]) for c in got] == [("r2", m.id, now)] * 2
+    assert got[0]["ref"] == merge.ref_of(m.id, "acme", WS, m.heads[WS])          # cùng commit: cùng nút
+
+
+def test_a_broken_book_row_is_skipped(merge_run):
+    for name, text in (("a", "{"), ("b", "[]"), ("c", json.dumps({"run_id": "c", "mode": "host"}))):
+        (gateway.BOOK / f"{name}.json").write_text(text)
+    assert len(gateway.merge_candidates(merge_run.hs.clock.now)) == 2
+
+
+def test_clean_at_the_terminal_drops_the_merge_records(merge_run, monkeypatch, capsys):
+    m = merge_run
+    cands = gateway.merge_candidates(m.hs.clock.now)
+    merge.tick(cands, root=gateway.MERGES, now=m.hs.clock.now, offer=lambda r, t: True, say=lambda t: True)
+    assert len(merge.of_chain(gateway.MERGES, m.id)) == 2
+    monkeypatch.setattr("builtins.input", lambda q: "xoa")
+    m.hs.clock.now += 86400
+    assert gateway._human(["clean", m.id]) == 0
+    assert merge.of_chain(gateway.MERGES, m.id) == [] and gateway.merge_candidates(m.hs.clock.now) == []

@@ -970,6 +970,34 @@ def test_clean_removes_the_gates_private_folder_of_each_run(env):
     assert not r.wt.exists()
 
 
+def test_clean_drops_the_records_of_its_chain(env):
+    """Bản ghi nút Gộp đi cùng worktree của repo đó. Worktree chưa gỡ được thì repo vẫn là ứng viên: bản ghi ở lại, để
+    lần xem sau không quên câu trả lời "Không gộp" mà gửi nút lần nữa."""
+    merges = env.tmp / "merges"
+
+    def record(ref, chain, repo):
+        runs._write(merges / f"{ref * 16}.json", {"ref": ref * 16, "chain": chain, "repo": repo})
+
+    def kept():
+        return sorted(f.stem[0] for f in merges.glob("*.json"))
+    r = env.start("wf-1", repos=("source", "lib"))
+    for name, wt in r.wts.items():
+        commit(wt, {"w.txt": "x\n"}, f"work in {name}")
+    fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    for row in (("a", "wf-1", "source"), ("b", "wf-1", "lib"), ("c", "wf-9", "source"), ("d", "wf-1", "../x")):
+        record(*row)
+    (merges / "e.json").write_text("{")
+    (r.wts["lib"] / "w.txt").write_text("unsaved\n")
+    lines = finalize.clean(env.book, "wf-1", ask=lambda q: False, now=T + 10_000, merges=merges)
+    assert [x for x in lines if "nút Gộp" in x] == [
+        f"Bản ghi nút Gộp của source ({merges / ('a' * 16)}.json): đã xoá."]
+    assert not r.wts["source"].exists() and r.wts["lib"].is_dir() and kept() == ["b", "c", "d", "e"]
+    finalize.clean(env.book, "wf-1", ask=lambda q: True, now=T + 10_000, merges=merges)
+    assert not r.wts["lib"].exists() and kept() == ["c", "d", "e"]
+    finalize.clean(env.book, "wf-1", ask=lambda q: True, now=T + 10_000, merges=env.tmp / "none")
+    assert not (env.tmp / "none").exists()              # chưa từng có nút nào: không tạo thư mục
+
+
 def test_clean_deletes_the_command_ledger_of_each_run_and_says_so(env):
     """L3: sổ lệnh (`STATE/run/commands/<run>.json`, tới 2.000 lệnh của người làm) không còn sau khi dọn, và `clean`
     in một dòng cho mỗi tệp đã xoá. Sổ của run khác đứng yên; không có tệp thì không in gì."""

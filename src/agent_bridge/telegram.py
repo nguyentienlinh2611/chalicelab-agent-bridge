@@ -177,31 +177,22 @@ def split(text: str, limit: int = LIMIT) -> list[str]:
 
 
 def notify_text(text: str) -> bool:
-    """Gửi một tin chữ trơn (cảnh báo) tới cuộc trò chuyện đã ghi danh, không nút, cùng trần SEND_SECONDS.
-    False nếu chưa ghi danh, Telegram lỗi hay hết giờ."""
-    conf = load()
-    if conf is None:
-        return False
-    deadline = time.monotonic() + SEND_SECONDS
-    try:
-        for part in split(runs.plain(text)):
-            left = deadline - time.monotonic()
-            if left <= 0:
-                return False
-            api(conf["token"], "sendMessage", {"chat_id": conf["chat_id"], "text": part,
-                                               "link_preview_options": {"is_disabled": True}}, timeout=left)
-    except TelegramError:
-        return False
-    return True
+    """Gửi một tin chữ trơn (cảnh báo), không nút."""
+    return notify_buttons(text, [])
 
 
 def notify_plan(ref: str, show: dict) -> bool:
-    """Gửi kế hoạch tới cuộc trò chuyện đã ghi danh, nút Duyệt/Từ chối ở tin cuối. False nếu chưa ghi danh, Telegram
-    lỗi, hay hết SEND_SECONDS trước tin cuối (khi đó không gửi nút: không ai duyệt một kế hoạch chưa đọc hết)."""
+    """Gửi kế hoạch với nút Duyệt/Từ chối."""
+    return notify_buttons(plan_text(ref, show), [("Duyệt", f"a:{ref}"), ("Từ chối", f"d:{ref}")])
+
+
+def notify_buttons(text: str, buttons: list[tuple[str, str]]) -> bool:
+    """Gửi chữ trơn tới cuộc trò chuyện đã ghi danh, một hàng nút (chữ, dữ liệu) ở tin cuối. False nếu chưa ghi danh,
+    Telegram lỗi, hay hết SEND_SECONDS trước tin cuối (khi đó không gửi nút: không ai duyệt thứ chưa đọc hết)."""
     conf = load()
     if conf is None:
         return False
-    parts = split(plan_text(ref, show))
+    parts = split(runs.plain(text))
     deadline = time.monotonic() + SEND_SECONDS
     try:
         for i, part in enumerate(parts, 1):
@@ -209,9 +200,8 @@ def notify_plan(ref: str, show: dict) -> bool:
             if left <= 0:
                 return False
             body = {"chat_id": conf["chat_id"], "text": part, "link_preview_options": {"is_disabled": True}}
-            if i == len(parts):
-                body["reply_markup"] = {"inline_keyboard": [[{"text": "Duyệt", "callback_data": f"a:{ref}"},
-                                                             {"text": "Từ chối", "callback_data": f"d:{ref}"}]]}
+            if buttons and i == len(parts):
+                body["reply_markup"] = {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in buttons]]}
             api(conf["token"], "sendMessage", body, timeout=left)
     except TelegramError:
         return False

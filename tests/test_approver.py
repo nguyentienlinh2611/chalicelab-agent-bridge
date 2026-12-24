@@ -6,14 +6,16 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import types
 from pathlib import Path
 
 import pytest
 
-from agent_bridge import approver, cao, gateway, runs, telegram
+from agent_bridge import approver, cao, gateway, merge, runs, telegram
 from test_gateway import PLAN_ID, audit, clock, plans, start, state, waiting  # noqa: F401 (clock, state là fixture)
 
+WATCH = approver.watch      # lấy lúc import: conftest thay nó bằng một hàm không làm gì
 ROOT = Path(__file__).parents[1]
 TOKEN = "123456789:TEST-fake-token-unit-tests"  # đuôi 26 ký tự: không khớp dạng token thật (≥ 30)
 CONF = {"token": TOKEN, "user_id": 42, "chat_id": 4242}  # khác nhau: thử đổi chỗ hai phép so là thấy
@@ -343,6 +345,94 @@ def test_module_run_without_enrolment_exits_zero(tmp_path):
                        env={**os.environ, "BRIDGE_STATE": str(tmp_path), "PYTHONPATH": str(ROOT / "src")},
                        stdin=subprocess.DEVNULL)
     assert r.returncode == 0 and "chưa ghi danh Telegram" in r.stderr
+
+
+# ---------------------------------------------------------------- luồng xem lại PR của run mức `merge`
+
+class Stop:
+    """`threading.Event` giả: dừng sau `rounds` vòng, ghi số giây mỗi lần chờ."""
+    def __init__(self, rounds):
+        self.waits, self.rounds = [], rounds
+
+    def is_set(self):
+        return len(self.waits) >= self.rounds
+
+    def wait(self, seconds):
+        self.waits.append(seconds)
+        return self.is_set()
+
+
+def test_watch_ticks_every_minute_with_the_candidates(enrolled, state, clock, monkeypatch):
+    seen, sent = [], []
+    monkeypatch.setattr(gateway, "merge_candidates", lambda now: [{"now": now}])
+    monkeypatch.setattr(telegram, "notify_buttons", lambda text, buttons: sent.append((text, buttons)) or True)
+    monkeypatch.setattr(telegram, "notify_text", lambda text: sent.append((text, None)) or "chữ")
+
+    def tick(cands, *, root, now, offer, say, audit):
+        seen.append((cands, root, now))
+        assert offer("ab" * 8, "PR #7") is True and say("tin") == "chữ"
+        audit("merge_offer", {"number": 7}, now, None)
+    monkeypatch.setattr(merge, "tick", tick)
+    stop = Stop(2)
+    WATCH(stop)
+    assert seen == [([{"now": clock.now}], gateway.MERGES, clock.now)] * 2 and stop.waits == [60, 60]
+    assert sent[:2] == [("PR #7", [("Gộp", "m:" + "ab" * 8), ("Không gộp", "x:" + "ab" * 8)]), ("tin", None)]
+    assert [r["tool"] for r in audit()] == ["merge_offer"] * 2
+
+
+def test_watch_does_nothing_until_enrolled(monkeypatch):
+    monkeypatch.setattr(gateway, "merge_candidates", lambda now: pytest.fail("chưa ghi danh"))
+    stop = Stop(2)
+    WATCH(stop)
+    assert stop.waits == [60, 60]
+
+
+@pytest.mark.parametrize("where", [(gateway, "merge_candidates"), (merge, "tick"), (telegram, "load")])
+def test_watch_survives_any_exception(enrolled, monkeypatch, capsys, where):
+    def broken(*a, **kw):
+        raise RuntimeError(f"https://api.telegram.org/bot{TOKEN}/sendMessage")
+    monkeypatch.setattr(gateway, "merge_candidates", lambda now: [])
+    monkeypatch.setattr(*where, broken)
+    stop = Stop(3)
+    WATCH(stop)
+    err = capsys.readouterr().err
+    assert len(stop.waits) == 3 and err.count("RuntimeError") == 3 and TOKEN not in err
+
+
+def test_watch_survives_a_closed_stderr(enrolled, monkeypatch):
+    class Closed:
+        def write(self, text):
+            raise ValueError("I/O operation on closed file")
+        flush = write
+    monkeypatch.setattr(gateway, "merge_candidates", lambda now: 1 / 0)
+    monkeypatch.setattr(sys, "stderr", Closed())
+    stop = Stop(2)
+    WATCH(stop)
+    assert len(stop.waits) == 2
+
+
+def test_main_runs_the_watch_in_a_daemon_thread_and_stops_it(enrolled, monkeypatch):
+    started, ended, seen = threading.Event(), threading.Event(), []
+
+    def watch(stop):
+        me = threading.current_thread()
+        seen.append((me.daemon, me is not threading.main_thread(), stop))
+        started.set()
+        seen.append(stop.wait(30))
+        ended.set()
+    monkeypatch.setattr(approver, "watch", watch)
+    stopped = []
+
+    def api(*a, **kw):      # KeyboardInterrupt: main dừng, kể cả khi luồng không chạy
+        stopped.append(started.wait(5) and seen[0][2].is_set())
+        raise KeyboardInterrupt
+    assert approver.main(api=api) == 0
+    assert ended.wait(5) and stopped == [False] and seen[0][:2] == (True, True) and seen[1:] == [True]
+
+
+def test_main_does_not_start_the_watch_without_enrolment(monkeypatch):
+    monkeypatch.setattr(approver, "watch", lambda stop: pytest.fail("chưa ghi danh"))
+    assert approver.main(api=None) == 0
 
 
 # ---------------------------------------------------------------- deploy/tunnel.py: approver cạnh gateway

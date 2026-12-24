@@ -55,6 +55,7 @@ CONFIG = STATE / "gateway.json"
 AUDIT = STATE / "gateway" / "audit.log"
 PENDING = STATE / "gateway" / "pending"  # tệp chờ duyệt (agent_bridge.runs): giữ nonce và mã kế hoạch của CAO
 BOOK = STATE / "gateway" / "runs"        # sổ run do gateway nộp
+MERGES = STATE / "gateway" / "merges"    # bản ghi của nút Gộp (agent_bridge.merge), một tệp mỗi PR
 _now = time.time                        # đồng hồ của tệp chờ duyệt; test thay hàm này
 
 WORKFLOW = "review_loop"            # kịch bản cố định; ChatGPT không chọn được kịch bản khác
@@ -1745,6 +1746,58 @@ def deny_ref(ref: str, *, via: str) -> str:
     return out
 
 
+def _approved_heads(run_id: str) -> dict:
+    """{repo: commit} của lượt soát cuối trong tệp kết quả của một run `approved`. Tệp do hộp ghi: sai dạng ở đâu cũng
+    là chưa ai duyệt gì."""
+    res = _result_file(run_id) or {}
+    log = res.get("log") if res.get("status") == "approved" else None
+    last = log[-1] if isinstance(log, list) and log else None
+    heads = last.get("heads") if isinstance(last, dict) and last.get("verdict") == "APPROVE" else None
+    return heads if isinstance(heads, dict) else {}
+
+
+def merge_candidates(now: float) -> list[dict]:
+    """Mọi PR cần theo dõi cho nút Gộp: repo có commit mới của run `host` mức `merge` nộp sau cùng của mỗi chuỗi, đã
+    được duyệt, chốt trong WATCH_DAYS ngày, mà cấu hình hiện tại vẫn cho nút. `head` là đầu nhánh cầu nối tự đọc lúc
+    chốt, `result_head` là commit người soát đã duyệt theo tệp của hộp: hai nguồn, `merge.blockers` so chúng.
+    ponytail: đọc lại cả sổ run mỗi lần gọi (mỗi phút, và mỗi lần bấm); sổ lớn tới mức chậm thì lọc theo giờ tệp."""
+    cfgs, out = _config(), []
+    last = {r["chain"]: r for r in finalize._host_rows(BOOK)}       # đã sắp theo giờ nộp
+    for r in last.values():
+        h, cfg = r["host"], cfgs.get(r["workspace"])
+        at, final = h.get("finalized_at"), h.get("final") or {}
+        table = final.get("repos")
+        if (r["inputs"].get("deliver") != "merge" or at is None or now - at > merge.WATCH_DAYS * 86400
+                or not isinstance(table, dict) or not _is_host(cfg)):
+            continue
+        try:
+            conf = _host_config(r["workspace"], cfg)
+        except ValueError:
+            continue
+        approved = _approved_heads(r["run_id"]) if conf["max_deliver"] == "merge" else {}
+        for name, spec in h["repos"].items():
+            row, now_cfg, seen = table.get(name), conf["repos"].get(name), approved.get(name)
+            row = row if isinstance(row, dict) else {}
+            head, agent, source = row.get("head"), row.get("agent_files"), Path(spec["source"])
+            if (now_cfg is None or now_cfg["merge"] is None or now_cfg["source"] != source
+                    or not all(isinstance(x, str) and SHA.fullmatch(x) for x in (head, seen)) or head == spec["base"]
+                    or not isinstance(agent, list) or not all(isinstance(x, str) for x in agent)
+                    or not (Path(h["run_dir"]) / name).is_dir()):       # worktree đã dọn: bản ghi cũng đã xoá
+                continue
+            try:
+                origin = rundir.origin_github(source)
+            except rundir.RunDirError:
+                origin = None
+            if origin is None:
+                continue
+            owner, repo = origin
+            out.append({"ref": merge.ref_of(r["chain"], owner, repo, head), "chain": r["chain"], "run_id": r["run_id"],
+                        "workspace": r["workspace"], "branch": h["branch"], "since": r["submitted_at"], "repo": name,
+                        "owner": owner, "name": repo, "head": head, "result_head": seen, "rules": now_cfg["merge"],
+                        "needs_ack": finalize.needs_ack(r), "agent_files": agent})
+    return out
+
+
 def _step_order(step: dict) -> tuple:
     sid = step.get("id", "")
     if sid == "propose":
@@ -2657,7 +2710,7 @@ def _human(argv: list[str]) -> int:
     if argv[0] == "clean":
         target = argv[1] if argv[1] == "--all" else _name(argv[1], "run id")
         t0 = time.time()
-        lines = finalize.clean(BOOK, target, ask=_clean_ask(target), now=_now())
+        lines = finalize.clean(BOOK, target, ask=_clean_ask(target), now=_now(), merges=MERGES)
         _audit("clean@terminal", {"target": target, "done": " | ".join(lines)}, t0, None)
         print(_plain("\n".join(lines)))
         return 0
