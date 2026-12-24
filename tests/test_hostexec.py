@@ -411,8 +411,8 @@ def test_claude_env_has_the_fixed_values():
     assert set(pr) == fixed and {k: v for k, v in env.items() if k not in BLOCK_KEYS} == pr
 
 
-@pytest.mark.parametrize("level", ["merge", "PR", "pr ", "", None, 1, True, ["pr"], {"pr": 1}])
-def test_claude_env_blocks_the_push_for_every_level_but_pr(level):
+@pytest.mark.parametrize("level", ["Merge", "PR", "pr ", "", None, 1, True, ["pr"], {"pr": 1}])
+def test_claude_env_blocks_the_push_for_every_level_but_pr_and_merge(level):
     assert BLOCK_KEYS <= set(hostexec.claude_env({"HOME": "/h"}, None, level))
 
 
@@ -420,15 +420,20 @@ def test_claude_env_blocks_the_push_for_every_level_but_pr(level):
     ({"inputs": {"deliver": "pr"}}, "pr"), ({"inputs": {"deliver": "branch"}}, "branch"),
     ({"inputs": {}}, "branch"), ({}, "branch"), ({"inputs": None}, "branch"), ({"inputs": "pr"}, "branch"),
     ({"inputs": ["deliver", "pr"]}, "branch"), ({"deliver": "pr"}, "branch"), ({"host": {"deliver": "pr"}}, "branch"),
-    ({"inputs": {"deliver": "merge"}}, "branch"), ({"inputs": {"deliver": "PR"}}, "branch"),
+    ({"inputs": {"deliver": "merge"}}, "merge"), ({"inputs": {"deliver": "PR"}}, "branch"),
+    ({"inputs": {"deliver": "Merge"}}, "branch"), ({"inputs": {"deliver": ["merge"]}}, "branch"),
     ({"inputs": {"deliver": " pr"}}, "branch"), ({"inputs": {"deliver": ["pr"]}}, "branch"),
     ({"inputs": {"deliver": None}}, "branch"), ({"inputs": {"deliver": True}}, "branch"),
     ({"inputs": {"max_deliver": "pr"}}, "branch"), (None, "branch"), ("pr", "branch"),
 ])
 def test_the_level_comes_from_the_approved_inputs_of_the_book_entry(entry, level):
-    """Mức giao là `inputs.deliver` của dòng sổ run (thứ gateway ghi lúc Linh duyệt). Chỉ đúng chữ `pr` mới bỏ URL push
+    """Mức giao là `inputs.deliver` của dòng sổ run (thứ gateway ghi lúc Linh duyệt). Chỉ đúng chữ `pr` hay `merge` mới bỏ URL push
     chết; thiếu, sai kiểu hay mức khác đều tính là `branch`."""
     assert hostexec.deliver_level(entry) == level
+
+
+def test_merge_level_lifts_the_dead_push_url():
+    assert not BLOCK_KEYS & set(hostexec.claude_env({"HOME": "/h"}, None, "merge"))
 
 
 def push_with(gate, env: dict, ref: str) -> subprocess.CompletedProcess:
@@ -621,7 +626,7 @@ def test_check_details(gate):
     assert r["timed_out"] is False and isinstance(r["seconds"], float)
 
 
-@pytest.mark.parametrize("deliver, pushed", [("pr", True), ("branch", False), (None, False), ("merge", False),
+@pytest.mark.parametrize("deliver, pushed", [("pr", True), ("branch", False), (None, False), ("merge", True),
                                              (["pr"], False)])
 def test_check_env_follows_the_level_of_the_run(gate, deliver, pushed):
     """Lệnh kiểm chạy bằng môi trường của cổng theo mức của run trong sổ: một `git push` thật tới remote `file://`
@@ -900,7 +905,7 @@ def test_box_add_dir_is_refused(gate, claude_ready):
     assert r["ok"] is False and r["error"].startswith("flag not allowed: --add-dir") and claude_ready.seen == {}
 
 
-@pytest.mark.parametrize("deliver, pushed", [("pr", True), ("branch", False), (None, False), ("merge", False),
+@pytest.mark.parametrize("deliver, pushed", [("pr", True), ("branch", False), (None, False), ("merge", True),
                                              ("Pr", False), (1, False)])
 def test_claude_session_env_follows_the_level_of_the_run(gate, claude_ready, deliver, pushed):
     """Phiên người làm: URL push chết chỉ còn ở mức `branch`. Mức lấy từ dòng sổ đọc lại trong khoá chuỗi, không từ

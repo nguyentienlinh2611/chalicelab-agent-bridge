@@ -25,10 +25,10 @@ Phát hiện push (`remote_refs_changed`) so sha256 của `git ls-remote origin`
 Một lần `ls-remote` mỗi repo (`_origin_views`, mọi repo cùng lúc) trả lời cả ba câu: ref nào đổi, nhánh của run có trên
 origin không, đầu nhánh main ở đâu.
 
-Mức giao `pr` (spec 18.3, 18.4; `level_pr`): run được push nhánh của nó, mở PR và bình luận, nên ở mức đó
+Mức giao `pr` và `merge` (spec 18.3, 18.4; `level_pushes`): run được push nhánh của nó, mở PR và bình luận, nên ở đó
 `remote_refs_changed` không thành `PUSH_WARNING` và không tự nó thành `needs_ack`; trường vẫn được ghi. Ở mức `branch`
 (và mọi dòng sổ không đọc được mức) mọi thứ như cũ. Dấu vết của chính lần push không là repo nguồn bị đổi, ở cả
-hai mức: khoá cấu hình `branch.<nhánh của run>.*` (`_without_own`), tệp `.git/config` trong băm `gitdir` và ref
+mọi mức: khoá cấu hình `branch.<nhánh của run>.*` (`_without_own`), tệp `.git/config` trong băm `gitdir` và ref
 `refs/remotes/<remote>/agent/*` trong `tracking` (`rundir.source_state`). Mọi khoá, tệp, ref khác vẫn bị báo.
 
 Hai vi phạm do code tìm ở mọi repo của run và ở cả hai mức (`violations` của bảng chốt, spec 18.4), không dựa vào lời
@@ -347,11 +347,12 @@ def _clean_config(state: dict, branch: str) -> dict:
     return {k: v for k, v in _without_own(state, branch)["config"].items() if not _RUN_TRACKS.fullmatch(k)}
 
 
-def level_pr(entry: dict) -> bool:
-    """Mức giao của run là `pr` (spec 18.3): push nhánh của run, mở PR và bình luận là việc mong đợi. Dòng sổ không có
-    mức, mức không đọc được hay mức khác (`branch`, `merge`) đều là không: giữ mọi báo động của mức `branch`."""
+def level_pushes(entry: dict) -> bool:
+    """Mức giao của run là `pr` hay `merge` (spec 18.3): push nhánh của run, mở PR và bình luận là việc mong đợi (gộp
+    thì không: `merged_pr` vẫn là vi phạm). Dòng sổ không có mức, mức không đọc được hay mức khác đều là không: giữ mọi
+    báo động của mức `branch`."""
     i = entry.get("inputs") if isinstance(entry, dict) else None
-    return isinstance(i, dict) and i.get("deliver") == "pr"
+    return isinstance(i, dict) and i.get("deliver") in ("pr", "merge")
 
 
 def _changed_keys(b, a) -> list[str]:
@@ -1066,8 +1067,8 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
             "ledger_error": _ledger(run_id, host, session_ids, end - LEDGER_MARGIN),
             "kept_worktrees": bool(reason),
             "kept_reason": reason,
-            # mức `pr`: nhánh của run trên origin là việc mong đợi, không cảnh báo (spec 18.4); vi phạm thì luôn có
-            "warnings": unread + [f"{n}: {PUSH_WARNING}" for n, v in pushed.items() if v and not level_pr(entry)]
+            # mức `pr`, `merge`: nhánh của run trên origin là việc mong đợi, không cảnh báo (spec 18.4); vi phạm thì luôn có
+            "warnings": unread + [f"{n}: {PUSH_WARNING}" for n, v in pushed.items() if v and not level_pushes(entry)]
             + [f"{n}: {REMOTE_SKIPPED}" for n, ok in safe.items() if not ok]
             + rule_warnings({"violations": rules}, host),
         }
@@ -1098,8 +1099,8 @@ _SMALL = ("remote_branch", "remote_refs_changed", "source_changed", "source_chan
 def needs_ack(entry: dict) -> bool:
     """Run đã chốt mà Linh chưa xem bảng bằng `finish`, trong khi bảng có điều cần xem: repo thật đổi, có cảnh báo
     (kể cả hai vi phạm của spec 18.4), không đọc được bảng đầu nhánh, hoặc ref trên origin của một repo bất kỳ đổi hay
-    không so được. Điều cuối không tính ở mức `pr` (`level_pr`): ở đó nhánh của run trên origin là việc mong đợi. Task
-    10 từ chối run host kế tiếp của workspace, và của mọi workspace có chung một thư mục nguồn với run đó, khi run
+    không so được. Điều cuối không tính ở mức `pr`, `merge` (`level_pushes`): ở đó nhánh của run trên origin là việc
+    mong đợi. Task 10 từ chối run host kế tiếp của workspace, và của mọi workspace có chung một thư mục nguồn với run đó, khi run
     trước còn `needs_ack` (gateway._ack_gate)."""
     h = entry.get("host") or {}
     if h.get("finalized_at") is None or h.get("acknowledged_at") is not None:
@@ -1107,7 +1108,7 @@ def needs_ack(entry: dict) -> bool:
     f = h.get("final") or {}        # chốt dở (không có final): không biết gì, phải xem
     return bool(f.get("source_changed") or f.get("warnings") or f.get("global_config_changed")
                 or f.get("repos") is None
-                or (not level_pr(entry)
+                or (not level_pushes(entry)
                     and any(v is not False for v in by_repo(f, "remote_refs_changed", h).values())))
 
 

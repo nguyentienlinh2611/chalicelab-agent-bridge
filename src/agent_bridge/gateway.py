@@ -41,7 +41,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from agent_bridge import cao, finalize, ledger, options, parallel, rundir, runs, telegram
+from agent_bridge import cao, finalize, ledger, merge, options, parallel, rundir, runs, telegram
 from agent_bridge.redact import redact
 
 STATE = cao.STATE
@@ -313,8 +313,6 @@ def _host_config(name: str, cfg: dict) -> dict:
     deliver = cfg.get("max_deliver", "branch")
     if deliver not in options.DELIVER_LEVELS:
         raise ValueError(f"max_deliver must be one of {list(options.DELIVER_LEVELS)}")
-    if deliver == "merge":   # spec 18.3: `pr` mở từ 18/12/2026; gộp vẫn là việc của người vận hành tới chặng 4
-        raise ValueError("max_deliver merge is not available before stage 4")
     rounds = cfg.get("max_rounds", options.HOST_DEFAULT_ROUNDS)
     if type(rounds) is not int or not 1 <= rounds <= 5:
         raise ValueError("max_rounds must be 1-5")
@@ -340,7 +338,11 @@ def _host_config(name: str, cfg: dict) -> dict:
         t = r.get("check_timeout", options.CHECK_TIMEOUT_DEFAULT)
         if type(t) is not int or not 1 <= t <= options.CHECK_TIMEOUT_MAX:
             raise ValueError(f"check_timeout must be 1-{options.CHECK_TIMEOUT_MAX}")
-        out[rname] = {"source": Path(src), "check_cmd": cmd, "check_timeout": t}
+        try:        # kiểm ở mọi mức: khối sai không nằm im tới ngày workspace được nâng lên `merge`
+            button = merge.repo_rules(r.get("merge"))
+        except ValueError as e:
+            raise ValueError(f"repo {rname}: {e}") from None
+        out[rname] = {"source": Path(src), "check_cmd": cmd, "check_timeout": t, "merge": button}
     for n in out:   # hostexec.snapshot ghi review/<repo>/, review/<repo>.diff và review/<repo>.commits cạnh nhau
         clash = {f"{n}.diff", f"{n}.commits"} & out.keys()
         if clash:
@@ -348,6 +350,8 @@ def _host_config(name: str, cfg: dict) -> dict:
     primary = cfg.get("primary", next(iter(out)))
     if not isinstance(primary, str) or primary not in out:
         raise ValueError("primary must be one of the repos")
+    if deliver == "merge" and all(r["merge"] is None for r in out.values()):
+        raise ValueError("max_deliver merge needs at least one repo with a merge section")
     return {"primary": primary, "repos": out, "max_deliver": deliver, "default_rounds": rounds}
 
 
@@ -634,11 +638,11 @@ def _plan_hint(objective: str, criteria: str, level: str | None, top: str = "bra
     """Gợi ý cho người duyệt và cho ChatGPT (spec 17.1, 18.3): mỗi dòng của mục tiêu hay tiêu chí có vẻ đòi một việc mà
     mức giao của run không cho. Hàm thuần: vài mẫu chữ, không đọc tệp, không phân tích lệnh. Chỉ là gợi ý: không từ
     chối, không đổi lời giao. `level` là mức của run, None ở workspace `box` (không có luật giao: luôn rỗng); chỉ đúng
-    chữ `pr` mới bỏ nhóm push và ghi GitHub. `top` là `max_deliver` của workspace: nó chọn lời khuyên."""
+    chữ `pr` hay `merge` mới bỏ nhóm push và ghi GitHub. `top` là `max_deliver` của workspace: nó chọn lời khuyên."""
     if level is None:
         return []
-    low = () if level == "pr" else HINT_WRITE_PATTERNS
-    groups = ((HINT_NEVER, HINT_NEVER_PATTERNS), (HINT_RUN if top == "pr" else HINT_LEVEL, low))
+    low = () if level in ("pr", "merge") else HINT_WRITE_PATTERNS
+    groups = ((HINT_NEVER, HINT_NEVER_PATTERNS), (HINT_RUN if top in ("pr", "merge") else HINT_LEVEL, low))
     out: list[str] = []
     for what, text in (("objective line", objective), ("criterion", criteria)):
         for n, line in enumerate(text.splitlines(), 1):
@@ -828,7 +832,8 @@ def list_workspaces() -> dict:
     level a run may use, and the level a run gets when start_workflow passes no deliver: branch means the work stays
     on a local branch on the server and nothing is pushed or written to GitHub; pr means the executor may also push
     the run's own branch, open and edit a pull request from it, comment on issues and pull requests, create and edit
-    issues and update the project board, when the objective or a criterion asks for it; no level lets a run merge,
+    issues and update the project board, when the objective or a criterion asks for it; merge means pr plus one
+    pull request into main for each repository the run changed; no level lets a run merge,
     merging is always the user's own step), default_rounds, and open_questions (every chain that stopped with a
     question; any of them can be continued)."""
     out = []
@@ -956,13 +961,16 @@ def start_workflow(*, workspace: str, objective: str = "", criteria: str = "", m
     differs from a criterion. A continuation is a new plan: the user approves it in Telegram or at the server terminal, like any run.
 
     deliver is the delivery level of a run on a "host" workspace: "" (the workspace's max_deliver, see
-    list_workspaces), "branch" or "pr". A level above the workspace's max_deliver is refused, and "merge" is always
-    refused. At "branch" the work stays on a local branch on the server and nothing is pushed or written to GitHub.
+    list_workspaces), "branch", "pr" or "merge". A level above the workspace's max_deliver is refused. At "branch"
+    the work stays on a local branch on the server and nothing is pushed or written to GitHub.
     At "pr" the executor may also push the run's own branch agent/<run_id>, open and edit a pull request from it,
     comment on issues and pull requests, create and edit issues and update the project board. The level is a
     permission, not an automatic step: no pull request is opened unless the objective or a criterion asks for one,
-    so write it into the criteria when you want one. Merging is never part of a run: the user merges. Do not ask a
-    run to merge, to enable auto-merge or to push to the default branch; such a run stops with
+    so write it into the criteria when you want one. At "merge" the executor may do everything "pr" allows and must
+    also open one pull request into main for each repository it changed, asked for or not; after the run the user may
+    merge each pull request with a button in Telegram, offered only for repositories the server config enables.
+    Merging is never part of a run, at any level: the user merges. Do not ask a run to merge, to enable auto-merge
+    or to push to the default branch; such a run stops with
     escalated:policy_conflict. The plan the user approves shows the level. On a "host"
     workspace each new run starts from origin/main as fetched now, in a fresh worktree on a branch agent/<run_id>;
     the plan shows each repo's base commit, and the run is created only after the user approves. A continuation
@@ -1232,12 +1240,12 @@ def _pushed(f: dict, host: dict) -> list[str]:
 def _warn_push(run_id: str, approved: bool) -> None:
     """Một tin Telegram (không nút) cho mỗi run mà ref trên origin đổi trong lúc run mở, nêu các repo đó. Dấu
     `push_warned_at` trong dòng sổ giữ cho tin chỉ gửi một lần. Không có dòng sổ `host`, hay bảng chốt không thấy ref
-    nào đổi, thì không gửi. Run ở mức giao `pr` cũng không: ở đó nhánh của run trên origin là việc mong đợi (spec 18.4);
-    việc cấm thì `_warn_violation` báo."""
+    nào đổi, thì không gửi. Run ở mức giao `pr` hay `merge` cũng không: ở đó nhánh của run trên origin là việc mong đợi
+    (spec 18.4); việc cấm thì `_warn_violation` báo."""
     with runs.lock(BOOK):
         e = runs.book_read(BOOK, run_id)
         if (e is None or e.get("mode") != "host" or e["host"].get("push_warned_at") is not None
-                or finalize.level_pr(e)):
+                or finalize.level_pushes(e)):
             return
         names = _pushed(e["host"].get("final"), e["host"])
         if not names:
@@ -1311,8 +1319,8 @@ def _github_item(i: dict) -> str:
 
 
 def _github_said(seen: dict | None, pr: bool, pr_unknown: bool) -> str | None:
-    """Câu nhắc về phần GitHub của một repo trong bảng chốt; None khi không có gì để nhắc. `pr`: run ở mức giao `pr`;
-    `pr_unknown`: cũng không kiểm được PR của nhánh run. `seen` None (repo không có mục đọc được) là không kiểm được."""
+    """Câu nhắc về phần GitHub của một repo trong bảng chốt; None khi không có gì để nhắc. `pr`: run được mở PR (mức
+    giao `pr` hay `merge`); `pr_unknown`: cũng không kiểm được PR của nhánh run. `seen` None (repo không có mục đọc được) là không kiểm được."""
     seen = {"reason": "unreadable"} if seen is None else seen
     if seen.get("checked") is not True:
         reason = seen.get("reason") if isinstance(seen.get("reason"), str) else "unreadable"
@@ -1339,8 +1347,8 @@ def _warn_github(run_id: str) -> None:
     được vì lỗi (không nhắc cho `not_github`, `remote_unsafe`: cái sau đã có REMOTE_SKIPPED và `needs_ack`). Chỉ loại và
     số, không nội dung hay URL. Gọi được nhiều lần, từ mọi chỗ gateway có bảng chốt; không bao giờ thành cảnh báo hay
     `needs_ack` (spec 17.2: thấy, không chặn). Mọi chỗ gọi hàm này cũng là chỗ có bảng chốt, nên tin "CẢNH BÁO" về vi
-    phạm (`_warn_violation`) đi từ đây, trước và độc lập với lời nhắc. Ở mức giao `pr` lần ghi của run là việc mong đợi:
-    không nhắc danh sách; lời gọi GitHub hỏng thì vẫn nói, vì khi đó cũng không biết PR của run đã bị gộp hay chưa."""
+    phạm (`_warn_violation`) đi từ đây, trước và độc lập với lời nhắc. Ở mức giao `pr` hay `merge` lần ghi của run là
+    việc mong đợi: không nhắc danh sách; lời gọi GitHub hỏng thì vẫn nói, vì khi đó cũng không biết PR của run đã bị gộp hay chưa."""
     _warn_violation(run_id)
     with runs.lock(BOOK):
         e = runs.book_read(BOOK, run_id)
@@ -1350,7 +1358,7 @@ def _warn_github(run_id: str) -> None:
         if "github_writes_seen" not in final:       # bảng chốt trước khi có lần xem GitHub, hay chốt lỗi
             return
         rules = finalize.rule_breaks(final, h)
-        said = {n: _github_said(seen, finalize.level_pr(e), "merged_pr" in rules[n][2])
+        said = {n: _github_said(seen, finalize.level_pushes(e), "merged_pr" in rules[n][2])
                 for n, seen in finalize.by_repo(final, "github_writes_seen", h).items()}
         if not any(said.values()):
             return
@@ -1509,8 +1517,6 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
         if not (objective or "").strip() or not (criteria or "").strip() or len(objective) > 4000 or len(criteria) > 6000:
             raise Refused("objective (max 4000 chars) and criteria (max 6000 chars) are required")
         level = deliver or h["max_deliver"]   # spec 18.3: không nêu thì lấy mức của workspace; tin duyệt in mức
-    if level == "merge":   # kể cả lượt nối tiếp mà sổ ghi `merge`: không mức nào của run cho gộp
-        raise Refused("deliver merge is not available before stage 4: merging is not part of a run, the user merges")
     if options.DELIVER_LEVELS.index(level) > options.DELIVER_LEVELS.index(h["max_deliver"]):
         raise Refused(f"deliver {level} exceeds max_deliver {h['max_deliver']} of workspace {workspace}")
     opts = _options(workspace, cfg, **picks, step_timeout_seconds=step_timeout_seconds)
@@ -1569,6 +1575,9 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
                             if n in checks else None,
                             **({"ignored_agent_files": [redact(runs.plain_line(f)) for f in pin[n]["ignored_agent"]]}
                                if pin else {})} for n in names], "plan_hint": chosen["plan_hint"]}
+        if level == "merge":     # tin duyệt nói trước repo nào sẽ có nút Gộp; lúc bấm thì cấu hình được đọc lại
+            shown["merge"] = {"button": [n for n in names if h["repos"][n]["merge"] is not None],
+                              "none": [n for n in names if h["repos"][n]["merge"] is None]}
     ctx = {"cont": cont, "sources": sources}
     pre = _host_pre(sources) if probe is not None and probe["approved_at"] is not None else None
     # Mục 13: lượt nối tiếp giữ khoá chuỗi từ kiểm H29 tới khi ghi sổ xong; `finalize.clean` giữ cùng khoá khi gỡ.
@@ -1855,7 +1864,7 @@ def get_workflow_result(*, run_id: str) -> dict:
         # I2, mục 9: push, giữ worktree, repo thật đổi và bảng đầu nhánh lấy từ bảng chốt trong sổ (gateway ghi), đè
         # lên tệp kết quả của hộp (kịch bản ghi), với mọi trạng thái. Lệnh kiểm (`check`) chỉ hộp biết.
         f = final if isinstance(final, dict) else {}
-        pr = finalize.level_pr(entry)   # mức giao `pr`: nhánh của run trên origin là việc mong đợi (spec 18.4)
+        pr = finalize.level_pushes(entry)   # `pr`, `merge`: nhánh của run trên origin là việc mong đợi (spec 18.4)
         if f:
             shown = _book_over_box(shown, _host_final(_null_per_repo(f, entry["host"])), entry["host"]["repos"])
             extra.update(_rule_notes(f, entry["host"]))
@@ -2542,9 +2551,9 @@ def _final_lines(e: dict) -> list[str]:
                    + ". Kiểm trước khi chạy run kế tiếp.")
     refs = finalize.by_repo(f, "remote_refs_changed", h) if "remote_refs_changed" in f else {}
     for name, v in refs.items():
-        if v is True and finalize.level_pr(e):
-            out.append(f"{name}: ref trên origin đã đổi trong lúc run mở. Run ở mức giao pr: được push nhánh của nó và "
-                       "mở PR.")
+        if v is True and finalize.level_pushes(e):
+            out.append(f"{name}: ref trên origin đã đổi trong lúc run mở. Run ở mức giao {e['inputs']['deliver']}: được "
+                       "push nhánh của nó và mở PR.")
         elif v is True:
             out.append(f"CẢNH BÁO: {name}: ref trên origin đã đổi trong lúc run mở: có thứ đã được push lên remote "
                        "(bởi run này hay người khác). Kiểm remote.")
@@ -2574,7 +2583,7 @@ def _final_lines(e: dict) -> list[str]:
     for name, prs in (finalize.by_repo(f, "prs", h) if "prs" in f else {}).items():
         if prs is not None and all(isinstance(p, dict) for p in prs):
             out += [f"{name}: {_pr_line(p)}" for p in prs]
-        elif finalize.level_pr(e):
+        elif finalize.level_pushes(e):
             out.append(f"{name}: không đọc được PR của nhánh run.")
     for name, g in (finalize.by_repo(f, "github_writes_seen", h) if "github_writes_seen" in f else {}).items():
         out += [f"{name}: {x}" if i == 0 else x for i, x in enumerate(_github_lines(g))]

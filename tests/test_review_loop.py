@@ -415,8 +415,8 @@ def test_script_and_gateway_agree_on_names(wf):
               "x" * 999 + " \u200b" + "y" * 50):
         assert wf.normalise(s) == runs.normalise(s)
     assert {"nonce", "base", "decisions", "continue_of"} <= set(wf.INPUTS)
-    # mức giao kịch bản nhận = các mức gateway mở (spec 18.3): `merge` chưa có trước chặng 4
-    assert tuple(wf.LEVEL_RULES) == options.DELIVER_LEVELS[:2] == ("branch", "pr")
+    # mức giao kịch bản nhận = các mức gateway mở (spec 18.3)
+    assert tuple(wf.LEVEL_RULES) == options.DELIVER_LEVELS == ("branch", "pr", "merge")
     assert set(wf.REVIEW_GITHUB) == set(wf.LEVEL_RULES)
 
 
@@ -518,7 +518,7 @@ NEVER = ("Never merge a pull request (including enabling auto-merge), never push
 # Bảng ở spec 18.3, từng ô một. Cấm ở cả hai mức:
 NEVER_PARTS = (NEVER, "never delete a branch or a tag on the remote", "never create a release", "never run a workflow",
                "never change a repository's settings", "never change anything on the cluster or in a cloud account",
-               "merging is not part of a run: the operator merges")
+               "merging is not part of a run: the operator merges, on their own approval after the run.")
 PR_ALLOWS = ("push agent/t1 to origin, and only that branch", "open and edit a pull request from agent/t1",
              "comment on issues and pull requests", "create and edit issues", "update the project board",
              "the level is a permission, not an instruction", "No other push and no other GitHub write is allowed")
@@ -560,10 +560,27 @@ def test_host_executor_prompt_at_level_pr(wf, monkeypatch, extra):
             assert s not in p, s
 
 
+MERGE_ALSO = ("open one pull request into main for each repository you changed", "push every commit",
+              'Do not comment "@codex review"')
+
+
+def test_delivery_rules_merge(wf, monkeypatch):
+    """Mức `merge` (D1, D2): mọi thứ mức `pr` cho, cộng một việc phải làm; câu cấm không đổi."""
+    rules = wf.delivery_rules("merge", "agent/t1")
+    assert rules.startswith("Delivery level: merge. ") and rules.endswith(wf.NEVER_RULES)
+    for s in (*(x for x in PR_ALLOWS), *NEVER_PARTS, *MERGE_ALSO):
+        assert s in rules, s
+    for level in ("branch", "pr"):
+        assert not any(s in wf.delivery_rules(level, "agent/t1") for s in MERGE_ALSO)
+    assert wf.REVIEW_GITHUB["merge"] == wf.REVIEW_GITHUB["pr"]
+    _, calls = run(wf, monkeypatch, THREE, inputs={**HOST, "deliver": "merge"}, gate=gate_ok())
+    assert len(calls) == 6 and all(rules in c["prompt"] for c in calls)
+
+
 def test_one_rules_text_feeds_the_lead_the_conflict_rule_and_the_review_policy(wf, monkeypatch):
     """Luật giao viết một lần (`delivery_rules`): lời dẫn của người làm, luật xung đột và lời dặn người soát chép
     nguyên đoạn đó, nên bốn chỗ không lệch nhau được. Không khuôn nào tự viết lại một phần của bảng."""
-    for level in ("branch", "pr"):
+    for level in ("branch", "pr", "merge"):
         rules = wf.delivery_rules(level, "agent/t1")
         assert rules == wf.LEVEL_RULES[level].format(branch="agent/t1") + " " + wf.NEVER_RULES
         assert rules.startswith(f"Delivery level: {level}. ") and NEVER in rules
@@ -576,10 +593,10 @@ def test_one_rules_text_feeds_the_lead_the_conflict_rule_and_the_review_policy(w
         assert "{rules}" in template
         for word in ("merge", "push", "pull request", "GitHub", "release", "cluster", "cloud"):
             assert word not in template.replace("{rules}", "").replace("{github}", ""), word
-    assert "{branch}" in wf.LEVEL_RULES["branch"] and "{branch}" in wf.LEVEL_RULES["pr"]
+    assert all("{branch}" in x for x in wf.LEVEL_RULES.values())
     assert "{" not in wf.NEVER_RULES and "agent/" not in wf.NEVER_RULES
     with pytest.raises(KeyError):
-        wf.delivery_rules("merge", "agent/t1")
+        wf.delivery_rules("yolo", "agent/t1")
 
 
 def test_host_head_moved_after_last_review_is_not_approved(wf, monkeypatch):     # H11
@@ -782,10 +799,10 @@ def test_host_finish_error_is_recorded_and_keeps_the_status(wf, monkeypatch):
     assert out["status"] == "escalated:no_verdict"             # trạng thái không phải approved giữ nguyên
 
 
-@pytest.mark.parametrize("deliver", ["merge", "", "Branch", "PR", "pr ", 1, None, ["pr"]])
-def test_host_refuses_deliver_other_than_branch_and_pr(wf, monkeypatch, deliver):
+@pytest.mark.parametrize("deliver", ["Merge", "", "Branch", "PR", "pr ", 1, None, ["pr"]])
+def test_host_refuses_deliver_other_than_the_three_levels(wf, monkeypatch, deliver):
     seen = []
-    with pytest.raises(ValueError, match="is not available; only branch and pr are"):
+    with pytest.raises(ValueError, match="is not available; only branch, pr and merge are"):
         run(wf, monkeypatch, [], inputs={**HOST, "deliver": deliver}, calls=seen, gate=gate_ok())
     assert seen == [] and wf.gate_calls == []
 

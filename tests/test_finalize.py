@@ -532,15 +532,15 @@ def push_u(r) -> str:
 @pytest.mark.parametrize("deliver", ["pr", "branch", "merge", None])
 def test_the_runs_own_push_is_not_a_source_change_and_alarms_only_below_pr(env, deliver):
     """Spec 18.4: dấu vết của chính lần push (branch.agent/<run>.*, băm tệp .git/config, refs/remotes/origin/agent/…)
-    không là "repo nguồn bị đổi", nên origin vẫn được đọc. Mức `pr`: không cảnh báo, không `needs_ack`. Mức `branch`,
-    `merge` (chưa mở) và dòng sổ không có mức: cảnh báo và `needs_ack` như trước."""
+    không là "repo nguồn bị đổi", nên origin vẫn được đọc. Mức `pr` và `merge`: không cảnh báo, không `needs_ack`. Mức
+    `branch` và dòng sổ không có mức: cảnh báo và `needs_ack` như trước."""
     r = env.start("wf-1", deliver=deliver)
     push_u(r)
     f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
     assert f["source_changed"] == [] and f["source_changed_parts"] == {} and f["config_changed"] == {}
     assert f["remote_refs_changed"] == {"source": True} and f["remote_branch"] == {"source": "present"}
     e = runs.book_read(env.book, "wf-1")
-    if deliver == "pr":
+    if deliver in ("pr", "merge"):
         assert f["warnings"] == [] and not finalize.needs_ack(e)
     else:
         assert f["warnings"] == [f"source: {finalize.PUSH_WARNING}"] and finalize.needs_ack(e)
@@ -1508,15 +1508,17 @@ def test_at_level_pr_a_change_on_origin_alone_needs_no_ack():
     pr = {"objective": "x", "deliver": "pr"}
     for refs in (True, None):
         assert not finalize.needs_ack(row(_final(remote_refs_changed=refs), pr)), refs
-        for inputs in ({"deliver": "branch"}, {"deliver": "merge"}, {"deliver": ["pr"]}, {"deliver": "PR"}, {}, None,
+        assert not finalize.needs_ack(row(_final(remote_refs_changed=refs), {"deliver": "merge"})), refs
+        for inputs in ({"deliver": "branch"}, {"deliver": "Merge"}, {"deliver": ["pr"]}, {"deliver": "PR"}, {}, None,
                        "pr"):
             assert finalize.needs_ack(row(_final(remote_refs_changed=refs), inputs)), (refs, inputs)
     for patch in ({"source_changed": ["source"]}, {"warnings": ["w"]}, {"repos": None},
                   {"global_config_changed": ["core.gitproxy"]}):
         assert finalize.needs_ack(row(_final(remote_refs_changed=True, **patch), pr)), patch
     assert finalize.needs_ack(row(None, pr))                                   # chốt dở: phải xem, ở mọi mức
-    assert finalize.level_pr({"inputs": pr}) and not finalize.level_pr({"inputs": {"deliver": "branch"}})
-    assert not finalize.level_pr({}) and not finalize.level_pr({"inputs": None})
+    assert finalize.level_pushes({"inputs": pr}) and finalize.level_pushes({"inputs": {"deliver": "merge"}})
+    for odd in ({"inputs": {"deliver": "branch"}}, {"inputs": {"deliver": ["merge"]}}, {}, {"inputs": None}):
+        assert not finalize.level_pushes(odd), odd
 
 
 def test_finish_records_the_acknowledgement(gw, capsys):
@@ -2148,6 +2150,19 @@ def _github_each(env, monkeypatch, **kw):
     gh = _github(env, monkeypatch, **kw)
     monkeypatch.setattr(rundir, "origin_github", lambda source, env=None: ("o", Path(source).name))
     return gh
+
+
+@pytest.mark.parametrize("pull, broke", [({}, False), ({"merged": T + 5}, True), ({"auto": True}, True)])
+def test_merge_level_push_is_expected_but_merge_is_not(env, monkeypatch, pull, broke):
+    """Mức `merge`: nhánh của run trên origin không làm `needs_ack`; PR đã gộp hay bật tự gộp lúc chốt vẫn là vi phạm."""
+    _github(env, monkeypatch, pulls=[_pull(7, **({"auto": _AUTO} if "auto" in pull else pull))])
+    r = env.start("wf-1", deliver="merge")
+    push_u(r)
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert f["remote_refs_changed"] == {"source": True}
+    assert not [w for w in f["warnings"] if finalize.PUSH_WARNING in w]
+    assert bool(f["warnings"]) is broke and finalize.needs_ack(runs.book_read(env.book, "wf-1")) is broke
+    assert bool(f["violations"]["source"]["merged_pr"]["found"]) is broke
 
 
 @pytest.mark.parametrize("deliver", ["pr", "branch"])

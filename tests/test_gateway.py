@@ -1795,7 +1795,8 @@ def set_workspaces(state, **extra):
     ({"mode": "lab"}, "mode must be box or host"),
     ({"mode": "host", "repos": {}}, "1-8 repos"),
     ({"mode": "host", "repos": {"a": {}, "b": {}}}, "source must be a git repository"),
-    ({"mode": "host", "max_deliver": "merge", "repos": "<one>"}, "max_deliver merge is not available before stage 4"),
+    ({"mode": "host", "max_deliver": "merge", "repos": "<one>"},
+     "max_deliver merge needs at least one repo with a merge section"),
     ({"mode": "host", "max_deliver": "yolo", "repos": "<one>"}, "max_deliver must be one of"),
     ({"mode": "host", "max_deliver": ["pr"], "repos": "<one>"}, "max_deliver must be one of"),
     ({"mode": "host", "max_deliver": "PR", "repos": "<one>"}, "max_deliver must be one of"),
@@ -1834,13 +1835,35 @@ def test_host_default_over_the_ceiling_stops_the_gateway(state, home_repo):
 def test_host_config_returns_the_checked_values(state, home_repo):
     cfg = gateway._host_config("cl", host_cfg(home_repo, check_timeout=120))
     assert cfg == {"primary": "r", "max_deliver": "branch", "default_rounds": 2,
-                   "repos": {"r": {"source": home_repo, "check_cmd": "pytest -q", "check_timeout": 120}}}
-    # spec 18.3: `pr` là mức hợp lệ của một workspace; `merge` thì chưa (chặng 4)
+                   "repos": {"r": {"source": home_repo, "check_cmd": "pytest -q", "check_timeout": 120, "merge": None}}}
+    # spec 18.3: `pr` là mức hợp lệ của một workspace
     assert gateway._host_config("cl", host_cfg(home_repo, check_timeout=120, max_deliver="pr")) == {**cfg, "max_deliver": "pr"}
     set_workspaces(state, cl=host_cfg(home_repo, max_deliver="pr"))
     gateway._check_config()
-    with pytest.raises(ValueError, match="max_deliver merge is not available before stage 4"):
+
+
+def with_merge(cfg: dict, name: str, merge: object) -> dict:
+    cfg["repos"][name]["merge"] = merge
+    return cfg
+
+
+RULES = {"never": ["src/live/*"], "ci": True}
+
+
+def test_host_config_merge(state, home_repo):
+    """Mức `merge` cần ít nhất một repo khai `merge`; khai ở workspace mức thấp hơn thì nhận và không có tác dụng."""
+    cfg = gateway._host_config("cl", with_merge(host_cfg(home_repo, max_deliver="merge"), "r", RULES))
+    assert cfg["max_deliver"] == "merge" and cfg["repos"]["r"]["merge"] == RULES
+    set_workspaces(state, cl=with_merge(host_cfg(home_repo, max_deliver="merge"), "r", RULES))
+    gateway._check_config()
+    with pytest.raises(ValueError, match="max_deliver merge needs at least one repo with a merge section"):
         gateway._host_config("cl", host_cfg(home_repo, max_deliver="merge"))
+    low = gateway._host_config("cl", with_merge(host_cfg(home_repo, max_deliver="pr"), "r", RULES))
+    assert low["max_deliver"] == "pr" and low["repos"]["r"]["merge"] == RULES
+    for bad in ({"never": []}, {"never": ["/x"], "ci": True}, "yes", {"never": [], "ci": 1}):
+        for level in ("merge", "pr", "branch"):              # khối sai không bao giờ được bỏ qua
+            with pytest.raises(ValueError, match="^repo r: merge"):
+                gateway._host_config("cl", with_merge(host_cfg(home_repo, max_deliver=level), "r", bad))
 
 
 @pytest.mark.parametrize("names, clash", [
@@ -2481,7 +2504,7 @@ def test_host_continuation_any_open_chain(host_state):
 def test_deliver_above_max_and_box_deliver_are_refused(host_state):
     with pytest.raises(gateway.Refused, match="deliver pr exceeds max_deliver branch of workspace cl"):
         hstart(deliver="pr")
-    with pytest.raises(gateway.Refused, match="deliver merge is not available before stage 4"):
+    with pytest.raises(gateway.Refused, match="deliver merge exceeds max_deliver branch of workspace cl"):
         hstart(deliver="merge")
     with pytest.raises(gateway.Refused, match="deliver must be one of"):
         hstart(deliver="yolo")
@@ -2705,7 +2728,7 @@ def test_host_run_at_level_pr(host_state, monkeypatch, capsys):
     monkeypatch.setattr("builtins.input", lambda _: "no")
     assert gateway._human(["approve", r["plan_ref"]]) == 1
     assert line + "\n" in capsys.readouterr().out
-    with pytest.raises(gateway.Refused, match="deliver merge is not available before stage 4"):
+    with pytest.raises(gateway.Refused, match="deliver merge exceeds max_deliver pr of workspace cl"):
         hstart(deliver="merge")
     low = hstart(objective="smaller", deliver="branch")           # hạ mức cho một run: được
     assert low["plan"]["deliver"] == "branch" and "Mức giao: branch (không push)\n" in hs.telegram[-1]
@@ -2713,6 +2736,57 @@ def test_host_run_at_level_pr(host_state, monkeypatch, capsys):
     run = started_host_run(hs)
     assert hs.attempts[-1]["inputs"]["deliver"] == "pr"
     assert hostexec.deliver_level(runs.book_read(gateway.BOOK, run.id)) == "pr"
+
+
+def merge_cfg(hs, max_deliver="merge") -> dict:
+    return with_merge(host_cfg(hs.source, max_deliver=max_deliver, write=True), WS, RULES)
+
+
+MERGE_LINE = "Mức giao: merge (được push nhánh của run, mở PR, bình luận; bạn bấm nút Gộp riêng cho từng PR)"
+
+
+def test_start_merge_level(host_state):
+    """Trần `merge`: không nêu `deliver` thì run chạy ở mức `merge`; trần `pr`: bị từ chối; hộp: chỉ `branch`."""
+    hs = host_state
+    set_workspaces(hs, cl=merge_cfg(hs, "pr"))
+    with pytest.raises(gateway.Refused, match="deliver merge exceeds max_deliver pr of workspace cl"):
+        hstart(deliver="merge")
+    set_workspaces(hs, cl=merge_cfg(hs))
+    assert {w["name"]: w for w in gateway.list_workspaces()["workspaces"]}["cl"]["max_deliver"] == "merge"
+    with pytest.raises(gateway.Refused, match="deliver merge is not available on box workspaces"):
+        start(deliver="merge")
+    r = hstart()
+    assert r["plan"]["deliver"] == "merge" and waiting(r["plan_ref"])["inputs"]["deliver"] == "merge"
+    assert MERGE_LINE + "\n" in hs.telegram[-1]
+    assert r["plan"]["merge"] == {"button": [WS], "none": []}
+    assert "Nút Gộp: chalicelab-workspace.\n" in hs.telegram[-1] and "Không có nút" not in hs.telegram[-1]
+    low = hstart(objective="smaller", deliver="pr")                # hạ mức: không có khối nút
+    assert "merge" not in low["plan"] and "Nút Gộp" not in hs.telegram[-1]
+    run = started_host_run(hs)
+    assert hs.attempts[-1]["inputs"]["deliver"] == "merge"
+    from agent_bridge import hostexec
+    assert hostexec.deliver_level(runs.book_read(gateway.BOOK, run.id)) == "merge"
+
+
+def test_plan_says_which_repos_get_a_button(host_state_multi, state, monkeypatch, capsys):
+    hs = host_state_multi(1)
+    quant = "chalicelab-quant"
+    source = hs.source.parent / quant
+    origin = hs.origin.parent / f"{quant}.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    subprocess.run(["git", "clone", "-q", str(origin), str(source)], check=True, capture_output=True)
+    put(source, {"README.md": "q\n"}, "base")
+    sh(source, "push", "-q", "origin", "main")
+    set_workspaces(state, cl={"mode": "host", "write": True, "max_deliver": "merge", "repos": {
+        WS: {"source": str(hs.source), "merge": RULES}, quant: {"source": str(source)}}})
+    monkeypatch.setattr(finalize, "untrusted", lambda repos: [])
+    r = hstart()
+    assert r["plan"]["merge"] == {"button": [WS], "none": [quant]}
+    lines = hs.telegram[-1].splitlines()
+    assert MERGE_LINE in lines and f"Nút Gộp: {WS}. Không có nút: {quant}." in lines
+    monkeypatch.setattr("builtins.input", lambda _: "no")
+    assert gateway._human(["approve", r["plan_ref"]]) == 1
+    assert f"Nút Gộp: {WS}. Không có nút: {quant}." in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("kw, level", [({"deliver": "pr"}, "pr"), ({}, "pr"), ({"deliver": "branch"}, "branch")])
@@ -2726,7 +2800,7 @@ def test_gate_and_finalize_read_the_level_start_workflow_wrote(host_state, kw, l
     set_workspaces(hs, cl=host_cfg(hs.source, max_deliver="pr", write=True))
     run = started_host_run(hs, **kw)
     row = runs.book_read(gateway.BOOK, run.id)
-    assert hostexec.deliver_level(row) == level and finalize.level_pr(row) is (level == "pr")
+    assert hostexec.deliver_level(row) == level and finalize.level_pushes(row) is (level == "pr")
     env = hostexec.claude_env({}, None, hostexec.deliver_level(row))
     assert ("GIT_CONFIG_VALUE_0" in env) is (level == "branch")             # URL push chết chỉ ở mức `branch`
     put(run.worktree, {"work.txt": "done\n"}, "agent work")
@@ -2746,19 +2820,22 @@ def test_tool_descriptions_explain_the_levels():
     và rằng gộp không bao giờ nằm trong run."""
     start_doc = " ".join(gateway.start_workflow.__doc__.split())
     list_doc = " ".join(gateway.list_workspaces.__doc__.split())
-    for want in ('"" (the workspace\'s max_deliver, see list_workspaces), "branch" or "pr"',
-                 'A level above the workspace\'s max_deliver is refused, and "merge" is always refused.',
+    for want in ('"" (the workspace\'s max_deliver, see list_workspaces), "branch", "pr" or "merge"',
+                 'A level above the workspace\'s max_deliver is refused.',
+                 'At "merge" the executor may do everything "pr" allows and must also open one pull request into main '
+                 "for each repository it changed",
                  "push the run's own branch agent/<run_id>, open and edit a pull request from it, comment on issues and "
                  "pull requests, create and edit issues and update the project board",
                  "The level is a permission, not an automatic step: no pull request is opened unless the objective or a "
                  "criterion asks for one",
-                 "Merging is never part of a run: the user merges.",
+                 "Merging is never part of a run, at any level: the user merges.",
                  "a merge, auto-merge or a push to the default branch at every level",
                  "It is a hint from a few text patterns, not a check"):
         assert want in start_doc, want
     for want in ("the level a run gets when start_workflow passes no deliver",
                  "pr means the executor may also push the run's own branch, open and edit a pull request from it",
-                 "no level lets a run merge, merging is always the user's own step"):
+                 "no level lets a run merge, merging is always the user's own step",
+                 "merge means pr plus one pull request into main for each repository the run changed"):
         assert want in list_doc, want
     for doc in (start_doc, list_doc):
         assert "the only level" not in doc and "is never pushed" not in doc and "names a command" not in doc
@@ -2783,7 +2860,7 @@ def test_continuation_keeps_the_level_of_its_chain(host_state):
     row = json.loads((gateway.BOOK / f"{chain.id}.json").read_text())
     row["inputs"]["deliver"] = "merge"
     (gateway.BOOK / f"{chain.id}.json").write_text(json.dumps(row))
-    with pytest.raises(gateway.Refused, match="deliver merge is not available before stage 4"):
+    with pytest.raises(gateway.Refused, match="deliver merge exceeds max_deliver pr of workspace cl"):
         hstart(continue_run=chain.id, answer="B")
 
 
@@ -4128,6 +4205,8 @@ MERGE_HINT = ('criterion 1 asks for a merge or a push to the default branch ("{}
 
 @pytest.mark.parametrize("line", ASK_WRITE)
 def test_plan_hint_for_a_push_or_a_github_write_only_at_level_branch(line):
+    assert gateway._plan_hint("x", line, "merge", "merge") == []
+    assert "start it with deliver pr" in gateway._plan_hint("x", line, "branch", "merge")[0]
     assert len(ASK_WRITE) >= 6
     [hint] = gateway._plan_hint("x", line, "branch")
     assert hint.startswith("criterion 1 asks for a push or a GitHub write (") and hint.endswith(
@@ -4137,7 +4216,7 @@ def test_plan_hint_for_a_push_or_a_github_write_only_at_level_branch(line):
 
 
 @pytest.mark.parametrize("line", ASK_MERGE)
-@pytest.mark.parametrize("level, top", [("branch", "branch"), ("branch", "pr"), ("pr", "pr")])
+@pytest.mark.parametrize("level, top", [("branch", "branch"), ("branch", "pr"), ("pr", "pr"), ("merge", "merge")])
 def test_plan_hint_for_a_merge_at_every_level(line, level, top):
     assert len(ASK_MERGE) >= 6
     [hint] = gateway._plan_hint("x", line, level, top)
@@ -4174,7 +4253,7 @@ def test_plan_hint_wording_and_numbering():
         != "and 0 more"
     # hộp không có luật giao; mức lạ không bao giờ được coi là `pr`
     assert gateway._plan_hint("git push", "gh pr merge 1", None) == []
-    assert len(gateway._plan_hint("x", "git push origin HEAD", "merge")) == 1
+    assert len(gateway._plan_hint("x", "git push origin HEAD", "Merge")) == 1
     assert not hasattr(gateway, "HINT_" + "UNCHECKED") and not hasattr(gateway, "_hook_denied")
 
 

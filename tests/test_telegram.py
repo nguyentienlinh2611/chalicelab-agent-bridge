@@ -171,9 +171,21 @@ def test_plan_text_host_level_line_follows_the_level():
     pr = telegram.plan_text(REF, {**HOST, "deliver": "pr"})
     assert PR_LINE + "\n" in pr and "không push" not in pr
     assert telegram.host_lines({**HOST, "deliver": "pr"})[0] == PR_LINE
-    for odd in ("merge", "", "PR", "branch ", None, ["pr"], {"pr": 1}):
+    for odd in ("Merge", "", "PR", "branch ", None, ["pr"], {"pr": 1}):
         text = telegram.plan_text(REF, {**HOST, "deliver": odd})
         assert "không push" not in text and "được push" not in text and "(mức không rõ: đừng duyệt)\n" in text
+
+
+def test_plan_text_merge_level_names_the_repos_with_a_button():
+    show = {**HOST, "deliver": "merge", "merge": {"button": ["chalicelab-workspace"], "none": ["chalicelab-quant"]}}
+    assert telegram.host_lines(show)[:2] == [
+        "Mức giao: merge (được push nhánh của run, mở PR, bình luận; bạn bấm nút Gộp riêng cho từng PR)",
+        "Nút Gộp: chalicelab-workspace. Không có nút: chalicelab-quant."]
+    both = {**show, "merge": {"button": ["a", "b"], "none": []}}
+    assert telegram.host_lines(both)[1] == "Nút Gộp: a, b."
+    none = {**show, "merge": {"button": [], "none": ["a"]}}
+    assert telegram.host_lines(none)[1] == "Nút Gộp: không repo nào. Không có nút: a."
+    assert not any("Nút Gộp" in x for x in telegram.host_lines(HOST))
 
 
 def test_plan_text_hint_block_says_what_the_lines_mean():

@@ -74,7 +74,8 @@ def load() -> dict | None:
     return {"token": d["token"], "user_id": d["user_id"], "chat_id": d["chat_id"]}
 
 
-LEVEL_NOTE = {"branch": "không push", "pr": "được push nhánh của run, mở PR, bình luận; không gộp"}
+LEVEL_NOTE = {"branch": "không push", "pr": "được push nhánh của run, mở PR, bình luận; không gộp",
+              "merge": "được push nhánh của run, mở PR, bình luận; bạn bấm nút Gộp riêng cho từng PR"}
 
 
 def host_lines(show: dict) -> list[str]:
@@ -83,6 +84,9 @@ def host_lines(show: dict) -> list[str]:
     level = show["deliver"]       # spec 18.3: nói đúng điều mức đó cho; mức lạ không bao giờ in "không push"
     note = LEVEL_NOTE.get(level) if isinstance(level, str) else None
     out = [f"Mức giao: {level} ({note or 'mức không rõ: đừng duyệt'})"]
+    if button := show.get("merge"):      # chỉ kế hoạch mức `merge`
+        none = f" Không có nút: {', '.join(button['none'])}." if button["none"] else ""
+        out.append(f"Nút Gộp: {', '.join(button['button']) or 'không repo nào'}.{none}")
     if show.get("primary"):      # kế hoạch chờ viết trước chặng 3 không có khoá này
         out.append(f"Người làm đứng ở: {show['primary']}")
     for r in show["repos"]:

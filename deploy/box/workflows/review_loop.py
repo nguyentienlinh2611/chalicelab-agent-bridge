@@ -122,24 +122,31 @@ ASK_RULE = (
 # Luật giao theo mức, đúng bảng ở spec 18.3, viết MỘT lần ở đây. Lời dẫn của người làm (HOST_LEAD), luật xung đột
 # (CONFLICT_RULE) và lời dặn người soát (REVIEW_POLICY) đều chép nguyên đoạn `delivery_rules(...)` vào chỗ `{rules}`,
 # nên không lệch nhau được; profile `claude_host_executor` chỉ nêu luật đứng và trỏ về lời dẫn này. Mức là quyền,
-# không phải việc phải làm. Khoá của LEVEL_RULES là các mức kịch bản nhận (`merge` chưa có trước chặng 4).
+# không phải việc phải làm, trừ một việc ở mức `merge`: mở PR. Khoá của LEVEL_RULES là các mức kịch bản nhận.
+PR_ALLOWS = (
+    "This level allows the following, and only when the objective or an acceptance criterion asks for it (the level is "
+    "a permission, not an instruction): push {branch} to origin, and only that branch; open and edit a pull request "
+    "from {branch}; comment on issues and pull requests; create and edit issues; update the project board. No other "
+    "push and no other GitHub write is allowed.")
 LEVEL_RULES = {
     "branch": (
         "Delivery level: branch. The work is delivered as commits on {branch} on the operator's machine, and nothing "
         "leaves that machine: do not push, and make no GitHub writes (no pull request, comment, issue, project board "
         "update or API call that writes)."),
-    "pr": (
-        "Delivery level: pr. The work is delivered as commits on {branch}. This level allows the following, and only "
-        "when the objective or an acceptance criterion asks for it (the level is a permission, not an instruction): "
-        "push {branch} to origin, and only that branch; open and edit a pull request from {branch}; comment on issues "
-        "and pull requests; create and edit issues; update the project board. No other push and no other GitHub "
-        "write is allowed."),
+    "pr": "Delivery level: pr. The work is delivered as commits on {branch}. " + PR_ALLOWS,
+    "merge": (
+        "Delivery level: merge. The work is delivered as commits on {branch}. " + PR_ALLOWS + " One thing is required "
+        "at this level, whether or not the task asks for it: before you reply, push every commit of {branch} and open "
+        "one pull request into main for each repository you changed, not as a draft; if the branch already has an open "
+        "pull request, reuse it. Do not comment \"@codex review\" on it: the bridge asks for that review itself after "
+        "the run."),
 }
 NEVER_RULES = (
     "Never merge a pull request (including enabling auto-merge), never push to the default branch or to any branch "
     "other than this run's, never delete a branch or a tag on the remote, never create a release, never run a "
     "workflow, never change a repository's settings, and never change anything on the cluster or in a cloud account. "
-    "These hold at every delivery level; merging is not part of a run: the operator merges.")
+    "These hold at every delivery level; merging is not part of a run: the operator merges, on their own approval "
+    "after the run.")
 
 
 def delivery_rules(level: str, branch: str) -> str:
@@ -594,6 +601,7 @@ REVIEW_GITHUB = {
            "because you cannot check it: write in your findings that it cannot be checked here, and judge "
            "everything else as usual."),
 }
+REVIEW_GITHUB["merge"] = REVIEW_GITHUB["pr"]
 
 
 def gate_header(job: str, run_id: str, **kw) -> bytes:
@@ -652,7 +660,7 @@ def host_inputs(i: dict, continue_of: str) -> dict:
         raise ValueError("CAO_WORKFLOW_RUN_ID is not a run id")
     deliver = i.get("deliver", "branch")
     if not isinstance(deliver, str) or deliver not in LEVEL_RULES:
-        raise ValueError(f"deliver {str(deliver)[:20]!r} is not available; only branch and pr are")
+        raise ValueError(f"deliver {str(deliver)[:20]!r} is not available; only branch, pr and merge are")
     repos = _json(i.get("repos"), "repos")
     if not isinstance(repos, dict) or not repos or not all(
             isinstance(n, str) and REF.fullmatch(n) and isinstance(b, str) and SHA.fullmatch(b)
