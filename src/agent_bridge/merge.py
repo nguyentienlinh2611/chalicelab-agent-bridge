@@ -62,6 +62,8 @@ STUCK = 120             # giây ở `merging` rồi mới coi là lần bấm đ
 PACE = 60               # giây giữa hai lần xem một PR
 PACE_SLOW = 600         # khi không còn gì phải báo gấp: bảy lời gọi mỗi lần xem, hạn mức GitHub là 5.000 mỗi giờ
 OLD = 2 * 3600          # một lý do đứng lâu hơn thế thì xem thưa
+# chỉ còn các mã này thì nút đã gửi vẫn để đó: chúng nhất thời, và lần bấm kiểm lại mọi luật
+KEEP_OFFER = {"unreadable", "not_mergeable", "market_open"}
 STATES = ("waiting", "offered", "merging", "merged", "declined", "closed")
 
 _NEVER_MAX = 100
@@ -524,7 +526,7 @@ def _where(rec: dict) -> str:
 
 
 def offer_text(cand: dict, facts: dict, others: list[dict]) -> str:
-    """Chữ của tin có nút. `others`: bản ghi các PR khác của cùng run."""
+    """Chữ của tin có nút. `others`: bản ghi các PR khác của cùng run; repo đã đổi mà không có nút nằm ở `cand`."""
     pr, names, agent = facts["pr"], [f["filename"] for f in facts["files"]], cand["agent_files"]
     more = "và {} tệp nữa".format
     lines = [f"PR #{pr['number']} của {cand['name']} đủ điều kiện gộp vào main.", _short(pr["title"], 100), pr["url"],
@@ -537,10 +539,10 @@ def offer_text(cand: dict, facts: dict, others: list[dict]) -> str:
     if agent:
         lines.append("Tệp chỉ dẫn agent bị đổi: " + ", ".join(_short(n, 70) for n in agent[:10])
                      + (f" {more(len(agent) - 10)}" if len(agent) > 10 else ""))
-    if others:
-        lines += ["", "PR khác của cùng run:",
-                  *(_short(f"- {r['name']}{'' if r['number'] is None else f', {_called(r)}'}: {_where(r)}", 200)
-                    for r in others)]
+    rest = [f"- {r['name']}{'' if r['number'] is None else f', {_called(r)}'}: {_where(r)}" for r in others]
+    rest += [f"- {name}: không có nút Gộp, bạn gộp trên GitHub." for name in cand["no_button"]]
+    if rest:
+        lines += ["", "PR khác của cùng run:", *(_short(x, 200) for x in rest)]
     return "\n".join([*lines, "", "Gộp vào main có thể kích hoạt triển khai."])
 
 
@@ -604,7 +606,8 @@ def _look(cand: dict, root: Path, now: float, say, gh: str | None, note) -> dict
         return None                             # không biết đã gộp chưa: để yên, lượt sau đọc lại
     # không đọc được không có nghĩa là lý do cũ đã hết: giữ giờ của nó
     since = (rec["since"] if "unreadable" in why else {}) | {c: rec["since"].get(c, now) for c in why}
-    new = {**seen, "state": "waiting" if why or stuck else rec["state"], "why": why, "since": since}
+    kept = rec["state"] == "offered" and why.keys() <= KEEP_OFFER
+    new = {**seen, "state": "offered" if kept else "waiting", "why": why, "since": since}
     rec = _save(root, rec, now, **new, next_at=_next({**rec, **new}, now))
     if rec is None:
         return None

@@ -5497,8 +5497,8 @@ def test_candidates(merge_run):
         "ref": merge.ref_of(m.id, "acme", TRADING, m.heads[TRADING]), "chain": m.id, "run_id": m.id, "workspace": "cl",
         "branch": f"agent/{m.id}", "since": m.entry["submitted_at"], "repo": TRADING, "owner": "acme", "name": TRADING,
         "head": m.heads[TRADING], "result_head": m.heads[TRADING], "rules": RULES, "needs_ack": False,
-        "agent_files": ["AGENTS.md"]}
-    assert got[0]["agent_files"] == []
+        "agent_files": ["AGENTS.md"], "no_button": [ADVISOR]}
+    assert got[0]["agent_files"] == [] and got[0]["no_button"] == [ADVISOR]
     assert len(gateway.merge_candidates(m.entry["host"]["finalized_at"] + 7 * 86400)) == 2
 
 
@@ -5605,6 +5605,36 @@ def test_not_candidates_by_repository(merge_run, state, tmp_path):
     assert [c["repo"] for c in gateway.merge_candidates(now)] == [WS]
     sh(m.hs.source, "worktree", "remove", "--force", str(runs.RUNS_ROOT / m.id / WS))
     assert gateway.merge_candidates(now) == []
+
+
+def test_a_candidate_names_the_changed_repositories_without_a_button(merge_run, state, monkeypatch):
+    """S16: repo của cùng run đã đổi, hay không biết đã đổi chưa, mà không phải ứng viên. ADMIN không đổi: không nêu."""
+    m, now, book = merge_run, merge_run.hs.clock.now, gateway.BOOK / f"{merge_run.id}.json"
+    good = book.read_text()
+
+    def named():
+        got = gateway.merge_candidates(now)
+        assert WS in [c["repo"] for c in got] and all(c["no_button"] == got[0]["no_button"] for c in got)
+        return got[0]["no_button"]
+    for change in (lambda t: t.pop(ADMIN), lambda t: t.update({ADMIN: None}), lambda t: t[ADMIN].update(head=None),
+                   lambda t: t[ADMIN].pop("head")):
+        _edit(book, lambda d: change(d["host"]["final"]["repos"]))
+        assert named() == [ADVISOR, ADMIN]
+        book.write_text(good)
+    real = rundir.origin_github
+
+    def broken(source, **kw):
+        if source.name == TRADING:
+            raise rundir.RunDirError("x")
+        return real(source, **kw)
+    with monkeypatch.context() as patch:
+        patch.setattr(rundir, "origin_github", broken)
+        assert named() == [TRADING, ADVISOR]
+    sh(m.hs.repos[TRADING].source, "remote", "set-url", "origin", "https://example.com/acme/x.git")
+    assert named() == [TRADING, ADVISOR]
+    m.cfg["repos"].pop(TRADING), m.cfg["repos"].pop(ADMIN)
+    set_workspaces(state, cl=m.cfg)
+    assert named() == [TRADING, ADVISOR]
 
 
 def test_only_the_last_run_of_a_chain_is_a_candidate(merge_run):

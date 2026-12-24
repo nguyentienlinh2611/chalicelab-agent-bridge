@@ -1760,6 +1760,7 @@ def merge_candidates(now: float) -> list[dict]:
     """Mọi PR cần theo dõi cho nút Gộp: repo có commit mới của run `host` mức `merge` nộp sau cùng của mỗi chuỗi, đã
     được duyệt, chốt trong WATCH_DAYS ngày, mà cấu hình hiện tại vẫn cho nút. `head` là đầu nhánh cầu nối tự đọc lúc
     chốt, `result_head` là commit người soát đã duyệt theo tệp của hộp: hai nguồn, `merge.blockers` so chúng.
+    `no_button`: các repo khác của run đã đổi (hay không biết đã đổi chưa) mà không phải ứng viên.
     ponytail: đọc lại cả sổ run mỗi lần gọi (mỗi phút, và mỗi lần bấm); sổ lớn tới mức chậm thì lọc theo giờ tệp."""
     cfgs, out = _config(), []
     last = {r["chain"]: r for r in finalize._host_rows(BOOK)}       # đã sắp theo giờ nộp
@@ -1775,26 +1776,30 @@ def merge_candidates(now: float) -> list[dict]:
         except ValueError:
             continue
         approved = _approved_heads(r["run_id"]) if conf["max_deliver"] == "merge" else {}
+        found, no_button = [], []
         for name, spec in h["repos"].items():
             row, now_cfg, seen = table.get(name), conf["repos"].get(name), approved.get(name)
             row = row if isinstance(row, dict) else {}
             head, agent, source = row.get("head"), row.get("agent_files"), Path(spec["source"])
-            if (now_cfg is None or now_cfg["merge"] is None or now_cfg["source"] != source
-                    or not all(isinstance(x, str) and SHA.fullmatch(x) for x in (head, seen)) or head == spec["base"]
-                    or not isinstance(agent, list) or not all(isinstance(x, str) for x in agent)
-                    or not (Path(h["run_dir"]) / name).is_dir()):       # worktree đã dọn: bản ghi cũng đã xoá
+            if head == spec["base"]:
                 continue
-            try:
-                origin = rundir.origin_github(source)
-            except rundir.RunDirError:
-                origin = None
+            origin = None
+            if (now_cfg is not None and now_cfg["merge"] is not None and now_cfg["source"] == source
+                    and all(isinstance(x, str) and SHA.fullmatch(x) for x in (head, seen))
+                    and isinstance(agent, list) and all(isinstance(x, str) for x in agent)
+                    and (Path(h["run_dir"]) / name).is_dir()):          # worktree đã dọn: bản ghi cũng đã xoá
+                with contextlib.suppress(rundir.RunDirError):
+                    origin = rundir.origin_github(source)
             if origin is None:
+                no_button.append(name)
                 continue
             owner, repo = origin
-            out.append({"ref": merge.ref_of(r["chain"], owner, repo, head), "chain": r["chain"], "run_id": r["run_id"],
-                        "workspace": r["workspace"], "branch": h["branch"], "since": r["submitted_at"], "repo": name,
-                        "owner": owner, "name": repo, "head": head, "result_head": seen, "rules": now_cfg["merge"],
-                        "needs_ack": finalize.needs_ack(r), "agent_files": agent})
+            found.append({"ref": merge.ref_of(r["chain"], owner, repo, head), "chain": r["chain"],
+                          "run_id": r["run_id"], "workspace": r["workspace"], "branch": h["branch"],
+                          "since": r["submitted_at"], "repo": name, "owner": owner, "name": repo, "head": head,
+                          "result_head": seen, "rules": now_cfg["merge"], "needs_ack": finalize.needs_ack(r),
+                          "agent_files": agent})
+        out += [{**c, "no_button": no_button} for c in found]
     return out
 
 

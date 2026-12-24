@@ -165,7 +165,7 @@ def test_market_open(day, at, want):
 NIGHT = datetime.fromisoformat("2026-12-24T20:00:00+07:00").timestamp()
 CAND = {"ref": "0" * 16, "chain": "c", "run_id": "r", "workspace": "w", "branch": "agent/r", "since": T0,
         "repo": "quant", "owner": "o", "name": "n", "head": H, "result_head": H,
-        "rules": {"never": ["src/orders/*"], "ci": True}, "needs_ack": False, "agent_files": []}
+        "rules": {"never": ["src/orders/*"], "ci": True}, "needs_ack": False, "agent_files": [], "no_button": []}
 PR = {"number": 7, "url": "u", "title": "t", "state": "open", "merged": False, "merge_sha": None, "draft": False,
       "base": "main", "head_ref": "agent/r", "head_sha": H, "head_repo": "o/n", "auto_merge": False,
       "mergeable": True, "mergeable_state": "clean", "changed_files": 1, "additions": 1, "deletions": 0}
@@ -918,6 +918,19 @@ def test_offer_names_the_other_pull_requests(desk):
     assert "- a, PR #7: đã có nút Gộp ở tin riêng." in desk.offers[-1][1].splitlines()
 
 
+def test_offer_names_the_repositories_without_a_button(desk):
+    """S16: repo đã đổi mà không có nút thì Linh phải biết là còn việc ở GitHub."""
+    a, b = cand_(name="a", no_button=["lib", "docs"]), cand_(name="b", no_button=["lib", "docs"])
+    desk.tick(a, b)
+    lines = desk.offers[0][1].splitlines()
+    at = lines.index("PR khác của cùng run:")
+    assert lines[at + 1:at + 4] == ["- b, PR #7: đủ điều kiện, nút ở tin riêng.",
+                                    "- lib: không có nút Gộp, bạn gộp trên GitHub.",
+                                    "- docs: không có nút Gộp, bạn gộp trên GitHub."]
+    desk.tick(cand_(name="z", chain="khác", no_button=["lib"]))      # không còn ứng viên nào khác của run
+    assert "PR khác của cùng run:\n- lib: không có nút Gộp, bạn gộp trên GitHub.\n\n" in desk.offers[-1][1]
+
+
 @pytest.mark.parametrize("fields, said", [
     ({"state": "merged", "merged_sha": MERGE_SHA}, "đã gộp."), ({"state": "merging"}, "đang gộp."),
     ({"state": "closed", "merged_sha": MERGE_SHA}, "đã gộp trên GitHub."), ({"state": "closed"}, "đã đóng, không gộp."),
@@ -1025,6 +1038,60 @@ def test_offer_withdrawn_then_again(desk):
     assert rec["state"] == "waiting" and set(rec["why"]) == {"conflict"} and len(desk.notes) == 1
     desk.facts["n"] = facts_()
     assert desk.tick(after=600)["state"] == "offered" and len(desk.offers) == 2
+
+
+TRADING = "chalicelab-trading"
+OPEN = datetime.fromisoformat("2026-12-24T09:30:00+07:00").timestamp()       # trong giờ giao dịch
+DOUBTS = [("unreadable", {"error": "mạng"}, NIGHT), ("not_mergeable", facts_(TRADING, pr={"mergeable": None}), NIGHT),
+          ("unreadable", facts_(TRADING, ci={"state": "unknown", "failed": []}), NIGHT),
+          ("market_open", facts_(TRADING), OPEN)]
+
+
+@pytest.mark.parametrize("code, facts, at", DOUBTS)
+def test_offer_is_kept_through_a_passing_doubt(desk, code, facts, at):
+    """S15: ba mã này nhất thời và lần bấm kiểm lại mọi luật, nên nút đã gửi không bị rút rồi gửi lại."""
+    c = cand_(name=TRADING)
+    assert desk.tick(c)["state"] == "offered"
+    desk.facts[TRADING], desk.now = facts, at
+    rec = desk.tick(c, after=700)
+    assert (rec["state"], set(rec["why"])) == ("offered", {code})
+    desk.facts[TRADING], desk.now = facts_(TRADING), NIGHT + 86400
+    rec = desk.tick(c, after=700)
+    assert (rec["state"], rec["why"]) == ("offered", {}) and len(desk.offers) == 1 and desk.notes == []
+
+
+@pytest.mark.parametrize("facts, at", [
+    (facts_(TRADING, codex="findings", ci={"state": "unknown", "failed": []}), NIGHT),
+    (facts_(TRADING, codex="findings", pr={"mergeable": None}), NIGHT), (facts_(TRADING, codex="findings"), OPEN)])
+def test_offer_is_withdrawn_when_another_rule_fails_too(desk, facts, at):
+    c = cand_(name=TRADING)
+    desk.tick(c)
+    desk.facts[TRADING], desk.now = facts, at
+    rec = desk.tick(c, after=700)
+    assert rec["state"] == "waiting" and len(rec["why"]) == 2 and "codex_findings" in rec["why"]
+    desk.facts[TRADING], desk.now = facts_(TRADING), NIGHT + 86400
+    assert desk.tick(c, after=700)["state"] == "offered" and len(desk.offers) == 2
+
+
+@pytest.mark.parametrize("code, facts, at", DOUBTS)
+def test_a_doubt_still_holds_the_first_offer(desk, code, facts, at):
+    c = cand_(name=TRADING)
+    desk.facts[TRADING], desk.now = facts, at
+    rec = desk.tick(c)
+    assert (rec["state"], set(rec["why"])) == ("waiting", {code}) and desk.offers == []
+
+
+@pytest.mark.parametrize("facts, stands, said", [
+    ({"error": "mạng"}, 1800, "Chưa đọc được"), (facts_(pr={"mergeable": None}), 600, "GitHub chưa xác nhận")])
+def test_a_doubt_that_stands_is_told_and_keeps_the_offer(desk, facts, stands, said):
+    desk.tick()
+    desk.facts["n"] = facts
+    since = desk.tick(after=601)["updated_at"]
+    while desk.now + 601 - since < stands:
+        desk.tick(after=601)
+    assert desk.notes == []
+    assert desk.tick(after=601)["state"] == "offered"
+    assert len(desk.notes) == 1 and said in desk.notes[0] and len(desk.offers) == 1
 
 
 @pytest.mark.parametrize("before", ["waiting", "offered"])
