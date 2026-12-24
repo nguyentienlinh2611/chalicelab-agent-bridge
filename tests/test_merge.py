@@ -1539,6 +1539,87 @@ def test_press_without_a_candidate_reads_nothing(button):
     assert merge.press_text("gone", {}).startswith("Nút của PR này không còn hiệu lực")
 
 
+@pytest.mark.parametrize("fields, said", [
+    ({"state": "declined"}, "bạn đã chọn không gộp."), ({"state": "merged", "merged_sha": MERGE_SHA}, "đã gộp."),
+    ({"state": "closed", "merged_sha": MERGE_SHA}, "đã gộp trên GitHub."),
+    ({"state": "closed"}, "đã đóng, không gộp."), ({"state": "merging", "merging_at": NIGHT},
+        "không biết đã gộp hay chưa, và tôi không tự xem lại PR này nữa. Bạn xem PR trên GitHub: "
+        f"https://github.com/o/{TRADING}/pull/7")])
+def test_gone_says_what_the_record_knows(button, fields, said):
+    """Ứng viên đã mất (run mới hơn, bỏ khoá `merge`) nhưng bản ghi còn: không được giấu là PR đã gộp."""
+    button.cand, rec = None, rewrite(button.desk, button.cand, **fields)
+    out, got = button.press()
+    assert (out, got) == ("gone", rec) and button.desk.reads == []
+    assert merge.press_text(out, got) == f"PR #7 của {TRADING}: {said}"
+
+
+@pytest.mark.parametrize("state", ["waiting", "offered"])
+def test_gone_for_an_open_record_says_the_button_is_dead(button, state):
+    button.cand, rec = None, rewrite(button.desk, button.cand, state=state)
+    assert "không còn hiệu lực" in merge.press_text(*button.press()) and button.record() == rec
+
+
+@pytest.mark.parametrize("pr, sha, said", [(MERGED, MERGE_SHA, "đã gộp trên GitHub."),
+                                           ({"state": "closed"}, None, "đã đóng, không gộp.")])
+@pytest.mark.parametrize("opened", [0, 1])      # 1: PR đóng giữa lúc liệt kê và lúc đọc
+def test_press_on_a_pull_request_already_closed_on_github(button, pr, sha, said, opened):
+    """Linh gộp hay đóng PR trên GitHub rồi mới bấm: nói đúng như vậy, không nói "chưa gộp được"."""
+    button.desk.facts[TRADING] = facts_(TRADING, pr=pr, prs_open=opened)
+    out, rec = button.press()
+    assert out == "already" and button.merges == [] and rec == button.record()
+    assert (rec["state"], rec["merged_sha"], rec["why"]) == ("closed", sha, {})
+    assert merge.press_text(out, rec) == f"PR #7 của {TRADING}: {said}"
+
+
+@pytest.mark.parametrize("pr", [MERGED, {"state": "closed"}])
+def test_press_when_another_commit_was_closed_is_blocked(button, pr):
+    button.desk.facts[TRADING] = facts_(TRADING, pr=pr | {"head_sha": OTHER}, prs_open=0)
+    out, rec = button.press()
+    assert (out, set(rec["why"]), button.record()["state"]) == ("blocked", {"no_pr"}, "waiting")
+    assert button.merges == []
+
+
+def test_a_blocked_answer_names_the_run_just_found(button):
+    """Lượt nối tiếp dừng ở cùng commit vừa chốt, `tick` chưa kịp xem: lệnh `finish` phải là của lượt mới. Bản ghi vẫn
+    giữ mã cũ, để `tick` biết là lượt mới và cho gọi Codex một lần nữa."""
+    button.cand = button.cand | {"run_id": "r2", "needs_ack": True}
+    out, rec = button.press()
+    text = merge.press_text(out, rec)
+    assert "(run r2)" in text and text.splitlines()[2].endswith("finish r2")
+    assert button.record()["run_id"] == "r"
+
+
+def test_a_look_during_a_live_press_leaves_it_alone(button):
+    """`tick` chạy ở luồng khác lúc lần bấm đang đọc PR và đang gộp; cả khi tìm ứng viên đã mất 90 giây."""
+    seen, busy, find = [], [], button.find
+
+    def slow_find(ref):
+        button.desk.now += 90
+        return find(ref)
+
+    def during(what):
+        if not busy:
+            busy.append(1)
+            rec = button.desk.tick(button.cand, after={"read": 10, "merge": 30}[what])
+            seen.append((what, rec["state"]))
+            busy.clear()
+    button.find, button.desk.during = slow_find, during
+    out, _ = button.press()
+    assert seen == [("read", "merging"), ("merge", "merging")]
+    assert out == "merged" and button.desk.reads == [TRADING] and button.record()["state"] == "merged"
+
+
+def test_a_sleep_while_finding_the_candidate_does_not_merge(button):
+    find = button.find
+
+    def slow_find(ref):
+        button.desk.now += 121
+        return find(ref)
+    button.find = slow_find
+    out, rec = button.press()
+    assert out == "blocked" and set(rec["why"]) == {"unreadable"} and button.merges == []
+
+
 @pytest.mark.parametrize("fields, want, said", [
     ({"state": "declined"}, "gone", "bạn đã chọn không gộp."), ({"state": "merged"}, "already", "đã gộp."),
     ({"state": "closed", "merged_sha": MERGE_SHA}, "already", "đã gộp trên GitHub."),

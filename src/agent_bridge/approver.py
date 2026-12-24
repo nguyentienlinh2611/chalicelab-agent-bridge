@@ -30,6 +30,7 @@ from agent_bridge import gateway, merge, runs, telegram
 DATA = re.compile(r"[admx]:" + gateway.NAME.pattern)  # so bằng fullmatch; m: Gộp, x: Không gộp
 POLL = 50     # giây nhiều nhất Telegram giữ một lần getUpdates khi chưa có gì
 WAIT = 60     # timeout của urllib cho lần getUpdates đó: dài hơn POLL
+PAGE = 100    # số update nhiều nhất Telegram trả trong một lần; đủ số đó thì có thể còn lần bấm cũ hơn đang chờ
 REPLY = 10    # timeout mỗi lời trả lời một lần bấm
 RETRY = 5     # giây chờ sau một lỗi rồi hỏi lại
 STALE = 120   # giây từ lần nghe được Telegram trước; lâu hơn thì không biết nút Gộp được bấm từ bao giờ
@@ -92,7 +93,8 @@ def _send(conf: dict, calls: list[tuple[str, dict]], api) -> None:
         try:
             api(conf["token"], method, body, timeout=REPLY)
         except Exception as e:  # noqa: BLE001
-            print(f"approver: {method}: {type(e).__name__}", file=sys.stderr, flush=True)
+            with contextlib.suppress(Exception):    # đĩa đầy thì stderr cũng hỏng: vẫn không được ném
+                print(f"approver: {method}: {type(e).__name__}", file=sys.stderr, flush=True)
 
 
 def _closing(conf: dict, msg: dict, text: str, *, drop_buttons: bool) -> list[tuple[str, dict]]:
@@ -112,7 +114,7 @@ def _find(ref: str) -> dict | None:
 def handle(update: dict, conf: dict, *, api=telegram.api, fresh: bool = True) -> None:
     """Một update. Lần bấm hợp lệ: làm việc của nút đó, rồi trả lời trên Telegram; mọi thứ khác: một dòng sổ. `fresh`:
     máy đang nghe lúc Linh bấm; không thì nút Gộp không chạy, các nút khác vẫn chạy."""
-    t0 = time.time()
+    t0, began = time.time(), _boot()
     q = update.get("callback_query")
     msg = q.get("message") if isinstance(q, dict) else None
     chat = msg.get("chat") if isinstance(msg, dict) else None
@@ -142,16 +144,17 @@ def handle(update: dict, conf: dict, *, api=telegram.api, fresh: bool = True) ->
                   toast | ({"text": NOT_HEARD, "show_alert": True} if stale else {"text": RECEIVED[kind]}))], api)
     rec: dict = {}
     try:
-        if stale:
+        if stale or (kind == "m" and _boot() - began > STALE):      # máy ngủ trong lúc trả lời
             out = "stale"
         elif kind == "m":
             out, rec = merge.press(ref, _find, root=gateway.MERGES, now=gateway._now)
         else:
             out = merge.decline(ref, root=gateway.MERGES, now=gateway._now())
             rec = merge.load(gateway.MERGES, ref) or {}
-    except Exception as e:  # noqa: BLE001 — `press` chỉ ném trước khi giành bản ghi: chắc chắn chưa gộp gì
+    except Exception as e:  # noqa: BLE001 — `press` chỉ ném trước khi giành bản ghi: lần bấm này không gộp gì
         out, rec = "error", {"cause": type(e).__name__}
-    text = {"stale": NOT_HEARD, "error": "Máy gặp lỗi khi xử lý lần bấm này, chưa gộp gì. Bấm lại sau."}.get(out)
+    text = {"stale": NOT_HEARD,
+            "error": "Máy gặp lỗi khi xử lý lần bấm này, lần bấm này không gộp gì. Bấm lại sau."}.get(out)
     try:
         gateway._audit("merge@telegram" if kind == "m" else "decline_merge@telegram",
                        {"ref": ref, **{k: rec[k] for k in ("run_id", "repo", "number", "detail", "cause") if k in rec},
@@ -193,7 +196,7 @@ def main(*, api=telegram.api, sleep: Callable[[float], object] = time.sleep) -> 
               file=sys.stderr, flush=True)
         return 0
     offset, stop = None, threading.Event()
-    heard = None        # `_boot()` lúc lần getUpdates được gần nhất trả lời
+    heard = None        # `_boot()` lúc biết chắc không còn lần bấm nào đang chờ; None: chưa biết
     threading.Thread(target=watch, args=(stop,), daemon=True).start()   # daemon: lời gọi mạng dở không giữ tiến trình
     try:
         while True:
@@ -202,6 +205,7 @@ def main(*, api=telegram.api, sleep: Callable[[float], object] = time.sleep) -> 
                 return 0
             # lần bấm tới trong lúc chờ phải còn trong hạn STALE: vừa bật, vừa mất mạng hay vừa xử lâu thì chờ ngắn lại
             wait = 0 if heard is None else max(0, min(POLL, int(STALE - (WAIT - POLL) - (_boot() - heard))))
+            sent = _boot()
             try:
                 got = api(conf["token"], "getUpdates",
                           {**({} if offset is None else {"offset": offset}), "timeout": wait,
@@ -210,9 +214,11 @@ def main(*, api=telegram.api, sleep: Callable[[float], object] = time.sleep) -> 
                 print(f"approver: getUpdates: {type(e).__name__}", file=sys.stderr, flush=True)
                 sleep(RETRY)
                 continue
-            at = _boot()
-            listening, heard = heard is not None and at - heard <= STALE, at
-            for u in got if isinstance(got, list) else []:
+            at, page = _boot(), got if isinstance(got, list) else []
+            listening = heard is not None and at - heard <= STALE
+            # trang đầy: còn update chưa nhận; đọc muộn (máy ngủ): câu trả lời nói về lúc trước khi ngủ
+            heard = at if len(page) < PAGE and at - sent <= WAIT else None
+            for u in page:
                 if not (isinstance(u, dict) and _int(u.get("update_id")) is not None):
                     continue
                 offset = u["update_id"] + 1  # trước handle: một update làm handle hỏng không bị đọc lại mãi

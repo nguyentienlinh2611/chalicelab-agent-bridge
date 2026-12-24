@@ -412,11 +412,14 @@ def test_watch_survives_any_exception(enrolled, monkeypatch, capsys, where):
     assert len(stop.waits) == 3 and err.count("RuntimeError") == 3 and TOKEN not in err
 
 
+class Closed:
+    """stderr hỏng: tệp nhật ký đã đóng hay đĩa đầy."""
+    def write(self, text):
+        raise ValueError("I/O operation on closed file")
+    flush = write
+
+
 def test_watch_survives_a_closed_stderr(enrolled, monkeypatch):
-    class Closed:
-        def write(self, text):
-            raise ValueError("I/O operation on closed file")
-        flush = write
     monkeypatch.setattr(gateway, "merge_candidates", lambda now: 1 / 0)
     monkeypatch.setattr(sys, "stderr", Closed())
     stop = Stop(2)
@@ -746,9 +749,52 @@ def test_a_broken_configuration_is_answered_and_merges_nothing(pull, monkeypatch
     before = pull.record()
     pull.press()
     assert pull.methods() == ["answerCallbackQuery", "sendMessage"] and pull.record() == before     # nút còn nguyên
-    assert pull.said() == ["Máy gặp lỗi khi xử lý lần bấm này, chưa gộp gì. Bấm lại sau."]
+    assert pull.said() == ["Máy gặp lỗi khi xử lý lần bấm này, lần bấm này không gộp gì. Bấm lại sau."]
     assert [(a["result"], a["cause"], e) for a, _, e in pull.lines("merge@telegram")] == [
         ("error", "JSONDecodeError", "error")]
+
+
+def test_a_full_disk_does_not_hide_a_merge(pull, monkeypatch):
+    """Đã gộp rồi mới hỏng cả bản ghi lẫn stderr: Linh phải đọc "Đã gộp", không phải "không gộp gì"."""
+    real = merge._save
+
+    def save(root, rec, now, **fields):
+        if fields["state"] == "merged":
+            raise OSError("đĩa đầy")
+        return real(root, rec, now, **fields)
+    monkeypatch.setattr(merge, "_save", save)
+    monkeypatch.setattr(sys, "stderr", Closed())
+    pull.press()
+    assert pull.log.count("merge") == 1 and pull.said() == [MERGED_TEXT] and pull.methods() == STEPS
+
+
+@pytest.mark.parametrize("down", STEPS)
+def test_a_failed_telegram_call_with_a_closed_stderr_does_not_stop_the_press(pull, monkeypatch, down):
+    pull.down = (down,)
+    monkeypatch.setattr(sys, "stderr", Closed())
+    pull.press()
+    assert pull.log.count("merge") == 1 and pull.record()["state"] == "merged" and pull.methods() == STEPS
+
+
+@pytest.mark.parametrize("asleep, merged", [(120, True), (121, False)])
+def test_a_sleep_while_answering_makes_the_press_stale(pull, asleep, merged):
+    """Máy ngủ giữa lúc trả lời lần bấm và lúc bắt đầu làm: thức dậy thì không gộp nữa."""
+    def bot(token, method, body, *, timeout):
+        pull.boot += asleep if method == "answerCallbackQuery" else 0
+        return pull.bot(token, method, body, timeout=timeout)
+    approver.handle(press(pull.ref, "m"), CONF, api=bot)
+    assert ("merge" in pull.log) is merged and pull.said() == [MERGED_TEXT if merged else NOT_HEARD]
+    if not merged:
+        assert "find" not in pull.log and pull.methods() == ["answerCallbackQuery", "sendMessage"]     # nút còn nguyên
+        assert pull.record()["state"] == "offered"
+
+
+def test_a_sleep_while_answering_does_not_stop_a_decline(pull):
+    def bot(token, method, body, *, timeout):
+        pull.boot += 9999
+        return pull.bot(token, method, body, timeout=timeout)
+    approver.handle(press(pull.ref, "x"), CONF, api=bot)
+    assert pull.record()["state"] == "declined"
 
 
 def test_a_failed_audit_line_does_not_hide_the_outcome(pull, monkeypatch):
@@ -811,6 +857,8 @@ def listen(pull, *steps):
 
 
 DOWN = telegram.TelegramError("getUpdates: URLError")
+# một trang đầy của Telegram: còn update cũ hơn lần hỏi này đang chờ
+FULL = [{"update_id": 0, "message": {"message_id": 1, "from": {"id": 7}, "text": "x"}}] * 100
 
 
 @pytest.mark.parametrize("before, seconds, merged", [
@@ -819,7 +867,12 @@ DOWN = telegram.TelegramError("getUpdates: URLError")
     ([(0, [])], 50, True), ([(0, [])], 120, True), ([(0, [])], 121, False),
     ([(0, []), (50, []), (50, []), (50, [])], 50, True),      # nghe đều thì chạy lâu tới đâu cũng được
     ([(0, []), (50, DOWN)], 60, True), ([(0, []), (60, DOWN), (30, DOWN)], 25, False),      # mất mạng, kể cả lúc chờ
-    ([(0, []), (10800, DOWN)], 1, False)])                    # máy ngủ ba giờ
+    ([(0, []), (10800, DOWN)], 1, False),                     # máy ngủ ba giờ
+    ([(0, []), (50, [])], 0, True), ([(0, []), (50, [])], 1, True),
+    # Telegram trả lời lúc 50 giây, máy ngủ nên đọc câu trả lời muộn: chưa nghe gì từ lúc đó
+    ([(0, []), (60, [])], 0, True), ([(0, []), (61, [])], 0, False), ([(0, []), (600, [])], 0, False),
+    ([(0, FULL)], 0, False), ([(0, FULL), (0, FULL)], 0, False), ([(0, []), (0, FULL)], 0, False),
+    ([(0, FULL[:99])], 0, True), ([(0, FULL), (0, [])], 50, True)])
 def test_press_after_a_gap_is_not_executed(enrolled, pull, before, seconds, merged):
     record = pull.record()
     listen(pull, *before, (seconds, [press(pull.ref, "m")]))

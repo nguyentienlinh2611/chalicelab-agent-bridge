@@ -9,6 +9,7 @@ trong `runs.lock` của thư mục đó. Không bao giờ giữ khoá lúc gọi
 lần bấm nút chen vào giữa không bị đè."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -556,7 +557,10 @@ def press_text(out: str, rec: dict) -> str:
     if out == "blocked":
         return f"{notice_text(rec, rec['why'])}\n{again}"
     who = f"{_called(rec)} của {rec['name']}" if rec else "PR này"
-    if out == "already" or (out == "gone" and rec.get("state") == "declined"):
+    if out == "gone" and rec.get("state") == "merging":     # không còn ứng viên thì `tick` cũng không xem lại
+        return (f"{who}: không biết đã gộp hay chưa, và tôi không tự xem lại PR này nữa. Bạn xem PR trên GitHub"
+                + (f": {rec['url']}" if rec["url"] else "."))
+    if out == "already" or (out == "gone" and rec.get("state") in _PAST):
         return f"{who}: {_where(rec)}"
     return {
         "refused": f"Không gộp được {who}: {rec.get('detail', '').rstrip('.')}. {again}",
@@ -627,6 +631,15 @@ def _next(rec: dict, now: float) -> float:
     return now + (PACE_SLOW if rec["state"] == "offered" or settled or old else PACE)
 
 
+def _finished(cand: dict, facts: dict) -> dict | None:
+    """Các trường phải ghi khi PR đã gộp hay đã đóng ở đúng commit đang xét; None khi chưa. PR đóng ở một commit khác
+    không nói gì về commit này."""
+    pr = facts.get("pr")
+    if pr is None or pr["head_sha"] != cand["head"] or not (pr["merged"] or pr["state"] == "closed"):
+        return None
+    return {"number": pr["number"], "url": pr["url"], "why": {}, "since": {}, "merged_sha": pr["merge_sha"]}
+
+
 def _look(cand: dict, root: Path, now: float, say, gh: str | None, note) -> dict | None:
     """Đọc một PR và ghi lại nó đang ở đâu. Trả dữ kiện khi mọi luật đạt mà chưa có nút, còn lại None."""
     rec = _record(root, cand, now)
@@ -640,8 +653,7 @@ def _look(cand: dict, root: Path, now: float, say, gh: str | None, note) -> dict
     facts = read(cand, gh=gh)
     pr = facts.get("pr")
     seen = {} if pr is None else {"number": pr["number"], "url": pr["url"]}
-    if pr is not None and pr["head_sha"] == cand["head"] and (pr["merged"] or pr["state"] == "closed"):
-        done = {**seen, "why": {}, "since": {}, "merged_sha": pr["merge_sha"]}
+    if done := _finished(cand, facts):
         if stuck and pr["merged"]:              # nói trước, ghi sau: tin hỏng thì lượt sau xem lại và nói lại
             sent = say(merged_text({**rec, **done}))
             if sent:
@@ -717,10 +729,11 @@ def press(ref: str, find: Callable[[str], dict | None], *, root: Path, now: Call
     lại mọi luật theo giờ lúc này, và chỉ gộp khi không còn mã nào, kể cả các mã không rút nút (KEEP_OFFER).
     ("merged" | "blocked" | "refused" | "unknown" | "busy" | "already" | "gone", bản ghi). Bản ghi trả về có thể thêm
     `detail` (câu từ chối của GitHub, cho Linh) và `cause` (tên máy của lỗi, chỉ cho sổ kiểm toán)."""
+    start = now()           # trước `find`: máy ngủ trong đó cũng làm lần bấm quá hạn
     cand = find(ref)
     if cand is None:
         return "gone", load(root, ref) or {}
-    at = now()
+    at = now()              # `tick` tính STUCK từ đây, nên không bao giờ coi lần bấm là chết trước hạn ở dưới
     out, rec = _claim(root, ref, at, state="merging", merging_at=at)
     if out is not None:
         return out, rec
@@ -730,24 +743,30 @@ def press(ref: str, find: Callable[[str], dict | None], *, root: Path, now: Call
         try:
             new = _save(root, rec, now(), **fields)
         except Exception as e:  # noqa: BLE001
-            print(f"merge: {ref}: {type(e).__name__}", file=sys.stderr, flush=True)
             new = None
+            with contextlib.suppress(Exception):    # đĩa đầy thì stderr cũng hỏng: vẫn không được ném
+                print(f"merge: {ref}: {type(e).__name__}", file=sys.stderr, flush=True)
         return new or {**rec, **fields}
 
-    seen: dict = {}
+    seen, done = {}, None
     try:
         facts = read(cand, gh=gh)
         if (pr := facts.get("pr")) is not None:
             seen = {"number": pr["number"], "url": pr["url"]}
+        done = _finished(cand, facts)
         why = blockers(cand, facts, now=now())
-        if not why and abs(now() - at) > STUCK:     # máy ngủ giữa chừng: dữ kiện cũ, và `tick` đã coi lần bấm là chết
+        if not why and abs(now() - start) > STUCK:     # máy ngủ giữa chừng: dữ kiện cũ, và `tick` đã coi lần bấm là chết
             why = {"unreadable": "đọc quá lâu"}
     except Exception as e:  # noqa: BLE001 — chưa gọi API gộp: về `waiting`, Linh vẫn được trả lời
         facts, why = {"cause": type(e).__name__}, {"unreadable": "lỗi khi đọc"}
+    if done:                # Linh đã gộp hay đóng PR trên GitHub
+        return "already", settle(state="closed", **done)
     if why:
         new = {**seen, "state": "waiting", "why": why}
         rec = settle(**new, next_at=_next({**rec, **new}, now()))
-        return "blocked", {**rec, **({"cause": facts["cause"]} if "cause" in facts else {})}
+        # mã run của lượt vừa tìm thấy, cho lệnh `finish` trong câu trả lời; không ghi, `_record` cần mã cũ
+        cause = {"cause": facts["cause"]} if "cause" in facts else {}
+        return "blocked", {**rec, "run_id": cand["run_id"], **cause}
     try:
         out, detail = merge_pr(cand, seen["number"], gh=gh)
     except Exception as e:  # noqa: BLE001 — lệnh gộp có thể đã tới GitHub: để `merging`, `tick` đọc lại PR
