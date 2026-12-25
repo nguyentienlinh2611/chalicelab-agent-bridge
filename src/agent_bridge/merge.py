@@ -462,8 +462,8 @@ def of_chain(root: Path, chain: str) -> list[dict]:
 
 def _record(root: Path, cand: dict, now: float) -> dict:
     """Bản ghi của ứng viên, tạo mới khi chưa có. Lượt nối tiếp cùng commit dùng lại bản ghi (kể cả câu "Không gộp")
-    nhưng được gọi Codex và được báo Linh một lần nữa: dấu Codex cũ hơn lượt đó không còn tính, nên mã đang đứng và
-    những gì đã báo là của lượt trước."""
+    nhưng được gọi Codex và được báo Linh một lần nữa: dấu Codex cũ hơn lượt đó không còn tính, nên mã đang đứng, giờ
+    của nó và những gì đã báo là của lượt trước."""
     with runs.lock(root):
         rec = load(root, cand["ref"])
         if rec is not None and (rec["run_id"] == cand["run_id"] or rec["state"] not in ("waiting", "offered")):
@@ -472,7 +472,7 @@ def _record(root: Path, cand: dict, now: float) -> dict:
             rec = {k: cand[k] for k in (*_TEXTS, "head")} | {
                 "number": None, "url": None, "state": "waiting", "why": {}, "since": {}, "told": [], "offered_at": None,
                 "merging_at": None, "merged_sha": None}
-        rec = {**rec, "run_id": cand["run_id"], "why": {}, "told": [], "pinged_at": None, "next_at": None,
+        rec = {**rec, "run_id": cand["run_id"], "why": {}, "since": {}, "told": [], "pinged_at": None, "next_at": None,
                "updated_at": now}
         runs._write(root / f"{rec['ref']}.json", rec)
     return rec

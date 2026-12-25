@@ -198,6 +198,39 @@ def test_timeout_in_continuation_keeps_worktree(env, status, kept):
     assert f["repos"]["source"]["removed"] is (not kept)
 
 
+@pytest.mark.parametrize("deliver, work, removed", [
+    ("merge", True, {"source": False, "other": False}), ("merge", False, {"source": True, "other": True}),
+    ("pr", True, {"source": False, "other": True}), ("branch", True, {"source": False, "other": True}),
+    (None, True, {"source": False, "other": True})])
+@pytest.mark.parametrize("status", ["approved", "escalated:step_timeout"])
+def test_a_merge_level_run_with_commits_keeps_the_untouched_worktrees(env, deliver, work, removed, status):
+    """Ruling S30: mức `merge`, run có commit ở một repo còn có thể được nối tiếp để sửa PR, và lượt đó cần đủ worktree
+    của chuỗi. Run không có commit nào, và mọi mức khác: worktree rỗng vẫn được gỡ như trước. `keep` là False như hộp
+    gửi."""
+    r = env.start("wf-1", deliver=deliver, repos=("source", "other"))
+    if work:
+        commit(r.wts["source"], {"a.txt": "1\n"}, "work")
+    f = fin(env, "wf-1", {"wf-1": {"status": status}}, keep_worktrees=False)
+    assert {n: x["removed"] for n, x in f["repos"].items()} == removed
+    assert {n: not p.exists() for n, p in r.wts.items()} == removed
+    assert r.run_dir.exists() is not all(removed.values())
+    if work and deliver == "merge":
+        env.start("wf-2", chain="wf-1", deliver=deliver, repos=("source", "other"), now=T + 30)
+        f = fin(env, "wf-2", {"wf-2": {"status": status}}, keep_worktrees=False, now=T + 40)
+        assert not any(x["removed"] for x in f["repos"].values()) and r.wts["other"].is_dir()
+    finalize.clean(env.book, "wf-1", ask=lambda _: True, now=T + 10_000)       # người dọn thì gỡ hết
+    assert not r.run_dir.exists()
+    assert all(git(x.source, "branch", "--list", r.branch) == "" for x in env.repos.values())
+
+
+def test_a_merge_level_run_with_an_unreadable_head_keeps_the_untouched_worktrees(env):
+    """Đầu nhánh không đọc được là "có thể có commit", không phải "không có commit"."""
+    r = env.start("wf-1", deliver="merge", repos=("source", "other"))
+    git(env.source, "update-ref", "-d", f"refs/heads/{r.branch}")
+    f = fin(env, "wf-1", keep_worktrees=False)
+    assert f["repos"]["source"]["head"] is None and not f["repos"]["other"]["removed"] and r.wts["other"].is_dir()
+
+
 HOLD = """
 import fcntl, json, os, sys, time
 fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)

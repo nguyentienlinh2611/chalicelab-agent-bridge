@@ -2,6 +2,8 @@
 
 `finalize` đọc bảng đầu nhánh, gỡ worktree rỗng (hoặc giữ khi chuỗi còn câu hỏi đang mở), báo những gì run đã đổi
 ngoài nhánh của nó mà không sửa gì, rồi ghi kết quả vào sổ run (`host.final`). Gọi lại thì trả đúng kết quả đã lưu.
+Ở mức `merge`, run có commit ở ít nhất một repo giữ mọi worktree, kể cả worktree rỗng, tới khi `clean`: run đó còn có
+thể được nối tiếp để sửa PR (Codex có góp ý, CI đỏ), và lượt nối tiếp cần đủ worktree của chuỗi.
 
 Thứ tự (R40): trong khoá sổ, `finalized_at` được ghi trước, nên cổng từ chối mọi việc mới của run và vòng canh của
 phiên người làm giết phiên còn sống. Ngoài khoá sổ, `finalize` chờ khoá của chuỗi tối đa `FINALIZE_WAIT` giây. Không
@@ -1015,7 +1017,10 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
         src = {n: Path(spec["source"]) for n, spec in host["repos"].items()}
         # trước khi gỡ nhánh rỗng: reflog mất cùng nhánh
         made = {n: rundir.branch_log(p, host["branch"]) for n, p in src.items()}
-        removed = _remove_empty(host, table) if table is not None and not reason else {}
+        # mức `merge`: xem docstring module. Đầu nhánh không đọc được (None) cũng là "có thể có commit": giữ
+        fixable = (entry["inputs"].get("deliver") == "merge" and table is not None
+                   and any(r["head"] != host["repos"][n]["base"] for n, r in table.items()))
+        removed = _remove_empty(host, table) if table is not None and not reason and not fixable else {}
         repos = None if table is None else {
             n: {**_clean_row(r, len(host["repos"])), "removed": removed.get(n, False)} for n, r in table.items()}
         # `docker ps` (tới 10 giây) chạy trước: giữa phép kiểm "được gọi origin không" và chỗ dùng nó không chen gì

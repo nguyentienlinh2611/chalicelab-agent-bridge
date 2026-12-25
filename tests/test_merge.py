@@ -835,6 +835,9 @@ def test_ping_once_per_head_and_run(desk):
     assert desk.pings == [("r", 7)]
     assert [(t, a["number"], e) for t, a, e in desk.audits if t == "codex_ping"] == [("codex_ping", 7, None)]
     again = cand_(run_id="r2")                                         # lượt nối tiếp, cùng commit
+    desk.tick(again)
+    desk.tick(again, after=179)
+    assert desk.pings == [("r", 7)]                                    # lại chờ Codex tự soát, tính từ lượt này
     for _ in range(3):
         desk.tick(again)
     assert desk.pings == [("r", 7), ("r2", 7)]
@@ -842,20 +845,35 @@ def test_ping_once_per_head_and_run(desk):
 
 
 def test_a_continuation_on_the_same_commit_starts_its_own_reasons(desk):
-    """Lượt nối tiếp dùng lại bản ghi: những gì đã báo và mã đang đứng là của lượt trước. Giữ lại thì góp ý còn đứng
-    không bao giờ được báo lần hai, và lượt mới trông như đã có góp ý trước khi ai xem PR."""
+    """Lượt nối tiếp dùng lại bản ghi: những gì đã báo, mã đang đứng và giờ của nó là của lượt trước. Giữ lại thì góp ý
+    còn đứng không bao giờ được báo lần hai, và lượt mới trông như đã có góp ý trước khi ai xem PR."""
     desk.facts["n"] = facts_(codex="findings")
     rec = desk.tick()
     assert (rec["told"], set(rec["why"])) == (["codex_findings"], {"codex_findings"}) and len(desk.notes) == 1
     desk.tick(after=600)
     assert len(desk.notes) == 1                                        # cùng run: không báo lại
     fresh = merge._record(desk.root, cand_(run_id="r2"), desk.now)
-    assert (fresh["run_id"], fresh["told"], fresh["why"], fresh["since"]) == ("r2", [], {}, rec["since"])
+    assert (fresh["run_id"], fresh["told"], fresh["why"], fresh["since"]) == ("r2", [], {}, {})
     desk.tick(cand_(run_id="r2"))
     assert len(desk.notes) == 2 and "r2" in desk.notes[-1]
     rewrite(desk, state="declined", told=["codex_findings"])           # câu "Không gộp" thì giữ nguyên
     kept = merge._record(desk.root, cand_(run_id="r3"), desk.now)
     assert (kept["state"], kept["run_id"], kept["told"]) == ("declined", "r2", ["codex_findings"])
+
+
+def test_a_continuation_does_not_inherit_the_waiting_time(desk):
+    """Codex đã được chờ 40 phút ở lượt trước: lượt mới chưa chờ phút nào, nên không báo "chưa soát xong" ngay."""
+    desk.facts["n"] = facts_(**QUIET)
+    for _ in range(5):
+        desk.tick(after=600)
+    assert len(desk.notes) == 1 and "chưa soát xong" in desk.notes[0]
+    again = cand_(run_id="r2")
+    rec = desk.tick(again)
+    assert rec["since"] == {"codex_waiting": desk.now} and len(desk.notes) == 1
+    desk.tick(again, after=1700)
+    assert len(desk.notes) == 1
+    desk.tick(again, after=700)
+    assert len(desk.notes) == 2 and "r2" in desk.notes[1]
 
 
 # ---------------------------------------------------------------- câu hỏi cho lượt nối tiếp

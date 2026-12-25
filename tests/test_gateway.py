@@ -6087,6 +6087,31 @@ def test_continuation_can_be_retried_after_a_timeout(fix_run):
         (gateway.RESULTS / f"{b}.json").unlink(missing_ok=True)
 
 
+def test_a_run_that_left_a_repository_untouched_can_be_continued(host_state_multi, state, monkeypatch):
+    """Ruling S30: repo không có commit nào giữ worktree tới khi dọn, nên lời mời nối tiếp không bao giờ dẫn tới câu
+    "thư mục run đã được dọn"; cả khi lượt nối tiếp hết hạn rồi gọi lại, hay lượt đó lại được duyệt."""
+    hs = host_state_multi(2)
+    set_workspaces(state, cl={"mode": "host", "write": True, "max_deliver": "merge", "primary": WS, "repos": {
+        n: {"source": str(r.source), "merge": RULES} for n, r in hs.repos.items()}})
+    monkeypatch.setattr(rundir, "origin_github", lambda source, env=None: ("acme", Path(source).name))
+    run = run_in(hs, "cl", objective="x", criteria="y", deliver="merge")
+    heads = {WS: put(runs.RUNS_ROOT / run / WS, {"a.py": "1\n"}, "work"), TRADING: hs.repos[TRADING].base}
+    log = [APPROVED | {"heads": heads}]
+    m = types.SimpleNamespace(id=run, heads=heads, entry=close_in(hs, run, log=log), hs=hs)
+    records(m, ws=found())
+    assert "merge_note" in gateway.get_workflow_result(run_id=run)
+    continued(m, status="escalated:step_timeout", timed_out_step="implement-1")
+    b = continued(m, log=log)
+    records(m, ws=found())
+    assert f"continue_run={b} " in gateway.get_workflow_result(run_id=b)["merge_note"]
+    plan = hstart(continue_run=b, answer="Sửa.")["plan"]
+    assert {r["name"]: r["head"] for r in plan["repos"]} == heads
+    hs.clock.now += 86400
+    monkeypatch.setattr("builtins.input", lambda q: "xoa")
+    assert gateway._human(["clean", run]) == 0
+    assert not (runs.RUNS_ROOT / run).exists()
+
+
 def test_answer_is_required(fix_run):
     for answer in ("", "  "):
         with pytest.raises(gateway.Refused, match="answer is required"):
