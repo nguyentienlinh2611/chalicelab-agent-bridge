@@ -533,14 +533,15 @@ workspace and give each repository that may have a button a `merge` block with e
 - A workspace at `merge` needs at least one repository with a `merge` block. Repositories without one still get a pull
   request; you merge it on GitHub.
 - A broken block is an error at any level: starts on the workspace are refused, no button works, and the gateway does
-  not start again until it is repaired.
+  not start again until it is repaired. If the file becomes invalid while the gateway runs, the buttons stop and no
+  message tells you; pressing an old button answers that it did not merge.
 
 A change to the file takes effect at the next look or press, without a restart. The approval message of a run at level
 `merge` names the repositories with a button and those without.
 
 **Why no button came.** The bridge looks at each pull request about once a minute, and every ten minutes once there is
 nothing new to tell. When a reason has stood continuously for the time below, you get one Telegram message about it,
-once per reason and commit. The same codes are in `result.merge.<repo>.waiting_for`.
+once per run, reason and commit (a continuation run on the same commit is told again). The same codes are in `result.merge.<repo>.waiting_for`.
 
 | Code | What it means | Told after |
 |---|---|---|
@@ -575,14 +576,21 @@ of the checkout in `source`; changing the hours or the name means changing `src/
 **The buttons.**
 
 - **Gộp**: the bridge answers that it is checking, checks everything again and merges. The next message says it was
-  merged (with the reviewed and the merge commit), or why not. After a refusal the buttons are removed and new ones are
-  sent when the rules hold again.
+  merged (with the reviewed and the merge commit), or why not. After a refusal by a rule or by GitHub the buttons are
+  removed and new ones are sent when the rules hold again.
 - **Không gộp**: no more button for this commit. The pull request stays open. A new commit gets a new button.
 - A press of **Gộp** that arrives while the bridge was not listening (approver off, machine asleep or offline for more
   than about two minutes) is not executed; press again. Late presses of **Không gộp** and of the plan buttons still
   count.
-- A pull request is watched for 7 days after its run is closed. After that, or once a later run of the same work has
-  started, the old button does nothing.
+- A button is for one commit. It does nothing while the latest run of the same work has not ended `approved` (still
+  running, or ended another way), or after that run changed the commit. When a later run was approved with the same
+  commit, the old button, if it is still there, works again: a press checks every rule again, and only a Codex answer
+  newer than that run counts.
+- A pull request is watched for 7 days after the latest run of the same work is closed. After that the old button does
+  nothing.
+- A press answered with "the button no longer works" removes the buttons. If the cause was the configuration (a broken
+  block, a removed `merge` key, a lowered `max_deliver`), repairing it does not send a new button for that commit: merge
+  on GitHub.
 - A pull request you merge or close on GitHub yourself is recorded without a message.
 - Merging while another run is in progress is allowed; a level `branch` run sharing that repository may then report
   that the refs on origin changed.
@@ -596,7 +604,9 @@ when the workspace no longer allows the level.
 
 **Turning it off and going back.** Set `max_deliver` back to `"pr"`: no button of that workspace works any more, the
 ones already sent included, and chains of level `merge` can no longer be continued. To drop one repository only, remove
-its `merge` key; if it was the only one, set `max_deliver` back to `"pr"` as well, or the configuration is invalid.
+its `merge` key; if it was the only one, set `max_deliver` back to `"pr"` as well. Otherwise the configuration is
+invalid, the same as a broken block: no new run, no button works, and the gateway does not start again until it is
+fixed.
 Before checking out code older than stage 4 (`6dc8078` or earlier), with no host run in progress: set `max_deliver`
 back to `"pr"` in every workspace, because older code refuses `"merge"` and its gateway does not start. Run `finish`
 on the runs of level `merge`, or the older code will ask for it (to it, their pushed branch is an unexpected change on

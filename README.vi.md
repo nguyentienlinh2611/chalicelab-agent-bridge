@@ -473,13 +473,15 @@ workspace, và thêm khối `merge` có đúng hai khoá cho mỗi repo được
   cũng được; phép kiểm nào có mà hỏng hay chưa xong thì vẫn chặn.
 - Workspace ở mức `merge` cần ít nhất một repo có khối `merge`. Repo không có khối đó vẫn có PR, bạn gộp trên GitHub.
 - Khối sai là lỗi ở mọi mức: workspace đó không tạo được run, không nút nào dùng được, và gateway không khởi động lại
-  được tới khi sửa.
+  được tới khi sửa. Nếu tệp thành sai khi gateway đang chạy, các nút ngừng dùng được mà không có tin nào báo; bấm nút cũ
+  thì được trả lời là chưa gộp.
 
 Sửa tệp có hiệu lực ở lần xem hay lần bấm kế tiếp, không cần khởi động lại gì. Tin duyệt của run mức `merge` nêu repo
 nào có nút và repo nào không.
 
 **Vì sao chưa có nút.** Cầu nối xem mỗi PR khoảng một phút một lần, và mười phút một lần khi không còn gì mới để báo.
-Một lý do đứng liên tục đủ lâu như cột cuối thì bạn nhận một tin Telegram, mỗi lý do một lần cho mỗi commit. Cùng các
+Một lý do đứng liên tục đủ lâu như cột cuối thì bạn nhận một tin Telegram, mỗi lý do một lần cho mỗi run và
+commit (lượt nối tiếp trên cùng commit thì được báo lại). Cùng các
 mã này nằm ở `result.merge.<repo>.waiting_for` mà ChatGPT đọc được.
 
 | Mã | Nghĩa là | Báo sau |
@@ -515,12 +517,16 @@ thư mục `source`; đổi giờ hay đổi tên repo thì phải sửa `src/ag
 **Hai nút.**
 
 - **Gộp**: bạn thấy thông báo "Đang xem lại PR rồi mới gộp", cầu nối kiểm lại mọi luật rồi gộp. Tin sau nói đã gộp (kèm
-  commit đã soát và commit gộp) hoặc vì sao không. Bị từ chối thì nút được gỡ, và nút mới được gửi khi đủ điều kiện.
+  commit đã soát và commit gộp) hoặc vì sao không. Bị một luật hay GitHub từ chối thì nút được gỡ, và nút mới được gửi khi đủ điều kiện.
 - **Không gộp**: commit này không có nút nữa. PR vẫn mở. Commit mới thì có nút mới.
 - Lần bấm **Gộp** đến lúc máy chưa nghe (approver tắt, máy ngủ hay mất mạng hơn khoảng hai phút) không được thực hiện;
   bạn bấm lại. Lần bấm muộn của **Không gộp** và của nút Duyệt, Từ chối thì vẫn có tác dụng.
-- PR được theo dõi 7 ngày kể từ lúc run được chốt. Quá hạn đó, hay khi công việc đã có lượt run mới, nút cũ không còn
-  làm gì.
+- Mỗi nút là cho đúng một commit. Nút không làm gì khi lượt run mới nhất của công việc chưa kết thúc ở `approved` (còn
+  đang chạy, hay kết thúc kiểu khác), hoặc sau khi lượt đó đã đổi commit. Khi một lượt sau được duyệt với đúng commit cũ
+  thì nút cũ, nếu còn đó, dùng lại được: lần bấm kiểm lại mọi luật, và chỉ tính câu trả lời của Codex mới hơn lượt đó.
+- PR được theo dõi 7 ngày kể từ lúc lượt run mới nhất của công việc được chốt. Quá hạn đó, nút cũ không còn làm gì.
+- Lần bấm được trả lời "Nút … không còn hiệu lực" thì nút bị gỡ. Nếu nguyên nhân là cấu hình (khối sai, đã xoá khoá
+  `merge`, đã hạ `max_deliver`) thì sửa lại cấu hình cũng không có nút mới cho commit đó: bạn gộp trên GitHub.
 - PR bạn tự gộp hay đóng trên GitHub được ghi lại, không có tin nào.
 - Gộp khi một run khác đang chạy vẫn được; run mức `branch` dùng chung repo đó khi chốt có thể báo ref trên origin đổi.
 
@@ -532,7 +538,8 @@ lượt sau của công việc đã được duyệt, hay khi workspace không c
 
 **Tắt và quay về.** Đặt lại `"max_deliver": "pr"`: mọi nút của workspace hết tác dụng, kể cả nút đã gửi, và chuỗi mức
 `merge` không nối tiếp được nữa. Chỉ muốn bỏ một repo thì xoá khoá `merge` của nó; nếu đó là repo cuối cùng có khoá này
-thì đặt luôn `max_deliver` về `"pr"`, không thì cấu hình thành sai.
+thì đặt luôn `max_deliver` về `"pr"`. Không thì cấu hình thành sai, như khối sai: không tạo được run mới, không nút nào
+dùng được, và gateway không khởi động lại được tới khi sửa.
 
 **Quay lui về mã trước chặng 4** (`6dc8078` hay cũ hơn), khi không có run `host` nào đang chạy:
 
@@ -626,7 +633,7 @@ tệp ghi nhớ người làm đã đổi (`memory_changed`), và thứ người
 | `escalated:step_timeout` | Một bước hết hạn (thường Claude dừng ở một hộp thoại): xem `screen_tail`; `get_agent_conversation` đọc được bản ghi của bước đó (màn hình đang mở nếu việc đóng terminal hỏng); xem `terminal_closed` |
 | Bấm nút trên Telegram mà không có gì xảy ra | Xem `run/approver.log`. Approver không chạy: chưa ghi danh lúc bật tunnel, hoặc `gateway/telegram.json` đã đổi hay bị xoá (approver dừng hẳn): khởi động lại tunnel. Trong lúc đó duyệt ở terminal |
 | Câu trả lời của `start_workflow` có trường `telegram` | Lần gọi này không gửi tin: gửi hỏng (chưa ghi danh, Telegram lỗi, quá 10 giây), hoặc kế hoạch đang chờ đã được gửi lúc tạo. Không có tin kèm nút cho `plan_ref` đó thì duyệt ở terminal, `approve <plan_ref>` |
-| Run mức `merge` đã `approved` mà không có nút Gộp | Đợi tin nêu lý do (bảng ở mục "Nút Gộp"), hay gọi `finish <mã run>` để xem mỗi repo đang ở đâu. Không có gì cả: approver không chạy, workspace hay repo không còn khai `merge`, hoặc run đã chốt quá 7 ngày |
+| Run mức `merge` đã `approved` mà không có nút Gộp | Đợi tin nêu lý do (bảng ở mục "Nút Gộp"), hay gọi `finish <mã run>` để xem mỗi repo đang ở đâu. Không có gì cả: approver không chạy, workspace hay repo không còn khai `merge`, cấu hình không còn hợp lệ (không có tin nào báo), hoặc run đã chốt quá 7 ngày |
 | `run/approver.log` lặp dòng `approver: getUpdates: TelegramError` | Token bị thu hồi, hoặc máy mất mạng (cũng có thể: một tiến trình khác đang hỏi cùng bot). Nhật ký cố ý chỉ giữ tên lớp lỗi, vì chữ lỗi có thể mang token, nên không phân biệt được các trường hợp: thử mạng trước, rồi ghi danh lại |
 | Bấm nút, bot báo "Kế hoạch <mã> không còn (…)" | Kế hoạch đã chạy, đã bị từ chối, hoặc quá 30 phút. Vẫn muốn chạy thì bảo ChatGPT gọi lại `start_workflow` để có kế hoạch mới |
 | `escalated:head_moved` | `HEAD` sau lệnh kiểm khác commit reviewer vừa duyệt: executor (hoặc lệnh kiểm) đã commit thêm |
