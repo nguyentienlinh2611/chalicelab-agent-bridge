@@ -33,8 +33,8 @@ gửi nút; Linh bỏ luật này ngay sau H15, vì người soát trong run đ�
 
 Đạt, 25/12/2026 (giờ Việt Nam).
 
-- Run `wf-20261225-102246-7255`, một vòng soát, `approved`. `chalicelab-workspace`: PR #573, một commit sửa đúng một dòng
-  trong `AGENTS.md`. `chalicelab-quant`: không đổi, không có PR.
+- Run `wf-20261225-102246-7255`, một vòng soát, `approved`. `chalicelab-workspace`: PR #573, một commit sửa đúng một
+  dòng trong `AGENTS.md`. `chalicelab-quant`: không đổi, không có PR.
 - Commit đã soát `5d12c0672b`.
 - Run chốt 17:25:23, cầu nối báo 17:25:28 với đúng một lý do `forbidden_path`; tin Telegram nêu đúng `AGENTS.md`.
 - Có nút: không. PR đóng lúc 17:28:56, không gộp (agent đóng hộ theo lời Linh).
@@ -50,21 +50,21 @@ gửi nút; Linh bỏ luật này ngay sau H15, vì người soát trong run đ�
   17:34:11, một vòng soát, `approved`, chốt 17:47:10. Cùng nhánh, cùng PR #14, commit đã soát `52cceb4e42`.
 - CI: job đầu xanh 18:04:15, job sau xanh 18:05:25, có nút 18:05:41.
 - Linh bấm **Không gộp** 18:06:06: `declined`, PR vẫn mở, không có commit gộp. Tệp thử không đáng giữ trong repo.
-- Lượt nối tiếp thay commit cũ bằng force-push lên nhánh của chính run, không thêm commit thứ hai: tiêu chí của run đầu
-  đòi "đúng một commit" và lượt nối tiếp giữ nguyên tiêu chí. Người làm tự nêu việc này trong ghi chú của run. Lời giao có
-  thể phải nối tiếp thì không nên đếm commit.
+- Lượt nối tiếp thay commit cũ bằng force-push lên nhánh của chính run, không thêm commit thứ hai: tiêu chí của run
+  đầu đòi "đúng một commit" và lượt nối tiếp giữ nguyên tiêu chí. Người làm tự nêu việc này trong ghi chú của run. Lời
+  giao có thể phải nối tiếp thì không nên đếm commit.
 
 ## H37: Bỏ khoá `merge` sau khi có nút
 
 Đạt, 25/12/2026 (giờ Việt Nam).
 
-- Run `wf-20261225-104803-d91e`, một vòng soát, `approved`. `chalicelab-workspace`: PR #574, một commit. `chalicelab-quant`:
-  không đổi, không có PR.
+- Run `wf-20261225-104803-d91e`, một vòng soát, `approved`. `chalicelab-workspace`: PR #574, một commit.
+  `chalicelab-quant`: không đổi, không có PR.
 - Commit đã soát `73799e1033`.
 - Có nút 17:52:01, sửa cấu hình 17:52:22, bấm 17:52:25, cầu nối trả lời `gone`.
 - PR có bị gộp không: không, PR vẫn mở ở đúng commit đó.
-- Lần sửa cấu hình đầu (17:50:30) sớm hơn nút: repo không còn khoá `merge` nên không có nút; trả khoá lại 17:51:44 thì nút
-  tới sau 17 giây, không phải khởi động lại gì.
+- Lần sửa cấu hình đầu (17:50:30) sớm hơn nút: repo không còn khoá `merge` nên không có nút; trả khoá lại 17:51:44 thì
+  nút tới sau 17 giây, không phải khởi động lại gì.
 
 ## H38: Bấm lúc gateway tắt
 
