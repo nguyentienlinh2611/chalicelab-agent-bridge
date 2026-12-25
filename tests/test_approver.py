@@ -3,6 +3,7 @@ rồi mới gộp; chỉ cho tài khoản và cuộc trò chuyện đã ghi danh
 update. Không gọi mạng thật."""
 import importlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -17,7 +18,7 @@ from agent_bridge import approver, cao, gateway, merge, runs, telegram
 from test_gateway import (  # noqa: F401 (clock, state, host_state, host_state_multi, merge_run là fixture)
     PLAN_ID, TRADING, audit, clock, host_state, host_state_multi, merge_run, plans, set_workspaces, start, state,
     waiting)
-from test_merge import GONE, H, MERGE_SHA, OTHER, cand_, facts_
+from test_merge import GONE, H, MERGE_SHA, OTHER, Closed, cand_, facts_
 
 WATCH = approver.watch      # lấy lúc import: conftest thay nó bằng một hàm không làm gì
 ROOT = Path(__file__).parents[1]
@@ -299,7 +300,7 @@ def test_main_survives_network_error(enrolled, monkeypatch, capsys):
     upd = press("abababababababab", uid=700)
     api = script(telegram.TelegramError("getUpdates: HTTP 409"), [upd], KeyboardInterrupt())
     handled, slept = [], []
-    monkeypatch.setattr(approver, "handle", lambda u, conf, *, api, fresh: handled.append((u, conf)))
+    monkeypatch.setattr(approver, "handle", lambda u, conf, *, api, until: handled.append((u, conf)))
     assert approver.main(api=api, sleep=slept.append) == 0
     assert handled == [(upd, CONF)] and slept == [5]
     assert [m for m, _, _ in api.calls] == ["getUpdates"] * 3 and all(t == 60 for _, _, t in api.calls)
@@ -316,7 +317,7 @@ def test_main_goes_on_after_a_handle_error(enrolled, monkeypatch, capsys):
     api = script([one, two], [], KeyboardInterrupt())
     handled = []
 
-    def handle(u, conf, *, api, fresh):
+    def handle(u, conf, *, api, until):
         handled.append(u["update_id"])
         if u is one:
             raise RuntimeError("chữ-của-lỗi")
@@ -325,6 +326,21 @@ def test_main_goes_on_after_a_handle_error(enrolled, monkeypatch, capsys):
     assert handled == [10, 11] and api.calls[1][1]["offset"] == 12 and api.calls[2][1]["offset"] == 12
     err = capsys.readouterr().err
     assert "RuntimeError" in err and "chữ-của-lỗi" not in err
+
+
+def test_main_survives_a_closed_stderr(enrolled, monkeypatch):
+    """Đĩa đầy hay tệp nhật ký đóng: không gì bật lại approver, nên một dòng lỗi không in được không được giết nó."""
+    seen = []
+    monkeypatch.setattr(approver, "handle", lambda u, conf, *, api, until: seen.append(u["update_id"]) or 1 / 0)
+    monkeypatch.setattr(sys, "stderr", Closed())
+    api = script(telegram.TelegramError("getUpdates: URLError"), [press("x", uid=1)], [press("x", uid=2)],
+                 KeyboardInterrupt())
+    assert approver.main(api=api, sleep=lambda s: None) == 0 and seen == [1, 2]
+
+    def gone(*a, **kw):
+        enrolled.unlink()
+        return []
+    assert approver.main(api=gone, sleep=lambda s: None) == 0
 
 
 def test_main_stops_when_the_enrolment_file_is_removed(enrolled, monkeypatch, capsys):
@@ -410,13 +426,6 @@ def test_watch_survives_any_exception(enrolled, monkeypatch, capsys, where):
     WATCH(stop)
     err = capsys.readouterr().err
     assert len(stop.waits) == 3 and err.count("RuntimeError") == 3 and TOKEN not in err
-
-
-class Closed:
-    """stderr hỏng: tệp nhật ký đã đóng hay đĩa đầy."""
-    def write(self, text):
-        raise ValueError("I/O operation on closed file")
-    flush = write
 
 
 def test_watch_survives_a_closed_stderr(enrolled, monkeypatch):
@@ -619,7 +628,7 @@ def test_goal_is_not_in_the_audit_log(state, clock):
 
 NOT_HEARD = "Lần bấm này đến lúc máy chưa nghe. Bấm lại nếu bạn vẫn muốn gộp."
 MERGED_TEXT = f"Đã gộp PR #7 của n vào main. Commit đã soát {H[:10]}, commit gộp {MERGE_SHA[:10]}."
-STEPS = ["answerCallbackQuery", "editMessageReplyMarkup", "sendMessage"]
+STEPS = ["answerCallbackQuery", "sendMessage", "editMessageReplyMarkup"]     # kết quả trước, gỡ nút sau
 
 
 @pytest.fixture
@@ -653,7 +662,9 @@ def pull(state, clock, monkeypatch):
     monkeypatch.setattr(merge, "merge_pr", merge_pr)
     monkeypatch.setattr(gateway, "merge_candidates", lambda now: log.append("find") or [cand_(name="khác"), c])
     monkeypatch.setattr(approver, "_boot", lambda: p.boot)
-    p.press = lambda kind="m", **kw: approver.handle(press(p.ref, kind), CONF, api=bot, **kw)
+    monkeypatch.setattr(approver, "AGAIN", 0)
+    p.press = lambda kind="m", **kw: approver.handle(press(p.ref, kind), CONF, api=bot,
+                                                     **{"until": p.boot + approver.STALE} | kw)
     p.bot, p.record = bot, lambda: merge.load(gateway.MERGES, p.ref)
     p.methods = lambda: [x[0] for x in log if isinstance(x, tuple)]
     p.said = lambda: [b["text"] for m, b in (x for x in log if isinstance(x, tuple)) if m == "sendMessage"]
@@ -665,11 +676,11 @@ def test_callback_answered_before_merging(pull):
     """Telegram bỏ câu trả lời tới muộn, và nút quay cho tới khi có trả lời: trả lời trước mọi việc lâu."""
     pull.press()
     assert [x if isinstance(x, str) else x[0] for x in pull.log] == [
-        "answerCallbackQuery", "find", "read", "merge", "editMessageReplyMarkup", "sendMessage"]
+        "answerCallbackQuery", "find", "read", "merge", "sendMessage", "editMessageReplyMarkup"]
     assert pull.log[0][1] == {"callback_query_id": "cbq-1",
                               "text": "Đang xem lại PR rồi mới gộp, có thể mất một phút. Kết quả ở tin sau."}
-    assert pull.log[-2][1] == {"chat_id": 4242, "message_id": 77, "reply_markup": NO_BUTTONS}
-    assert pull.log[-1][1] == {"chat_id": 4242, "text": MERGED_TEXT} and pull.record()["state"] == "merged"
+    assert pull.log[-1][1] == {"chat_id": 4242, "message_id": 77, "reply_markup": NO_BUTTONS}
+    assert pull.log[-2][1] == {"chat_id": 4242, "text": MERGED_TEXT} and pull.record()["state"] == "merged"
     assert pull.lines("merge@telegram") == [(
         {"ref": pull.ref, "run_id": "r", "repo": "quant", "number": 7, "result": "merged"}, True, None)]
 
@@ -736,12 +747,51 @@ def test_merge_press_from_someone_else_is_ignored(pull, kind, user, chat):
     assert len(ignored()) == 1 and not [r for r in audit() if "merge@" in r["tool"]]
 
 
+# `sendMessage` hỏng: thử ba lần rồi thôi, và không gỡ nút
+AFTER = {down: STEPS if down != "sendMessage" else [STEPS[0], *["sendMessage"] * 3] for down in STEPS}
+
+
 @pytest.mark.parametrize("down", STEPS)
 def test_a_failed_telegram_call_does_not_stop_or_repeat_the_merge(pull, capsys, down):
     pull.down = (down,)
     pull.press()
-    assert pull.log.count("merge") == 1 and pull.record()["state"] == "merged" and pull.methods() == STEPS
-    assert capsys.readouterr().err.splitlines() == [f"approver: {down}: TelegramError"]
+    assert pull.log.count("merge") == 1 and pull.record()["state"] == "merged" and pull.methods() == AFTER[down]
+    assert capsys.readouterr().err.splitlines() == [f"approver: {down}: TelegramError"] * AFTER[down].count(down)
+
+
+@pytest.mark.parametrize("kind, said", [("m", MERGED_TEXT), ("x", "PR #7 của n: bạn đã chọn không gộp.")])
+def test_a_result_that_never_arrived_can_be_asked_for_again(pull, kind, said):
+    """Tin kết quả không gửi được: nút còn đó, một dòng sổ, và bấm lại thì biết PR đang ở đâu mà không gộp lần hai."""
+    pull.down = ("sendMessage",)
+    pull.press(kind)
+    outcome = {"m": "merged", "x": "declined"}[kind]
+    assert pull.record()["state"] == outcome and "editMessageReplyMarkup" not in pull.methods()
+    assert pull.lines("merge_reply") == [({"ref": pull.ref, "result": outcome}, False, "not sent")]
+    rows = json.dumps(audit(), ensure_ascii=False)
+    assert TOKEN not in rows and "Đã gộp" not in rows
+    pull.down = ()
+    pull.log.clear()
+    pull.press()
+    assert pull.said() == ["PR #7 của n: đã gộp." if kind == "m" else said] and pull.methods() == STEPS
+    assert "merge" not in pull.log and len(pull.lines("merge_reply")) == 1
+
+
+@pytest.mark.parametrize("failures", [1, 2])
+def test_a_result_is_tried_again_after_a_short_failure(pull, monkeypatch, failures):
+    naps, left = [], [failures]
+    monkeypatch.setattr(approver, "AGAIN", 2)
+    monkeypatch.setattr(approver.time, "sleep", naps.append)
+
+    def bot(token, method, body, *, timeout):
+        pull.bot(token, method, body, timeout=timeout)
+        if method == "sendMessage" and left[0]:
+            left[0] -= 1
+            raise telegram.TelegramError("sendMessage: HTTP 502")
+        return True
+    approver.handle(press(pull.ref, "m"), CONF, api=bot, until=math.inf)
+    assert pull.said() == [MERGED_TEXT] * (failures + 1) and naps == [2] * failures
+    assert pull.log.count("merge") == 1 and pull.methods()[-1] == "editMessageReplyMarkup"
+    assert pull.lines("merge_reply") == []
 
 
 def test_a_broken_configuration_is_answered_and_merges_nothing(pull, monkeypatch):
@@ -773,7 +823,7 @@ def test_a_failed_telegram_call_with_a_closed_stderr_does_not_stop_the_press(pul
     pull.down = (down,)
     monkeypatch.setattr(sys, "stderr", Closed())
     pull.press()
-    assert pull.log.count("merge") == 1 and pull.record()["state"] == "merged" and pull.methods() == STEPS
+    assert pull.log.count("merge") == 1 and pull.record()["state"] == "merged" and pull.methods() == AFTER[down]
 
 
 @pytest.mark.parametrize("asleep, merged", [(120, True), (121, False)])
@@ -782,11 +832,76 @@ def test_a_sleep_while_answering_makes_the_press_stale(pull, asleep, merged):
     def bot(token, method, body, *, timeout):
         pull.boot += asleep if method == "answerCallbackQuery" else 0
         return pull.bot(token, method, body, timeout=timeout)
-    approver.handle(press(pull.ref, "m"), CONF, api=bot)
+    approver.handle(press(pull.ref, "m"), CONF, api=bot, until=pull.boot + 120)
     assert ("merge" in pull.log) is merged and pull.said() == [MERGED_TEXT if merged else NOT_HEARD]
     if not merged:
         assert "find" not in pull.log and pull.methods() == ["answerCallbackQuery", "sendMessage"]     # nút còn nguyên
         assert pull.record()["state"] == "offered"
+
+
+def test_a_merge_press_without_a_deadline_is_stale(pull):
+    """Người gọi quên đưa hạn thì không gộp."""
+    approver.handle(press(pull.ref, "m"), CONF, api=pull.bot)
+    assert pull.said() == [NOT_HEARD] and pull.record()["state"] == "offered" and "read" not in pull.log
+
+
+WHERE = [({"state": "merged", "merged_sha": MERGE_SHA}, "đã gộp.", "already"),
+         ({"state": "closed", "merged_sha": MERGE_SHA}, "đã gộp trên GitHub.", "already"),
+         ({"state": "declined"}, "bạn đã chọn không gộp.", "gone"),
+         ({"state": "merging", "merging_at": 1.0}, "đang được gộp từ một lần bấm trước. Tôi sẽ báo kết quả.", "busy")]
+
+
+@pytest.mark.parametrize("fields, said, result", WHERE)
+def test_a_stale_press_says_where_the_pull_request_already_is(pull, fields, said, result):
+    """Approver chết giữa lúc gộp và lúc báo, Telegram giao lại lần bấm sau khi bật lại: không mời bấm lại một PR đã
+    gộp. Vẫn không gộp gì và không đổi bản ghi."""
+    with runs.lock(gateway.MERGES):
+        rec = pull.record() | fields
+        runs._write(gateway.MERGES / f"{pull.ref}.json", rec)
+    pull.press(until=-math.inf)
+    toast, sent = pull.log[0][1], pull.log[1][1]
+    assert toast["text"] == sent["text"] and said in sent["text"] and "PR #7 của n" in sent["text"]
+    assert toast["show_alert"] is True and NOT_HEARD not in sent["text"]
+    assert not {"find", "read", "merge"} & {x for x in pull.log if isinstance(x, str)} and pull.record() == rec
+    assert [a["result"] for a, _, _ in pull.lines("merge@telegram")] == [result]
+    assert ("editMessageReplyMarkup" in pull.methods()) is (result != "busy")
+
+
+def test_a_press_delivered_again_after_a_restart_reports_the_merge(pull):
+    """Ruling F1 d, cả đường: gộp xong, chết trước khi báo, giao lại; đúng một lần gộp."""
+    pull.press()
+    pull.log.clear()
+    pull.press(until=-math.inf)
+    assert pull.said() == ["PR #7 của n: đã gộp."] and "merge" not in pull.log
+
+
+@pytest.mark.parametrize("fields", [{"state": "waiting"}, {"state": "offered"}, {"state": "closed"}])
+def test_a_stale_press_that_can_still_merge_asks_to_press_again(pull, fields):
+    with runs.lock(gateway.MERGES):
+        runs._write(gateway.MERGES / f"{pull.ref}.json", rec := pull.record() | fields)
+    pull.press(until=-math.inf)
+    assert pull.log[0][1]["text"] == NOT_HEARD and pull.said() == [NOT_HEARD] and pull.record() == rec
+
+
+def test_a_stale_press_is_answered_when_the_record_cannot_be_read(pull, monkeypatch):
+    monkeypatch.setattr(merge, "load", lambda *a: (_ for _ in ()).throw(OSError("/đường/dẫn")))
+    pull.press(until=-math.inf)
+    assert pull.log[0][1]["text"] == NOT_HEARD and pull.said() == [NOT_HEARD]
+
+
+@pytest.mark.parametrize("fields, said, result", WHERE)
+@pytest.mark.parametrize("name, whole", [("r" * 100, True), ("r" * 300, False)])    # 100: tên repo dài nhất GitHub cho
+def test_the_stale_answer_fits_the_popup(pull, name, whole, fields, said, result):
+    """Quá 200 ký tự thì Telegram từ chối cả câu trả lời; tin gửi kèm vẫn đủ chữ."""
+    c = cand_(name=name)
+    merge.tick([c], root=gateway.MERGES, now=1.0, offer=lambda r, t: True, say=lambda t: True)
+    with runs.lock(gateway.MERGES):
+        runs._write(gateway.MERGES / f"{c['ref']}.json", merge.load(gateway.MERGES, c["ref"]) | fields)
+    pull.log.clear()
+    approver.handle(press(c["ref"], "m"), CONF, api=pull.bot)
+    toast = pull.log[0][1]["text"]
+    assert len(toast.encode("utf-16-le")) // 2 <= 200 and said in pull.said()[0]
+    assert (toast == pull.said()[0]) is whole
 
 
 def test_a_sleep_while_answering_does_not_stop_a_decline(pull):
@@ -828,7 +943,7 @@ def test_press_without_a_candidate(merge_run, state, monkeypatch, change):
                         host=m.entry["host"])
     before, bot = merge.load(gateway.MERGES, ref), Bot()
     assert (before is None) is (change == "run bị dọn")
-    approver.handle(press(ref, "m"), CONF, api=bot)
+    approver.handle(press(ref, "m"), CONF, api=bot, until=math.inf)
     assert bot.methods() == STEPS and "không còn hiệu lực" in bot.body("sendMessage")["text"]
     assert merge.load(gateway.MERGES, ref) == before
     assert [r["args"]["result"] for r in audit() if r["tool"] == "merge@telegram"] == ["gone"]
@@ -872,7 +987,10 @@ FULL = [{"update_id": 0, "message": {"message_id": 1, "from": {"id": 7}, "text":
     # Telegram trả lời lúc 50 giây, máy ngủ nên đọc câu trả lời muộn: chưa nghe gì từ lúc đó
     ([(0, []), (60, [])], 0, True), ([(0, []), (61, [])], 0, False), ([(0, []), (600, [])], 0, False),
     ([(0, FULL)], 0, False), ([(0, FULL), (0, FULL)], 0, False), ([(0, []), (0, FULL)], 0, False),
-    ([(0, FULL[:99])], 0, True), ([(0, FULL), (0, [])], 50, True)])
+    ([(0, FULL[:99])], 0, True), ([(0, FULL), (0, [])], 50, True),
+    # câu trả lời không phải danh sách không nói hàng chờ đang rỗng: như một lần hỏi hỏng
+    ([(0, {})], 0, False), ([(0, None), (0, "x")], 0, False), ([(0, []), (50, {}), (50, None)], 20, False),
+    ([(0, []), (50, {})], 60, True)])
 def test_press_after_a_gap_is_not_executed(enrolled, pull, before, seconds, merged):
     record = pull.record()
     listen(pull, *before, (seconds, [press(pull.ref, "m")]))
@@ -923,6 +1041,25 @@ def test_a_press_queued_behind_a_sleep_in_the_same_batch_is_stale(enrolled, pull
     pull.slow, pull.facts = 9999, facts_(codex="findings")
     listen(pull, (0, []), (10, [press(pull.ref, "m"), press(pull.ref, "m", uid=2)]))
     assert pull.log.count("read") == 1 and pull.said()[-1] == NOT_HEARD
+
+
+@pytest.mark.parametrize("asleep, merged", [(70, True), (71, False)])
+def test_one_deadline_counts_from_the_last_time_the_queue_was_empty(enrolled, pull, monkeypatch, asleep, merged):
+    """Chờ 50 giây rồi trả lời lâu: hai khoảng chung một hạn 120 giây, không phải mỗi khoảng một hạn."""
+    real = pull.bot
+
+    def bot(token, method, body, *, timeout):
+        pull.boot += asleep if method == "answerCallbackQuery" else 0
+        return real(token, method, body, timeout=timeout)
+    pull.bot = bot
+    listen(pull, (0, []), (50, [press(pull.ref, "m")]))
+    assert ("merge" in pull.log) is merged and pull.said() == [MERGED_TEXT if merged else NOT_HEARD]
+
+
+def test_a_strange_answer_is_not_asked_again_at_once(enrolled, pull, capsys):
+    """Không phải danh sách: chờ như sau một lỗi mạng, không hỏi dồn Telegram."""
+    before = pull.boot
+    assert listen(pull, (0, {}), (0, {})) == [0, 0, 0] and pull.boot - before == 2 * approver.RETRY
 
 
 def test_the_clock_of_presses_counts_machine_sleep(monkeypatch):

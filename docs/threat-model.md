@@ -154,10 +154,12 @@ Nói thẳng những gì nút **không** bảo đảm:
 
 - **Ai chiếm được tài khoản Telegram của Linh** thì gộp được mọi PR đang có nút, tức PR đã qua mọi luật. Không gộp được
   PR bị một luật chặn. Trên repo mà gộp là triển khai thì đó là triển khai.
-- **Lần bấm không hoàn toàn mới.** Lần bấm Gộp bị bỏ khi approver nghe Telegram lần cuối đã quá 120 giây trước khi
-  nhận nó, hay khi nó phải chờ quá 120 giây để được xử. Cộng hai giới hạn, một lần bấm cũ vài phút (khoảng hai tới ba
-  phút, tệ nhất gần bốn) vẫn được thực hiện. Luật đọc xong rồi lệnh gộp mới gửi: góp ý Codex hay CI đỏ xuất hiện giữa
-  hai việc đó không được thấy. Chỉ đầu PR được GitHub ghim bằng `sha`; nhánh `main` thì có thể đã đi tiếp.
+- **Lần bấm không hoàn toàn mới.** Lần bấm Gộp có một hạn: 120 giây kể từ lần cuối approver biết hàng chờ của Telegram
+  rỗng, xét lúc bắt đầu xử và xét lại sau khi đã trả lời thông báo. Bắt đầu kịp hạn thì nó có thêm tối đa 120 giây để
+  đọc và xét luật, nên một lần bấm cũ vài phút (tệ nhất gần bốn) vẫn được thực hiện. Luật đọc xong rồi lệnh gộp mới
+  gửi: góp ý Codex hay CI đỏ xuất hiện giữa hai việc đó không được thấy. Job CI chờ job khác xong mới được tạo, nên có
+  khoảng một giây mọi phép kiểm đều xong mà CI thì chưa. Chỉ đầu PR được GitHub ghim bằng `sha`; nhánh `main` thì có thể
+  đã đi tiếp.
 - **Người làm mang tài khoản GitHub của Linh.** Nó tự gộp được bằng `gh`, và có thể sửa bình luận của Codex (nút tin
   tên đăng nhập của tác giả bình luận). Nút không chặn được hai việc đó. Phép tìm lúc chốt thấy được việc tự gộp trước
   lúc chốt; gộp sau lúc chốt thì kết quả chỉ ghi `closed`, `merged_by: outside`, không có cảnh báo nào.
@@ -168,12 +170,14 @@ Nói thẳng những gì nút **không** bảo đảm:
   bấm nêu PR đã gộp.
 - **Bản ghi `STATE/gateway/merges/` cũng ghi được.** Bản ghi giả không làm lần bấm bỏ qua luật: luật được đọc lại từ
   cấu hình, sổ run, tệp kết quả và GitHub, và `ref` phải là của một ứng viên lúc đó. Nó làm được: giấu nút (ghi trạng
-  thái `merging`, `merged`, `declined` hay `closed`, hay `offered`), chặn tin báo, xoá dấu đã gọi Codex để cầu nối bình
-  luận `@codex review` thêm lần nữa, làm tin Telegram, `finish` và `get_workflow_result` nói sai PR đang ở đâu (kể cả
-  "cầu nối đã gộp" với một commit bịa), và đưa chữ vào câu hỏi của lượt nối tiếp (vẫn phải duyệt).
+  thái `merging`, `merged`, `declined`, `offered`, hay `closed` kèm một commit gộp), chặn tin báo, xoá dấu đã gọi
+  Codex để cầu nối bình luận `@codex review` thêm lần nữa, làm tin Telegram, `finish` và `get_workflow_result` nói sai
+  PR đang ở đâu (kể cả "cầu nối đã gộp" với một commit bịa), và đưa chữ vào câu hỏi của lượt nối tiếp (vẫn phải
+  duyệt).
 - **Danh sách `never` là lưới bắt lỗi, không phải tường.** Nó so đường dẫn (mới và cũ), phân biệt chữ hoa chữ thường,
-  chỉ với mẫu được khai, cộng `.github/*`. Đổi hành vi của đường nhạy cảm qua một tệp không khớp mẫu thì nó không thấy.
-  CI xanh chỉ nói các phép kiểm có trên commit đó đã qua; người làm sửa được chính các bài kiểm thử.
+  chỉ với mẫu được khai (một mẫu cấm cả mọi thứ bên trong đường dẫn nó khớp), cộng `.github/*`. Đổi hành vi của đường
+  nhạy cảm qua một tệp không khớp mẫu thì nó không thấy. CI xanh chỉ nói các phép kiểm có trên commit đó đã qua; người
+  làm sửa được chính các bài kiểm thử.
 - **Câu trả lời của Codex và kết quả CI là dữ liệu ngoài.** Nội dung PR có thể lái người soát tới "sạch".
 - **Cấm gộp trong giờ giao dịch** theo đồng hồ máy, không biết ngày lễ, và chỉ cho repo mà `origin` của checkout mang
   tên `chalicelab-trading`: đổi tên repo trên GitHub rồi sửa `origin` mà không sửa mã thì lệnh cấm mất.

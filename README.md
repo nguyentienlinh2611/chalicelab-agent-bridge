@@ -524,9 +524,10 @@ workspace and give each repository that may have a button a `merge` block with e
                            "merge": {"never": ["deploy/*", "*.sql"], "ci": true}}}
 ```
 
-- `never` (required, may be `[]`): path patterns the button may not merge. `*` also matches `/`, so a directory is
-  written `dir/*`. Matching is case sensitive and covers the old name of a renamed file. At most 100 patterns; a
-  pattern may not be empty, have surrounding spaces, start with `/` or `./`, or end with `/`.
+- `never` (required, may be `[]`): path patterns the button may not merge. A pattern also forbids everything below the
+  path it matches, so the name of a directory (`deploy`) forbids all of it; `deploy/*` works too. `*` also matches `/`.
+  Matching is case sensitive and covers the old name of a renamed file. At most 100 patterns; a pattern may not be
+  empty, have surrounding spaces, start with `/` or `./`, or end with `/`.
 - `.github/*` is always refused, without being listed.
 - `ci` (required): `true` means a pull request with no check run at all gets no button. `false` means having no check is
   fine; a check that exists and failed or is still running blocks all the same.
@@ -541,7 +542,8 @@ A change to the file takes effect at the next look or press, without a restart. 
 
 **Why no button came.** The bridge looks at each pull request about once a minute, and every ten minutes once there is
 nothing new to tell. When a reason has stood continuously for the time below, you get one Telegram message about it,
-once per run, reason and commit (a continuation run on the same commit is told again). The same codes are in `result.merge.<repo>.waiting_for`.
+once per run, reason and commit (a continuation run on the same commit is told again). The same codes are in
+`result.merge.<repo>.waiting_for`.
 
 | Code | What it means | Told after |
 |---|---|---|
@@ -558,7 +560,7 @@ once per run, reason and commit (a continuation run on the same commit is told a
 | `ci_pending` | Checks are still running | 60 minutes |
 | `ci_missing` | The repository is declared `"ci": true` and no check ran | 10 minutes |
 | `codex_findings` | The Codex review on GitHub has comments | at once |
-| `codex_limit` | Codex is out of review quota | at once |
+| `codex_limit` | Codex is out of review quota; when it has quota again, comment `@codex review` on the pull request | at once |
 | `codex_waiting` | Codex has not finished reviewing this commit | 30 minutes |
 | `market_open` | Trading hours, for the trading repository | not told |
 
@@ -578,20 +580,29 @@ of the checkout in `source`; changing the hours or the name means changing `src/
 - **Gộp**: the bridge answers that it is checking, checks everything again and merges. The next message says it was
   merged (with the reviewed and the merge commit), or why not. After a refusal by a rule or by GitHub the buttons are
   removed and new ones are sent when the rules hold again.
+- When GitHub does not say whether it merged, the message says so and the bridge looks again; it then tells you that it
+  was merged or that it was not. If GitHub still cannot be read 30 minutes after the press, you are told once that it is
+  not known yet.
+- The buttons are removed only after the message with the result was sent. When it cannot be sent (three tries), they
+  stay, and pressing again tells you where the pull request stands; nothing is merged twice.
+- The press is for the pull request number in the message. When another pull request from the same branch and commit has
+  taken its place, nothing is merged and the new one gets its own message.
 - **Không gộp**: no more button for this commit. The pull request stays open. A new commit gets a new button.
-- A press of **Gộp** that arrives while the bridge was not listening (approver off, machine asleep or offline for more
-  than about two minutes) is not executed; press again. Late presses of **Không gộp** and of the plan buttons still
-  count.
+- A press of **Gộp** is started only within two minutes of the last moment the bridge knew that no press was waiting.
+  Later than that (approver off, machine asleep or offline, or still busy with an earlier press) it is not executed and
+  you are asked to press again; when the pull request is already merged, declined or being merged, the answer says that
+  instead. Late presses of **Không gộp** and of the plan buttons still count.
 - A button is for one commit. It does nothing while the latest run of the same work has not ended `approved` (still
   running, or ended another way), or after that run changed the commit. When a later run was approved with the same
   commit, the old button, if it is still there, works again: a press checks every rule again, and only a Codex answer
   newer than that run counts.
 - A pull request is watched for 7 days after the latest run of the same work is closed. After that the old button does
   nothing.
-- A press answered with "the button no longer works" removes the buttons. If the cause was the configuration (a broken
-  block, a removed `merge` key, a lowered `max_deliver`), repairing it does not send a new button for that commit: merge
-  on GitHub.
-- A pull request you merge or close on GitHub yourself is recorded without a message.
+- A press answered with "the button no longer works" removes the buttons. When the cause ends (you repair the
+  configuration, or a later run is approved with the same commit), a new button is sent when the rules hold.
+- A pull request you merge or close on GitHub yourself is recorded without a message. When one that was closed without
+  merging is open again at the same commit (reopened, or a new pull request), the bridge sees it within about ten
+  minutes and applies the same rules; pressing its old button does too.
 - Merging while another run is in progress is allowed; a level `branch` run sharing that repository may then report
   that the refs on origin changed.
 
