@@ -18,7 +18,7 @@ from agent_bridge import approver, cao, gateway, merge, runs, telegram
 from test_gateway import (  # noqa: F401 (clock, state, host_state, host_state_multi, merge_run là fixture)
     PLAN_ID, TRADING, audit, clock, host_state, host_state_multi, merge_run, plans, set_workspaces, start, state,
     waiting)
-from test_merge import GONE, H, MERGE_SHA, OTHER, Closed, cand_, facts_
+from test_merge import GONE, H, MERGE_SHA, OTHER, RED, Closed, cand_, facts_
 
 WATCH = approver.watch      # lấy lúc import: conftest thay nó bằng một hàm không làm gì
 ROOT = Path(__file__).parents[1]
@@ -687,13 +687,13 @@ def test_callback_answered_before_merging(pull):
 
 
 def test_a_blocked_press_says_why_and_removes_the_buttons(pull):
-    pull.facts = facts_(codex="findings", pr={"head_sha": OTHER})
+    pull.facts = facts_(ci=RED, pr={"head_sha": OTHER})
     pull.press()
     assert "merge" not in pull.log and pull.methods() == STEPS and pull.record()["state"] == "waiting"
     text = pull.said()[0]
-    assert "Codex có góp ý trên PR." in text and text.endswith("Nút sẽ được gửi lại khi đủ điều kiện.")
+    assert "CI trên PR hỏng: test." in text and text.endswith("Nút sẽ được gửi lại khi đủ điều kiện.")
     args, ok, error = pull.lines("merge@telegram")[0]
-    assert (args["result"], args["codes"], ok, error) == ("blocked", ["head_moved", "codex_findings"], False, "blocked")
+    assert (args["result"], args["codes"], ok, error) == ("blocked", ["head_moved", "ci_failed"], False, "blocked")
 
 
 def test_the_raw_cause_of_a_failed_read_goes_to_the_audit_line_only(pull):
@@ -1062,7 +1062,7 @@ def test_after_a_late_answer_the_next_poll_does_not_wait_and_the_one_after_does(
 
 def test_a_slow_press_does_not_make_the_next_one_stale(enrolled, pull):
     """Xử một lần bấm mất 75 giây: lần hỏi sau chờ ngắn lại để một lần bấm trong lúc chờ vẫn được tính là mới."""
-    pull.slow, pull.facts = 75, facts_(codex="findings")
+    pull.slow, pull.facts = 75, facts_(ci=RED)
     waits = listen(pull, (0, []), (10, [press(pull.ref, "m")]), (45, [press(pull.ref, "m", uid=2)]))
     assert waits[2] == 120 - 10 - 75 and pull.log.count("read") == 2 and NOT_HEARD not in pull.said()
 
@@ -1074,7 +1074,7 @@ def test_after_a_long_gap_the_next_poll_does_not_wait(enrolled, pull):
 
 def test_a_press_queued_behind_a_sleep_in_the_same_batch_is_stale(enrolled, pull):
     """Hai lần bấm về cùng một lượt, máy ngủ lúc đang xử lần đầu: lần thứ hai đã cũ khi tới lượt nó."""
-    pull.slow, pull.facts = 9999, facts_(codex="findings")
+    pull.slow, pull.facts = 9999, facts_(ci=RED)
     listen(pull, (0, []), (10, [press(pull.ref, "m"), press(pull.ref, "m", uid=2)]))
     assert pull.log.count("read") == 1 and pull.said()[-1] == NOT_HEARD
 

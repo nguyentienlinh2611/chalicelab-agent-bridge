@@ -142,7 +142,7 @@ question. The script stops at once (no check command, no review) with `escalated
   long history is refused before submission with the number of bytes to cut; only a run that stopped to ask
   can be continued, and only while no later run on the same workspace has been started outside its chain.
   One other kind of run can be continued: an approved `host` run at delivery level `merge` whose pull request has
-  Codex findings or failing checks (see [The Merge button](#the-merge-button-delivery-level-merge-stage-4)).
+  failing checks (see [The Merge button](#the-merge-button-delivery-level-merge-stage-4)).
 
 ## Architecture
 
@@ -508,12 +508,16 @@ open one pull request into `main` for each repository it changed. The run never 
 and closed, the approver watches those pull requests and sends a Telegram message with two buttons, **Gộp** (Merge)
 and **Không gộp** (Do not merge), for each pull request where every rule holds. The bridge merges nothing without a
 press. A press checks every rule again (configuration, run book and GitHub) and merges only the reviewed commit, as a
-merge commit. The limits of this are in `docs/threat-model.md`. **No pull request has been merged with the button on a
-real machine yet**: this is covered by tests with a fake GitHub and a fake Telegram.
+merge commit. The limits of this are in `docs/threat-model.md`. On a real machine one pull request (one
+documentation file) has been merged with the button so far, on 25/12/2026; the rest is covered by tests with a fake
+GitHub and a fake Telegram.
 
-It needs: Telegram enrolled and the approver running (`tunnel.py up gateway`), `gh` signed in on the machine at
-`/usr/bin/gh`, and Codex code review enabled on GitHub for the repository (without a Codex answer there is never a
-button).
+The only code review the button relies on is the one inside the run: the reviewer (Codex) read the commit that would be
+merged and approved it. The bridge asks for no second review on GitHub and does not read reviews or comments left there.
+Read them yourself before you press if other people or tools review your pull requests.
+
+It needs: Telegram enrolled and the approver running (`tunnel.py up gateway`), and `gh` signed in on the machine at
+`/usr/bin/gh`.
 
 **Turning it on.** You edit `gateway.json` yourself; an agent never does. Set `"max_deliver": "merge"` on the
 workspace and give each repository that may have a button a `merge` block with exactly two keys:
@@ -549,7 +553,7 @@ be told again after a press whose result was not known. The same codes are in `r
 | Code | What it means | Told after |
 |---|---|---|
 | `needs_ack` | The run left something you must look at first, with `finish <run id>` on the machine | at once |
-| `unreadable` | GitHub could not be read completely (a failed or unexpected answer, or 100 or more comments or reviews) | 30 minutes |
+| `unreadable` | GitHub could not be read completely (a failed or unexpected answer) | 30 minutes |
 | `no_pr` | No open pull request from the run's branch | 10 minutes |
 | `pr_shape` | More than one open pull request, a draft, not into `main`, not the run's branch, from a fork, or auto-merge is on | at once |
 | `head_moved` | The head of the pull request, the branch head when the run closed and the commit the reviewer approved are not the same | at once |
@@ -560,16 +564,10 @@ be told again after a press whose result was not known. The same codes are in `r
 | `ci_failed` | A check or commit status on the pull request failed | at once |
 | `ci_pending` | Checks are still running | 60 minutes |
 | `ci_missing` | The repository is declared `"ci": true` and no check ran | 10 minutes |
-| `codex_findings` | The Codex review on GitHub has comments | at once |
-| `codex_limit` | Codex is out of review quota; when it has quota again, comment `@codex review` on the pull request | at once |
-| `codex_waiting` | Codex has not finished reviewing this commit | 30 minutes |
 | `market_open` | Trading hours, for the trading repository | not told |
 
-**What the bridge writes to GitHub.** Two things, with your `gh` sign-in; every other call is a read:
-
-1. The comment `@codex review`, when Codex has left nothing for the commit after 3 minutes; at most once per run, commit
-   and pull request. A call that fails is not repeated.
-2. The merge of one pull request at one commit, after your press.
+**What the bridge writes to GitHub.** One thing, with your `gh` sign-in: the merge of one pull request at one commit,
+after your press. Every other call is a read.
 
 **Trading hours are written in code for one repository name.** A repository whose GitHub name is `chalicelab-trading`
 is not merged on Monday to Friday from 08:45 to 11:30 and from 12:45 to 14:45 Vietnam time (the sessions plus
@@ -599,8 +597,7 @@ of the checkout in `source`; changing the hours or the name means changing `src/
   yet, the answer says that instead. Late presses of **Không gộp** and of the plan buttons still count.
 - A button is for one commit. It does nothing while the latest run of the same work has not ended `approved` (still
   running, or ended another way), or after that run changed the commit. When a later run was approved with the same
-  commit, the old button, if it is still there, works again: a press checks every rule again, and only a Codex answer
-  newer than that run counts.
+  commit, the old button, if it is still there, works again: a press checks every rule again.
 - A pull request is watched for 7 days after the latest run of the same work is closed. After that the old button does
   nothing.
 - A press answered with "the button no longer works" removes the buttons. When the cause ends (you repair the
@@ -612,12 +609,12 @@ of the checkout in `source`; changing the hours or the name means changing `src/
 - Merging while another run is in progress is allowed; a level `branch` run sharing that repository may then report
   that the refs on origin changed.
 
-**Continuing after findings or failing CI.** When a button is withheld for `codex_findings` or `ci_failed`,
-`get_workflow_result` of that run carries `merge_note`. Tell ChatGPT how to handle it; it calls `start_workflow` with
-only `workspace`, `continue_run` and `answer`. This is a new plan that you approve, and the approval message says the
-question comes from the bridge. The run works on the same branch and pull request. It is refused when the pull request
-is already merged or closed, when GitHub cannot be read just then, when a later run of the same work was approved, or
-when the workspace no longer allows the level.
+**Continuing after failing CI.** When a button is withheld for `ci_failed`, `get_workflow_result` of that run
+carries `merge_note`. Tell ChatGPT how to handle it; it calls `start_workflow` with only `workspace`, `continue_run` and
+`answer`. This is a new plan that you approve, and the approval message says the question comes from the bridge. The run
+works on the same branch and pull request. It is refused when the pull request is already merged or closed, when GitHub
+cannot be read just then, when a later run of the same work was approved, or when the workspace no longer allows the
+level.
 
 **Turning it off and going back.** Set `max_deliver` back to `"pr"`: no button of that workspace works any more, the
 ones already sent included, and chains of level `merge` can no longer be continued. To drop one repository only, remove

@@ -3,7 +3,7 @@
 `finalize` đọc bảng đầu nhánh, gỡ worktree rỗng (hoặc giữ khi chuỗi còn câu hỏi đang mở), báo những gì run đã đổi
 ngoài nhánh của nó mà không sửa gì, rồi ghi kết quả vào sổ run (`host.final`). Gọi lại thì trả đúng kết quả đã lưu.
 Ở mức `merge`, run có commit ở ít nhất một repo giữ mọi worktree, kể cả worktree rỗng, tới khi `clean`: run đó còn có
-thể được nối tiếp để sửa PR (Codex có góp ý, CI đỏ), và lượt nối tiếp cần đủ worktree của chuỗi.
+thể được nối tiếp để sửa PR (CI đỏ), và lượt nối tiếp cần đủ worktree của chuỗi.
 
 Thứ tự (R40): trong khoá sổ, `finalized_at` được ghi trước, nên cổng từ chối mọi việc mới của run và vòng canh của
 phiên người làm giết phiên còn sống. Ngoài khoá sổ, `finalize` chờ khoá của chuỗi tối đa `FINALIZE_WAIT` giây. Không

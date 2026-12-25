@@ -3,17 +3,19 @@
 Bảng tiêu chí: `docs/acceptance-criteria.md`, mục "Chặng 4". Ở đây chỉ ghi mã run, số PR, commit, thời điểm, số đếm và
 có/không (repo công khai).
 
-Mã đã cài: chưa ghi.
+Mã đã cài: `c2fa788` cho H15. Bản đó còn chờ Codex soát PR trên GitHub rồi mới gửi nút; Linh bỏ luật này ngay sau H15
+(25/12/2026), vì người soát trong run đã đọc đúng commit đó.
 
 ## H15: Một dòng tài liệu, mức `merge`
 
-Chưa chạy.
+Đạt, 25/12/2026 (giờ Việt Nam).
 
-Ghi khi chạy:
-
-- mã run; số PR; commit đã soát; commit đã gộp
-- lúc run được chốt, lúc Codex trả lời, lúc có nút, lúc bấm, lúc gộp
-- có nút trước khi Codex trả lời không (có/không)
+- Run `wf-20261225-063652-5af0`, hai repo, một vòng soát, `approved`. `chalicelab-workspace`: PR #571, một commit thêm
+  một tệp. `chalicelab-quant`: không đổi, không có PR.
+- Commit đã soát `1799b192ec`; commit gộp `d713904f06`; kết quả ghi đúng hai commit đó và `merged_by: bridge`.
+- Duyệt kế hoạch 13:36:45, chốt 13:39:39, cầu nối gọi Codex 13:43:32, Codex trả lời sạch 13:45:05, có nút 13:45:37,
+  Linh bấm 13:45:51, GitHub gộp 13:45:55.
+- Có nút trước khi Codex trả lời: không (đúng luật của bản này).
 
 ## H34: Bấm Gộp hai lần liền trên repo có CI
 

@@ -144,43 +144,47 @@ Telegram; ở mức `pr` và `merge` đó là việc mong đợi. Danh sách r�
 ### Nút Gộp: cầu nối nay ghi được GitHub (chặng 4)
 
 Từ chặng 4, approver (chạy ngoài hộp) có một đường ghi GitHub, bằng đăng nhập `gh` của người vận hành. Cầu nối ghi đúng
-hai việc: bình luận `@codex review`, và gộp một PR ở đúng một commit (`sha=`, `merge_method=merge`). Không công cụ MCP
+một việc: gộp một PR ở đúng một commit (`sha=`, `merge_method=merge`). Không công cụ MCP
 nào và không lệnh nào khác của cầu nối gộp được: việc gộp chỉ chạy từ lần bấm nút Gộp của đúng tài khoản Telegram trong
 đúng cuộc trò chuyện đã ghi danh. Lúc bấm, mọi luật được đọc lại từ `gateway.json`, sổ run, tệp kết quả và GitHub; thứ
-gì không đọc được hay sai dạng thì không bao giờ tính là đạt. Bảng luật: `README.vi.md`, mục "Nút Gộp". Mới kiểm thử
-bằng GitHub giả và Telegram giả (`tests/test_merge.py`, `tests/test_approver.py`); chưa gộp PR thật nào bằng nút.
+gì không đọc được hay sai dạng thì không bao giờ tính là đạt. Bảng luật: `README.vi.md`, mục "Nút Gộp". Kiểm thử
+bằng GitHub giả và Telegram giả (`tests/test_merge.py`, `tests/test_approver.py`); trên máy thật mới gộp một PR tài
+liệu (25/12/2026).
 
 Nói thẳng những gì nút **không** bảo đảm:
 
+- **Chỉ có một lần soát mã, là lần soát trong run.** Từ 25/12/2026, theo quyết định của Linh, nút không chờ Codex soát
+  thêm trên GitHub: người soát trong run đã đọc đúng commit đó. Người soát ấy nhận mục tiêu và tiêu chí của run và đọc
+  báo cáo của người làm, nên thứ gì lừa được cả hai thì không còn lần soát nào sau nó; còn lại CI, danh sách `never` và
+  mắt bạn trước khi bấm. Cầu nối cũng không đọc góp ý mà người hay công cụ khác để lại trên PR, và không báo là có.
 - **Ai chiếm được tài khoản Telegram của Linh** thì gộp được mọi PR đang có nút, tức PR đã qua mọi luật. Không gộp được
   PR bị một luật chặn. Trên repo mà gộp là triển khai thì đó là triển khai.
 - **Lần bấm không hoàn toàn mới.** Lần bấm Gộp có một hạn: 120 giây kể từ lần cuối approver biết hàng chờ của Telegram
   rỗng, xét lúc bắt đầu xử và xét lại sau khi đã trả lời thông báo. Câu trả lời của Telegram tới muộn hơn 10 giây so với
   thời gian approver xin chờ thì không được tính là hàng chờ rỗng; tới trong hạn thì nó vẫn có thể nói về hàng chờ của
   tối đa 60 giây trước. Bắt đầu kịp hạn thì lần bấm có thêm tối đa 120 giây để đọc và xét luật, nên một lần bấm cũ vài
-  phút (tệ nhất là năm) vẫn được thực hiện. Luật đọc xong rồi lệnh gộp mới gửi: góp ý Codex hay CI đỏ xuất hiện giữa
-  hai việc đó không được thấy. Job CI chờ job khác xong mới được tạo, nên có khoảng một giây mọi phép kiểm đều xong mà
-  CI thì chưa. Chỉ đầu PR được GitHub ghim bằng `sha`; nhánh `main` thì có thể đã đi tiếp.
-- **Người làm mang tài khoản GitHub của Linh.** Nó tự gộp được bằng `gh`, và có thể sửa bình luận của Codex (nút tin
-  tên đăng nhập của tác giả bình luận). Nút không chặn được hai việc đó. Phép tìm lúc chốt thấy được việc tự gộp trước
-  lúc chốt; gộp sau lúc chốt thì kết quả chỉ ghi `closed`, `merged_by: outside`, không có cảnh báo nào. Một lần bấm mà
-  GitHub gộp xong sau khi cầu nối đã báo là chưa cũng được ghi như vậy.
+  phút (tệ nhất là năm) vẫn được thực hiện. Luật đọc xong rồi lệnh gộp mới gửi: CI đỏ xuất hiện giữa hai việc đó không
+  được thấy. Job CI chờ job khác xong mới được tạo, nên có khoảng một giây mọi phép kiểm đều xong mà CI thì chưa. Chỉ
+  đầu PR được GitHub ghim bằng `sha`; nhánh `main` thì có thể đã đi tiếp.
+- **Người làm mang tài khoản GitHub của Linh.** Nó tự gộp được bằng `gh`, và nút không chặn được việc đó. Phép tìm lúc
+  chốt thấy được việc tự gộp trước lúc chốt; gộp sau lúc chốt thì kết quả chỉ ghi `closed`, `merged_by: outside`, không
+  có cảnh báo nào. Một lần bấm mà GitHub gộp xong sau khi cầu nối đã báo là chưa cũng được ghi như vậy.
 - **Người làm cùng tài khoản trên máy ghi được thứ luật dựa vào.** Tệp kết quả của run (nơi nút đọc "commit người soát
   đã duyệt"), sổ run và `gateway.json` (`max_deliver`, `never`, `ci`) đều ghi được, nên một người làm bị chiếm có thể
   làm nút xuất hiện cho commit người soát chưa duyệt. Có token bot, nó còn gửi được một tin với chữ bịa kèm nút
   `m:<ref>` thật: bấm vào là gộp PR của `ref` đó (nếu PR đạt mọi luật), không phải PR mà chữ tả. Tin trả lời sau lần
   bấm nêu PR đã gộp.
-- **Bản ghi `STATE/gateway/merges/` cũng ghi được.** Bản ghi giả không làm lần bấm bỏ qua luật: luật được đọc lại từ
-  cấu hình, sổ run, tệp kết quả và GitHub, và `ref` phải là của một ứng viên lúc đó. Nó làm được: giấu nút (ghi trạng
-  thái `merging`, `merged`, `declined`, `offered`, hay `closed` kèm một commit gộp), chặn tin báo, xoá dấu đã gọi
-  Codex để cầu nối bình luận `@codex review` thêm lần nữa, làm tin Telegram, `finish` và `get_workflow_result` nói sai
-  PR đang ở đâu (kể cả "cầu nối đã gộp" với một commit bịa), và đưa chữ vào câu hỏi của lượt nối tiếp (vẫn phải
-  duyệt).
+- **Bản ghi `STATE/gateway/merges/` cũng ghi được.** Bản ghi giả không làm lần bấm bỏ qua luật: luật được đọc lại từ cấu
+  hình, sổ run, tệp kết quả và GitHub, và `ref` phải là của một ứng viên lúc đó. Nó làm được: giấu nút (ghi trạng thái
+  `merging`, `merged`, `declined`, `offered`, hay `closed` kèm một commit gộp), chặn tin báo, làm tin Telegram, `finish`
+  và `get_workflow_result` nói sai PR đang ở đâu (kể cả "cầu nối đã gộp" với một commit bịa), và đưa chữ vào câu hỏi của
+  lượt nối tiếp (vẫn phải duyệt).
 - **Danh sách `never` là lưới bắt lỗi, không phải tường.** Nó so đường dẫn (mới và cũ), phân biệt chữ hoa chữ thường,
   chỉ với mẫu được khai (một mẫu cấm cả mọi thứ bên trong đường dẫn nó khớp), cộng `.github/*`. Đổi hành vi của đường
   nhạy cảm qua một tệp không khớp mẫu thì nó không thấy. CI xanh chỉ nói các phép kiểm có trên commit đó đã qua; người
   làm sửa được chính các bài kiểm thử.
-- **Câu trả lời của Codex và kết quả CI là dữ liệu ngoài.** Nội dung PR có thể lái người soát tới "sạch".
+- **Kết luận của người soát và kết quả CI không phải là bằng chứng.** Nội dung của commit có thể lái người soát tới
+  "duyệt".
 - **Cấm gộp trong giờ giao dịch** theo đồng hồ máy, không biết ngày lễ, và chỉ cho repo mà `origin` của checkout mang
   tên `chalicelab-trading`: đổi tên repo trên GitHub rồi sửa `origin` mà không sửa mã thì lệnh cấm mất.
 

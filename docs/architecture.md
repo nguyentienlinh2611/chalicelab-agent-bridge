@@ -119,7 +119,7 @@ hay `finish` hỏng trên một run được duyệt, thì kết quả không ph
 ```
 approver (ngoài hộp, cạnh gateway)
   ├─ luồng xem lại, mỗi 60 giây: gateway.merge_candidates (cấu hình, sổ run, tệp kết quả)
-  │     → merge.tick: đọc PR (GET), ghi gateway/merges/<ref>.json, gọi Codex, báo Linh, gửi nút Gộp / Không gộp
+  │     → merge.tick: đọc PR (GET), ghi gateway/merges/<ref>.json, báo Linh, gửi nút Gộp / Không gộp
   └─ long polling Telegram: callback `m:<ref>` → merge.press: xét lại mọi luật → PUT .../merge với sha=<commit đã soát>
                             callback `x:<ref>` → merge.decline
 ```
@@ -128,8 +128,9 @@ approver (ngoài hộp, cạnh gateway)
   7 ngày, mà `gateway.json` lúc này vẫn cho nút. Luật đọc lại cấu hình, sổ run và GitHub ở mỗi lần xem và mỗi lần bấm.
 - **Bản ghi** chỉ giữ trạng thái (`waiting`, `offered`, `merging`, `merged`, `declined`, `closed`), lý do và những gì đã
   báo. `ref` là băm của (chuỗi, repo, commit), nên commit mới là nút mới. `clean` xoá bản ghi của repo mất worktree.
-- **Ghi lên GitHub:** đúng hai lời gọi, bình luận `@codex review` và gộp (`merge_method=merge`).
-- **Kết quả** (`get_workflow_result`) có khối `merge` theo repo; run đã duyệt bị giữ vì Codex góp ý hay CI đỏ có thêm
+- **Ghi lên GitHub:** đúng một lời gọi, gộp (`merge_method=merge`). Không gọi và không chờ lượt soát nào trên GitHub:
+  người soát của run đã duyệt đúng commit đó.
+- **Kết quả** (`get_workflow_result`) có khối `merge` theo repo; run đã duyệt bị giữ vì CI đỏ có thêm
   `merge_note`, và `start_workflow` với `continue_run` + `answer` nối tiếp nó trên cùng nhánh và PR, với câu hỏi do cầu
   nối viết, phải duyệt như mọi kế hoạch.
 - Cách bật, khối `merge` và bảng lý do: `README.vi.md`, mục "Nút Gộp". Giới hạn: `threat-model.md`.
@@ -154,7 +155,7 @@ approver (ngoài hộp, cạnh gateway)
 | `src/agent_bridge/gateway.py` | Mặt công cụ cho ChatGPT: 11 công cụ MCP (stdio), sổ kiểm toán, lệnh của người (`pending`, `approve`, `telegram-enroll`), hàm duyệt và từ chối dùng chung cho terminal và Telegram | chạy, có kiểm thử; đã thử với CAO thật (08/12); đặt sau tunnel 09/12 |
 | `src/agent_bridge/telegram.py` | Bot Telegram của Linh: gửi kế hoạch chờ duyệt (dựng từ tệp chờ duyệt, chia phần, nút Duyệt/Từ chối ở tin cuối) và lệnh ghi danh `telegram-enroll` | có kiểm thử với Telegram giả; chưa gọi Telegram thật |
 | `src/agent_bridge/approver.py` | Nhận nút bấm bằng long polling, chỉ từ tài khoản và cuộc trò chuyện đã ghi danh; duyệt hay từ chối qua cùng hàm với lệnh ở terminal; nhận nút Gộp / Không gộp và chạy luồng xem lại PR mức `merge` | có kiểm thử với Telegram giả; chạy cạnh gateway khi `tunnel.py up gateway` và đã ghi danh |
-| `src/agent_bridge/merge.py` | Luật của nút Gộp, đọc PR, hai lần ghi GitHub, bản ghi từng PR, lượt xem lại và lần bấm | có kiểm thử với GitHub giả; chưa gộp PR thật nào bằng nút |
+| `src/agent_bridge/merge.py` | Luật của nút Gộp, đọc PR, lần ghi GitHub duy nhất, bản ghi từng PR, lượt xem lại và lần bấm | có kiểm thử với GitHub giả; đã gộp một PR thật bằng nút (25/12/2026) |
 | `src/agent_bridge/hostexec.py` | Cổng chạy lệnh của workspace `host`: bốn việc `claude`, `snapshot`, `check`, `finish` | có kiểm thử; run thật ở mức `branch` từ 15/12 và một run mức `pr` ngày 19/12; chưa có run thật nhiều repo |
 | `src/agent_bridge/rundir.py` | Lớp git của thư mục run, làm trên từng repo của run: fetch `origin/main`, tạo và gỡ worktree, ghim trạng thái cho lượt nối tiếp, bảng đầu nhánh, xuất một commit cho người soát | có kiểm thử |
 | `src/agent_bridge/finalize.py` | Chốt một run `host` đúng một lần (`host.final` trong sổ run) và lệnh `clean` ở máy. Ghi theo từng repo: ref trên origin đổi, nhánh run trên origin, hai phép tìm vi phạm, `prs` (PR của nhánh run kèm CI của commit đầu) và `github_writes_seen` (GitHub chỉ lời gọi GET); `truncated` nêu danh sách bị cắt | có kiểm thử với GitHub giả; 23/12/2026 đã đọc câu trả lời thật cho PR và check run (`docs/evidence/2026-12-22-stage3-measurements.md`); chưa có run thật nhiều repo |
