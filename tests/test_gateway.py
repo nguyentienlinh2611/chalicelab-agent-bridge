@@ -5789,8 +5789,8 @@ def test_result_takes_a_record_only_for_the_same_commit(merge_run, state):
 
 
 def test_a_merge_left_half_done_is_not_reported_as_running(merge_run, state, capsys):
-    """Approver chết giữa lần bấm: còn là ứng viên thì `tick` xem lại nên "đang gộp."; hết là ứng viên thì không ai
-    xem lại nữa, `finish` phải nói vậy."""
+    """Approver chết giữa lần bấm: còn là ứng viên thì `tick` xem lại nên chỉ nói là chưa biết kết quả; hết là ứng
+    viên thì không ai xem lại nữa, `finish` phải nói vậy."""
     m = merge_run
     boxed_result(m)
     records(m, ws={"state": "merging", "merging_at": 1.0, "number": 5, "url": PR_URL, "why": {}, "since": {}})
@@ -5798,7 +5798,7 @@ def test_a_merge_left_half_done_is_not_reported_as_running(merge_run, state, cap
     def said():
         assert gateway._human(["finish", m.id]) == 0
         return next(x for x in capsys.readouterr().out.splitlines() if x.startswith(f"Nút Gộp, repo {WS},"))
-    assert said() == f"Nút Gộp, repo {WS}, PR #5: đang gộp."
+    assert said() == f"Nút Gộp, repo {WS}, PR #5: đã bấm Gộp, chưa biết kết quả."
     m.cfg["repos"][WS].pop("merge")
     set_workspaces(state, cl=m.cfg)
     assert merge_block(m)[WS]["state"] == "merging"
@@ -5827,7 +5827,7 @@ def test_a_merge_half_done_is_still_watched_through_a_later_run(merge_run, capsy
     assert "không tự xem lại PR này nữa" in said()[0]                   # lượt sau chưa duyệt: không ai xem lại
     result("r2", status="approved", log=[APPROVED | {"heads": m.heads}])
     assert {c["run_id"] for c in gateway.merge_candidates(now)} == {"r2"}
-    assert said() == [f"Nút Gộp, repo {WS}, PR #5: đang gộp.", no_button]
+    assert said() == [f"Nút Gộp, repo {WS}, PR #5: đã bấm Gộp, chưa biết kết quả.", no_button]
 
 
 def test_waiting_for_is_empty_once_the_pull_request_is_settled(merge_run):
@@ -5876,7 +5876,7 @@ def test_result_docstring_explains_the_merge_block():
     for want in ("reviewed_commit is null when the reviewer approved a different commit than the branch head",
                  "For unchanged and no_button every other field is null or empty",
                  "waiting_for is empty outside waiting and offered",
-                 "waiting with an empty list means it was not looked at yet or the button is about to be sent",
+                 "waiting with an empty list means it waits for the next look or the button is about to be sent",
                  "waiting_for lists short codes for what still blocks it"):
         assert want in doc, want
 
@@ -5904,8 +5904,8 @@ def test_finish_prints_the_merge_line(merge_run, capsys):
         assert gateway._human(["finish", m.id]) == 0
         return [x for x in capsys.readouterr().out.splitlines() if x.startswith("Nút Gộp")]
     assert said() == [
-        f"Nút Gộp, repo {WS}, PR: chưa xem được.",
-        f"Nút Gộp, repo {TRADING}, PR: chưa xem được.",
+        f"Nút Gộp, repo {WS}, PR: đang chờ lượt xem kế tiếp.",
+        f"Nút Gộp, repo {TRADING}, PR: đang chờ lượt xem kế tiếp.",
         f"Nút Gộp, repo {ADVISOR}: không có nút cho repo này; cần gộp thì bạn gộp trên GitHub.",
         f"Nút Gộp, repo {ADMIN}: không có commit mới, không có gì để gộp."]
     records(m, ws=done("merged"),

@@ -1969,7 +1969,7 @@ def _merge_lines(entry: dict) -> list[str]:
             out.append(f"Nút Gộp, repo {name}: không có commit mới, không có gì để gộp.")
         elif state == "no_button":
             out.append(f"Nút Gộp, repo {name}: không có nút cho repo này; cần gộp thì bạn gộp trên GitHub.")
-        else:       # chưa có bản ghi: `_where` nói "chưa xem được"
+        else:       # chưa có bản ghi: `_where` nói "đang chờ lượt xem kế tiếp"
             rec = rec or {"state": state, "next_at": None, "number": None}
             where = merge._lost(rec) if state == "merging" and not watched else merge._where(rec)
             out.append(f"Nút Gộp, repo {name}, {merge._called(rec)}: {where}")
@@ -2058,13 +2058,14 @@ def get_workflow_result(*, run_id: str) -> dict:
     and prs is null for the whole run.
     result.merge says, for each repository of a finished run at delivery level merge, where the merge of its pull
     request stands: pr, url, state, waiting_for, reviewed_commit (the commit the reviewer approved), merged_commit
-    and merged_by (bridge: the user pressed the button; outside: merged on GitHub). reviewed_commit is null when the
-    reviewer approved a different commit than the branch head. For unchanged and no_button every other field is null
-    or empty. state is unchanged (the run committed nothing there), no_button (the server offers no button for it),
-    waiting (not yet mergeable by button), offered (the user has the button), merging (pressed, not confirmed yet),
-    merged, declined (the user chose not to merge) or closed (merged outside the bridge when merged_commit is set,
-    else closed without merging). waiting_for is empty outside waiting and offered, and waiting with an empty list
-    means it was not looked at yet or the button is about to be sent. waiting_for lists short codes for what still
+    and merged_by (bridge: the user pressed the button; outside: merged on GitHub, or by a press that GitHub finished
+    only after the bridge had reported it as not merged). reviewed_commit is null when the reviewer approved a
+    different commit than the branch head. For unchanged and no_button every other field is null or empty. state is
+    unchanged (the run committed nothing there), no_button (the server offers no button for it), waiting (not yet
+    mergeable by button), offered (the user has the button), merging (pressed, not confirmed yet), merged, declined
+    (the user chose not to merge) or closed (merged, with merged_by outside, when merged_commit is set, else closed
+    without merging). waiting_for is empty outside waiting and offered, and waiting with an empty list means it waits
+    for the next look or the button is about to be sent. waiting_for lists short codes for what still
     blocks it, to explain to the user in their language: needs_ack (the user must first look at the run on the server),
     unreadable (GitHub could not be read completely), no_pr (no open pull request from the run's branch), pr_shape
     (more than one pull request, a draft, not into main, from a fork or with auto-merge), head_moved (the pull

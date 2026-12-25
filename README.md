@@ -524,10 +524,11 @@ workspace and give each repository that may have a button a `merge` block with e
                            "merge": {"never": ["deploy/*", "*.sql"], "ci": true}}}
 ```
 
-- `never` (required, may be `[]`): path patterns the button may not merge. A pattern also forbids everything below the
-  path it matches, so the name of a directory (`deploy`) forbids all of it; `deploy/*` works too. `*` also matches `/`.
-  Matching is case sensitive and covers the old name of a renamed file. At most 100 patterns; a pattern may not be
-  empty, have surrounding spaces, start with `/` or `./`, or end with `/`.
+- `never` (required, may be `[]`): path patterns the button may not merge. A pattern is compared with the whole path
+  from the root of the repository, and also forbids everything below the path it matches: `deploy` forbids all of the
+  top-level directory `deploy` (`deploy/*` works too). For a directory further down write the full path (`src/orders`)
+  or `*/orders`. `*` also matches `/`. Matching is case sensitive and covers the old name of a renamed file. At most
+  100 patterns; a pattern may not be empty, have surrounding spaces, start with `/` or `./`, or end with `/`.
 - `.github/*` is always refused, without being listed.
 - `ci` (required): `true` means a pull request with no check run at all gets no button. `false` means having no check is
   fine; a check that exists and failed or is still running blocks all the same.
@@ -535,15 +536,15 @@ workspace and give each repository that may have a button a `merge` block with e
   request; you merge it on GitHub.
 - A broken block is an error at any level: starts on the workspace are refused, no button works, and the gateway does
   not start again until it is repaired. If the file becomes invalid while the gateway runs, the buttons stop and no
-  message tells you; pressing an old button answers that it did not merge.
+  message tells you; pressing an old button merges nothing.
 
 A change to the file takes effect at the next look or press, without a restart. The approval message of a run at level
 `merge` names the repositories with a button and those without.
 
 **Why no button came.** The bridge looks at each pull request about once a minute, and every ten minutes once there is
 nothing new to tell. When a reason has stood continuously for the time below, you get one Telegram message about it,
-once per run, reason and commit (a continuation run on the same commit is told again). The same codes are in
-`result.merge.<repo>.waiting_for`.
+once per run, reason, commit and pull request. A continuation run on the same commit is told again, and `unreadable` can
+be told again after a press whose result was not known. The same codes are in `result.merge.<repo>.waiting_for`.
 
 | Code | What it means | Told after |
 |---|---|---|
@@ -566,8 +567,8 @@ once per run, reason and commit (a continuation run on the same commit is told a
 
 **What the bridge writes to GitHub.** Two things, with your `gh` sign-in; every other call is a read:
 
-1. The comment `@codex review`, when Codex has left nothing for the commit after 3 minutes; at most once per run and
-   commit. A call that fails is not repeated.
+1. The comment `@codex review`, when Codex has left nothing for the commit after 3 minutes; at most once per run, commit
+   and pull request. A call that fails is not repeated.
 2. The merge of one pull request at one commit, after your press.
 
 **Trading hours are written in code for one repository name.** A repository whose GitHub name is `chalicelab-trading`
@@ -580,18 +581,22 @@ of the checkout in `source`; changing the hours or the name means changing `src/
 - **Gộp**: the bridge answers that it is checking, checks everything again and merges. The next message says it was
   merged (with the reviewed and the merge commit), or why not. After a refusal by a rule or by GitHub the buttons are
   removed and new ones are sent when the rules hold again.
-- When GitHub does not say whether it merged, the message says so and the bridge looks again; it then tells you that it
-  was merged or that it was not. If GitHub still cannot be read 30 minutes after the press, you are told once that it is
-  not known yet.
+- When GitHub does not say whether it merged, the message says so and the bridge looks again for as long as it watches
+  that pull request; it then tells you that it was merged or that it was not. If GitHub still cannot be read 30 minutes
+  after the press, you are told once that it is not known yet. If you were told that it was not merged and GitHub
+  finishes that merge later, you are told that it was merged.
 - The buttons are removed only after the message with the result was sent. When it cannot be sent (three tries), they
-  stay, and pressing again tells you where the pull request stands; nothing is merged twice.
+  stay. Pressing again is a new press: when the pull request is already merged or declined, or an earlier press has no
+  result yet, you are only told so; otherwise it is checked again and merged if every rule holds.
 - The press is for the pull request number in the message. When another pull request from the same branch and commit has
-  taken its place, nothing is merged and the new one gets its own message.
+  taken its place and the bridge has not seen that yet, nothing is merged. Once the bridge has seen it, the new one gets
+  its own message when every rule holds, and an old button that is still there acts for it too: the same commit, into
+  `main`.
 - **Không gộp**: no more button for this commit. The pull request stays open. A new commit gets a new button.
 - A press of **Gộp** is started only within two minutes of the last moment the bridge knew that no press was waiting.
   Later than that (approver off, machine asleep or offline, or still busy with an earlier press) it is not executed and
-  you are asked to press again; when the pull request is already merged, declined or being merged, the answer says that
-  instead. Late presses of **Không gộp** and of the plan buttons still count.
+  you are asked to press again; when the pull request is already merged or declined, or an earlier press has no result
+  yet, the answer says that instead. Late presses of **Không gộp** and of the plan buttons still count.
 - A button is for one commit. It does nothing while the latest run of the same work has not ended `approved` (still
   running, or ended another way), or after that run changed the commit. When a later run was approved with the same
   commit, the old button, if it is still there, works again: a press checks every rule again, and only a Codex answer
@@ -600,9 +605,10 @@ of the checkout in `source`; changing the hours or the name means changing `src/
   nothing.
 - A press answered with "the button no longer works" removes the buttons. When the cause ends (you repair the
   configuration, or a later run is approved with the same commit), a new button is sent when the rules hold.
-- A pull request you merge or close on GitHub yourself is recorded without a message. When one that was closed without
-  merging is open again at the same commit (reopened, or a new pull request), the bridge sees it within about ten
-  minutes and applies the same rules; pressing its old button does too.
+- A pull request you merge or close on GitHub yourself is recorded without a message, except a merge after a press of
+  **Gộp** for that commit was started and did not merge it: then you are told that it was merged. When one that was
+  closed without merging is open again at the same commit (reopened, or a new pull request), the bridge sees it within
+  about ten minutes and applies the same rules; pressing the old button of a reopened one does too.
 - Merging while another run is in progress is allowed; a level `branch` run sharing that repository may then report
   that the refs on origin changed.
 

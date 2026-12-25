@@ -73,6 +73,7 @@ _UNSURE = "merging"     # dấu trong `told`: đã nói là vẫn chưa biết l
 
 _NEVER_MAX = 100
 _DETAIL_MAX = 300
+POPUP = 200             # đơn vị UTF-16 nhiều nhất trong một hộp thoại Telegram
 _PATH_MAX = 100         # một đường dẫn trong tin, tính bằng đơn vị UTF-16 như Telegram đếm
 _VIETNAM = ZoneInfo("Asia/Ho_Chi_Minh")
 # neo vào đầu bình luận: một bình luận chép lại tin cũ không phải là tin đó
@@ -296,7 +297,7 @@ def _pr(answer: object, number: int) -> dict:
           and isinstance(mergeable, bool | None) and all(isinstance(t, str) for t in texts)
           and all(type(n) is int and n >= 0 for n in counts))
     merge_sha = answer["merge_commit_sha"] if merged else None
-    _need(not merged or _is_commit(merge_sha))
+    _need(not merged or (state == "closed" and _is_commit(merge_sha)))
     return {"number": number, "url": url, "title": _clean(answer["title"]), "state": state, "merged": merged,
             "merge_sha": merge_sha, "draft": draft, "base": _clean(base["ref"]), "head_ref": _clean(head["ref"]),
             "head_sha": sha, "head_repo": None if full is None else _clean(full), "auto_merge": auto is not None,
@@ -399,7 +400,7 @@ def still_open(records: list[dict]) -> list[dict]:
     for pr in got.values():
         if isinstance(pr, BaseException):
             raise pr
-    return [by_ref[ref] for ref, pr in got.items() if pr["state"] == "open" and not pr["merged"]]
+    return [by_ref[ref] for ref, pr in got.items() if pr["state"] == "open"]
 
 
 # ---------------------------------------------------------------- GitHub: hai lần ghi duy nhất của cầu nối
@@ -502,12 +503,6 @@ def _past(rec: dict) -> str | None:
     return None if rec["state"] == "closed" and rec["merged_sha"] is None else _PAST.get(rec["state"])
 
 
-def past(root: Path, ref: str) -> tuple[str | None, dict]:
-    """(kết quả đã rồi, bản ghi) cho một lần bấm Gộp đến muộn; None khi bấm lại còn gộp được. Chỉ đọc."""
-    rec = load(root, ref) or {}
-    return _past(rec) if rec else None, rec
-
-
 def _record(root: Path, cand: dict, now: float) -> dict:
     """Bản ghi của ứng viên, tạo mới khi chưa có. Lượt nối tiếp cùng commit dùng lại bản ghi (kể cả câu "Không gộp")
     nhưng được gọi Codex và được báo Linh một lần nữa: dấu Codex cũ hơn lượt đó không còn tính, nên mã đang đứng, giờ
@@ -608,14 +603,14 @@ def _where(rec: dict) -> str:
     state = rec["state"]
     if state == "waiting":
         if rec["next_at"] is None:
-            return "chưa xem được."
+            return "đang chờ lượt xem kế tiếp."
         # không kèm chi tiết: nó ở tin riêng của PR đó, còn dòng này ngắn, sẽ cắt giữa một tên tệp
         return (" ".join(["chưa gộp được.", *(REASONS_VI[c].replace(": {}", "") for c in rec["why"])]) if rec["why"]
                 else "đủ điều kiện, nút Gộp gửi ở tin riêng.")
     if state == "closed":
         return "đã gộp trên GitHub." if rec["merged_sha"] else "đã đóng, không gộp."
-    return {"offered": "đã có nút Gộp ở tin riêng.", "merging": "đang gộp.", "merged": "đã gộp.",
-            "declined": "bạn đã chọn không gộp."}[state]
+    return {"offered": "đã có nút Gộp ở tin riêng.", "merging": "đã bấm Gộp, chưa biết kết quả.",
+            "merged": "đã gộp.", "declined": "bạn đã chọn không gộp."}[state]
 
 
 def _lost(rec: dict) -> str:
@@ -649,19 +644,25 @@ def press_text(out: str, rec: dict) -> str:
     who = f"{_called(rec)} của {rec['name']}" if rec else "PR này"
     if out == "gone" and rec.get("state") == "merging":     # không còn ứng viên thì `tick` cũng không xem lại
         return f"{who}: {_lost(rec)}"
-    if out == "already" or (out == "gone" and rec.get("state") in _PAST):
+    if out == "already" or (out == "gone" and rec and _past(rec)):
         return f"{who}: {_where(rec)}"
+    link = f" {rec['url']}" if rec.get("url") else ""
+    busy = (f"{who}: đang có một lần bấm Gộp trước chưa xong. Kết quả ở tin riêng; không thấy tin nào thì bạn xem PR "
+            "trên GitHub.")
     detail = rec.get("detail", "")
     again = "" if detail == MERGED_ELSEWHERE else f" {_AGAIN}"
     return {
         "refused": f"Không gộp được {who}: {detail.rstrip('.')}.{again}",
-        "unknown": f"{who}: chưa biết đã gộp hay chưa, tôi sẽ xem lại rồi báo bạn.",
-        "busy": f"{who} đang được gộp từ một lần bấm trước. Tôi sẽ báo kết quả.",
+        "unknown": f"{who}: chưa biết đã gộp hay chưa. Tôi sẽ xem lại rồi báo bạn; không thấy tin thì bạn xem PR trên "
+                   f"GitHub.{link}",
+        "busy": busy + (link if _units(busy + link) <= POPUP else ""),
+        "stale": f"{who}: tôi xử lý lần bấm này quá muộn nên lần bấm này không gộp gì. Bấm lại nếu bạn vẫn muốn gộp.",
+        "error": f"{who}: máy gặp lỗi khi xử lý lần bấm này, lần bấm này không gộp gì. Bấm lại sau.",
         "declined": f"Đã ghi: không gộp {who} ở commit {rec.get('head', '')[:10]}. Tôi không gửi lại nút cho commit "
                     "này; muốn gộp thì bạn gộp trên GitHub.",
         "gone": f"Nút của {who} không còn hiệu lực: run đã có lượt mới, đã được dọn hay đã chốt quá {WATCH_DAYS} ngày, "
-                "hoặc cấu hình không còn cho gộp repo này bằng nút. Khi lý do đó hết, tôi gửi nút mới; muốn gộp ngay "
-                "thì bạn gộp trên GitHub.",
+                "hoặc cấu hình không còn cho gộp repo này bằng nút. Nút mới chỉ tới khi lượt mới được duyệt hay cấu "
+                "hình cho gộp lại, và PR đủ điều kiện; không thì bạn gộp trên GitHub.",
     }[out]      # kết quả lạ: KeyError, không bao giờ nói "đã gộp"
 
 
@@ -706,13 +707,13 @@ def tick(cands: list[dict], *, root: Path, now: float, offer: Callable[[str, str
     ready = []
     for cand in cands:
         try:
-            if (facts := _look(cand, root, at(), say, gh, note)) is not None:
-                ready.append((cand, facts))
+            if (seen := _look(cand, root, at, say, gh, note)) is not None:
+                ready.append((cand, *seen))
         except Exception as e:  # noqa: BLE001 — chỉ tên lớp: lỗi Telegram có thể mang token
             log(f"merge: {cand.get('ref')}: {type(e).__name__}")
-    for cand, facts in ready:
+    for cand, rec, facts in ready:
         try:
-            _offer(cand, facts, cands, root, at(), offer, note)
+            _offer(cand, rec, facts, cands, root, at(), offer, note)
         except Exception as e:  # noqa: BLE001
             log(f"merge: {cand.get('ref')}: {type(e).__name__}")
 
@@ -737,9 +738,10 @@ def _same(rec: dict, pr: dict) -> bool:
     return rec["number"] in (None, pr["number"])
 
 
-def _look(cand: dict, root: Path, now: float, say, gh: str | None, note) -> dict | None:
-    """Đọc một PR và ghi lại nó đang ở đâu. Trả dữ kiện khi mọi luật đạt mà chưa có nút, còn lại None."""
-    rec = _record(root, cand, now)
+def _look(cand: dict, root: Path, at: Callable[[], float], say, gh: str | None, note) -> tuple[dict, dict] | None:
+    """Đọc một PR và ghi lại nó đang ở đâu. Trả (bản ghi vừa ghi, dữ kiện) khi mọi luật đạt, còn lại None."""
+    rec = _record(root, cand, at())
+    now = at()          # sau khi đọc bản ghi: máy ngủ ngay trước đó không được làm lần bấm vừa xong trông như đã chết
     stuck = rec["state"] == "merging"
     if stuck:
         if abs(now - (rec["merging_at"] or 0)) <= STUCK:
@@ -747,23 +749,30 @@ def _look(cand: dict, root: Path, now: float, say, gh: str | None, note) -> dict
     elif _past(rec) or 0 < (rec["next_at"] or 0) - now <= PACE_SLOW:
         return None
     t0 = clock.time()
-    facts = read(cand, gh=gh)
     if stuck:
-        return _resolve(cand, rec, facts, root, now, say, gh, note, t0)
+        return _resolve(cand, rec, _pressed(cand, rec, gh), root, now, say, note, t0)
+    facts = read(cand, gh=gh)
     pr = facts.get("pr")
-    seen = {} if pr is None else {"number": pr["number"], "url": pr["url"]}
-    if done := _finished(cand, pr, now):
-        _save(root, rec, now, **done)
-        return None
     if rec["state"] == "closed" and (pr is None or pr["head_sha"] != cand["head"]):
         _save(root, rec, now, next_at=now + PACE_SLOW)      # chưa thấy PR nào mở lại ở commit này
         return None
+    if pr is not None and not _same(rec, pr):
+        # PR khác từ cùng nhánh, cùng commit: xét lại từ đầu, và phải có tin của nó. Tin cũ bấm sau đó vẫn gộp đúng
+        # commit này vào đúng nhánh này: chấp nhận
+        rec = _save(root, rec, now, number=pr["number"], url=pr["url"], state="waiting", why={}, since={}, told=[],
+                    pinged_at=None)
+        if rec is None:
+            return None
+    if done := _finished(cand, pr, now):
+        if done["merged_sha"] and rec["merging_at"] is not None:     # Linh đã bấm và nghe là chưa gộp hay chưa biết
+            return _resolve(cand, rec, facts, root, now, say, note, t0)
+        _save(root, rec, now, **done)
+        return None
+    seen = {} if pr is None else {"number": pr["number"], "url": pr["url"]}
     why = blockers(cand, facts, now=now)
     # không đọc được không có nghĩa là lý do cũ đã hết: giữ giờ của nó
     since = (rec["since"] if "unreadable" in why else {}) | {c: rec["since"].get(c, now) for c in why}
-    # PR khác số từ cùng nhánh, cùng commit thì phải có tin của nó. Tin cũ bấm sau đó vẫn gộp đúng commit này vào đúng
-    # nhánh này: chấp nhận
-    kept = rec["state"] == "offered" and why.keys() <= KEEP_OFFER and (pr is None or _same(rec, pr))
+    kept = rec["state"] == "offered" and why.keys() <= KEEP_OFFER
     new = {**seen, "state": "offered" if kept else "waiting", "why": why, "since": since}
     rec = _save(root, rec, now, **new, next_at=_next({**rec, **new}, now))
     if rec is None:
@@ -786,19 +795,27 @@ def _look(cand: dict, root: Path, now: float, say, gh: str | None, note) -> dict
             _save(root, rec, now, **told, next_at=_next({**rec, **told}, now))
         note("merge_notice", rec, t0, None if sent else "not sent", codes=due,
              **({"cause": facts["cause"]} if "cause" in facts else {}))
-    return None if why else facts
+    return None if why else (rec, facts)
 
 
-def _resolve(cand: dict, rec: dict, facts: dict, root: Path, now: float, say, gh: str | None, note, t0: float) -> None:
-    """Một lần bấm quá STUCK giây chưa có kết quả (approver chết, hay GitHub không trả lời): báo Linh nó đã gộp hay chưa
-    rồi bản ghi mới rời `merging`; lượt sau xem như mọi PR. Nói trước, ghi sau: tin hỏng thì lượt sau xem lại và nói
-    lại. Đọc mãi không được thì nói một lần là vẫn chưa biết."""
+def _pressed(cand: dict, rec: dict, gh: str | None) -> dict:
+    """Dữ kiện về riêng PR đã bấm: CI hay bình luận không đọc được không nói gì về việc nó đã gộp hay chưa. Bản ghi
+    không có số thì tìm theo nhánh; PR đang mở ở commit khác không trả lời được: PR đã bấm có thể đã gộp trước đó."""
+    try:
+        if rec["number"] is not None:
+            return {"pr": _pr_now(cand, rec["number"], finalize.GH if gh is None else gh, None)}
+        facts = read(cand, gh=gh)
+        _need(not facts.get("prs_open") or facts["pr"]["head_sha"] == cand["head"])
+        return facts
+    except Exception as e:  # noqa: BLE001
+        return {"error": "thông tin PR", "cause": type(e).__name__}
+
+
+def _resolve(cand: dict, rec: dict, facts: dict, root: Path, now: float, say, note, t0: float) -> None:
+    """Báo Linh một lần bấm đã gộp hay chưa: bản ghi quá STUCK giây ở `merging` (approver chết, hay GitHub không trả
+    lời), hay PR gộp xong sau khi Linh đã nghe là chưa. Nói trước, ghi sau: tin hỏng thì lượt sau xem lại và nói lại.
+    Đọc mãi không được thì nói một lần là vẫn chưa biết."""
     pr = facts.get("pr")
-    if facts.get("prs_open") and not (pr and _same(rec, pr)):       # PR khác từ cùng nhánh: đọc thẳng PR đã bấm
-        try:
-            pr = _pr_now(cand, rec["number"], finalize.GH if gh is None else gh, None)
-        except Exception as e:  # noqa: BLE001
-            facts = {"error": "thông tin PR", "cause": type(e).__name__}
     if "error" in facts:
         if _UNSURE in rec["told"] or abs(now - (rec["merging_at"] or 0)) < TELL_AFTER["unreadable"]:
             return
@@ -806,7 +823,9 @@ def _resolve(cand: dict, rec: dict, facts: dict, root: Path, now: float, say, gh
     else:
         new = _finished(cand, pr, now) or {"state": "waiting", "why": {}, "since": {}, "next_at": None}
         if new.get("merged_sha"):
-            code, text, new["state"] = "merged", merged_text(rec | new), "merged"
+            code, text = "merged", merged_text(rec | new)
+            if rec["state"] == "merging":
+                new["state"] = "merged"
         else:
             code, text = "not_merged", not_merged_text(rec, pr)
         # lần bấm này xong rồi: về sau lại không đọc được lâu thì lại phải báo
@@ -818,11 +837,10 @@ def _resolve(cand: dict, rec: dict, facts: dict, root: Path, now: float, say, gh
          **({"cause": facts["cause"]} if "cause" in facts else {}))
 
 
-def _offer(cand: dict, facts: dict, cands: list[dict], root: Path, now: float, offer, note) -> None:
-    rec = load(root, cand["ref"])
-    if rec is None or rec["state"] != "waiting" or rec["why"]:      # đã có nút, hay lần bấm vừa đổi nó
+def _offer(cand: dict, rec: dict, facts: dict, cands: list[dict], root: Path, now: float, offer, note) -> None:
+    if rec["state"] != "waiting" or load(root, rec["ref"]) != rec:      # đã có nút, hay bản ghi đổi từ lúc đọc `facts`
         return
-    # bản ghi mất hay hỏng thì vẫn nói còn PR đó ("chưa xem được")
+    # bản ghi mất hay hỏng thì vẫn nói còn PR đó
     others = [load(root, c["ref"]) or {"name": c["name"], "number": None, "state": "waiting", "next_at": None}
               for c in cands if c.get("chain") == cand["chain"] and c["ref"] != cand["ref"]]
     t0 = clock.time()
@@ -873,9 +891,8 @@ def press(ref: str, find: Callable[[str], dict | None], *, root: Path, now: Call
     if out is not None:
         return out, rec
 
-    def refused(detail: str) -> tuple[str, dict]:
-        new = {**seen, "state": "waiting", "why": {}, "since": {}}
-        return "refused", {**settle(rec, **new, next_at=_next({**rec, **new}, now())), "detail": detail}
+    def refused(detail: str, **more) -> tuple[str, dict]:
+        return "refused", {**settle(rec, **more, state="waiting", why={}, since={}, next_at=None), "detail": detail}
 
     seen, done, pr = {}, None, None
     try:
@@ -894,8 +911,8 @@ def press(ref: str, find: Callable[[str], dict | None], *, root: Path, now: Call
         facts, why = {"cause": type(e).__name__}, {"unreadable": "lỗi khi đọc"}
     if done:                # Linh đã gộp hay đóng PR trên GitHub
         return "already", settle(rec, **done)
-    if pr is not None and not _same(rec, pr):
-        return refused(f"nút này là của {_called(rec)}, còn PR đang mở là PR #{pr['number']}")
+    if pr is not None and not _same(rec, pr):       # không ghi số mới: lượt xem kế tiếp thấy nó đổi rồi xét lại từ đầu
+        return refused(f"PR đang mở từ nhánh đó nay là PR #{pr['number']}")
     if why:
         new = {**seen, "state": "waiting", "why": why}
         rec = settle(rec, **new, next_at=_next({**rec, **new}, now()))
@@ -908,7 +925,7 @@ def press(ref: str, find: Callable[[str], dict | None], *, root: Path, now: Call
         return "unknown", {**rec, **seen, "cause": type(e).__name__}
     if out == "merged":
         return out, settle(rec, **seen, state="merged", why={}, since={}, merged_sha=detail)
-    return refused(detail) if out == "refused" else ("unknown", {**rec, **seen})
+    return refused(detail, **seen) if out == "refused" else ("unknown", {**rec, **seen})
 
 
 def decline(ref: str, *, root: Path, now: float) -> str:

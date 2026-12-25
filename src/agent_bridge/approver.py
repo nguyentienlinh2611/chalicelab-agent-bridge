@@ -39,7 +39,6 @@ AGAIN = 2     # giây giữa hai lần gửi đó
 STALE = 120   # giây từ lần cuối biết hàng chờ rỗng; lâu hơn thì không biết nút Gộp được bấm từ bao giờ
 WATCH_EVERY = 60  # giây giữa hai lượt xem lại PR
 FINAL = ("approved", "already", "denied", "gone")  # kết quả cuối: gỡ nút. cao_down/cao_error: giữ nút để bấm lại
-NOT_HEARD = "Lần bấm này đến lúc máy chưa nghe. Bấm lại nếu bạn vẫn muốn gộp."
 RECEIVED = {"m": "Đang xem lại PR rồi mới gộp, có thể mất một phút. Kết quả ở tin sau.",
             "x": "Đã nhận. Kết quả ở tin sau."}
 KEEP = ("busy", "stale", "error")   # lần bấm Gộp/Không gộp chưa làm gì: để nguyên nút
@@ -126,20 +125,15 @@ def _find(ref: str) -> dict | None:
     return next((c for c in gateway.merge_candidates(gateway._now()) if c["ref"] == ref), None)
 
 
-def _late(ref: str) -> tuple[str, dict]:
-    """Kết quả của một lần bấm Gộp đến muộn: PR đã xong hay đang gộp thì nói vậy (approver có thể đã chết giữa lúc gộp
-    và lúc báo), không thì mời bấm lại. Chỉ đọc bản ghi, và không đọc được thì vẫn phải trả lời."""
+def _late(ref: str, otherwise: str) -> tuple[str, dict]:
+    """Câu trả lời cho một lần bấm không làm gì (đến muộn, hay máy gặp lỗi): PR đã xong hay đang gộp dở thì nói vậy
+    (approver có thể đã chết giữa lúc gộp và lúc báo), không thì `otherwise`. Chỉ đọc bản ghi, và không đọc được thì vẫn
+    phải trả lời."""
     try:
-        out, rec = merge.past(gateway.MERGES, ref)
+        rec = merge.load(gateway.MERGES, ref) or {}
     except Exception:  # noqa: BLE001
-        out = None
-    return (out, rec) if out else ("stale", {})
-
-
-def _result(out: str, rec: dict) -> str:
-    return {"stale": NOT_HEARD,
-            "error": "Máy gặp lỗi khi xử lý lần bấm này, lần bấm này không gộp gì. Bấm lại sau."}.get(out) \
-        or merge.press_text(out, rec)
+        rec = {}
+    return (rec and merge._past(rec)) or otherwise, rec
 
 
 def handle(update: dict, conf: dict, *, api=telegram.api, until: float = -math.inf) -> None:
@@ -171,21 +165,22 @@ def handle(update: dict, conf: dict, *, api=telegram.api, until: float = -math.i
             _say(conf, text, api)
         return
     # trả lời trước mọi việc lâu: nút quay tới khi có trả lời, và Telegram bỏ câu trả lời tới muộn (nên lần bấm cũ còn
-    # được báo bằng một tin). Hộp thoại nhận nhiều nhất 200 ký tự
-    toast |= ({"text": merge._short(_result(*_late(ref)), 200), "show_alert": True}
+    # được báo bằng một tin)
+    toast |= ({"text": merge._short(merge.press_text(*_late(ref, "stale")), merge.POPUP), "show_alert": True}
               if kind == "m" and _boot() > until else {"text": RECEIVED[kind]})
     _call(conf, "answerCallbackQuery", toast, api)
     rec: dict = {}
     try:
         if kind == "m" and _boot() > until:     # xét lại: máy có thể đã ngủ trong lúc trả lời
-            out, rec = _late(ref)
+            out, rec = _late(ref, "stale")
         elif kind == "m":
             out, rec = merge.press(ref, _find, root=gateway.MERGES, now=gateway._now)
         else:
             out = merge.decline(ref, root=gateway.MERGES, now=gateway._now())
             rec = merge.load(gateway.MERGES, ref) or {}
     except Exception as e:  # noqa: BLE001 — `press` chỉ ném trước khi giành bản ghi: lần bấm này không gộp gì
-        out, rec = "error", {"cause": type(e).__name__}
+        out, rec = _late(ref, "error")
+        rec = {**rec, "cause": type(e).__name__}
     try:
         gateway._audit("merge@telegram" if kind == "m" else "decline_merge@telegram",
                        {"ref": ref, **{k: rec[k] for k in ("run_id", "repo", "number", "detail", "cause") if k in rec},
@@ -193,7 +188,7 @@ def handle(update: dict, conf: dict, *, api=telegram.api, until: float = -math.i
                        t0, None if out in ("merged", "already", "declined") else out)
     finally:        # sổ kiểm toán hỏng thì Linh vẫn phải biết đã gộp hay chưa
         # nói trước, gỡ nút sau: tin không tới được thì nút còn đó, và bấm lại được trả lời PR đang ở đâu
-        if not _say_for_sure(conf, _result(out, rec), api):
+        if not _say_for_sure(conf, merge.press_text(out, rec), api):
             gateway._audit("merge_reply", {"ref": ref, "result": out}, t0, "not sent")
         elif out not in KEEP:
             _drop_buttons(conf, msg, api)
@@ -252,8 +247,8 @@ def main(*, api=telegram.api, sleep: Callable[[float], object] = time.sleep) -> 
                 continue
             # mọi lần bấm trong trang này tới sau `heard` cũ: một hạn cho cả lúc chờ, lúc xử update trước và lúc trả lời
             at, until = _boot(), -math.inf if heard is None else heard + STALE
-            # trang đầy: còn update chưa nhận; đọc muộn (máy ngủ): câu trả lời nói về lúc trước khi ngủ
-            heard = at if len(got) < PAGE and at - sent <= WAIT else None
+            # trang đầy: còn update chưa nhận; tới muộn hơn lúc đã xin chờ (máy ngủ): nói về hàng chờ của trước đó
+            heard = at if len(got) < PAGE and at - sent <= wait + (WAIT - POLL) else None
             for u in got:
                 if not (isinstance(u, dict) and _int(u.get("update_id")) is not None):
                     continue

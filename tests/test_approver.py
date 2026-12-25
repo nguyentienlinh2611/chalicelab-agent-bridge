@@ -626,7 +626,8 @@ def test_goal_is_not_in_the_audit_log(state, clock):
 
 # ---------------------------------------------------------------- nút Gộp và Không gộp
 
-NOT_HEARD = "Lần bấm này đến lúc máy chưa nghe. Bấm lại nếu bạn vẫn muốn gộp."
+LATE = "tôi xử lý lần bấm này quá muộn nên lần bấm này không gộp gì. Bấm lại nếu bạn vẫn muốn gộp."
+NOT_HEARD = f"PR #7 của n: {LATE}"
 MERGED_TEXT = f"Đã gộp PR #7 của n vào main. Commit đã soát {H[:10]}, commit gộp {MERGE_SHA[:10]}."
 STEPS = ["answerCallbackQuery", "sendMessage", "editMessageReplyMarkup"]     # kết quả trước, gỡ nút sau
 
@@ -799,7 +800,7 @@ def test_a_broken_configuration_is_answered_and_merges_nothing(pull, monkeypatch
     before = pull.record()
     pull.press()
     assert pull.methods() == ["answerCallbackQuery", "sendMessage"] and pull.record() == before     # nút còn nguyên
-    assert pull.said() == ["Máy gặp lỗi khi xử lý lần bấm này, lần bấm này không gộp gì. Bấm lại sau."]
+    assert pull.said() == ["PR #7 của n: máy gặp lỗi khi xử lý lần bấm này, lần bấm này không gộp gì. Bấm lại sau."]
     assert [(a["result"], a["cause"], e) for a, _, e in pull.lines("merge@telegram")] == [
         ("error", "JSONDecodeError", "error")]
 
@@ -848,7 +849,19 @@ def test_a_merge_press_without_a_deadline_is_stale(pull):
 WHERE = [({"state": "merged", "merged_sha": MERGE_SHA}, "đã gộp.", "already"),
          ({"state": "closed", "merged_sha": MERGE_SHA}, "đã gộp trên GitHub.", "already"),
          ({"state": "declined"}, "bạn đã chọn không gộp.", "gone"),
-         ({"state": "merging", "merging_at": 1.0}, "đang được gộp từ một lần bấm trước. Tôi sẽ báo kết quả.", "busy")]
+         ({"state": "merging", "merging_at": 1.0}, "đang có một lần bấm Gộp trước chưa xong.", "busy")]
+
+
+@pytest.mark.parametrize("fields, said, result", WHERE)
+def test_an_error_on_a_settled_pull_request_says_where_it_is(pull, monkeypatch, fields, said, result):
+    """Máy gặp lỗi lúc xử lần bấm mà PR đã gộp rồi: "không gộp gì" sẽ bị đọc là PR chưa gộp."""
+    monkeypatch.setattr(gateway, "merge_candidates", lambda now: json.loads("{chữ-của-lỗi"))
+    with runs.lock(gateway.MERGES):
+        runs._write(gateway.MERGES / f"{pull.ref}.json", rec := pull.record() | fields)
+    pull.press()
+    assert said in pull.said()[0] and "máy gặp lỗi" not in pull.said()[0] and pull.record() == rec
+    assert ("editMessageReplyMarkup" in pull.methods()) is (result != "busy")
+    assert [(a["result"], a["cause"]) for a, _, _ in pull.lines("merge@telegram")] == [(result, "JSONDecodeError")]
 
 
 @pytest.mark.parametrize("fields, said, result", WHERE)
@@ -886,12 +899,12 @@ def test_a_stale_press_that_can_still_merge_asks_to_press_again(pull, fields):
 def test_a_stale_press_is_answered_when_the_record_cannot_be_read(pull, monkeypatch):
     monkeypatch.setattr(merge, "load", lambda *a: (_ for _ in ()).throw(OSError("/đường/dẫn")))
     pull.press(until=-math.inf)
-    assert pull.log[0][1]["text"] == NOT_HEARD and pull.said() == [NOT_HEARD]
+    assert pull.log[0][1]["text"] == f"PR này: {LATE}" and pull.said() == [f"PR này: {LATE}"]
 
 
-@pytest.mark.parametrize("fields, said, result", WHERE)
-@pytest.mark.parametrize("name, whole", [("r" * 100, True), ("r" * 300, False)])    # 100: tên repo dài nhất GitHub cho
-def test_the_stale_answer_fits_the_popup(pull, name, whole, fields, said, result):
+@pytest.mark.parametrize("fields, said, result", [*WHERE, ({"state": "offered"}, "quá muộn", "stale")])
+@pytest.mark.parametrize("name", ["chalicelab-market-lake", "r" * 100, "r" * 300])      # 100: tên dài nhất GitHub cho
+def test_the_stale_answer_fits_the_popup(pull, name, fields, said, result):
     """Quá 200 ký tự thì Telegram từ chối cả câu trả lời; tin gửi kèm vẫn đủ chữ."""
     c = cand_(name=name)
     merge.tick([c], root=gateway.MERGES, now=1.0, offer=lambda r, t: True, say=lambda t: True)
@@ -899,9 +912,10 @@ def test_the_stale_answer_fits_the_popup(pull, name, whole, fields, said, result
         runs._write(gateway.MERGES / f"{c['ref']}.json", merge.load(gateway.MERGES, c["ref"]) | fields)
     pull.log.clear()
     approver.handle(press(c["ref"], "m"), CONF, api=pull.bot)
-    toast = pull.log[0][1]["text"]
-    assert len(toast.encode("utf-16-le")) // 2 <= 200 and said in pull.said()[0]
-    assert (toast == pull.said()[0]) is whole
+    toast, sent = pull.log[0][1]["text"], pull.said()[0]
+    assert telegram._units(toast) <= 200 and said in sent
+    assert (toast == sent) is (telegram._units(sent) <= 200) is (len(name) < 100 or len(name) == 100 and result in (
+        "already", "gone"))
 
 
 def test_a_sleep_while_answering_does_not_stop_a_decline(pull):
@@ -988,6 +1002,9 @@ FULL = [{"update_id": 0, "message": {"message_id": 1, "from": {"id": 7}, "text":
     ([(0, []), (60, [])], 0, True), ([(0, []), (61, [])], 0, False), ([(0, []), (600, [])], 0, False),
     ([(0, FULL)], 0, False), ([(0, FULL), (0, FULL)], 0, False), ([(0, []), (0, FULL)], 0, False),
     ([(0, FULL[:99])], 0, True), ([(0, FULL), (0, [])], 50, True),
+    # lần hỏi xin chờ ngắn hơn thì hạn của câu trả lời cũng ngắn hơn: thời gian đã xin, cộng 10 giây
+    ([(10, [])], 0, True), ([(11, [])], 0, False),
+    ([(0, []), (60, DOWN), (55, [])], 0, True), ([(0, []), (60, DOWN), (56, [])], 0, False),
     # câu trả lời không phải danh sách không nói hàng chờ đang rỗng: như một lần hỏi hỏng
     ([(0, {})], 0, False), ([(0, None), (0, "x")], 0, False), ([(0, []), (50, {}), (50, None)], 20, False),
     ([(0, []), (50, {})], 60, True)])
@@ -1001,7 +1018,7 @@ def test_press_after_a_gap_is_not_executed(enrolled, pull, before, seconds, merg
             ("sendMessage", {"chat_id": 4242, "text": NOT_HEARD})]
         assert pull.record() == record
         assert [(a, e) for a, _, e in pull.lines("merge@telegram")] == [
-            ({"ref": pull.ref, "result": "stale"}, "stale")]
+            ({"ref": pull.ref, "run_id": "r", "repo": "quant", "number": 7, "result": "stale"}, "stale")]
 
 
 def test_pressing_again_after_a_stale_press_merges(enrolled, pull):
@@ -1022,6 +1039,12 @@ def test_old_presses_of_the_other_buttons_still_work(enrolled, state, pull):
 def test_first_poll_does_not_wait(enrolled, pull):
     """Lần đầu chỉ để lấy các lần bấm dồn lại: chờ 50 giây ở đó là coi lần bấm mới tới trong lúc chờ là cũ."""
     assert listen(pull, (0, []), (50, []), (50, [])) == [0, 50, 50, 50]
+
+
+def test_after_a_late_answer_the_next_poll_does_not_wait_and_the_one_after_does(enrolled, pull):
+    """Câu trả lời tới muộn không nói hàng chờ đang rỗng: hỏi lại ngay một lần, rồi chờ như thường, không hỏi dồn."""
+    assert listen(pull, (0, []), (61, []), (1, []), (50, [])) == [0, 50, 0, 50, 50]
+    assert listen(pull, (11, []), (1, []), (50, [])) == [0, 0, 50, 50]
 
 
 def test_a_slow_press_does_not_make_the_next_one_stale(enrolled, pull):

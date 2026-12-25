@@ -465,25 +465,26 @@ workspace, và thêm khối `merge` có đúng hai khoá cho mỗi repo được
                            "merge": {"never": ["deploy/*", "*.sql"], "ci": true}}}
 ```
 
-- `never` (bắt buộc, được để `[]`): mẫu đường dẫn mà nút không được gộp. Một mẫu còn cấm mọi thứ bên trong đường dẫn
-  mà nó khớp, nên tên một thư mục (`deploy`) là cấm cả thư mục đó; viết `deploy/*` cũng được. `*` khớp cả `/`. So khớp
-  phân biệt chữ hoa chữ thường, và xét cả tên cũ của tệp đổi tên. Tối đa 100 mẫu; mẫu không được rỗng, không có khoảng
-  trắng ở hai đầu, không bắt đầu bằng `/` hay `./`, không kết bằng `/`.
+- `never` (bắt buộc, được để `[]`): mẫu đường dẫn mà nút không được gộp. Mẫu được so với cả đường dẫn tính từ gốc repo,
+  và còn cấm mọi thứ bên trong đường dẫn mà nó khớp: `deploy` là cấm cả thư mục `deploy` ở gốc repo (viết `deploy/*`
+  cũng được). Thư mục nằm sâu hơn thì viết đủ đường dẫn (`src/orders`) hay `*/orders`. `*` khớp cả `/`. So khớp phân
+  biệt chữ hoa chữ thường, và xét cả tên cũ của tệp đổi tên. Tối đa 100 mẫu; mẫu không được rỗng, không có khoảng trắng
+  ở hai đầu, không bắt đầu bằng `/` hay `./`, không kết bằng `/`.
 - `.github/*` luôn bị cấm, không cần khai.
 - `ci` (bắt buộc): `true` nghĩa là PR không có phép kiểm CI nào thì không có nút. `false` nghĩa là không có phép kiểm
   cũng được; phép kiểm nào có mà hỏng hay chưa xong thì vẫn chặn.
 - Workspace ở mức `merge` cần ít nhất một repo có khối `merge`. Repo không có khối đó vẫn có PR, bạn gộp trên GitHub.
 - Khối sai là lỗi ở mọi mức: workspace đó không tạo được run, không nút nào dùng được, và gateway không khởi động lại
   được tới khi sửa. Nếu tệp thành sai khi gateway đang chạy, các nút ngừng dùng được mà không có tin nào báo; bấm nút cũ
-  thì được trả lời là chưa gộp.
+  thì không gộp gì.
 
 Sửa tệp có hiệu lực ở lần xem hay lần bấm kế tiếp, không cần khởi động lại gì. Tin duyệt của run mức `merge` nêu repo
 nào có nút và repo nào không.
 
 **Vì sao chưa có nút.** Cầu nối xem mỗi PR khoảng một phút một lần, và mười phút một lần khi không còn gì mới để báo.
-Một lý do đứng liên tục đủ lâu như cột cuối thì bạn nhận một tin Telegram, mỗi lý do một lần cho mỗi run và
-commit (lượt nối tiếp trên cùng commit thì được báo lại). Cùng các
-mã này nằm ở `result.merge.<repo>.waiting_for` mà ChatGPT đọc được.
+Một lý do đứng liên tục đủ lâu như cột cuối thì bạn nhận một tin Telegram, mỗi lý do một lần cho mỗi run, commit và PR.
+Lượt nối tiếp trên cùng commit thì được báo lại, và `unreadable` có thể được báo lại sau một lần bấm chưa biết kết quả.
+Cùng các mã này nằm ở `result.merge.<repo>.waiting_for` mà ChatGPT đọc được.
 
 | Mã | Nghĩa là | Báo sau |
 |---|---|---|
@@ -506,8 +507,8 @@ mã này nằm ở `result.merge.<repo>.waiting_for` mà ChatGPT đọc được
 
 **Cầu nối ghi gì lên GitHub.** Đúng hai việc, bằng đăng nhập `gh` của bạn; mọi lời gọi khác chỉ đọc:
 
-1. Bình luận `@codex review`, khi sau 3 phút Codex chưa để lại gì cho commit đó; nhiều nhất một lần cho mỗi run và
-   commit. Lời gọi hỏng thì không gọi lại.
+1. Bình luận `@codex review`, khi sau 3 phút Codex chưa để lại gì cho commit đó; nhiều nhất một lần cho mỗi run, commit
+   và PR. Lời gọi hỏng thì không gọi lại.
 2. Gộp một PR ở đúng một commit, sau khi bạn bấm.
 
 **Giờ giao dịch được viết cứng trong mã cho đúng một tên repo.** Repo có tên trên GitHub là `chalicelab-trading` không
@@ -520,26 +521,30 @@ thư mục `source`; đổi giờ hay đổi tên repo thì phải sửa `src/ag
 - **Gộp**: bạn thấy thông báo "Đang xem lại PR rồi mới gộp", cầu nối kiểm lại mọi luật rồi gộp. Tin sau nói đã gộp (kèm
   commit đã soát và commit gộp) hoặc vì sao không. Bị một luật hay GitHub từ chối thì nút được gỡ, và nút mới được gửi
   khi đủ điều kiện.
-- Khi GitHub không cho biết đã gộp hay chưa, tin trả lời nói đúng như vậy và cầu nối xem lại, rồi báo bạn là đã gộp hay
-  không gộp được. Sau lần bấm 30 phút mà vẫn không đọc được GitHub thì bạn được báo một lần là vẫn chưa biết.
-- Nút chỉ được gỡ sau khi đã gửi được tin kết quả. Không gửi được (thử ba lần) thì nút còn đó, và bấm lại thì được trả
-  lời PR đang ở đâu; không có gì bị gộp hai lần.
-- Lần bấm là cho đúng số PR nêu trong tin. Khi một PR khác từ cùng nhánh, cùng commit đã thay nó thì không gộp gì, và PR
-  mới có tin riêng.
+- Khi GitHub không cho biết đã gộp hay chưa, tin trả lời nói đúng như vậy và cầu nối xem lại chừng nào còn theo dõi PR
+  đó, rồi báo bạn là đã gộp hay không gộp được. Sau lần bấm 30 phút mà vẫn không đọc được GitHub thì bạn được báo một
+  lần là vẫn chưa biết. Đã báo là không gộp được mà về sau GitHub mới gộp xong thì bạn được báo là đã gộp.
+- Nút chỉ được gỡ sau khi đã gửi được tin kết quả. Không gửi được (thử ba lần) thì nút còn đó. Bấm lại là một lần bấm
+  mới: PR đã gộp, đã chọn không gộp, hay lần bấm trước chưa có kết quả thì bạn chỉ được báo như vậy; còn lại thì mọi
+  luật được kiểm lại, và đạt hết thì gộp.
+- Lần bấm là cho đúng số PR nêu trong tin. Khi một PR khác từ cùng nhánh, cùng commit đã thay nó mà cầu nối chưa thấy
+  thì không gộp gì. Khi cầu nối đã thấy thì PR mới có tin riêng lúc đạt mọi luật, và nút cũ, nếu còn đó, cũng là cho PR
+  mới: vẫn commit đó, vào `main`.
 - **Không gộp**: commit này không có nút nữa. PR vẫn mở. Commit mới thì có nút mới.
 - Lần bấm **Gộp** chỉ được bắt đầu trong hai phút kể từ lần cuối cầu nối biết không còn lần bấm nào đang chờ. Muộn hơn
   (approver tắt, máy ngủ hay mất mạng, hay còn bận một lần bấm trước) thì không được thực hiện và bạn được mời bấm lại;
-  PR đã gộp, đã chọn không gộp hay đang được gộp thì câu trả lời nói đúng như vậy. Lần bấm muộn của **Không gộp** và của
-  nút Duyệt, Từ chối thì vẫn có tác dụng.
+  PR đã gộp, đã chọn không gộp, hay lần bấm trước chưa có kết quả thì câu trả lời nói đúng như vậy. Lần bấm muộn của
+  **Không gộp** và của nút Duyệt, Từ chối thì vẫn có tác dụng.
 - Mỗi nút là cho đúng một commit. Nút không làm gì khi lượt run mới nhất của công việc chưa kết thúc ở `approved` (còn
   đang chạy, hay kết thúc kiểu khác), hoặc sau khi lượt đó đã đổi commit. Khi một lượt sau được duyệt với đúng commit cũ
   thì nút cũ, nếu còn đó, dùng lại được: lần bấm kiểm lại mọi luật, và chỉ tính câu trả lời của Codex mới hơn lượt đó.
 - PR được theo dõi 7 ngày kể từ lúc lượt run mới nhất của công việc được chốt. Quá hạn đó, nút cũ không còn làm gì.
 - Lần bấm được trả lời "Nút … không còn hiệu lực" thì nút bị gỡ. Khi nguyên nhân hết (bạn sửa lại cấu hình, hay một
   lượt sau được duyệt với đúng commit cũ) thì nút mới được gửi khi đủ điều kiện.
-- PR bạn tự gộp hay đóng trên GitHub được ghi lại, không có tin nào. PR đã đóng mà chưa gộp, khi được mở lại ở đúng
-  commit đó (hay có PR mới từ commit đó), thì cầu nối thấy trong khoảng mười phút và xét như mọi PR; bấm nút cũ của nó
-  cũng vậy.
+- PR bạn tự gộp hay đóng trên GitHub được ghi lại, không có tin nào. Trừ PR được gộp sau khi một lần bấm **Gộp** cho
+  commit đó đã bắt đầu mà không gộp được: khi ấy bạn được báo là đã gộp. PR đã đóng mà chưa gộp, khi được mở lại ở đúng
+  commit đó (hay có PR mới từ commit đó), thì cầu nối thấy trong khoảng mười phút và xét như mọi PR; bấm nút cũ của PR
+  được mở lại cũng vậy.
 - Gộp khi một run khác đang chạy vẫn được; run mức `branch` dùng chung repo đó khi chốt có thể báo ref trên origin đổi.
 
 **Nối tiếp khi Codex góp ý hay CI đỏ.** Khi nút bị giữ vì `codex_findings` hay `ci_failed`, `get_workflow_result` của

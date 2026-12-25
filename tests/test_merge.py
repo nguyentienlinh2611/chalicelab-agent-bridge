@@ -501,7 +501,7 @@ def without(d: dict, key: str) -> dict:
     {"pr": api_pr(mergeable_state=None)}, {"pr": api_pr(changed_files=True)}, {"pr": api_pr(title=None)},
     {"pr": api_pr(html_url="javascript:x")}, {"pr": api_pr(head={"ref": "agent/r", "sha": H})},
     {"pr": api_pr(head={"ref": "agent/r", "sha": "x", "repo": None})},
-    {"pr": merged_pr() | {"merge_commit_sha": None}},
+    {"pr": merged_pr() | {"merge_commit_sha": None}}, {"pr": merged_pr() | {"state": "open"}},
     {"raw": {"files": '{"message": "x"}'}}, {"files": [{"filename": 3, "status": "modified"}]}, {"files": [{}]},
     {"files": [{"filename": "a", "status": "modified", "previous_filename": 3}]},
     {"files": [{"filename": "docs/x.py", "status": "renamed"}]},
@@ -724,7 +724,8 @@ def desk(tmp_path, monkeypatch):
     """`tick` với GitHub và Telegram giả: `facts` theo tên repo (dict, lỗi để ném, hay hàm), mọi việc `tick` làm ra
     được ghi lại. Mỗi lời gọi ra ngoài thử giành khoá của bản ghi: đang giữ khoá lúc gọi mạng thì hỏng."""
     d = SimpleNamespace(root=tmp_path / "merges", facts={}, reads=[], offers=[], notes=[], pings=[], audits=[], naps=[],
-                        now=NIGHT, offer_ok=True, say_ok=True, ping_ok=True, during=lambda what: None)
+                        now=NIGHT, offer_ok=True, say_ok=True, ping_ok=True, during=lambda what: None, pulls={},
+                        asked=[])
 
     def outside(what):
         fd = os.open(d.root / ".lock", os.O_RDWR)
@@ -741,6 +742,15 @@ def desk(tmp_path, monkeypatch):
         if isinstance(f, Exception):
             raise f
         return copy.deepcopy(f)
+
+    def pr_now(cand, number, gh, env):
+        """Một PR đọc thẳng theo số: `pulls[number]`, không khai thì PR trong `facts` nếu đúng số đó."""
+        outside("pr")
+        d.asked.append(number)
+        pr = d.pulls.get(number) or d.facts.get(cand["name"], facts_(cand["name"])).get("pr")
+        if pr is None or pr["number"] != number:
+            raise finalize.GhTimeout
+        return copy.deepcopy(pr)
 
     def ping(cand, number, *, gh=None):
         outside("ping")
@@ -773,6 +783,7 @@ def desk(tmp_path, monkeypatch):
     # đồng hồ máy chỉ chạy khi test đổi `d.now`, kể cả giữa một lượt (trong `during`)
     monkeypatch.setattr(merge, "clock", SimpleNamespace(time=lambda: d.now, monotonic=lambda: d.now, sleep=sleep))
     monkeypatch.setattr(merge, "read", read)
+    monkeypatch.setattr(merge, "_pr_now", pr_now)
     monkeypatch.setattr(merge, "ping_codex", ping)
     monkeypatch.setattr(merge, "merge_pr", lambda *a, **kw: pytest.fail("tick không bao giờ gọi API gộp"))
     d.tick, d.outside = tick, outside
@@ -959,8 +970,8 @@ def test_still_open_reads_each_pull_request_once(tmp_path, monkeypatch):
                                                                             "repos/o/trading/pulls/8")]
 
 
-@pytest.mark.parametrize("pr", [merged_pr(), merged_pr(OTHER), api_pr(state="closed"), merged_pr() | {"state": "open"}],
-                         ids=["merged", "merged at another commit", "closed", "merged and open"])
+@pytest.mark.parametrize("pr", [merged_pr(), merged_pr(OTHER), api_pr(state="closed")],
+                         ids=["merged", "merged at another commit", "closed"])
 def test_a_merged_or_closed_pull_request_is_not_open(tmp_path, monkeypatch, pr):
     records = [rec_("quant", 7) | {"owner": "o"}, rec_("trading", 7) | {"owner": "o"}]
     names, _ = asked(tmp_path, monkeypatch, *records, per={"quant": {"pr": pr}, "trading": {"pr": api_pr()}})
@@ -968,8 +979,9 @@ def test_a_merged_or_closed_pull_request_is_not_open(tmp_path, monkeypatch, pr):
 
 
 @pytest.mark.parametrize("number, kw", [(7, {"fail": ["pr"]}), (7, {"raw": {"pr": "{"}}), (8, {"pr": api_pr()}),
-                                        (7, {"pr": api_pr() | {"state": "?"}})],
-                         ids=["gh fails", "not json", "another number", "strange state"])
+                                        (7, {"pr": api_pr() | {"state": "?"}}),
+                                        (7, {"pr": merged_pr() | {"state": "open"}})],
+                         ids=["gh fails", "not json", "another number", "strange state", "merged and open"])
 def test_a_pull_request_that_cannot_be_read_is_never_open(tmp_path, monkeypatch, number, kw):
     """Một PR không đọc được thì cả câu trả lời là không biết, kể cả khi PR kia đọc được."""
     good = rec_("trading", 7) | {"owner": "o"}
@@ -1159,7 +1171,7 @@ def test_offer_names_the_repositories_without_a_button(desk):
 
 
 @pytest.mark.parametrize("fields, said", [
-    ({"state": "merged", "merged_sha": MERGE_SHA}, "đã gộp."), ({"state": "merging"}, "đang gộp."),
+    ({"state": "merged", "merged_sha": MERGE_SHA}, "đã gộp."), ({"state": "merging"}, "đã bấm Gộp, chưa biết kết quả."),
     ({"state": "closed", "merged_sha": MERGE_SHA}, "đã gộp trên GitHub."), ({"state": "closed"}, "đã đóng, không gộp."),
     ({"state": "declined"}, "bạn đã chọn không gộp."), ({"state": "offered"}, "đã có nút Gộp ở tin riêng.")])
 def test_offer_says_where_a_finished_sibling_is(desk, fields, said):
@@ -1174,7 +1186,7 @@ def test_offer_when_a_sibling_could_not_be_looked_at(desk):
     a, b = cand_(name="a"), cand_(name="b")
     desk.facts["b"] = RuntimeError("x")
     desk.tick(a, b)
-    assert "- b: chưa xem được." in desk.offers[0][1].splitlines()
+    assert "- b: đang chờ lượt xem kế tiếp." in desk.offers[0][1].splitlines()
 
 
 @pytest.mark.parametrize("damage", [lambda p: p.unlink(), lambda p: p.write_text("{")])
@@ -1183,7 +1195,8 @@ def test_offer_names_a_sibling_whose_record_is_gone(desk, damage):
     a, b = cand_(name="a"), cand_(name="b")
     desk.during = lambda what: damage(desk.root / f"{b['ref']}.json") if desk.reads == ["b"] else None
     desk.tick(b, a)
-    assert [r for r, _ in desk.offers] == [a["ref"]] and "- b: chưa xem được." in desk.offers[0][1].splitlines()
+    assert [r for r, _ in desk.offers] == [a["ref"]]
+    assert "- b: đang chờ lượt xem kế tiếp." in desk.offers[0][1].splitlines()
 
 
 def test_offer_names_a_sibling_without_its_path_list(desk):
@@ -1381,7 +1394,8 @@ def test_merged_or_closed_on_github(desk, before, pr, sha, opened):
 
 
 STILL_CLOSED = [facts_(pr={"state": "closed"}, prs_open=0), {"error": "mạng"}, GONE | {"pr": None},
-                facts_(pr={"head_sha": OTHER}), facts_(prs_open=2) | {"pr": None}]
+                facts_(pr={"head_sha": OTHER}), facts_(pr={"number": 8, "head_sha": OTHER}),
+                facts_(prs_open=2) | {"pr": None}]
 
 
 def test_a_pull_request_opened_again_at_the_same_commit_gets_a_button(desk):
@@ -1391,7 +1405,7 @@ def test_a_pull_request_opened_again_at_the_same_commit_gets_a_button(desk):
     for facts in STILL_CLOSED:
         desk.facts["n"] = facts
         rec = desk.tick(after=600)
-        assert (rec["state"], rec["why"], rec["next_at"]) == ("closed", {}, desk.now + 600)
+        assert (rec["state"], rec["number"], rec["why"], rec["next_at"]) == ("closed", 7, {}, desk.now + 600)
     seen = len(desk.reads)
     desk.facts["n"] = facts_(codex="findings", pr={"number": 8})
     assert desk.tick(after=599)["state"] == "closed" and len(desk.reads) == seen        # xem thưa
@@ -1431,7 +1445,7 @@ def test_stuck_merging_is_resolved_by_reading(desk):
     desk.reads.clear()
     assert desk.tick(after=60) == rec and desk.tick(after=60) == rec and desk.reads == []
     desk.facts["n"] = {"error": "mạng"}
-    assert desk.tick(after=1) == rec and desk.reads == ["n"]         # chưa biết đã gộp chưa: để yên
+    assert desk.tick(after=1) == rec and desk.asked == [7]              # chưa biết đã gộp chưa: để yên
     desk.facts["n"] = facts_(pr=MERGED, prs_open=0)
     desk.say_ok = False
     assert desk.tick()["state"] == "merging"                            # chưa báo được Linh: lượt sau thử lại
@@ -1439,10 +1453,11 @@ def test_stuck_merging_is_resolved_by_reading(desk):
     rec = desk.tick()
     assert (rec["state"], rec["merged_sha"]) == ("merged", MERGE_SHA)
     assert desk.notes == [f"Đã gộp PR #7 của n vào main. Commit đã soát {H[:10]}, commit gộp {MERGE_SHA[:10]}."]
+    assert desk.reads == []                                             # chỉ đọc đúng PR đã bấm
 
 
 @pytest.mark.parametrize("facts, state", [
-    (facts_(), "waiting"), (facts_(ci={"state": "unknown", "failed": []}), "waiting"), (GONE | {"pr": None}, "waiting"),
+    (facts_(), "waiting"), (facts_(ci={"state": "unknown", "failed": []}), "waiting"),
     (facts_(pr={"state": "closed"}, prs_open=0), "closed")])
 def test_stuck_merging_that_did_not_merge(desk, facts, state):
     desk.tick()
@@ -1464,7 +1479,7 @@ NOT_MERGED = f"Lần bấm Gộp trước không gộp được PR #7 của n �
 
 @pytest.mark.parametrize("facts, state, more", [
     (facts_(), "waiting", TOLD_AGAIN), (facts_(codex="findings"), "waiting", TOLD_AGAIN),
-    (GONE | {"pr": None}, "waiting", TOLD_AGAIN), (facts_(pr={"head_sha": OTHER}), "waiting", TOLD_AGAIN),
+    (facts_(pr={"head_sha": OTHER}), "waiting", TOLD_AGAIN),
     (facts_(pr={"state": "closed"}, prs_open=0), "closed", "PR đã đóng."),
     (facts_(pr=MERGED | {"head_sha": OTHER}), "waiting", "PR đã được gộp ở một commit khác.")])
 def test_a_press_that_did_not_merge_is_told_once(desk, facts, state, more):
@@ -1534,17 +1549,81 @@ def test_a_long_unreadable_after_a_press_is_told_again(desk):
     assert desk.notes[3:] == [UNSURE]
 
 
-@pytest.mark.parametrize("facts", [facts_(pr={"number": 8, "head_sha": OTHER}), facts_(prs_open=2) | {"pr": None}])
-def test_another_open_pull_request_does_not_speak_for_the_pressed_one(desk, monkeypatch, facts):
+DONE_7 = f"Đã gộp PR #7 của n vào main. Commit đã soát {H[:10]}, commit gộp {MERGE_SHA[:10]}."
+
+
+@pytest.mark.parametrize("facts", [
+    facts_(pr={"number": 8}), facts_(pr={"number": 8, "head_sha": OTHER}), facts_(prs_open=2) | {"pr": None}])
+def test_another_open_pull_request_does_not_speak_for_the_pressed_one(desk, facts):
     """PR đã bấm (#7) đã gộp, rồi có PR khác từ cùng nhánh: đọc thẳng #7, không nói nó chưa gộp."""
-    rec, asked = stuck(desk), []
+    rec = stuck(desk)
+    desk.reads.clear()
     desk.facts["n"] = facts
-    monkeypatch.setattr(merge, "_pr_now", lambda cand, number, gh, env: asked.append(number) or 1 / 0)
-    assert desk.tick(after=121) == rec and desk.notes == [] and asked == [7]
-    monkeypatch.setattr(merge, "_pr_now", lambda cand, number, gh, env: facts_(pr=MERGED)["pr"])
+    assert desk.tick(after=121) == rec and desk.notes == [] and desk.asked == [7]
+    desk.pulls[7] = facts_(pr=MERGED)["pr"]
     rec = desk.tick()
     assert (rec["state"], rec["number"], rec["merged_sha"]) == ("merged", 7, MERGE_SHA)
-    assert desk.notes == [f"Đã gộp PR #7 của n vào main. Commit đã soát {H[:10]}, commit gộp {MERGE_SHA[:10]}."]
+    assert desk.notes == [DONE_7] and desk.reads == []
+
+
+@pytest.mark.parametrize("comments", [{"fail": ["pr_comments"]}, {"pr_comments": [receipt(H, 100)] * 100}])
+@pytest.mark.parametrize("pr, said", [
+    (api_pr(), f"{NOT_MERGED} {TOLD_AGAIN}"), (api_pr(state="closed"), f"{NOT_MERGED} PR đã đóng."),
+    (merged_pr(OTHER), f"{NOT_MERGED} PR đã được gộp ở một commit khác."), (merged_pr(), DONE_7)])
+def test_a_stuck_press_is_judged_by_its_pull_request_alone(tmp_path, comments, pr, said):
+    """Bình luận không đọc được, hay đủ một trang, không nói gì về việc PR đã gộp hay chưa: một lời gọi, một câu."""
+    gh, root, c, notes = github(tmp_path, pr=pr, **comments), tmp_path / "merges", cand_(), []
+    with runs.lock(root):
+        rec = {"number": 7, "url": None, "state": "merging", "merging_at": NIGHT}
+        runs._write(root / f"{c['ref']}.json", merge._record(tmp_path / "other", c, NIGHT) | rec)
+    merge.tick([c], root=root, now=NIGHT + 121, offer=lambda r, t: pytest.fail("nút"), gh=gh.path,
+               say=lambda t: notes.append(t) or True)
+    assert notes == [said] and paths(gh) == [f"{BASE}/pulls/7"]
+
+
+@pytest.mark.parametrize("facts, state, said", [
+    (facts_(pr=MERGED, prs_open=0), "merged", DONE_7), (facts_(), "waiting", f"{NOT_MERGED} {TOLD_AGAIN}"),
+    (GONE | {"pr": None}, "waiting", f"{NOT_MERGED} {TOLD_AGAIN}"),
+    # PR đang mở không phải ở commit đã bấm: PR đã bấm có thể đã gộp trước khi nó được mở
+    (facts_(prs_open=2) | {"pr": None}, "merging", "vẫn chưa biết"),
+    (facts_(pr={"head_sha": OTHER}), "merging", "vẫn chưa biết"), ({"error": "mạng"}, "merging", "vẫn chưa biết")])
+def test_a_stuck_press_without_a_number_is_looked_up_by_branch(desk, facts, state, said):
+    stuck(desk, number=None, url=None)
+    desk.facts["n"] = facts
+    assert desk.tick(after=1800)["state"] == state and len(desk.notes) == 1 and desk.asked == []
+    assert said.replace("PR #7", "PR" if state == "waiting" else "PR #7") in desk.notes[0]
+
+
+@pytest.mark.parametrize("after", [60, 600])        # trước và sau khi nút mới được gửi
+def test_a_merge_that_github_finishes_late_is_told_once(button, after):
+    """Lệnh gộp quá hạn, lượt xem nói "không gộp được", rồi GitHub mới gộp xong: câu sau cùng Linh đọc phải đúng."""
+    d, button.answer = button.desk, ("unknown", "")
+    assert button.press()[0] == "unknown"
+    assert d.tick(button.cand, after=121)["state"] == "waiting" and "không gộp được PR #7" in d.notes[0]
+    if after == 600:
+        assert d.tick(button.cand)["state"] == "offered"
+    before = button.record()
+    d.facts[TRADING], d.say_ok = facts_(TRADING, pr=MERGED, prs_open=0), False
+    assert d.tick(button.cand, after=after) == d.tick(button.cand) == before        # chưa báo được: lượt sau nói lại
+    d.say_ok = True
+    rec = d.tick(button.cand)
+    assert (rec["state"], rec["merged_sha"], rec["number"]) == ("closed", MERGE_SHA, 7)
+    for _ in range(3):
+        d.tick(button.cand, after=600)
+    assert d.notes[1:] == [DONE_7.replace(" n ", f" {TRADING} ")] and len(button.merges) == 1
+    assert [(a["codes"], e) for t, a, e in d.audits if t == "merge_notice"][1:] == [
+        (["merged"], "not sent")] * 2 + [(["merged"], None)]
+
+
+@pytest.mark.parametrize("pr, notes", [(MERGED, 1), ({"state": "closed"}, 0)])
+def test_a_merge_by_hand_after_a_blocked_press_is_told(button, pr, notes):
+    """Linh bấm Gộp, bị chặn, rồi tự làm trên GitHub: đã gộp thì nói; chỉ đóng thì im như trước."""
+    d = button.desk
+    d.facts[TRADING] = facts_(TRADING, codex="findings")
+    assert button.press()[0] == "blocked"
+    d.facts[TRADING] = facts_(TRADING, pr=pr, prs_open=0)
+    assert d.tick(button.cand, after=600)["state"] == "closed"
+    assert [x.startswith("Đã gộp PR #7") for x in d.notes] == [True] * notes
 
 
 def test_poll_pace(desk):
@@ -1623,6 +1702,19 @@ def test_a_press_late_in_a_long_tick_is_not_stuck(desk):
     assert merge.load(desk.root, b["ref"])["state"] == "merged"
 
 
+def test_a_sleep_before_the_record_is_read_does_not_make_a_press_look_dead(desk, monkeypatch):
+    """Máy ngủ ngay trước lúc đọc bản ghi, Linh bấm khi máy vừa thức: lần bấm đó mới được vài giây."""
+    desk.tick()
+    real, pressed = merge._record, []
+
+    def record(root, cand, now):
+        desk.now += 3600
+        pressed.append(rewrite(desk, state="merging", merging_at=desk.now - 5))
+        return real(root, cand, now)
+    monkeypatch.setattr(merge, "_record", record)
+    assert desk.tick() == pressed[0] and desk.asked == [] and desk.notes == []
+
+
 def test_each_pull_request_is_judged_at_its_own_time(desk):
     """Xem PR trước lâu tới mức phiên giao dịch mở: PR sau không được xét bằng giờ đầu lượt."""
     slow, trading = cand_(name="slow"), cand_(name=TRADING, chain="khác")
@@ -1648,9 +1740,10 @@ def test_merging_from_a_clock_that_went_back_is_resolved(desk, ahead):
     assert desk.tick()["state"] == "merged"
 
 
-@pytest.mark.parametrize("press", [PRESS, {"why": {"ci_pending": ""}}])
+@pytest.mark.parametrize("press", [PRESS, {"why": {"ci_pending": ""}}, {"number": 8}, {"next_at": 1.0}])
 def test_a_press_between_the_look_and_the_offer_wins(desk, press):
-    """Mọi PR được xem rồi mới gửi nút: bản ghi có thể đã đổi trong lúc xem PR sau."""
+    """Mọi PR được xem rồi mới gửi nút: bản ghi có thể đã đổi trong lúc xem PR sau. Đổi gì cũng không gửi: chữ của tin
+    là của lần xem trước."""
     a, b = cand_(name="a"), cand_(name="b")
     desk.during = lambda what: rewrite(desk, a, **press) if len(desk.reads) == 1 and what == "read" else None
     desk.tick(a, b)
@@ -1867,12 +1960,32 @@ def test_press_does_not_merge_a_pull_request_the_message_did_not_name(button, fa
     out, rec = button.press()
     assert out == "refused" and button.merges == []
     saved = button.record()
-    assert (saved["state"], saved["number"], saved["why"]) == ("waiting", 8, {})
-    assert merge.press_text(out, rec) == (f"Không gộp được PR #8 của {TRADING}: nút này là của PR #7, còn PR đang mở "
-                                          f"là PR #8. {TOLD_AGAIN}")
+    assert (saved["state"], saved["number"], saved["why"]) == ("waiting", 7, {})       # lượt xem sẽ thấy số đã đổi
+    assert merge.press_text(out, rec) == (f"Không gộp được PR #7 của {TRADING}: PR đang mở từ nhánh đó nay là PR #8. "
+                                          f"{TOLD_AGAIN}")
     button.desk.facts[TRADING] = facts_(TRADING, pr={"number": 8})
     assert button.desk.tick(button.cand)["state"] == "offered" and "PR #8" in button.desk.offers[-1][1]
     assert button.press()[0] == "merged" and button.merges == [(H, 8)]
+
+
+@pytest.mark.parametrize("pressed", [False, True])
+def test_another_pull_request_starts_afresh(button, pressed):
+    """#7 bị thay bằng #8 ở cùng commit, trước hay sau một lần bấm: Codex chưa soát #8 và Linh chưa nghe gì về nó."""
+    d = button.desk
+    rewrite(d, button.cand, told=["codex_waiting"], since={"codex_waiting": NIGHT}, pinged_at=NIGHT)     # đều là của #7
+    d.facts[TRADING] = facts_(TRADING, pr={"number": 8}, **QUIET)
+    assert not pressed or button.press()[0] == "refused"
+    rec = d.tick(button.cand, after=600)
+    assert (rec["number"], rec["state"], rec["told"], rec["pinged_at"]) == (8, "waiting", [], None)
+    assert rec["since"] == {"codex_waiting": d.now} and rec["url"] == d.facts[TRADING]["pr"]["url"]
+    for _ in range(30):
+        d.tick(button.cand)
+    assert d.pings == [("r", 8)] and len(d.notes) == 1 and d.notes[0].startswith("PR #8 của ")
+    assert "Codex chưa soát xong" in d.notes[0]
+    d.facts[TRADING] = facts_(TRADING, pr={"number": 8})
+    for _ in range(3):
+        d.tick(button.cand, after=600)
+    assert [t.split(" của ")[0] for _, t in d.offers] == ["PR #7", "PR #8"] and button.merges == []
 
 
 def test_press_on_a_record_that_names_no_number_merges(button):
@@ -1880,6 +1993,13 @@ def test_press_on_a_record_that_names_no_number_merges(button):
     rewrite(button.desk, button.cand, state="waiting", number=None, url=None)
     out, rec = button.press()
     assert out == "merged" and button.merges == [(H, 7)] and rec["number"] == button.record()["number"] == 7
+
+
+def test_a_refusal_names_the_pull_request_even_when_the_record_does_not(button):
+    rewrite(button.desk, button.cand, state="waiting", number=None, url=None)
+    button.answer = ("refused", "GitHub trả 409")
+    assert merge.press_text(*button.press()).startswith(f"Không gộp được PR #7 của {TRADING}: GitHub trả 409.")
+    assert button.record()["number"] == 7
 
 
 DEAD = "không còn hiệu lực"
@@ -1891,7 +2011,10 @@ def test_press_without_a_candidate_reads_nothing(button):
     assert out == "gone" and rec == button.record() == before | {"state": "waiting", "next_at": None}
     assert button.desk.reads == button.merges == []
     text = merge.press_text(out, rec)
-    assert text.startswith(f"Nút của PR #7 của {TRADING} {DEAD}") and "tôi gửi nút mới" in text
+    assert text == (
+        f"Nút của PR #7 của {TRADING} {DEAD}: run đã có lượt mới, đã được dọn hay đã chốt quá 7 ngày, hoặc cấu hình "
+        "không còn cho gộp repo này bằng nút. Nút mới chỉ tới khi lượt mới được duyệt hay cấu hình cho gộp lại, và PR "
+        "đủ điều kiện; không thì bạn gộp trên GitHub.")
     assert merge.press_text("gone", {}).startswith(f"Nút của PR này {DEAD}")
     # cấu hình được sửa lại: lượt xem sau gửi nút mới, vì nút cũ đã bị gỡ
     assert button.desk.tick(cand, after=1)["state"] == "offered" and len(button.desk.offers) == 2
@@ -1907,7 +2030,7 @@ def test_gone_is_answered_even_when_it_cannot_be_written(button, monkeypatch, ca
 @pytest.mark.parametrize("fields, said", [
     ({"state": "declined"}, "bạn đã chọn không gộp."), ({"state": "merged", "merged_sha": MERGE_SHA}, "đã gộp."),
     ({"state": "closed", "merged_sha": MERGE_SHA}, "đã gộp trên GitHub."),
-    ({"state": "closed"}, "đã đóng, không gộp."), ({"state": "merging", "merging_at": NIGHT},
+    ({"state": "merging", "merging_at": NIGHT},
         "không biết đã gộp hay chưa, và tôi không tự xem lại PR này nữa. Bạn xem PR trên GitHub: "
         f"https://github.com/o/{TRADING}/pull/7")])
 def test_gone_says_what_the_record_knows(button, fields, said):
@@ -1918,7 +2041,8 @@ def test_gone_says_what_the_record_knows(button, fields, said):
     assert merge.press_text(out, got) == f"PR #7 của {TRADING}: {said}"
 
 
-@pytest.mark.parametrize("state, change", [("waiting", {}), ("offered", {"state": "waiting", "next_at": None})])
+@pytest.mark.parametrize("state, change", [("waiting", {}), ("offered", {"state": "waiting", "next_at": None}),
+                                           ("closed", {})])       # đóng mà chưa gộp: mở lại được, nên chưa xong
 def test_gone_for_an_open_record_says_the_button_is_dead(button, state, change):
     button.cand, rec = None, rewrite(button.desk, button.cand, state=state)
     assert DEAD in merge.press_text(*button.press()) and button.record() == rec | change
@@ -1997,8 +2121,9 @@ def test_a_sleep_while_finding_the_candidate_does_not_merge(button):
 @pytest.mark.parametrize("fields, want, said", [
     ({"state": "declined"}, "gone", "bạn đã chọn không gộp."), ({"state": "merged"}, "already", "đã gộp."),
     ({"state": "closed", "merged_sha": MERGE_SHA}, "already", "đã gộp trên GitHub."),
-    ({"state": "merging", "merging_at": NIGHT}, "busy", "đang được gộp"),
-    ({"state": "merging", "merging_at": NIGHT - 5000}, "busy", "đang được gộp")])       # kẹt: `tick` đọc lại rồi xử
+    ({"state": "merging", "merging_at": NIGHT}, "busy", "đang có một lần bấm Gộp trước chưa xong"),
+    # kẹt: `tick` đọc lại rồi xử
+    ({"state": "merging", "merging_at": NIGHT - 5000}, "busy", "đang có một lần bấm Gộp trước chưa xong")])
 def test_press_on_a_record_past_waiting(button, fields, want, said):
     rec = rewrite(button.desk, button.cand, **fields)
     assert button.press() == (want, rec) and button.record() == rec
@@ -2072,7 +2197,8 @@ def test_press_unknown_keeps_merging(button, answer):
     out, rec = button.press()
     assert out == "unknown" and button.record()["state"] == "merging"
     text = merge.press_text(out, rec)
-    assert "chưa biết đã gộp hay chưa, tôi sẽ xem lại" in text and "Error" not in text and "chữ-của-lỗi" not in text
+    assert text == (f"PR #7 của {TRADING}: chưa biết đã gộp hay chưa. Tôi sẽ xem lại rồi báo bạn; không thấy tin thì "
+                    f"bạn xem PR trên GitHub. https://github.com/o/{TRADING}/pull/7")
     assert rec.get("cause") == (None if isinstance(answer, tuple) else "RuntimeError")
     assert button.press()[0] == "busy" and len(button.merges) == 1
     button.desk.facts[TRADING] = facts_(TRADING, pr=MERGED, prs_open=0)
@@ -2083,7 +2209,8 @@ def test_press_refused(button):
     button.answer = ("refused", "GitHub trả 409: Head branch was modified.")
     out, rec = button.press()
     saved = button.record()
-    assert out == "refused" and (saved["state"], saved["why"]) == ("waiting", {}) and "detail" not in saved
+    assert out == "refused" and (saved["state"], saved["why"], saved["next_at"]) == ("waiting", {}, None)
+    assert "detail" not in saved and merge._where(saved) == "đang chờ lượt xem kế tiếp."
     assert merge.press_text(out, rec) == (f"Không gộp được PR #7 của {TRADING}: GitHub trả 409: Head branch was "
                                           f"modified. {TOLD_AGAIN}")
     button.desk.tick(button.cand)
@@ -2096,14 +2223,28 @@ def test_no_new_button_is_promised_after_a_merge_at_another_commit(button):
     assert text == f"Không gộp được PR #7 của {TRADING}: PR đã được gộp ở một commit khác."
 
 
-@pytest.mark.parametrize("fields, want", [
-    *[({"state": s}, None) for s in ("waiting", "offered", "closed")], ({"state": "merging"}, "busy"),
-    ({"state": "merged", "merged_sha": MERGE_SHA}, "already"), ({"state": "declined"}, "gone"),
-    ({"state": "closed", "merged_sha": MERGE_SHA}, "already")])
-def test_past_says_what_a_press_can_no_longer_change(button, fields, want):
-    rec = rewrite(button.desk, button.cand, **fields)
-    assert merge.past(button.desk.root, button.ref) == (want, rec) and button.record() == rec
-    assert merge.past(button.desk.root, "0" * 16) == (None, {})
+BUSY = ("PR #7 của n: đang có một lần bấm Gộp trước chưa xong. Kết quả ở tin riêng; không thấy tin nào thì bạn xem PR "
+        "trên GitHub.")
+
+
+@pytest.mark.parametrize("url, shown", [
+    (None, False), ("https://github.com/o/n/pull/7", True), ("x" * (199 - len(BUSY)), True),
+    ("x" * (200 - len(BUSY)), False)])
+def test_a_busy_answer_has_the_link_only_when_the_popup_holds_it(url, shown):
+    text = merge.press_text("busy", rec_("n", state="merging") | {"url": url})
+    assert text == BUSY + (f" {url}" if shown else "") and telegram._units(text) <= 200
+
+
+def test_an_unknown_answer_without_a_link():
+    assert merge.press_text("unknown", rec_("n", None) | {"url": None}).endswith("thì bạn xem PR trên GitHub.")
+
+
+@pytest.mark.parametrize("rec, who", [({}, "PR này"), (rec_("n") | {"url": None}, "PR #7 của n")])
+def test_a_press_that_was_not_done_says_so(rec, who):
+    assert merge.press_text("stale", rec) == (f"{who}: tôi xử lý lần bấm này quá muộn nên lần bấm này không gộp gì. "
+                                              "Bấm lại nếu bạn vẫn muốn gộp.")
+    assert merge.press_text("error", rec) == (f"{who}: máy gặp lỗi khi xử lý lần bấm này, lần bấm này không gộp gì. "
+                                              "Bấm lại sau.")
 
 
 @pytest.mark.parametrize("broken", ["read", "blockers"])

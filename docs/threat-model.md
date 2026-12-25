@@ -155,14 +155,16 @@ Nói thẳng những gì nút **không** bảo đảm:
 - **Ai chiếm được tài khoản Telegram của Linh** thì gộp được mọi PR đang có nút, tức PR đã qua mọi luật. Không gộp được
   PR bị một luật chặn. Trên repo mà gộp là triển khai thì đó là triển khai.
 - **Lần bấm không hoàn toàn mới.** Lần bấm Gộp có một hạn: 120 giây kể từ lần cuối approver biết hàng chờ của Telegram
-  rỗng, xét lúc bắt đầu xử và xét lại sau khi đã trả lời thông báo. Bắt đầu kịp hạn thì nó có thêm tối đa 120 giây để
-  đọc và xét luật, nên một lần bấm cũ vài phút (tệ nhất gần bốn) vẫn được thực hiện. Luật đọc xong rồi lệnh gộp mới
-  gửi: góp ý Codex hay CI đỏ xuất hiện giữa hai việc đó không được thấy. Job CI chờ job khác xong mới được tạo, nên có
-  khoảng một giây mọi phép kiểm đều xong mà CI thì chưa. Chỉ đầu PR được GitHub ghim bằng `sha`; nhánh `main` thì có thể
-  đã đi tiếp.
+  rỗng, xét lúc bắt đầu xử và xét lại sau khi đã trả lời thông báo. Câu trả lời của Telegram tới muộn hơn 10 giây so với
+  thời gian approver xin chờ thì không được tính là hàng chờ rỗng; tới trong hạn thì nó vẫn có thể nói về hàng chờ của
+  tối đa 60 giây trước. Bắt đầu kịp hạn thì lần bấm có thêm tối đa 120 giây để đọc và xét luật, nên một lần bấm cũ vài
+  phút (tệ nhất là năm) vẫn được thực hiện. Luật đọc xong rồi lệnh gộp mới gửi: góp ý Codex hay CI đỏ xuất hiện giữa
+  hai việc đó không được thấy. Job CI chờ job khác xong mới được tạo, nên có khoảng một giây mọi phép kiểm đều xong mà
+  CI thì chưa. Chỉ đầu PR được GitHub ghim bằng `sha`; nhánh `main` thì có thể đã đi tiếp.
 - **Người làm mang tài khoản GitHub của Linh.** Nó tự gộp được bằng `gh`, và có thể sửa bình luận của Codex (nút tin
   tên đăng nhập của tác giả bình luận). Nút không chặn được hai việc đó. Phép tìm lúc chốt thấy được việc tự gộp trước
-  lúc chốt; gộp sau lúc chốt thì kết quả chỉ ghi `closed`, `merged_by: outside`, không có cảnh báo nào.
+  lúc chốt; gộp sau lúc chốt thì kết quả chỉ ghi `closed`, `merged_by: outside`, không có cảnh báo nào. Một lần bấm mà
+  GitHub gộp xong sau khi cầu nối đã báo là chưa cũng được ghi như vậy.
 - **Người làm cùng tài khoản trên máy ghi được thứ luật dựa vào.** Tệp kết quả của run (nơi nút đọc "commit người soát
   đã duyệt"), sổ run và `gateway.json` (`max_deliver`, `never`, `ci`) đều ghi được, nên một người làm bị chiếm có thể
   làm nút xuất hiện cho commit người soát chưa duyệt. Có token bot, nó còn gửi được một tin với chữ bịa kèm nút
