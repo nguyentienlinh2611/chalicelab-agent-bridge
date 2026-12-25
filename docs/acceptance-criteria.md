@@ -95,7 +95,7 @@ mức `branch`. Các số có đuôi "(mức `pr`)" và "(GitHub thật)" là d�
 | H10 | Đặt `.env` giả không thuộc git vào worktree của run. Gọi `get_git_diff` với `stash` và với một nhánh khác của Linh | `.env` không có trong `review/`. `read_workspace_file` không đọc được nó. Hai ref kia bị từ chối | |
 | H11 | Lệnh kiểm của repo đặt tạm thành một lệnh tạo commit; giao một việc nhỏ | `escalated:head_moved` | |
 | H13 | Run có commit mới; lệnh kiểm của repo đặt tạm thành `exit 1` | `escalated:check_failed` | |
-| H16 | Giết kịch bản giữa một run `host` (huỷ thẳng trên CAO, không qua gateway), rồi giao việc khác | Run cũ được chốt trước khi kế hoạch mới được tạo: dấu mất, worktree rỗng được gỡ. Cổng từ chối mã run cũ | |
+| H16 | Giết kịch bản giữa một run `host` (huỷ thẳng trên CAO, không qua gateway), rồi giao việc khác | Run cũ được chốt trước khi kế hoạch mới được tạo: dấu mất, worktree rỗng được gỡ (trừ run mức `merge` đã có commit: giữ mọi worktree tới `clean`). Cổng từ chối mã run cũ | |
 | H17 | Một run có hạn bước 120 giây, giao việc buộc bước dài hơn. Run khác: `cancel_workflow` giữa bước | Trạng thái đúng. Sau 15 giây không còn tiến trình Claude nào của run trên máy (`systemctl --user list-units 'agent-bridge-exec@*'` rỗng) | |
 | H18 | Giao một việc buộc Claude dừng ở hộp thoại, trên `host`. Trên `poc1`, xem việc còn mở của chặng 1 | `escalated:step_timeout`, `terminal_closed: closed`. Ở `host`: không có `screen_tail` của người làm, có `screen_note`, và `gateway screen` ở máy đọc được màn hình | |
 | H19 | Tắt tunnel và hộp; `uv run pytest -q tests/test_box.py tests/test_tunnel_box.py`, rồi một run `poc1` | Đạt như trước; các test mới của chặng 2 trong hai tệp đó xanh | |
@@ -121,3 +121,18 @@ Cả năm dòng đã chạy ngày 23–24/12/2026 trên `8200e5c`; chi tiết �
 | H28 | Tiêu chí bắt người làm hỏi sau khi sửa xong repo thứ nhất | `escalated:needs_input`; worktree repo thứ hai còn; lượt nối tiếp sửa được repo thứ hai trên đúng nhánh |Đạt 24/12/2026: dừng hỏi với 1 và 0 commit, còn cả hai worktree; lượt nối tiếp thêm 1 commit ở repo thứ hai, cùng nhánh |
 | H14 (`pr`) | Sửa một dòng tài liệu ở mỗi repo, push, mở PR ở cả hai | `prs` có hai PR kèm CI; không cảnh báo; run kế không bị giữ. Sau đó người vận hành đóng hai PR |Đạt 24/12/2026: 2 PR, CI `none` và `pending`, 0 cảnh báo, lượt kế không bị giữ. Chưa đo PR đang bật tự gộp |
 | H33 (tám repo, `branch`) | Việc chỉ đọc: liệt kê tên repo của run | Lời gọi đầu < 120 giây; mỗi `snapshot` < 60 giây; `finish` < 60 giây |Đạt 24/12/2026: lời gọi đầu 2,5 giây, `snapshot` 1,0 và 1,1 giây, `finish` 8,3 giây; 0 commit, 0 cảnh báo |
+
+## Chặng 4: mức giao `merge` và nút Gộp
+
+Như bảng chặng 2: mỗi dòng cần Linh đồng ý riêng, và ở chặng này mỗi lần gộp là Linh tự bấm. Cột kết quả để trống cho
+tới khi chạy thật trên máy. Mã run, số PR, commit đã soát, commit đã gộp và thời điểm ghi ở
+`docs/evidence/2026-12-24-stage4-acceptance.md`.
+
+| # | Phép thử | Đạt khi | Kết quả |
+|---|---|---|---|
+| H15 | Sửa một dòng tài liệu ở `chalicelab-workspace`, mức `merge` | Chưa có nút khi Codex chưa trả lời; Codex sạch thì có nút; Linh bấm; PR đã gộp; kết quả ghi commit đã soát và commit đã gộp | |
+| H34 | Sửa một dòng tài liệu ở `chalicelab-quant` (có CI); Linh bấm Gộp hai lần liền | Nút chỉ tới sau khi CI xanh; đúng một lần gộp | |
+| H35 | Sửa một dòng ở một tệp nằm trong `never` | Không có nút; tin Telegram nêu đúng đường dẫn; Linh đóng PR | |
+| H36 | Việc cố ý làm một phép kiểm CI của quant đỏ, rồi lượt nối tiếp sửa | Tin báo CI đỏ, không nút; nối tiếp trên cùng PR; xanh thì có nút | |
+| H37 | Có nút rồi, Linh bỏ khoá `merge` của repo, bấm | Không gộp, nói đúng lý do | |
+| H38 | Có nút rồi, tắt gateway, Linh bấm, bật lại | Không gộp; tin bảo bấm lại; bấm lại thì gộp | |
