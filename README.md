@@ -626,20 +626,23 @@ back to `"pr"` in every workspace, because older code refuses `"merge"` and its 
 on the runs of level `merge`, or the older code will ask for it (to it, their pushed branch is an unexpected change on
 origin). Then restart the sandbox and the tunnel and install that commit's profiles (`sh deploy/setup.sh`) and workflow
 script. Older code ignores the `merge` blocks and does not answer the merge buttons.
+Going back only to `c2fa788` (stage 4 that waited for a Codex review on GitHub) needs none of this, but it does not read
+the pull request records written since: a commit you answered **Không gộp** for can get a button again.
 
 ## Status
 
 Measured on the author's machine, 8–9 December 2026 (Claude Code 2.1.332, CAO 2.6.0, ChatGPT Business).
 Approval through Telegram buttons, one approval per run, the longest-run ceiling and the stop-and-ask
-continuation (stage 1, December 2026) are covered by tests, with a fake Telegram; nothing has called the real
-Telegram yet. What was seen on ChatGPT, including the refusal to pass on a code on 11 December 2026, is recorded
+continuation (stage 1, December 2026) are covered by tests with a fake Telegram, and have run on the real Telegram since
+13 December 2026. What was seen on ChatGPT, including the refusal to pass on a code on 11 December 2026, is recorded
 in `docs/evidence/2026-12-10-stage1-acceptance.md`. Stage 1 covers the sandboxed `box` workspaces only. Stage 2 (host mode, one repository) is covered by
 tests, by measurements taken before the code was written (`docs/evidence/2026-12-14-stage2-measurements.md`) and by real
 runs from 15 December 2026 on, including one at level `pr` on 19 December in which Claude Code's `auto` mode let an
 unattended `git push`, `gh pr create` and `gh issue comment` through
 (`docs/evidence/2026-12-14-stage2-acceptance.md`). Stage 3 (1–8 repositories in one run) is covered by tests and by
-measurements (`docs/evidence/2026-12-22-stage3-measurements.md`); no host run on several repositories has been made yet.
-Stage 4 (level `merge` and the Merge button) is covered by tests only; its acceptance runs have not been made
+measurements (`docs/evidence/2026-12-22-stage3-measurements.md`) and by real runs on two and on eight repositories
+(`docs/evidence/2026-12-22-stage3-acceptance.md`). Stage 4 (level `merge` and the Merge button) is covered by tests and
+by one real merge on 25 December 2026; the other acceptance runs have not been made
 (`docs/evidence/2026-12-24-stage4-acceptance.md`).
 The GitHub calls that look for merged pull requests and read CI were run read-only against real GitHub on 23 December
 2026; an open pull request with auto-merge enabled and a check still running were not seen there. What follows was

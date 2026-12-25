@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 from mcp import Client, StdioServerParameters
-from test_finalize import _iso, _pull, fake_gh
+from test_finalize import _pull, fake_gh
 from test_merge import api_pr, merged_pr
 
 from agent_bridge import cao, gateway, runs, telegram

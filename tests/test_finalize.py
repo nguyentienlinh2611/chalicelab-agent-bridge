@@ -1810,7 +1810,7 @@ def fake_gh(tmp, *, user=None, comments=(), reviews=(), issues=(), events=(), pu
             sleep=0.0, raw=None, per=None, pr=None, files=(), status=None, write=None):
     """`gh` giả: ghi argv và các biến GH_*/màu/pager vào calls.log, đọc fixture theo path cuối argv. `checks`: {SHA:
     [check run]}. `per`: {tên repo: {khoá: dữ liệu}} thay dữ liệu chung cho repo đó. `fail`: các khoá, hay
-    "<repo>.<khoá>", trả mã 1 kèm stderr có chữ bí mật; `raw`: {khoá: chữ} thay JSON. `write`: trả lời cho PUT/POST
+    "<repo>.<khoá>", trả mã 1 kèm stderr có chữ bí mật; `raw`: {khoá: chữ} thay JSON. `write`: trả lời cho lần ghi
     ({"code", "out", "sleep", "pr": PR sau lần ghi}); không khai thì mọi lần ghi trả mã 1."""
     d = tmp / "fake-gh"
     d.mkdir()

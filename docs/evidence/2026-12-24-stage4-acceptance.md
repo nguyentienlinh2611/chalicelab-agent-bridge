@@ -24,7 +24,7 @@ Chưa chạy.
 Ghi khi chạy:
 
 - mã run; số PR; commit đã soát; commit đã gộp
-- lúc CI xanh, lúc có nút, lúc bấm lần một và lần hai, lúc gộp
+- lúc run được chốt, lúc CI xanh, lúc có nút, lúc bấm lần một và lần hai, lúc gộp
 - số lần gộp; lời trả lời của lần bấm thứ hai
 
 ## H35: Tệp nằm trong `never`

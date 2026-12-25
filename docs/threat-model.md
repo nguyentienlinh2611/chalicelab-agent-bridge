@@ -154,9 +154,11 @@ liệu (25/12/2026).
 Nói thẳng những gì nút **không** bảo đảm:
 
 - **Chỉ có một lần soát mã, là lần soát trong run.** Từ 25/12/2026, theo quyết định của Linh, nút không chờ Codex soát
-  thêm trên GitHub: người soát trong run đã đọc đúng commit đó. Người soát ấy nhận mục tiêu và tiêu chí của run và đọc
-  báo cáo của người làm, nên thứ gì lừa được cả hai thì không còn lần soát nào sau nó; còn lại CI, danh sách `never` và
-  mắt bạn trước khi bấm. Cầu nối cũng không đọc góp ý mà người hay công cụ khác để lại trên PR, và không báo là có.
+  thêm trên GitHub: người soát trong run đã đọc đúng commit đó. Người soát ấy nhận mục tiêu, tiêu chí và câu
+  trả lời của Linh; từ vòng hai nhận thêm lời đáp của người làm, ghi rõ là điều phải kiểm. Nó đọc một bản sao không có
+  git, không chạy được kiểm thử, phần đổi quá dài bị cắt trong tệp `.diff`, và liên kết tượng trưng hay submodule không
+  có trong bản sao. Lỗi nó bỏ sót thì không còn lần soát nào sau nó: chỉ còn CI, danh sách `never` và mắt bạn trước khi
+  bấm. Cầu nối cũng không đọc góp ý mà người hay công cụ khác để lại trên PR, và không báo là có.
 - **Ai chiếm được tài khoản Telegram của Linh** thì gộp được mọi PR đang có nút, tức PR đã qua mọi luật. Không gộp được
   PR bị một luật chặn. Trên repo mà gộp là triển khai thì đó là triển khai.
 - **Lần bấm không hoàn toàn mới.** Lần bấm Gộp có một hạn: 120 giây kể từ lần cuối approver biết hàng chờ của Telegram

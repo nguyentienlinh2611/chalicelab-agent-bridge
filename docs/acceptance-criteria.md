@@ -130,8 +130,8 @@ tới khi chạy thật trên máy. Mã run, số PR, commit đã soát, commit 
 
 | # | Phép thử | Đạt khi | Kết quả |
 |---|---|---|---|
-| H15 | Sửa một dòng tài liệu ở `chalicelab-workspace`, mức `merge` | Có nút sau khi run chốt, không chờ lượt soát nào trên GitHub; Linh bấm; PR đã gộp; kết quả ghi commit đã soát và commit đã gộp | Đạt 25/12/2026 với bản `c2fa788`, khi đó nút còn chờ Codex soát trên GitHub; H34 đo giờ có nút của bản không chờ |
-| H34 | Sửa một dòng tài liệu ở `chalicelab-quant` (có CI); Linh bấm Gộp hai lần liền | Nút chỉ tới sau khi CI xanh; đúng một lần gộp | |
+| H15 | Sửa một dòng tài liệu ở `chalicelab-workspace`, mức `merge` | Chưa có nút khi Codex chưa trả lời; Codex sạch thì có nút; Linh bấm; PR đã gộp; kết quả ghi commit đã soát và commit đã gộp | Đạt 25/12/2026 với bản `c2fa788`. Luật chờ Codex trên GitHub bị bỏ ngay sau đó |
+| H34 | Sửa một dòng tài liệu ở `chalicelab-quant` (có CI); Linh bấm Gộp hai lần liền | Nút chỉ tới sau khi CI xanh, và không chờ lượt soát nào trên GitHub; đúng một lần gộp | |
 | H35 | Sửa một dòng ở một tệp nằm trong `never` | Không có nút; tin Telegram nêu đúng đường dẫn; Linh đóng PR | |
 | H36 | Việc cố ý làm một phép kiểm CI của quant đỏ, rồi lượt nối tiếp sửa | Tin báo CI đỏ, không nút; nối tiếp trên cùng PR; xanh thì có nút | |
 | H37 | Có nút rồi, Linh bỏ khoá `merge` của repo, bấm | Không gộp, nói đúng lý do | |

@@ -690,7 +690,7 @@ def _look(cand: dict, root: Path, at: Callable[[], float], say, gh: str | None, 
 
 
 def _pressed(cand: dict, rec: dict, gh: str | None) -> dict:
-    """Dữ kiện về riêng PR đã bấm: CI hay bình luận không đọc được không nói gì về việc nó đã gộp hay chưa. Bản ghi
+    """Dữ kiện về riêng PR đã bấm: CI hay danh sách tệp không đọc được không nói gì về việc nó đã gộp hay chưa. Bản ghi
     không có số thì tìm theo nhánh; PR đang mở ở commit khác không trả lời được: PR đã bấm có thể đã gộp trước đó."""
     try:
         if rec["number"] is not None:

@@ -1131,7 +1131,7 @@ def test_an_offer_for_another_number_is_replaced(desk):
 
 
 @pytest.mark.parametrize("facts, at", [
-    (facts_(TRADING, ci=RED, pr={"changed_files": 101}), NIGHT),
+    (facts_(TRADING, ci={"state": "unknown", "failed": []}, statuses={"state": "failure", "total": 1}), NIGHT),
     (facts_(TRADING, ci=RED, pr={"mergeable": None}), NIGHT), (facts_(TRADING, ci=RED), OPEN)])
 def test_offer_is_withdrawn_when_another_rule_fails_too(desk, facts, at):
     c = cand_(name=TRADING)

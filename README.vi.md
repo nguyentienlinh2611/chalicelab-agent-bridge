@@ -15,16 +15,17 @@ run thật sau bản sửa. Tắt: `python3 deploy/tunnel.py down`, `python3 dep
 Chặng 1 (12/2026, chỉ workspace `box`): duyệt kế hoạch bằng nút trên Telegram hoặc ở terminal (gateway có mười
 một công cụ, không công cụ nào duyệt được), mỗi lần duyệt chỉ chạy một run, trần 8.400 giây cho một run, và run
 dừng để hỏi Linh rồi chạy nối tiếp. Bản đầu cho ChatGPT chuyển mã sáu số tới `approve_plan`; ngày 11/12/2026
-ChatGPT từ chối chuyển mã, nên từ 12/12/2026 thay bằng nút Telegram. Đã có kiểm thử (Telegram thay bằng bản giả,
-chưa gọi Telegram thật); điều đã thấy trên ChatGPT ghi ở `docs/evidence/2026-12-10-stage1-acceptance.md`.
+ChatGPT từ chối chuyển mã, nên từ 12/12/2026 thay bằng nút Telegram. Đã có kiểm thử với Telegram giả, và
+chạy trên Telegram thật từ 13/12/2026; điều đã thấy trên ChatGPT ghi ở `docs/evidence/2026-12-10-stage1-acceptance.md`.
 Chặng 2 (12/2026): workspace `host`, người làm chạy ngoài hộp bằng tài khoản của Linh, **không cách ly**,
 hai mức giao `branch` và `pr` (mục "Chế độ `host`" dưới đây). Đã có kiểm thử, các phép đo trước khi viết mã
 (`docs/evidence/2026-12-14-stage2-measurements.md`) và run thật từ 15/12/2026, gồm một run mức `pr` ngày 19/12
 (`docs/evidence/2026-12-14-stage2-acceptance.md`).
-Chặng 3 (12/2026): một run `host` làm trên 1–8 repo. Đã có kiểm thử và phép đo
-(`docs/evidence/2026-12-22-stage3-measurements.md`); **chưa có run `host` thật nào trên nhiều repo**.
-Chặng 4 (12/2026): mức giao `merge` và nút Gộp trên Telegram (mục "Nút Gộp"). Mới có kiểm thử; chưa chạy các phép
-nghiệm thu (`docs/evidence/2026-12-24-stage4-acceptance.md`).
+Chặng 3 (12/2026): một run `host` làm trên 1–8 repo. Đã có kiểm thử, phép đo
+(`docs/evidence/2026-12-22-stage3-measurements.md`) và run thật trên hai và tám repo
+(`docs/evidence/2026-12-22-stage3-acceptance.md`).
+Chặng 4 (12/2026): mức giao `merge` và nút Gộp trên Telegram (mục "Nút Gộp"). Đã có kiểm thử và một lần gộp
+thật ngày 25/12/2026; các phép nghiệm thu còn lại chưa chạy (`docs/evidence/2026-12-24-stage4-acceptance.md`).
 Đọc theo thứ tự: `docs/poc-results.md` → `docs/architecture.md` → `docs/cao-integration.md` →
 `docs/threat-model.md` → `docs/implementation-plan.md`.
 
@@ -563,6 +564,9 @@ dùng được, và gateway không khởi động lại được tới khi sửa
    lạ trên origin.
 3. Checkout mã cũ, khởi động lại hộp và tunnel, chạy `sh deploy/setup.sh` và cài lại kịch bản của bản đó. Mã cũ bỏ qua
    khối `merge` và không trả lời nút Gộp.
+
+Chỉ lùi về `c2fa788` (bản chặng 4 còn chờ Codex soát trên GitHub) thì không cần các bước trên, nhưng bản đó không đọc
+được bản ghi PR do bản sau viết: commit bạn đã chọn **Không gộp** có thể có nút lại.
 
 ### Quay lui chặng 3 về chặng 2
 
