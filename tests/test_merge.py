@@ -911,6 +911,51 @@ def test_fix_question_only_for_a_pull_request_still_waiting(state):
     assert merge.fix_question([rec_(state=state, codex_findings="", ci_failed="t")]) == ""
 
 
+def asked(tmp_path, monkeypatch, *records, **kw):
+    """(các repo còn PR mở, các lời gọi) của `merge.still_open`, với `gh` giả lấy từ `finalize.GH` lúc gọi."""
+    gh = fake_gh(tmp_path, **kw)
+    monkeypatch.setattr(finalize, "GH", gh.path)
+    return [r["name"] for r in merge.still_open(list(records))], gh.calls()
+
+
+def test_still_open_reads_each_pull_request_once(tmp_path, monkeypatch):
+    """Một lời gọi GET cho mỗi PR, cùng lúc, chỉ đọc. Đầu PR đã đổi mà PR còn mở thì vẫn là còn mở."""
+    moved = api_pr(number=8, head={"ref": "agent/r", "sha": OTHER, "repo": {"full_name": "o/n"}})
+    records = [rec_("quant", 7) | {"owner": "o"}, rec_("trading", 8) | {"owner": "o"}]
+    names, calls = asked(tmp_path, monkeypatch, *records, per={"quant": {"pr": api_pr()}, "trading": {"pr": moved}})
+    assert names == ["quant", "trading"]
+    assert sorted(c["argv"] for c in calls) == [
+        ["api", "-X", "GET", "--hostname", "github.com", path] for path in ("repos/o/quant/pulls/7",
+                                                                            "repos/o/trading/pulls/8")]
+
+
+@pytest.mark.parametrize("pr", [merged_pr(), merged_pr(OTHER), api_pr(state="closed"), merged_pr() | {"state": "open"}],
+                         ids=["merged", "merged at another commit", "closed", "merged and open"])
+def test_a_merged_or_closed_pull_request_is_not_open(tmp_path, monkeypatch, pr):
+    records = [rec_("quant", 7) | {"owner": "o"}, rec_("trading", 7) | {"owner": "o"}]
+    names, _ = asked(tmp_path, monkeypatch, *records, per={"quant": {"pr": pr}, "trading": {"pr": api_pr()}})
+    assert names == ["trading"]
+
+
+@pytest.mark.parametrize("number, kw", [(7, {"fail": ["pr"]}), (7, {"raw": {"pr": "{"}}), (8, {"pr": api_pr()}),
+                                        (7, {"pr": api_pr() | {"state": "?"}})],
+                         ids=["gh fails", "not json", "another number", "strange state"])
+def test_a_pull_request_that_cannot_be_read_is_never_open(tmp_path, monkeypatch, number, kw):
+    """Một PR không đọc được thì cả câu trả lời là không biết, kể cả khi PR kia đọc được."""
+    good = rec_("trading", 7) | {"owner": "o"}
+    with pytest.raises(finalize.GitHubCheckError):
+        asked(tmp_path, monkeypatch, rec_("quant", number) | {"owner": "o"}, good,
+              per={"trading": {"pr": api_pr()}}, **kw)
+
+
+def test_a_record_without_a_number_is_unreadable_without_a_call(tmp_path, monkeypatch):
+    gh = fake_gh(tmp_path, pr=api_pr())
+    monkeypatch.setattr(finalize, "GH", gh.path)
+    with pytest.raises(finalize.GitHubCheckError):
+        merge.still_open([rec_("quant", None) | {"owner": "o"}])
+    assert gh.calls() == []
+
+
 @pytest.mark.parametrize("facts", [{"codex": "running"}, {"codex": "limit"}, {"codex": "findings"},
                                    {"codex": "none", "pr": {"head_sha": OTHER}}])
 def test_no_ping(desk, facts):

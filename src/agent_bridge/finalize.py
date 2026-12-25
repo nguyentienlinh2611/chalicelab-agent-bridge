@@ -154,6 +154,7 @@ KEPT_UNREADABLE = "the branch table could not be read"
 KEPT_ASKED = "the caller asked to keep the worktrees"
 KEPT_QUESTION = "the run stopped with a question for the user"
 KEPT_CONTINUATION = "a continuation of the chain ended without approval"
+KEPT_FIXABLE = "the pull requests of the run may still need a fix"
 # Trần chữ do người làm điều khiển trong `final` (Task 10, C1): một tiêu đề commit hay tên tệp khổng lồ làm dòng sổ
 # quá runs._MAX_FILE, book_read bỏ dòng đó, và mọi lớp bảo vệ `host` dựa vào dòng sổ thành mở. Trần tính theo byte mà sổ ghi
 # (JSON ensure_ascii: một emoji là 12 byte), không theo ký tự. Mỗi danh sách tối đa _LIST_MAX phần tử; các danh sách
@@ -1018,9 +1019,10 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
         # trước khi gỡ nhánh rỗng: reflog mất cùng nhánh
         made = {n: rundir.branch_log(p, host["branch"]) for n, p in src.items()}
         # mức `merge`: xem docstring module. Đầu nhánh không đọc được (None) cũng là "có thể có commit": giữ
-        fixable = (entry["inputs"].get("deliver") == "merge" and table is not None
-                   and any(r["head"] != host["repos"][n]["base"] for n, r in table.items()))
-        removed = _remove_empty(host, table) if table is not None and not reason and not fixable else {}
+        if (not reason and entry["inputs"].get("deliver") == "merge"
+                and any(r["head"] != host["repos"][n]["base"] for n, r in table.items())):
+            reason = KEPT_FIXABLE
+        removed = _remove_empty(host, table) if table is not None and not reason else {}
         repos = None if table is None else {
             n: {**_clean_row(r, len(host["repos"])), "removed": removed.get(n, False)} for n, r in table.items()}
         # `docker ps` (tới 10 giây) chạy trước: giữa phép kiểm "được gọi origin không" và chỗ dùng nó không chen gì

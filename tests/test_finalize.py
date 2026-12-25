@@ -214,10 +214,13 @@ def test_a_merge_level_run_with_commits_keeps_the_untouched_worktrees(env, deliv
     assert {n: x["removed"] for n, x in f["repos"].items()} == removed
     assert {n: not p.exists() for n, p in r.wts.items()} == removed
     assert r.run_dir.exists() is not all(removed.values())
+    kept = (True, finalize.KEPT_FIXABLE) if work and deliver == "merge" else (False, "")
+    assert (f["kept_worktrees"], f["kept_reason"]) == kept
     if work and deliver == "merge":
         env.start("wf-2", chain="wf-1", deliver=deliver, repos=("source", "other"), now=T + 30)
         f = fin(env, "wf-2", {"wf-2": {"status": status}}, keep_worktrees=False, now=T + 40)
         assert not any(x["removed"] for x in f["repos"].values()) and r.wts["other"].is_dir()
+        assert (f["kept_worktrees"], f["kept_reason"]) == kept
     finalize.clean(env.book, "wf-1", ask=lambda _: True, now=T + 10_000)       # người dọn thì gỡ hết
     assert not r.run_dir.exists()
     assert all(git(x.source, "branch", "--list", r.branch) == "" for x in env.repos.values())
@@ -229,6 +232,15 @@ def test_a_merge_level_run_with_an_unreadable_head_keeps_the_untouched_worktrees
     git(env.source, "update-ref", "-d", f"refs/heads/{r.branch}")
     f = fin(env, "wf-1", keep_worktrees=False)
     assert f["repos"]["source"]["head"] is None and not f["repos"]["other"]["removed"] and r.wts["other"].is_dir()
+    assert (f["kept_worktrees"], f["kept_reason"]) == (True, finalize.KEPT_FIXABLE)
+
+
+@pytest.mark.parametrize("how, reason", [({"question": True, "keep_worktrees": False}, finalize.KEPT_QUESTION),
+                                         ({"keep_worktrees": True}, finalize.KEPT_ASKED)])
+def test_another_reason_to_keep_wins_over_the_pull_requests(env, how, reason):
+    r = env.start("wf-1", deliver="merge", repos=("source", "other"))
+    commit(r.wts["source"], {"a.txt": "1\n"}, "work")
+    assert fin(env, "wf-1", **how)["kept_reason"] == reason
 
 
 HOLD = """

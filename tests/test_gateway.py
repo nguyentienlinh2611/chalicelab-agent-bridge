@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 from mcp import Client, StdioServerParameters
 from test_finalize import _iso, _pull, fake_gh
+from test_merge import api_pr, merged_pr
 
 from agent_bridge import cao, gateway, runs, telegram
 from agent_bridge.redact import redact
@@ -1278,7 +1279,7 @@ def test_continuation_is_refused_with_a_reason(state, clock):                   
         gateway.start_workflow(workspace="demo", continue_run=rid, answer="a")
     done = continuation(state, c, clock, newer, "b")
     result(done, status="approved")
-    with pytest.raises(gateway.Refused, match="is closed: the work was approved"):
+    with pytest.raises(gateway.Refused, match=f"is closed: the work was approved in a later run, {done}$"):
         gateway.start_workflow(workspace="demo", continue_run=newer, answer="a")
 
 
@@ -5940,16 +5941,43 @@ def findings_of(m, repo=WS, number=7):
             f"{m.heads[repo][:10]} left findings.")
 
 
+def on_github(m, ws=None, trading=None):
+    """Trả lời của GitHub lúc này cho PR 7 của WS và PR 8 của TRADING (mặc định còn mở); chữ thô thì trả nguyên văn."""
+    for repo, pr in ((WS, ws or api_pr()), (TRADING, trading or api_pr(number=8))):
+        (m.gh.log.parent / f"{repo}.pr.json").write_text(pr if isinstance(pr, str) else json.dumps(pr))
+
+
+def asked_github(m):
+    """Các PR mà cầu nối vừa đọc riêng (`GET pulls/<số>`), rồi xoá sổ của `gh` giả."""
+    got = sorted(int(n[1]) for c in m.gh.calls() if (n := re.search("/pulls/([0-9]+)$", c["argv"][-1])))
+    m.gh.log.unlink(missing_ok=True)
+    return got
+
+
+def note_of(run_id):
+    return gateway.get_workflow_result(run_id=run_id).get("merge_note")
+
+
+def refusal(run_id):
+    with pytest.raises(gateway.Refused) as e:
+        hstart(continue_run=run_id, answer="Sửa.")
+    return str(e.value)
+
+
 @pytest.fixture
-def fix_run(merge_run, monkeypatch):
+def fix_run(merge_run, monkeypatch, tmp_path):
     """`merge_run` mà lượt nối tiếp chạy được thật: `origin` lại là repo trên máy (không ra mạng), chủ và tên GitHub
-    được giả; Codex có góp ý trên PR của WS, PR của TRADING chưa ai xem xong."""
+    được giả; Codex có góp ý trên PR 7 của WS và chưa soát xong PR 8 của TRADING. `gh` giả nói cả hai PR còn mở."""
     m = merge_run
     for r in m.hs.repos.values():
         sh(r.source, "remote", "set-url", "origin", str(r.origin))
     monkeypatch.setattr(rundir, "origin_github", lambda source, env=None: ("acme", Path(source).name))
     boxed_result(m)
-    records(m, ws=found())
+    records(m, ws=found(), trading=found("codex_waiting", number=8))
+    (tmp_path / "hub").mkdir()
+    m.gh = fake_gh(tmp_path / "hub")
+    monkeypatch.setattr(finalize, "GH", m.gh.path)
+    on_github(m)
     return m
 
 
@@ -6019,7 +6047,7 @@ def test_a_question_about_two_pull_requests(fix_run):
 
 NOT_FIXABLE = {
     "đạt hết": found() | {"why": {}, "since": {}}, "đã có nút": found("market_open") | {"state": "offered"},
-    "chờ việc khác": found("codex_waiting"), "không đọc được": found("unreadable", "x"),
+    "chờ việc khác": found("codex_waiting"),
     "đã gộp": found(state="merged", merged_sha=MERGE_SHA), "đã từ chối": found(state="declined"),
     "đã đóng": found(state="closed"), "đang gộp": found(state="merging", merging_at=1.0),
     "của run khác": found(run_id="r9"),
@@ -6027,7 +6055,7 @@ NOT_FIXABLE = {
 
 
 @pytest.mark.parametrize("case", [*NOT_FIXABLE, "chưa có bản ghi", "mức pr", "chưa duyệt"])
-def test_continue_an_approved_run_without_findings_is_refused(fix_run, case):
+def test_continue_an_approved_run_without_findings_is_refused(fix_run, case, capsys):
     """Không còn gì để sửa, việc đã ngã ngũ, hay run không ở mức `merge`: câu từ chối như trước, và kết quả không mời
     nối tiếp."""
     m = fix_run
@@ -6043,29 +6071,39 @@ def test_continue_an_approved_run_without_findings_is_refused(fix_run, case):
     with pytest.raises(gateway.Refused, match=re.escape(f"run {m.id} {NO_QUESTION}")):
         hstart(continue_run=m.id, answer="Sửa.")
     assert "merge_note" not in gateway.get_workflow_result(run_id=m.id)
-    assert not list(gateway.PENDING.glob("*.json"))
+    assert not list(gateway.PENDING.glob("*.json")) and asked_github(m) == []
+    assert "Refused" not in capsys.readouterr().err                     # không có gì để mời là chuyện thường
 
 
 def test_open_question_wins_over_findings(fix_run):
     m = fix_run
     b = continued(m, status="escalated:needs_input", question="Đổi API không?", asked_at_step="implement-1")
+    asked_github(m)
     assert merge.fix_question(merge.of_chain(gateway.MERGES, m.id))      # bản ghi của run cũ vẫn còn góp ý
     with pytest.raises(gateway.Refused, match=f"the open question of this work is now in run {b}"):
         hstart(continue_run=m.id, answer="Sửa.")
     assert "merge_note" not in gateway.get_workflow_result(run_id=m.id)
     plan = hstart(continue_run=b, answer="Không.")["plan"]              # câu hỏi của người làm: đường cũ
     assert plan["question"] == "Đổi API không?" and "question_by_bridge" not in plan
+    assert note_of(b) is None and asked_github(m) == []
+    gateway.approve_ref(hstart(continue_run=b, answer="Không.")["plan_ref"], via="terminal")
+    c = hstart(continue_run=b, answer="Không.")["run_id"]
+    m.hs.clock.now += 1
+    close_in(m.hs, c, log=[APPROVED | {"heads": m.heads}])
+    assert refusal(b) == f"the question of run {b} is closed: the work was approved in a later run, {c}"
 
 
 def test_a_later_run_that_closed_the_work_is_the_one_to_continue(fix_run):
     m = fix_run
     b = continued(m, log=[APPROVED | {"heads": m.heads}])
+    asked_github(m)
     with pytest.raises(gateway.Refused, match=f"run {b} of the same work was approved later") as e:
         hstart(continue_run=m.id, answer="Sửa.")
     assert "did not stop to ask" not in str(e.value)
     assert "merge_note" not in gateway.get_workflow_result(run_id=m.id)
     with pytest.raises(gateway.Refused, match=re.escape(f"run {b} {NO_QUESTION}")):   # chưa ai xem PR ở lượt này
         hstart(continue_run=b, answer="Sửa.")
+    assert asked_github(m) == []
     records(m, ws=found())
     assert f"continue_run={b} " in gateway.get_workflow_result(run_id=b)["merge_note"]
     assert hstart(continue_run=b, answer="Sửa.")["plan"]["continue_run"] == b
@@ -6087,7 +6125,120 @@ def test_continuation_can_be_retried_after_a_timeout(fix_run):
         (gateway.RESULTS / f"{b}.json").unlink(missing_ok=True)
 
 
-def test_a_run_that_left_a_repository_untouched_can_be_continued(host_state_multi, state, monkeypatch):
+def test_a_pull_request_merged_by_hand_is_dropped_from_the_question(fix_run):
+    """Ruling S33: bản ghi không còn ai làm mới sau một lượt nối tiếp hết hạn, nên quyết định tự đọc lại từng PR sắp
+    nêu; không ghi gì vào bản ghi."""
+    m = fix_run
+    records(m, ws=found(), trading=found("ci_failed", "test", number=8))
+    continued(m, status="escalated:step_timeout", timed_out_step="implement-1")
+    before = merge.of_chain(gateway.MERGES, m.id)
+    asked_github(m)
+    assert "#7" in note_of(m.id) and "#8" in note_of(m.id) and asked_github(m) == [7, 7, 8, 8]
+    on_github(m, ws=merged_pr())
+    merge.tick(gateway.merge_candidates(m.hs.clock.now), root=gateway.MERGES, now=m.hs.clock.now,
+               offer=lambda r, t: True, say=lambda t: True)
+    assert asked_github(m) == []                                        # không còn ai làm mới bản ghi
+    assert "#7" not in note_of(m.id) and "#8" in note_of(m.id)
+    plan = hstart(continue_run=m.id, answer="Sửa.")["plan"]
+    assert plan["question"] == (f"Pull request #8 of {TRADING} was not offered for merging: these checks failed: test. "
+                                f"{ASK_FIX}")
+    on_github(m, ws=merged_pr("f" * 40), trading=api_pr(number=8, state="closed"))
+    assert note_of(m.id) is None
+    assert refusal(m.id) == (f"every pull request of run {m.id} that needed a fix is already merged or closed on "
+                             "GitHub, so there is nothing left to fix; start a new run instead")
+    assert merge.of_chain(gateway.MERGES, m.id) == before
+
+
+def test_a_pull_request_merged_after_the_watch_ended(fix_run):
+    m = fix_run
+    m.hs.clock.now += 9 * 86400
+    assert gateway.merge_candidates(m.hs.clock.now) == []
+    assert "#7" in note_of(m.id) and hstart(continue_run=m.id, answer="Sửa.")["status"] == "approval_required"
+    on_github(m, ws=merged_pr())
+    assert note_of(m.id) is None and "already merged or closed on GitHub" in refusal(m.id)
+
+
+def test_an_unreadable_pull_request_is_tried_again_and_never_open(fix_run):
+    """Không đọc được ở lời gọi đầu: không có kế hoạch nào. Ở lời gọi sau khi duyệt: kế hoạch đã duyệt còn nguyên, và
+    lần đọc được kế tiếp chạy nó."""
+    m = fix_run
+    again = f"the pull requests of run {m.id} could not be read on GitHub just now; try again in a few minutes"
+    on_github(m, ws="{")
+    assert refusal(m.id) == again and note_of(m.id) is None and not list(gateway.PENDING.glob("*.json"))
+    assert "BadAnswer" in gateway.AUDIT.read_text()                     # nguyên do chỉ vào sổ kiểm toán
+    on_github(m)
+    ref = hstart(continue_run=m.id, answer="Sửa.")["plan_ref"]
+    approve_all()
+    on_github(m, ws="{")
+    assert refusal(m.id) == again and waiting(ref)["approved_at"] is not None
+    on_github(m)
+    assert hstart(continue_run=m.id, answer="Sửa.")["status"] == "started"
+
+
+def test_a_last_look_that_could_not_read_github_says_try_again(fix_run):
+    """Lần xem sau cùng của bản ghi không đọc được: chưa biết có gì để sửa không, nên không bảo mở run mới (nhánh và PR
+    thứ hai). PR khác của run có góp ý thì câu hỏi là về PR đó."""
+    m = fix_run
+    records(m, ws=found("unreadable", "CI"))
+    assert "could not be read on GitHub just now; try again in a few minutes" in refusal(m.id)
+    assert note_of(m.id) is None and asked_github(m) == []
+    records(m, trading=found("ci_failed", "test", number=8))
+    assert "#8" in note_of(m.id)
+    records(m, ws=found("unreadable") | {"state": "offered"}, trading=found("codex_waiting", number=8))
+    assert NO_QUESTION in refusal(m.id)                                 # đã có nút: không có gì để sửa
+
+
+START_REFUSED = NOT_CONFIG | {
+    "không cho chạy workflow": _cl(write=False),
+    "repo bị bỏ khỏi workspace": lambda d: d["workspaces"]["cl"]["repos"].pop(ADMIN),
+}
+
+
+def test_the_note_is_never_offered_when_the_continuation_would_be_refused(fix_run):
+    """Lời mời hỏi chính đường của start_workflow, với cấu hình lúc này; và chưa có gì phải hỏi GitHub."""
+    m, good = fix_run, gateway.CONFIG.read_text()
+    for what, change in START_REFUSED.items():
+        _edit(gateway.CONFIG, change)
+        assert note_of(m.id) is None, what
+        refusal(m.id)
+        assert asked_github(m) == [], what
+        gateway.CONFIG.write_text(good)
+    (runs.RUNS_ROOT / m.id / ADMIN).rename(runs.RUNS_ROOT / "aside")
+    assert note_of(m.id) is None and "cleaned up" in refusal(m.id) and asked_github(m) == []
+    (runs.RUNS_ROOT / "aside").rename(runs.RUNS_ROOT / m.id / ADMIN)
+    assert "#7" in note_of(m.id)
+
+
+def test_no_note_while_a_continuation_is_running(fix_run):
+    m = fix_run
+    runs.book_write(gateway.BOOK, "other", workspace="cl", inputs=m.entry["inputs"], chain="other", now=m.hs.clock.now,
+                    host=m.entry["host"] | {"run_dir": str(runs.RUNS_ROOT / "other"), "branch": "agent/other"})
+    assert "#7" in note_of(m.id)                                        # chuỗi khác đang chạy: không liên quan
+    runs.book_drop(gateway.BOOK, "other")
+    b = continued(m)
+    asked_github(m)
+    assert note_of(m.id) is None and asked_github(m) == []
+    until = runs.book_read(gateway.BOOK, b)["host"]["running_until"]
+    now, m.hs.clock.now = m.hs.clock.now, until
+    assert "#7" in note_of(m.id)                                        # quá hạn mà chưa ai chốt: lượt đó đã chết
+    m.hs.clock.now = now
+    close_in(m.hs, b, status="escalated:step_timeout", timed_out_step="implement-1")
+    assert "#7" in note_of(m.id)
+
+
+def test_a_broken_disk_never_breaks_the_result(fix_run, monkeypatch, capsys):
+    m = fix_run
+
+    def broken(*a):
+        raise OSError("/secret/path")
+    monkeypatch.setattr(merge, "of_chain", broken)
+    out = gateway.get_workflow_result(run_id=m.id)
+    assert out["result"]["status"] == "approved" and out["result"]["merge"] is None and "merge_note" not in out
+    assert capsys.readouterr().err == f"merge: {m.id}: OSError\n" * 2
+
+
+def test_a_run_that_left_a_repository_untouched_can_be_continued(host_state_multi, state, monkeypatch, tmp_path,
+                                                                capsys):
     """Ruling S30: repo không có commit nào giữ worktree tới khi dọn, nên lời mời nối tiếp không bao giờ dẫn tới câu
     "thư mục run đã được dọn"; cả khi lượt nối tiếp hết hạn rồi gọi lại, hay lượt đó lại được duyệt."""
     hs = host_state_multi(2)
@@ -6097,9 +6248,16 @@ def test_a_run_that_left_a_repository_untouched_can_be_continued(host_state_mult
     run = run_in(hs, "cl", objective="x", criteria="y", deliver="merge")
     heads = {WS: put(runs.RUNS_ROOT / run / WS, {"a.py": "1\n"}, "work"), TRADING: hs.repos[TRADING].base}
     log = [APPROVED | {"heads": heads}]
-    m = types.SimpleNamespace(id=run, heads=heads, entry=close_in(hs, run, log=log), hs=hs)
+    m = types.SimpleNamespace(id=run, heads=heads, entry=close_in(hs, run, log=log), hs=hs, gh=fake_gh(tmp_path))
     records(m, ws=found())
-    assert "merge_note" in gateway.get_workflow_result(run_id=run)
+    monkeypatch.setattr(finalize, "GH", m.gh.path)
+    on_github(m)
+    out = gateway.get_workflow_result(run_id=run)
+    assert "merge_note" in out
+    assert (out["result"]["kept_worktrees"], out["result"]["kept_reason"]) == (True, finalize.KEPT_FIXABLE)
+    assert gateway._human(["finish", run]) == 0
+    assert ("Giữ worktree: có (PR của run có thể còn phải sửa, mà lượt sửa cần đủ worktree; giữ tới khi bạn chạy lệnh "
+            "clean).") in capsys.readouterr().out.splitlines()
     continued(m, status="escalated:step_timeout", timed_out_step="implement-1")
     b = continued(m, log=log)
     records(m, ws=found())
@@ -6110,6 +6268,18 @@ def test_a_run_that_left_a_repository_untouched_can_be_continued(host_state_mult
     monkeypatch.setattr("builtins.input", lambda q: "xoa")
     assert gateway._human(["clean", run]) == 0
     assert not (runs.RUNS_ROOT / run).exists()
+
+
+def test_cancel_says_a_merge_level_run_keeps_its_worktrees(host_state_multi, state):
+    hs = host_state_multi(2)
+    set_workspaces(state, cl={"mode": "host", "write": True, "max_deliver": "merge", "primary": WS, "repos": {
+        n: {"source": str(r.source), "merge": RULES} for n, r in hs.repos.items()}})
+    run = run_in(hs, "cl", objective="x", criteria="y", deliver="merge")
+    put(runs.RUNS_ROOT / run / WS, {"a.py": "1\n"}, "work")
+    out = gateway.cancel_workflow(run_id=run)
+    assert (out["finalized"], out["kept_worktrees"]) == (True, True) and (runs.RUNS_ROOT / run / TRADING).is_dir()
+    doc = " ".join(gateway.cancel_workflow.__doc__.split())
+    assert "at delivery level merge" in doc and "all of them stay" in doc
 
 
 def test_answer_is_required(fix_run):
@@ -6198,5 +6368,6 @@ def test_result_tells_how_to_continue(fix_run):
 def test_docstrings_explain_continuing_an_approved_run():
     result_doc, start_doc = (" ".join(f.__doc__.split()) for f in (gateway.get_workflow_result, gateway.start_workflow))
     assert "merge_note" in result_doc and "show it to the user" in result_doc
+    assert "absent while a continuation is running and when GitHub could not be read" in result_doc
     assert "merge_note" in start_doc and "approved run" in start_doc
     assert "pass only workspace, continue_run (that run's id) and answer" in start_doc

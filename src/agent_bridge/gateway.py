@@ -168,6 +168,9 @@ VIOLATIONS_UNCHECKED_NOTE = ("when it closed this run the server could not check
 _RULE_EN = {"merged_pr": "whether a pull request of the run's branch was merged or set to auto-merge",
             "pushed_default": "whether a commit of the run is at the head of origin's main branch"}
 OPEN_ELSEWHERE = "the open question of this work is now in run {run_id}"
+FIX_UNREADABLE = "the pull requests of run {run_id} could not be read on GitHub just now; try again in a few minutes"
+FIX_GONE = ("every pull request of run {run_id} that needed a fix is already merged or closed on GitHub, so there is "
+            "nothing left to fix; start a new run instead")
 MERGE_NOTE = ("{question} Show this to the user and ask how to handle it; never answer it yourself. When the user has "
               "answered, call start_workflow with only workspace, continue_run={run_id} and answer=<the user's own "
               "words>: that is a new plan the user approves.")
@@ -435,6 +438,14 @@ def _ws(name: str) -> tuple[Path, dict]:
     return path, cfg
 
 
+def _ws_runs(name: str) -> tuple[Path, dict]:
+    """`_ws` của một workspace đang cho chạy workflow, hoặc Refused."""
+    path, cfg = _ws(name)
+    if not cfg.get("write"):
+        raise Refused(f"workflows are disabled for workspace {name!r}")
+    return path, cfg
+
+
 def _hcfg(name: str, cfg: dict) -> dict:
     try:
         return _host_config(name, cfg)
@@ -627,9 +638,10 @@ def _closer(entries: list[dict], chain: str) -> tuple[str, str]:
 def _closed_note(entries: list[dict], chain: str, continue_run: str) -> str:
     """Vì sao câu hỏi của chuỗi đã đóng: run đóng nó sau cùng là `approved`, hay `escalated:policy_conflict` (khi đó
     chính POLICY_NOTE: việc phải viết lại thành run mới, kể cả khi nối tiếp một câu hỏi cũ hơn của chuỗi)."""
-    if _closer(entries, chain)[1] == "escalated:policy_conflict":
+    last, status = _closer(entries, chain)
+    if status == "escalated:policy_conflict":
         return POLICY_NOTE
-    return f"the question of run {continue_run} is closed: the work was approved in a later run"
+    return f"the question of run {continue_run} is closed: the work was approved in a later run, {last}"
 
 
 def _asks(line: str, patterns: tuple) -> str:
@@ -1006,9 +1018,7 @@ def start_workflow(*, workspace: str, objective: str = "", criteria: str = "", m
             raise Refused("answer is required (plain text, max 1000 chars)")
     if deliver not in ("", *options.DELIVER_LEVELS):
         raise Refused(f"deliver must be one of {list(options.DELIVER_LEVELS)}")
-    path, cfg = _ws(workspace)
-    if not cfg.get("write"):
-        raise Refused(f"workflows are disabled for workspace {workspace!r}")
+    path, cfg = _ws_runs(workspace)
     if _is_host(cfg):
         return _start_host(workspace, cfg, objective=objective, criteria=criteria, max_rounds=max_rounds,
                            picks=dict(zip(_PICKS, (executor_model, executor_effort, reviewer_model, reviewer_effort))),
@@ -1146,38 +1156,52 @@ def _open_in(entries: list[dict], chain: str) -> dict | None:
     return next((q for q in runs.open_questions(entries, _result_file) if q["run_id"] in mine), None)
 
 
-def _fix_question(entry: dict | None) -> str:
-    """Câu hỏi của cầu nối cho một run đã duyệt mà PR của nó chưa có nút vì Codex có góp ý hay CI đỏ; "" khi run không
-    nối tiếp được bằng đường này. Chỗ duy nhất quyết định: `_continued_host` cho nối tiếp và `merge_note` mời nối tiếp
-    đúng khi hàm này có chữ. Run phải là run đóng chuỗi sau cùng: lượt sau đã duyệt thì lượt đó mới là lượt để nối
-    tiếp, còn lượt sau hết hạn hay bị giết không đóng gì, nên gọi lại được."""
-    if entry is None or entry.get("mode") != "host" or entry["inputs"].get("deliver") != "merge":
-        return ""
-    run_id, chain, entries = entry["run_id"], entry["chain"], runs.book_of(BOOK, entry["workspace"])
-    if _open_in(entries, chain) is not None or _closer(entries, chain) != (run_id, "approved"):
-        return ""
-    return redact(merge.fix_question([r for r in merge.of_chain(MERGES, chain) if r["run_id"] == run_id]))
+def _to_fix(entries: list[dict], entry: dict, res: dict | None) -> list[dict]:
+    """Bản ghi các PR mà một run đã duyệt còn phải sửa (Codex có góp ý, CI đỏ) theo lần xem sau cùng, hoặc Refused. Run
+    phải là run đóng chuỗi sau cùng: lượt sau đã duyệt thì lượt đó mới là lượt để nối tiếp, còn lượt sau hết hạn hay bị
+    giết không đóng gì, nên gọi lại được. Lần xem đó không đọc được GitHub thì chưa biết có gì để sửa không: thử lại,
+    đừng mở run mới."""
+    run_id, chain = entry["run_id"], entry["chain"]
+    nothing = f"run {run_id} did not stop to ask a question; start a new run instead"
+    if not isinstance(res, dict) or res.get("status") != "approved":
+        raise Refused(nothing)
+    if (oq := _open_in(entries, chain)) is not None:
+        raise Refused(OPEN_ELSEWHERE.format(run_id=oq["run_id"]))
+    last, status = _closer(entries, chain)
+    if last != run_id:
+        raise Refused(POLICY_NOTE if status == "escalated:policy_conflict" else
+                      f"run {last} of the same work was approved later, so run {run_id} cannot be continued; continue "
+                      f"run {last} if its result has a merge_note, or start a new run")
+    mine = [r for r in merge.of_chain(MERGES, chain) if r["run_id"] == run_id] \
+        if entry["inputs"].get("deliver") == "merge" else []
+    if not (found := merge.fixable(mine)):
+        unread = any(r["state"] == "waiting" and "unreadable" in r["why"] for r in mine)
+        raise Refused(FIX_UNREADABLE.format(run_id=run_id) if unread else nothing)
+    return found
 
 
-def _no_question_note(entries: list[dict], entry: dict, res: dict | None) -> str:
-    """Vì sao một run không dừng để hỏi không nối tiếp được. Run đã duyệt mà chuỗi đã đi tiếp thì chỉ đúng chỗ để đi
-    tiếp; mọi run khác, và run không còn gì để sửa: phải là run mới."""
-    run_id = entry["run_id"]
-    if isinstance(res, dict) and res.get("status") == "approved":
-        if (oq := _open_in(entries, entry["chain"])) is not None:
-            return OPEN_ELSEWHERE.format(run_id=oq["run_id"])
-        last, status = _closer(entries, entry["chain"])
-        if last != run_id:
-            return POLICY_NOTE if status == "escalated:policy_conflict" else (
-                f"run {last} of the same work was approved later, so run {run_id} cannot be continued; continue run "
-                f"{last} if its result has a merge_note, or start a new run")
-    return f"run {run_id} did not stop to ask a question; start a new run instead"
+def _fix_question(run_id: str, found: list[dict]) -> str:
+    """Câu hỏi của cầu nối về các PR trong `found` còn mở trên GitHub lúc này, hoặc Refused. Luôn đọc lại (S33): bản ghi
+    có thể đã cũ nhiều ngày, mà PR đã gộp hay đã đóng thì commit sửa thêm không còn đường vào main."""
+    try:
+        found = merge.still_open(found)
+    except Exception as e:  # noqa: BLE001 — không đọc được không bao giờ là còn mở; tên lớp chỉ vào sổ kiểm toán
+        raise Refused(FIX_UNREADABLE.format(run_id=run_id), detail=type(e).__name__) from None
+    if not found:
+        raise Refused(FIX_GONE.format(run_id=run_id))
+    return redact(merge.fix_question(found))
+
+
+def _within_level(workspace: str, level: str, h: dict) -> None:
+    if options.DELIVER_LEVELS.index(level) > options.DELIVER_LEVELS.index(h["max_deliver"]):
+        raise Refused(f"deliver {level} exceeds max_deliver {h['max_deliver']} of workspace {workspace}")
 
 
 def _continued_host(workspace: str, continue_run: str, h: dict) -> dict:
     """Như `_continued`, cho `host`: mọi chuỗi có câu hỏi mở nối tiếp được (R8), và run đã duyệt có PR cần sửa
-    (`_fix_question`: câu hỏi do cầu nối viết). Gốc, thư mục run và nhánh lấy từ dòng sổ của run đầu chuỗi; repo trong
-    cấu hình đổi, hay worktree của chuỗi không còn, thì Refused, không tạo lại."""
+    (câu hỏi do cầu nối viết). Gốc, thư mục run và nhánh lấy từ dòng sổ của run đầu chuỗi; repo trong cấu hình đổi, hay
+    worktree của chuỗi không còn, thì Refused, không tạo lại. `merge_note` cũng hỏi hàm này, nên không mời việc sẽ bị
+    từ chối ở đây."""
     entry = runs.book_read(BOOK, _name(continue_run, "continue_run"))
     if entry is None or entry["workspace"] != workspace or entry.get("mode") != "host":
         raise Refused(f"run {continue_run!r} was not started through this bridge on workspace {workspace!r}, "
@@ -1188,9 +1212,7 @@ def _continued_host(workspace: str, continue_run: str, h: dict) -> dict:
     question = _question(res) if isinstance(res, dict) and res.get("status") == "escalated:needs_input" else ""
     entries, by_bridge = runs.book_of(BOOK, workspace), not question
     if by_bridge:
-        question = _fix_question(entry)
-        if not question:
-            raise Refused(_no_question_note(entries, entry, res))
+        found = _to_fix(entries, entry, res)
     else:
         oq = _open_in(entries, entry["chain"])
         if oq is None:
@@ -1209,6 +1231,9 @@ def _continued_host(workspace: str, continue_run: str, h: dict) -> dict:
     run_dir = Path(fh["run_dir"])
     if run_dir.is_symlink() or any((run_dir / n).is_symlink() or not (run_dir / n).is_dir() for n in fh["repos"]):
         raise Refused("the run directory of this chain is gone (cleaned up); start a new run")
+    _within_level(workspace, i["deliver"], h)
+    if by_bridge:       # sau mọi phép kiểm trên máy: chỉ run còn nối tiếp được mới tốn lời gọi GitHub
+        question = _fix_question(continue_run, found)
     return {"objective": i["objective"], "criteria": i["criteria"], "picks": {k: i[k] for k in _PICKS},
             "step_timeout": i["step_timeout"], "max_rounds": i["max_rounds"], "deliver": i["deliver"],
             "decisions": prior, "question": question, "by_bridge": by_bridge, "chain": entry["chain"],
@@ -1572,8 +1597,7 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
         if not (objective or "").strip() or not (criteria or "").strip() or len(objective) > 4000 or len(criteria) > 6000:
             raise Refused("objective (max 4000 chars) and criteria (max 6000 chars) are required")
         level = deliver or h["max_deliver"]   # spec 18.3: không nêu thì lấy mức của workspace; tin duyệt in mức
-    if options.DELIVER_LEVELS.index(level) > options.DELIVER_LEVELS.index(h["max_deliver"]):
-        raise Refused(f"deliver {level} exceeds max_deliver {h['max_deliver']} of workspace {workspace}")
+        _within_level(workspace, level, h)
     opts = _options(workspace, cfg, **picks, step_timeout_seconds=step_timeout_seconds)
     names = list(cont["bases"]) if cont else list(h["repos"])
     checks = {n: [h["repos"][n]["check_cmd"], h["repos"][n]["check_timeout"]] for n in names if h["repos"][n]["check_cmd"]}
@@ -1914,6 +1938,24 @@ def _merge_result(run_id: str, entry: dict | None) -> dict | None:
         return None
 
 
+def _merge_note(run_id: str, entry: dict | None) -> str:
+    """Lời mời nối tiếp một run đã duyệt để sửa PR của nó, hoặc "". Hỏi chính đường của `start_workflow` với cấu hình
+    lúc này, nên mọi lời từ chối ở đó là không mời; một run của chuỗi còn đang chạy cũng vậy. Hỏng ở đâu cũng là "",
+    không làm hỏng cả kết quả."""
+    try:
+        if entry is None or entry.get("mode") != "host" or any(
+                e["chain"] == entry["chain"] and runs.book_running(e, _now()) for e in _host_rows(entry["workspace"])):
+            return ""
+        name = entry["workspace"]
+        cont = _continued_host(name, run_id, _hcfg(name, _ws_runs(name)[1]))
+        return MERGE_NOTE.format(question=cont["question"], run_id=run_id) if cont["by_bridge"] else ""
+    except Refused:
+        return ""
+    except Exception as e:  # noqa: BLE001 — chỉ tên lớp
+        print(f"merge: {run_id}: {type(e).__name__}", file=sys.stderr, flush=True)
+        return ""
+
+
 def _merge_lines(entry: dict) -> list[str]:
     """Mỗi repo một dòng của `finish`: nút Gộp đang ở đâu (lần xem sau cùng của luồng xem lại)."""
     try:
@@ -2034,7 +2076,7 @@ def get_workflow_result(*, run_id: str) -> dict:
     is null when the run is not at level merge or not closed yet, and also when it could not be read.
     merge_note is present only when this approved run can be continued to fix its pull requests (codex_findings or
     ci_failed): it names them and says how. It is a question for the user: show it to the user and never answer it
-    yourself."""
+    yourself. It is absent while a continuation is running and when GitHub could not be read just now."""
     r, res = _run(run_id), _result_file(run_id)
     host, entry = _book_entry(run_id, r)
     final = (entry["host"].get("final") if entry is not None and entry.get("mode") == "host" else None) \
@@ -2109,8 +2151,8 @@ def get_workflow_result(*, run_id: str) -> dict:
     if isinstance(closed, str) and TERMINAL_CLOSED.fullmatch(closed):
         shown["terminal_closed"] = closed
     shown["merge"] = _merge_result(run_id, entry)     # luôn đè: trường cùng tên của hộp không bao giờ ra ngoài
-    if fix := _fix_question(entry):
-        extra["merge_note"] = MERGE_NOTE.format(question=fix, run_id=run_id)
+    if note := _merge_note(run_id, entry):
+        extra["merge_note"] = note
     return {"run_id": run_id, "state": r.get("state"), "result": _clean(shown), **_needs_input(run_id, res),
             **_policy_conflict(res), **tail, **extra}
 
@@ -2272,8 +2314,9 @@ def send_agent_message(*, conversation_id: str, message: str) -> dict:
 @tool(read_only=False, destructive=True, title="Cancel a workflow")
 def cancel_workflow(*, run_id: str) -> dict:
     """Stop a running workflow. Commits already made stay in the workspace. A run of a "host" workspace is also
-    closed on the server: finalized is true, and kept_worktrees says whether its worktrees were kept (they are
-    removed when they hold no work)."""
+    closed on the server: finalized is true, and kept_worktrees says whether its worktrees were kept. When it is false
+    the worktrees that hold no work were removed; at delivery level merge, once the run has commits in any repository,
+    all of them stay, because its pull requests may still need a fix."""
     state = _run(run_id).get("state")
     if state != "running":
         raise Refused(f"run is not running (state: {state})")
@@ -2646,7 +2689,9 @@ _CUT_LISTS = {"commits": "danh sách commit", "uncommitted": "danh sách tệp c
               "agent_files": "danh sách tệp chỉ dẫn agent đã đổi"}
 _KEPT = {finalize.KEPT_RUNNING: "phiên người làm còn chạy", finalize.KEPT_UNREADABLE: "không đọc được bảng đầu nhánh",
          finalize.KEPT_ASKED: "kịch bản yêu cầu giữ", finalize.KEPT_QUESTION: "run dừng để hỏi bạn",
-         finalize.KEPT_CONTINUATION: "lượt nối tiếp kết thúc mà chưa được duyệt"}
+         finalize.KEPT_CONTINUATION: "lượt nối tiếp kết thúc mà chưa được duyệt",
+         finalize.KEPT_FIXABLE: "PR của run có thể còn phải sửa, mà lượt sửa cần đủ worktree; giữ tới khi bạn chạy "
+                                "lệnh clean"}
 GITHUB_ONLY = "không xem repo ngoài run, bảng project hay gist"
 _RULE_VI = {"merged_pr": "PR của nhánh run đã được gộp hay bật tự gộp chưa",
             "pushed_default": "commit của run có lên nhánh main của origin hay không"}
