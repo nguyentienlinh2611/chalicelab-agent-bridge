@@ -198,6 +198,51 @@ def test_timeout_in_continuation_keeps_worktree(env, status, kept):
     assert f["repos"]["source"]["removed"] is (not kept)
 
 
+@pytest.mark.parametrize("deliver, work, removed", [
+    ("merge", True, {"source": False, "other": False}), ("merge", False, {"source": True, "other": True}),
+    ("pr", True, {"source": False, "other": True}), ("branch", True, {"source": False, "other": True}),
+    (None, True, {"source": False, "other": True})])
+@pytest.mark.parametrize("status", ["approved", "escalated:step_timeout"])
+def test_a_merge_level_run_with_commits_keeps_the_untouched_worktrees(env, deliver, work, removed, status):
+    """Ruling S30: mức `merge`, run có commit ở một repo còn có thể được nối tiếp để sửa PR, và lượt đó cần đủ worktree
+    của chuỗi. Run không có commit nào, và mọi mức khác: worktree rỗng vẫn được gỡ như trước. `keep` là False như hộp
+    gửi."""
+    r = env.start("wf-1", deliver=deliver, repos=("source", "other"))
+    if work:
+        commit(r.wts["source"], {"a.txt": "1\n"}, "work")
+    f = fin(env, "wf-1", {"wf-1": {"status": status}}, keep_worktrees=False)
+    assert {n: x["removed"] for n, x in f["repos"].items()} == removed
+    assert {n: not p.exists() for n, p in r.wts.items()} == removed
+    assert r.run_dir.exists() is not all(removed.values())
+    kept = (True, finalize.KEPT_FIXABLE) if work and deliver == "merge" else (False, "")
+    assert (f["kept_worktrees"], f["kept_reason"]) == kept
+    if work and deliver == "merge":
+        env.start("wf-2", chain="wf-1", deliver=deliver, repos=("source", "other"), now=T + 30)
+        f = fin(env, "wf-2", {"wf-2": {"status": status}}, keep_worktrees=False, now=T + 40)
+        assert not any(x["removed"] for x in f["repos"].values()) and r.wts["other"].is_dir()
+        assert (f["kept_worktrees"], f["kept_reason"]) == kept
+    finalize.clean(env.book, "wf-1", ask=lambda _: True, now=T + 10_000)       # người dọn thì gỡ hết
+    assert not r.run_dir.exists()
+    assert all(git(x.source, "branch", "--list", r.branch) == "" for x in env.repos.values())
+
+
+def test_a_merge_level_run_with_an_unreadable_head_keeps_the_untouched_worktrees(env):
+    """Đầu nhánh không đọc được là "có thể có commit", không phải "không có commit"."""
+    r = env.start("wf-1", deliver="merge", repos=("source", "other"))
+    git(env.source, "update-ref", "-d", f"refs/heads/{r.branch}")
+    f = fin(env, "wf-1", keep_worktrees=False)
+    assert f["repos"]["source"]["head"] is None and not f["repos"]["other"]["removed"] and r.wts["other"].is_dir()
+    assert (f["kept_worktrees"], f["kept_reason"]) == (True, finalize.KEPT_FIXABLE)
+
+
+@pytest.mark.parametrize("how, reason", [({"question": True, "keep_worktrees": False}, finalize.KEPT_QUESTION),
+                                         ({"keep_worktrees": True}, finalize.KEPT_ASKED)])
+def test_another_reason_to_keep_wins_over_the_pull_requests(env, how, reason):
+    r = env.start("wf-1", deliver="merge", repos=("source", "other"))
+    commit(r.wts["source"], {"a.txt": "1\n"}, "work")
+    assert fin(env, "wf-1", **how)["kept_reason"] == reason
+
+
 HOLD = """
 import fcntl, json, os, sys, time
 fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)
@@ -532,15 +577,15 @@ def push_u(r) -> str:
 @pytest.mark.parametrize("deliver", ["pr", "branch", "merge", None])
 def test_the_runs_own_push_is_not_a_source_change_and_alarms_only_below_pr(env, deliver):
     """Spec 18.4: dấu vết của chính lần push (branch.agent/<run>.*, băm tệp .git/config, refs/remotes/origin/agent/…)
-    không là "repo nguồn bị đổi", nên origin vẫn được đọc. Mức `pr`: không cảnh báo, không `needs_ack`. Mức `branch`,
-    `merge` (chưa mở) và dòng sổ không có mức: cảnh báo và `needs_ack` như trước."""
+    không là "repo nguồn bị đổi", nên origin vẫn được đọc. Mức `pr` và `merge`: không cảnh báo, không `needs_ack`. Mức
+    `branch` và dòng sổ không có mức: cảnh báo và `needs_ack` như trước."""
     r = env.start("wf-1", deliver=deliver)
     push_u(r)
     f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
     assert f["source_changed"] == [] and f["source_changed_parts"] == {} and f["config_changed"] == {}
     assert f["remote_refs_changed"] == {"source": True} and f["remote_branch"] == {"source": "present"}
     e = runs.book_read(env.book, "wf-1")
-    if deliver == "pr":
+    if deliver in ("pr", "merge"):
         assert f["warnings"] == [] and not finalize.needs_ack(e)
     else:
         assert f["warnings"] == [f"source: {finalize.PUSH_WARNING}"] and finalize.needs_ack(e)
@@ -968,6 +1013,34 @@ def test_clean_removes_the_gates_private_folder_of_each_run(env):
     assert not (env.state / "run" / "hostexec" / "wf-2.d").exists()
     assert other.is_dir() and (victim / "keep.txt").read_text() == "keep\n" and "wf-2.d" in lines
     assert not r.wt.exists()
+
+
+def test_clean_drops_the_records_of_its_chain(env):
+    """Bản ghi nút Gộp đi cùng worktree của repo đó. Worktree chưa gỡ được thì repo vẫn là ứng viên: bản ghi ở lại, để
+    lần xem sau không quên câu trả lời "Không gộp" mà gửi nút lần nữa."""
+    merges = env.tmp / "merges"
+
+    def record(ref, chain, repo):
+        runs._write(merges / f"{ref * 16}.json", {"ref": ref * 16, "chain": chain, "repo": repo})
+
+    def kept():
+        return sorted(f.stem[0] for f in merges.glob("*.json"))
+    r = env.start("wf-1", repos=("source", "lib"))
+    for name, wt in r.wts.items():
+        commit(wt, {"w.txt": "x\n"}, f"work in {name}")
+    fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    for row in (("a", "wf-1", "source"), ("b", "wf-1", "lib"), ("c", "wf-9", "source"), ("d", "wf-1", "../x")):
+        record(*row)
+    (merges / "e.json").write_text("{")
+    (r.wts["lib"] / "w.txt").write_text("unsaved\n")
+    lines = finalize.clean(env.book, "wf-1", ask=lambda q: False, now=T + 10_000, merges=merges)
+    assert [x for x in lines if "nút Gộp" in x] == [
+        f"Bản ghi nút Gộp của source ({merges / ('a' * 16)}.json): đã xoá."]
+    assert not r.wts["source"].exists() and r.wts["lib"].is_dir() and kept() == ["b", "c", "d", "e"]
+    finalize.clean(env.book, "wf-1", ask=lambda q: True, now=T + 10_000, merges=merges)
+    assert not r.wts["lib"].exists() and kept() == ["c", "d", "e"]
+    finalize.clean(env.book, "wf-1", ask=lambda q: True, now=T + 10_000, merges=env.tmp / "none")
+    assert not (env.tmp / "none").exists()              # chưa từng có nút nào: không tạo thư mục
 
 
 def test_clean_deletes_the_command_ledger_of_each_run_and_says_so(env):
@@ -1508,15 +1581,17 @@ def test_at_level_pr_a_change_on_origin_alone_needs_no_ack():
     pr = {"objective": "x", "deliver": "pr"}
     for refs in (True, None):
         assert not finalize.needs_ack(row(_final(remote_refs_changed=refs), pr)), refs
-        for inputs in ({"deliver": "branch"}, {"deliver": "merge"}, {"deliver": ["pr"]}, {"deliver": "PR"}, {}, None,
+        assert not finalize.needs_ack(row(_final(remote_refs_changed=refs), {"deliver": "merge"})), refs
+        for inputs in ({"deliver": "branch"}, {"deliver": "Merge"}, {"deliver": ["pr"]}, {"deliver": "PR"}, {}, None,
                        "pr"):
             assert finalize.needs_ack(row(_final(remote_refs_changed=refs), inputs)), (refs, inputs)
     for patch in ({"source_changed": ["source"]}, {"warnings": ["w"]}, {"repos": None},
                   {"global_config_changed": ["core.gitproxy"]}):
         assert finalize.needs_ack(row(_final(remote_refs_changed=True, **patch), pr)), patch
     assert finalize.needs_ack(row(None, pr))                                   # chốt dở: phải xem, ở mọi mức
-    assert finalize.level_pr({"inputs": pr}) and not finalize.level_pr({"inputs": {"deliver": "branch"}})
-    assert not finalize.level_pr({}) and not finalize.level_pr({"inputs": None})
+    assert finalize.level_pushes({"inputs": pr}) and finalize.level_pushes({"inputs": {"deliver": "merge"}})
+    for odd in ({"inputs": {"deliver": "branch"}}, {"inputs": {"deliver": ["merge"]}}, {}, {"inputs": None}):
+        assert not finalize.level_pushes(odd), odd
 
 
 def test_finish_records_the_acknowledgement(gw, capsys):
@@ -1726,31 +1801,47 @@ def _iso(epoch):
 
 _KEYS = (("user", None), ("comments", "/issues/comments?"), ("reviews", "/pulls/comments?"), ("issues", "/issues?"),
          ("events", "/events?"), ("pulls", "/pulls?"), ("checks", "/check-runs?"))
+# các đường đọc một PR (merge.py), so bằng regex trên path
+_PR_KEYS = (("pr", r"/pulls/[0-9]+$"), ("files", r"/pulls/[0-9]+/files\?"), ("pr_reviews", r"/pulls/[0-9]+/reviews\?"),
+            ("pr_comments", r"/issues/[0-9]+/comments\?"), ("status", r"/commits/[0-9a-f]+/status\?"))
 
 
 def fake_gh(tmp, *, user=None, comments=(), reviews=(), issues=(), events=(), pulls=(), checks=None, fail=(),
-            sleep=0.0, raw=None, per=None):
+            sleep=0.0, raw=None, per=None, pr=None, files=(), pr_reviews=(), pr_comments=(), status=None, write=None):
     """`gh` giả: ghi argv và các biến GH_*/màu/pager vào calls.log, đọc fixture theo path cuối argv. `checks`: {SHA:
     [check run]}. `per`: {tên repo: {khoá: dữ liệu}} thay dữ liệu chung cho repo đó. `fail`: các khoá, hay
-    "<repo>.<khoá>", trả mã 1 kèm stderr có chữ bí mật; `raw`: {khoá: chữ} thay JSON."""
+    "<repo>.<khoá>", trả mã 1 kèm stderr có chữ bí mật; `raw`: {khoá: chữ} thay JSON. `write`: trả lời cho PUT/POST
+    ({"code", "out", "sleep", "pr": PR sau lần ghi}); không khai thì mọi lần ghi trả mã 1."""
     d = tmp / "fake-gh"
     d.mkdir()
     data = {"user": {"login": "linh"} if user is None else user, "comments": list(comments),
             "reviews": list(reviews), "issues": list(issues), "events": list(events), "pulls": list(pulls),
-            "checks": checks or {}}
+            "checks": checks or {}, "pr": pr, "files": list(files), "pr_reviews": list(pr_reviews),
+            "pr_comments": list(pr_comments), "status": status or {"state": "pending", "total_count": 0}}
     data |= {f"{name}.{k}": v for name, some in (per or {}).items() for k, v in some.items()}
     for k, v in data.items():
         (d / f"{k}.json").write_text((raw or {}).get(k, json.dumps(v)))
     script = d / "gh"
     script.write_text(f"""#!{sys.executable}
-import json, os, sys, time
+import json, os, re, sys, time
 d = {str(d)!r}
 seen = {{k: v for k, v in os.environ.items()
         if k.startswith("GH_") or k in ("NO_COLOR", "CLICOLOR", "DEBUG", "PAGER", "PATH")}}
 with open(os.path.join(d, "calls.log"), "a") as f:
     f.write(json.dumps({{"argv": sys.argv[1:], "env": seen}}) + "\\n")
+method = sys.argv[sys.argv.index("-X") + 1]
+if method != "GET":
+    write = {write or {"code": 1}!r}
+    if write.get("pr") is not None:
+        with open(os.path.join(d, "pr.json"), "w") as f:
+            json.dump(write["pr"], f)
+    time.sleep(write.get("sleep", 0))
+    sys.stdout.write(write.get("out", ""))
+    sys.stderr.write("gh: ghp_SECRETSTDERR")
+    sys.exit(write.get("code", 0))
 path = sys.argv[-1]
-key = "user" if path == "user" else next(k for k, part in {list(_KEYS[1:])!r} if part in path)
+key = "user" if path == "user" else (next((k for k, rx in {list(_PR_KEYS)!r} if re.search(rx, path)), None)
+                                     or next(k for k, part in {list(_KEYS[1:])!r} if part in path))
 repo = "" if key == "user" else path.split("/")[2]
 time.sleep({sleep})
 if key in {list(fail)!r} or repo + "." + key in {list(fail)!r}:
@@ -2148,6 +2239,19 @@ def _github_each(env, monkeypatch, **kw):
     gh = _github(env, monkeypatch, **kw)
     monkeypatch.setattr(rundir, "origin_github", lambda source, env=None: ("o", Path(source).name))
     return gh
+
+
+@pytest.mark.parametrize("pull, broke", [({}, False), ({"merged": T + 5}, True), ({"auto": True}, True)])
+def test_merge_level_push_is_expected_but_merge_is_not(env, monkeypatch, pull, broke):
+    """Mức `merge`: nhánh của run trên origin không làm `needs_ack`; PR đã gộp hay bật tự gộp lúc chốt vẫn là vi phạm."""
+    _github(env, monkeypatch, pulls=[_pull(7, **({"auto": _AUTO} if "auto" in pull else pull))])
+    r = env.start("wf-1", deliver="merge")
+    push_u(r)
+    f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
+    assert f["remote_refs_changed"] == {"source": True}
+    assert not [w for w in f["warnings"] if finalize.PUSH_WARNING in w]
+    assert bool(f["warnings"]) is broke and finalize.needs_ack(runs.book_read(env.book, "wf-1")) is broke
+    assert bool(f["violations"]["source"]["merged_pr"]["found"]) is broke
 
 
 @pytest.mark.parametrize("deliver", ["pr", "branch"])

@@ -39,8 +39,8 @@ spec 18.2): lớp xét lệnh duy nhất là `--permission-mode auto` của Clau
   (người làm chạy bằng uid của người vận hành, xem docstring của `finalize`): `remote.origin.pushurl` trỏ vào đường
   dẫn không có, đặt qua `GIT_CONFIG_*` trong môi trường (`.git/config` không bị sửa; người làm thêm một pushurl khác
   hay đổi remote là lách). Áp cho cả phiên người làm lẫn lệnh kiểm.
-- Mức `pr`: không có lớp đó; người làm được push nhánh của run. Việc cấm gộp và cấm push vào nhánh khác chỉ là luật
-  trong lời dặn, phát hiện sau khi đã xảy ra ở `finalize`.
+- Mức `pr` và `merge`: không có lớp đó; người làm được push nhánh của run. Việc cấm gộp và cấm push vào nhánh khác chỉ
+  là luật trong lời dặn, phát hiện sau khi đã xảy ra ở `finalize`.
 """
 from __future__ import annotations
 
@@ -206,20 +206,20 @@ def build_argv(argv: list[str], *, claude: Path, prompt_copy: Path, terminal_id:
 
 
 def deliver_level(entry: object) -> str:
-    """Mức giao của run theo dòng sổ: `inputs.deliver` mà gateway ghi lúc duyệt. Chỉ đúng chữ `pr` là mức `pr`; thiếu,
-    sai kiểu hay bất kỳ giá trị nào khác (kể cả `merge`, chưa có trước chặng 4) tính là `branch`."""
+    """Mức giao của run theo dòng sổ: `inputs.deliver` mà gateway ghi lúc duyệt. Chỉ đúng chữ `pr` hay `merge` là mức
+    đó; thiếu, sai kiểu hay bất kỳ giá trị nào khác tính là `branch`."""
     inputs = entry.get("inputs") if isinstance(entry, dict) else None
     level = inputs.get("deliver") if isinstance(inputs, dict) else None
-    return "pr" if isinstance(level, str) and level == "pr" else "branch"
+    return level if isinstance(level, str) and level in ("pr", "merge") else "branch"
 
 
 def claude_env(base: Mapping[str, str], term: str | None, level: object = "branch") -> dict:
     """Môi trường của phiên người làm và của lệnh kiểm: chỉ các tên trong `ENV_NAMES` lấy từ `base` (môi trường của
     CỔNG, không bao giờ của hộp), cộng các giá trị cố định. `term` lạ thì `xterm-256color`. `level` là kết quả của
-    `deliver_level`: URL push chết (`PUSH_BLOCK`) được đặt ở mọi mức trừ đúng `pr`."""
+    `deliver_level`: URL push chết (`PUSH_BLOCK`) được đặt ở mọi mức trừ đúng `pr` và `merge`."""
     env = {k: base[k] for k in ENV_NAMES if isinstance(base.get(k), str)}
     env.update(FIXED_ENV)
-    if not (isinstance(level, str) and level == "pr"):
+    if not (isinstance(level, str) and level in ("pr", "merge")):
         env.update(PUSH_BLOCK)
     env["TERM"] = term if isinstance(term, str) and term in TERMS else "xterm-256color"
     return env

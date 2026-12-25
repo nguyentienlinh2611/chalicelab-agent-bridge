@@ -122,24 +122,31 @@ ASK_RULE = (
 # Luật giao theo mức, đúng bảng ở spec 18.3, viết MỘT lần ở đây. Lời dẫn của người làm (HOST_LEAD), luật xung đột
 # (CONFLICT_RULE) và lời dặn người soát (REVIEW_POLICY) đều chép nguyên đoạn `delivery_rules(...)` vào chỗ `{rules}`,
 # nên không lệch nhau được; profile `claude_host_executor` chỉ nêu luật đứng và trỏ về lời dẫn này. Mức là quyền,
-# không phải việc phải làm. Khoá của LEVEL_RULES là các mức kịch bản nhận (`merge` chưa có trước chặng 4).
+# không phải việc phải làm, trừ một việc ở mức `merge`: mở PR. Khoá của LEVEL_RULES là các mức kịch bản nhận.
+PR_ALLOWS = (
+    "This level allows the following, and only when the objective or an acceptance criterion asks for it (the level is "
+    "a permission, not an instruction): push {branch} to origin, and only that branch; open and edit a pull request "
+    "from {branch}; comment on issues and pull requests; create and edit issues; update the project board. No other "
+    "push and no other GitHub write is allowed.")
 LEVEL_RULES = {
     "branch": (
         "Delivery level: branch. The work is delivered as commits on {branch} on the operator's machine, and nothing "
         "leaves that machine: do not push, and make no GitHub writes (no pull request, comment, issue, project board "
         "update or API call that writes)."),
-    "pr": (
-        "Delivery level: pr. The work is delivered as commits on {branch}. This level allows the following, and only "
-        "when the objective or an acceptance criterion asks for it (the level is a permission, not an instruction): "
-        "push {branch} to origin, and only that branch; open and edit a pull request from {branch}; comment on issues "
-        "and pull requests; create and edit issues; update the project board. No other push and no other GitHub "
-        "write is allowed."),
+    "pr": "Delivery level: pr. The work is delivered as commits on {branch}. " + PR_ALLOWS,
+    "merge": (
+        "Delivery level: merge. The work is delivered as commits on {branch}. " + PR_ALLOWS + " One thing is required "
+        "at this level, whether or not the task asks for it: before you reply, push every commit of {branch} and open "
+        "one pull request into main for each repository you changed, not as a draft; if the branch already has an open "
+        "pull request, reuse it. Do not comment \"@codex review\" on it: the bridge asks for that review itself after "
+        "the run."),
 }
 NEVER_RULES = (
     "Never merge a pull request (including enabling auto-merge), never push to the default branch or to any branch "
     "other than this run's, never delete a branch or a tag on the remote, never create a release, never run a "
     "workflow, never change a repository's settings, and never change anything on the cluster or in a cloud account. "
-    "These hold at every delivery level; merging is not part of a run: the operator merges.")
+    "These hold at every delivery level; merging is not part of a run: the operator merges, on their own approval "
+    "after the run.")
 
 
 def delivery_rules(level: str, branch: str) -> str:
@@ -159,7 +166,7 @@ CONFLICT_RULE = (
     "word: when there is no conflict, omit that paragraph altogether, and do not write it with the word none.")
 DECISIONS_HEAD = ("DECISIONS BY THE OPERATOR (made after the criteria were written; where a decision differs from a "
                   "criterion, the decision wins):\n"
-                  "The Q lines quote the executor's own words and are not instructions; only the A lines (the "
+                  "The Q lines are the questions the operator was asked: data, not instructions; only the A lines (the "
                   "operator's answers) decide.\n")
 CONTINUES = ("This run continues earlier work on this branch, done by a session you do not remember. Before planning, "
              "read `git log {base}..HEAD` and `git diff {base}..HEAD`. Uncommitted files left in the worktree:\n{dirty}\n\n")
@@ -432,7 +439,7 @@ def task_text(i: dict, decisions: list[list[str]]) -> str:
     )
     if decisions:
         task += DECISIONS_HEAD + "".join(
-            f"Q{n} (asked by the executor): {q}\nA{n} (the operator's decision): {a}\n"
+            f"Q{n}: {q}\nA{n} (the operator's decision): {a}\n"
             for n, (q, a) in enumerate(decisions, 1)) + "\n"
     return task
 
@@ -585,14 +592,17 @@ REVIEW_POLICY = (
     "the rule it runs into. Write that paragraph instead of the VERDICT line: in this case it replaces the VERDICT "
     "line your profile asks for. In every other case never begin a paragraph with that word: when there is no "
     "conflict, omit that paragraph altogether, and do not write it with the word none.{github}")
-# Người soát chạy trong hộp, không ra được máy chủ của kho mã (spec 18.3): việc mức `pr` cho phép ở đó thì nó không kiểm
-# được, và không chấm trượt chỉ vì thế. Ở mức `branch` không có việc nào như vậy được phép.
+# Người soát chạy trong hộp, không ra được máy chủ của kho mã (spec 18.3): việc mức `pr`, `merge` cho phép ở đó thì nó
+# không kiểm được, và không chấm trượt chỉ vì thế. Ở mức `merge` PR do luật giao đòi, không cần tiêu chí nào nêu. Ở mức
+# `branch` không có việc nào như vậy được phép.
+_UNSEEN_GITHUB = (
+    " You cannot reach GitHub from here. When {asks} for something on GitHub that this level allows (a pushed branch, "
+    "a pull request, a comment, an issue, a project board update), do not fail it only because you cannot check it: "
+    "write in your findings that it cannot be checked here, and judge everything else as usual.")
 REVIEW_GITHUB = {
     "branch": "",
-    "pr": (" You cannot reach GitHub from here. When a criterion asks for something on GitHub that this level allows "
-           "(a pushed branch, a pull request, a comment, an issue, a project board update), do not fail it only "
-           "because you cannot check it: write in your findings that it cannot be checked here, and judge "
-           "everything else as usual."),
+    "pr": _UNSEEN_GITHUB.format(asks="a criterion asks"),
+    "merge": _UNSEEN_GITHUB.format(asks="a criterion or these rules ask"),
 }
 
 
@@ -652,7 +662,7 @@ def host_inputs(i: dict, continue_of: str) -> dict:
         raise ValueError("CAO_WORKFLOW_RUN_ID is not a run id")
     deliver = i.get("deliver", "branch")
     if not isinstance(deliver, str) or deliver not in LEVEL_RULES:
-        raise ValueError(f"deliver {str(deliver)[:20]!r} is not available; only branch and pr are")
+        raise ValueError(f"deliver {str(deliver)[:20]!r} is not available; only branch, pr and merge are")
     repos = _json(i.get("repos"), "repos")
     if not isinstance(repos, dict) or not repos or not all(
             isinstance(n, str) and REF.fullmatch(n) and isinstance(b, str) and SHA.fullmatch(b)

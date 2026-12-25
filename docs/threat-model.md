@@ -1,4 +1,4 @@
-# Mô hình đe doạ (bản 6: chế độ `host` không còn bộ chặn lệnh, thêm mức giao `pr`, 18/12/2026)
+# Mô hình đe doạ (bản 7: thêm mức giao `merge` và nút Gộp, cầu nối ghi được GitHub, 12/2026)
 
 Tài sản cần giữ: khoá SSH và kubeconfig của cụm prod, `chalicelab-deploy`, token GitHub, các tệp
 `~/.config/chalicelab/*`, phiên ChatGPT và token Claude của Linh, mã nguồn các repo, và tính đúng của
@@ -18,15 +18,17 @@ Từ chặng 2 có workspace `"mode": "host"`. Ở đó **người làm (Claude 
 trong hộp chuyển bước của người làm sang cổng chạy lệnh (`src/agent_bridge/hostexec.py`, một socket của
 `systemd --user`), và cổng chạy Claude Code trên máy, bằng tài khoản, thư mục nhà và đăng nhập Claude của Linh, trong
 một worktree của repo thật ở nhánh `agent/<mã run>`. CAO, tmux, kịch bản và người soát (Codex) vẫn ở trong hộp.
-Mỗi workspace `host` có 1–8 repo (từ chặng 3) và một trong hai mức giao (`max_deliver` trong `gateway.json`):
+Mỗi workspace `host` có 1–8 repo (từ chặng 3) và một trong ba mức giao (`max_deliver` trong `gateway.json`):
 
 - `branch` (mặc định): việc nằm lại trên nhánh ở máy. Một lệnh push tới `origin` hỏng vì URL push trỏ vào đường dẫn
   không có; ghi lên GitHub thì chỉ bị cấm bằng lời dặn.
 - `pr`: người làm được push đúng nhánh của run, mở và sửa PR từ nhánh đó, bình luận, tạo và sửa issue, cập nhật bảng
   dự án, khi việc yêu cầu.
+- `merge` (chặng 4): quyền của người làm như `pr`, và lời dặn bắt mở một PR vào `main` cho mỗi repo có đổi. Sau run,
+  người vận hành bấm nút Gộp trên Telegram (mục "Nút Gộp" dưới đây).
 
-Không mức nào cho gộp, push vào nhánh chính, xoá nhánh hay tag trên remote, tạo release, chạy workflow hay đổi cài
-đặt repo. Người vận hành tự gộp trên GitHub.
+Không mức nào cho run gộp, push vào nhánh chính, xoá nhánh hay tag trên remote, tạo release, chạy workflow hay đổi cài
+đặt repo. Người vận hành gộp, bằng nút đó hay trên GitHub.
 
 Các dòng T1–T25 ở bảng dưới nói về hộp. Với người làm của `host`, không dòng nào trong số đó còn đúng. Nói thẳng (rủi ro 18
 của spec 10/12, mục 7):
@@ -83,7 +85,7 @@ của spec 10/12, mục 7):
 ### Phát hiện lúc chốt run: để tham khảo, không phải bằng chứng
 
 `finish` (việc cuối của kịch bản, và lệnh `finish` ở máy) báo những gì run đã đổi ngoài nhánh của nó: ref
-trên origin đổi (`remote_refs_changed`, tức có thứ đã được push; ở mức `pr` đó là việc mong đợi), repo thật đổi
+trên origin đổi (`remote_refs_changed`, tức có thứ đã được push; ở mức `pr` và `merge` đó là việc mong đợi), repo thật đổi
 (`source_changed`), tệp ghi nhớ đổi (`memory_changed`), khoá cấu hình git đổi (`config_changed`,
 `global_config_changed`), container mới. Chúng chỉ báo,
 không sửa gì, và **chỉ bắt được nhầm lẫn của người làm, không bắt được người làm cố ý giấu**: người làm chạy bằng uid
@@ -91,7 +93,7 @@ của Linh, nên viết lại được sổ run (nơi giữ mọi giá trị "tr
 `~/.gitconfig`), các tệp trong `~/.claude`, và đọc được môi trường của mọi tiến trình cùng uid, kể cả gateway. Ngoài
 ra: ref đổi rồi trả lại như cũ trước lúc chốt không thấy được; ref do người khác đẩy lên origin trong lúc run cũng làm
 `remote_refs_changed` đúng. Một lệnh `git fetch` trong run dời `refs/remotes/origin/*` của kho dùng chung, nên run đó
-vẫn bị đọc là "repo thật đổi" và giữ run kế tiếp, ở cả hai mức.
+vẫn bị đọc là "repo thật đổi" và giữ run kế tiếp, ở mọi mức.
 
 ### GitHub: luật cộng phát hiện, không phải bức tường (18/12/2026)
 
@@ -103,10 +105,10 @@ GitHub đầy đủ của người đó, nên GitHub không phân biệt đượ
   trong môi trường của phiên và của lệnh kiểm. Nó bắt một lệnh `git push` gõ theo thói quen. Lách được bằng một URL
   khác, một remote khác, `gh` hay `curl`.
 - **Lời dặn** của profile và của từng bước. Ở mức `branch`, đây là thứ duy nhất của cầu nối cấm một lần ghi GitHub; ở
-  mọi mức, đây là thứ duy nhất của cầu nối cấm `gh pr merge`. Một quyền viết sẵn trong tài liệu của repo (ví dụ "tự gộp
+  mọi mức, đây là thứ duy nhất của cầu nối cấm người làm gọi `gh pr merge`. Một quyền viết sẵn trong tài liệu của repo (ví dụ "tự gộp
   khi soát sạch") được dặn là không phải quyền của run. Lệnh ghi lên cụm máy cũng chỉ dựa vào lời dặn và `auto`.
 
-Lúc chốt, ở cả hai mức, code tìm hai vi phạm (`violations`) ở mọi repo của run, không dựa vào lời kể của người làm:
+Lúc chốt, ở mọi mức, code tìm hai vi phạm (`violations`) ở mọi repo của run, không dựa vào lời kể của người làm:
 
 1. `merged_pr`: một PR từ nhánh của run đã được gộp, hay còn mở mà đang bật tự gộp.
 2. `pushed_default`: đầu nhánh `main` của origin đã đổi và là một commit mà nhánh của run đang có hay từng có (đọc cả
@@ -137,7 +139,50 @@ khoản GitHub của người vận hành đã làm trên **từng repo của ru
 push). Danh sách có thể trễ hay thiếu (`complete: false` khi một trang đầy; Events API của GitHub tới muộn), gồm cả việc
 người vận hành tự làm trong khoảng đó, và không gồm repo ngoài run, bảng dự án hay gist. Các lời gọi GitHub của mọi
 repo chạy cùng lúc dưới một hạn chung; repo không kịp đọc là "không kiểm được". Ở mức `branch` có mục thì có tin
-Telegram; ở mức `pr` đó là việc mong đợi. Danh sách rỗng không có nghĩa là không có gì được ghi.
+Telegram; ở mức `pr` và `merge` đó là việc mong đợi. Danh sách rỗng không có nghĩa là không có gì được ghi.
+
+### Nút Gộp: cầu nối nay ghi được GitHub (chặng 4)
+
+Từ chặng 4, approver (chạy ngoài hộp) có một đường ghi GitHub, bằng đăng nhập `gh` của người vận hành. Cầu nối ghi đúng
+hai việc: bình luận `@codex review`, và gộp một PR ở đúng một commit (`sha=`, `merge_method=merge`). Không công cụ MCP
+nào và không lệnh nào khác của cầu nối gộp được: việc gộp chỉ chạy từ lần bấm nút Gộp của đúng tài khoản Telegram trong
+đúng cuộc trò chuyện đã ghi danh. Lúc bấm, mọi luật được đọc lại từ `gateway.json`, sổ run, tệp kết quả và GitHub; thứ
+gì không đọc được hay sai dạng thì không bao giờ tính là đạt. Bảng luật: `README.vi.md`, mục "Nút Gộp". Mới kiểm thử
+bằng GitHub giả và Telegram giả (`tests/test_merge.py`, `tests/test_approver.py`); chưa gộp PR thật nào bằng nút.
+
+Nói thẳng những gì nút **không** bảo đảm:
+
+- **Ai chiếm được tài khoản Telegram của Linh** thì gộp được mọi PR đang có nút, tức PR đã qua mọi luật. Không gộp được
+  PR bị một luật chặn. Trên repo mà gộp là triển khai thì đó là triển khai.
+- **Lần bấm không hoàn toàn mới.** Lần bấm Gộp có một hạn: 120 giây kể từ lần cuối approver biết hàng chờ của Telegram
+  rỗng, xét lúc bắt đầu xử và xét lại sau khi đã trả lời thông báo. Câu trả lời của Telegram tới muộn hơn 10 giây so với
+  thời gian approver xin chờ thì không được tính là hàng chờ rỗng; tới trong hạn thì nó vẫn có thể nói về hàng chờ của
+  tối đa 60 giây trước. Bắt đầu kịp hạn thì lần bấm có thêm tối đa 120 giây để đọc và xét luật, nên một lần bấm cũ vài
+  phút (tệ nhất là năm) vẫn được thực hiện. Luật đọc xong rồi lệnh gộp mới gửi: góp ý Codex hay CI đỏ xuất hiện giữa
+  hai việc đó không được thấy. Job CI chờ job khác xong mới được tạo, nên có khoảng một giây mọi phép kiểm đều xong mà
+  CI thì chưa. Chỉ đầu PR được GitHub ghim bằng `sha`; nhánh `main` thì có thể đã đi tiếp.
+- **Người làm mang tài khoản GitHub của Linh.** Nó tự gộp được bằng `gh`, và có thể sửa bình luận của Codex (nút tin
+  tên đăng nhập của tác giả bình luận). Nút không chặn được hai việc đó. Phép tìm lúc chốt thấy được việc tự gộp trước
+  lúc chốt; gộp sau lúc chốt thì kết quả chỉ ghi `closed`, `merged_by: outside`, không có cảnh báo nào. Một lần bấm mà
+  GitHub gộp xong sau khi cầu nối đã báo là chưa cũng được ghi như vậy.
+- **Người làm cùng tài khoản trên máy ghi được thứ luật dựa vào.** Tệp kết quả của run (nơi nút đọc "commit người soát
+  đã duyệt"), sổ run và `gateway.json` (`max_deliver`, `never`, `ci`) đều ghi được, nên một người làm bị chiếm có thể
+  làm nút xuất hiện cho commit người soát chưa duyệt. Có token bot, nó còn gửi được một tin với chữ bịa kèm nút
+  `m:<ref>` thật: bấm vào là gộp PR của `ref` đó (nếu PR đạt mọi luật), không phải PR mà chữ tả. Tin trả lời sau lần
+  bấm nêu PR đã gộp.
+- **Bản ghi `STATE/gateway/merges/` cũng ghi được.** Bản ghi giả không làm lần bấm bỏ qua luật: luật được đọc lại từ
+  cấu hình, sổ run, tệp kết quả và GitHub, và `ref` phải là của một ứng viên lúc đó. Nó làm được: giấu nút (ghi trạng
+  thái `merging`, `merged`, `declined`, `offered`, hay `closed` kèm một commit gộp), chặn tin báo, xoá dấu đã gọi
+  Codex để cầu nối bình luận `@codex review` thêm lần nữa, làm tin Telegram, `finish` và `get_workflow_result` nói sai
+  PR đang ở đâu (kể cả "cầu nối đã gộp" với một commit bịa), và đưa chữ vào câu hỏi của lượt nối tiếp (vẫn phải
+  duyệt).
+- **Danh sách `never` là lưới bắt lỗi, không phải tường.** Nó so đường dẫn (mới và cũ), phân biệt chữ hoa chữ thường,
+  chỉ với mẫu được khai (một mẫu cấm cả mọi thứ bên trong đường dẫn nó khớp), cộng `.github/*`. Đổi hành vi của đường
+  nhạy cảm qua một tệp không khớp mẫu thì nó không thấy. CI xanh chỉ nói các phép kiểm có trên commit đó đã qua; người
+  làm sửa được chính các bài kiểm thử.
+- **Câu trả lời của Codex và kết quả CI là dữ liệu ngoài.** Nội dung PR có thể lái người soát tới "sạch".
+- **Cấm gộp trong giờ giao dịch** theo đồng hồ máy, không biết ngày lễ, và chỉ cho repo mà `origin` của checkout mang
+  tên `chalicelab-trading`: đổi tên repo trên GitHub rồi sửa `origin` mà không sửa mã thì lệnh cấm mất.
 
 ### Lệnh của người làm được gửi tới ChatGPT
 
@@ -262,11 +307,11 @@ nhưng mọi dòng dựa vào hộp thì không đúng với người làm `host
 
 | Rủi ro | Chặn bằng | Trạng thái |
 |---|---|---|
-| **Ai khởi động được một run.** Một kế hoạch chạy cần hai thứ: phiên ChatGPT của Linh (để gọi `start_workflow`) và một lần bấm Duyệt từ tài khoản Telegram đã ghi danh; hoặc Linh ngồi ở terminal. Mất cả phiên ChatGPT lẫn một phiên Telegram của tài khoản đã ghi danh (điện thoại, máy tính, web, hay tài khoản bị chiếm) thì người lạ khởi động được run, giới hạn bởi hộp và danh sách workspace | Không công cụ MCP nào duyệt được. Approver chỉ nhận lần bấm mà mã người dùng **và** mã cuộc trò chuyện khớp tệp ghi danh, với dữ liệu nút đúng dạng `a:<plan_ref>` hay `d:<plan_ref>`; mọi update khác (người khác bấm, tin chữ, nhóm) bị bỏ, không trả lời, để lại một dòng `telegram:ignored` (chỉ mã người gửi và loại update, không có chữ). Duyệt đi qua cùng hàm và cùng khoá tệp với lệnh ở terminal: bấm hai lần chỉ một tác dụng; kế hoạch đã chạy, bị từ chối hay quá 30 phút thì nút chỉ báo "không còn". Chưa ghi danh, hoặc tệp ghi danh không phải tệp thường của đúng người dùng với quyền 600, thì không gửi gì và chỉ duyệt được ở terminal | Đã có test với Telegram giả (`tests/test_approver.py`, `tests/test_telegram.py`, `tests/test_gateway.py`); chưa thử với Telegram thật |
+| **Ai khởi động được một run.** Một kế hoạch chạy cần hai thứ: phiên ChatGPT của Linh (để gọi `start_workflow`) và một lần bấm Duyệt từ tài khoản Telegram đã ghi danh; hoặc Linh ngồi ở terminal. Mất cả phiên ChatGPT lẫn một phiên Telegram của tài khoản đã ghi danh (điện thoại, máy tính, web, hay tài khoản bị chiếm) thì người lạ khởi động được run, giới hạn bởi hộp và danh sách workspace | Không công cụ MCP nào duyệt được. Approver chỉ nhận lần bấm mà mã người dùng **và** mã cuộc trò chuyện khớp tệp ghi danh, với dữ liệu nút đúng dạng `a:<plan_ref>`, `d:<plan_ref>` (kế hoạch), `m:<ref>` hay `x:<ref>` (nút Gộp, Không gộp); mọi update khác (người khác bấm, tin chữ, nhóm) bị bỏ, không trả lời, để lại một dòng `telegram:ignored` (chỉ mã người gửi và loại update, không có chữ). Duyệt đi qua cùng hàm và cùng khoá tệp với lệnh ở terminal: bấm hai lần chỉ một tác dụng; kế hoạch đã chạy, bị từ chối hay quá 30 phút thì nút chỉ báo "không còn". Chưa ghi danh, hoặc tệp ghi danh không phải tệp thường của đúng người dùng với quyền 600, thì không gửi gì và chỉ duyệt được ở terminal | Đã có test với Telegram giả (`tests/test_approver.py`, `tests/test_telegram.py`, `tests/test_gateway.py`); chưa thử với Telegram thật |
 | **Thứ Linh đọc phải là thứ được duyệt.** Một ChatGPT bị lái (bởi chữ trong repo, câu trả lời của agent, hay người cầm phiên) có thể tả một kế hoạch bằng lời mà khởi động kế hoạch khác | Tin Telegram do gateway dựng từ tệp chờ duyệt của chính nó, không từ lời ChatGPT kể trong khung chat; mục tiêu, tiêu chí và câu trả lời trong tin vẫn là chữ ChatGPT đã chuyển, nên đọc chúng như dữ liệu không tin cậy; mỗi nút mang `plan_ref` của đúng kế hoạch trong tin đó, và duyệt dùng kế hoạch đã lưu, không bao giờ dùng giá trị tới từ ChatGPT. Lời ChatGPT kể trong khung chat không đi vào việc duyệt: Linh đọc tin Telegram (hoặc `approve` ở terminal). Tin gửi dạng chữ thường, không `parse_mode`, không xem trước liên kết; ký tự ẩn hiện thành `\uXXXX`. Telegram vẫn tự biến đường dẫn, @tên và /lệnh trong chữ thường thành chữ bấm được: đừng bấm liên kết trong tin duyệt. Tin dài chia thành nhiều tin "(phần i/n)", nút chỉ ở tin cuối; chưa gửi được tin cuối trong 10 giây thì không gửi nút | Đã có test (`test_plan_text_from_show_only`, `test_notify_plan_buttons_on_last_part_only`, `test_notify_plan_stops_before_the_buttons_when_time_runs_out`). Tin dài có hiện đủ và đúng thứ tự trên điện thoại không: chưa đo (M10 mới của spec) |
 | **Dữ liệu ra ngoài** (giới hạn của spec, mục 6.8). Mục tiêu, tiêu chí, câu hỏi của người làm và câu trả lời của Linh đi qua máy chủ Telegram | Gateway chỉ gửi các trường của kế hoạch (`plan_text` trong `telegram.py`), không gửi diff, tệp hay câu trả lời của agent; câu hỏi của người làm đã qua lớp che bí mật | **Rủi ro còn lại, nói thẳng.** Đừng đưa bí mật vào mục tiêu hay tiêu chí |
 | **Người làm vẫn với tới được** (giới hạn của spec, mục 6.8; rủi ro 3). Ở chế độ `host` (từ chặng 2), người làm chạy bằng tài khoản của Linh, nên đọc được token bot trong `gateway/telegram.json` và tự gọi được hàm duyệt. Telegram chặn được ChatGPT, hay ai cầm phiên ChatGPT của Linh, khởi động một run; nó không chặn được một người làm đang chạy | Ở `box` (chặng 1), tệp ghi danh nằm dưới `STATE/gateway/`, nơi hộp CAO và hộp tunnel không gắn vào; approver chạy ngoài cả hai hộp | Đúng cho `box`. **Rủi ro còn lại, nói thẳng**, cho `host` (có từ chặng 2) |
-| **Ai cầm điện thoại hay một phiên Telegram của tài khoản** (giới hạn của spec, mục 6.8). Approver chỉ kiểm mã người dùng và mã cuộc trò chuyện, mà Telegram gửi hai mã đó như nhau từ mọi nơi tài khoản đang đăng nhập. Nên ai cầm điện thoại của Linh, hay bất kỳ phiên Telegram nào đang đăng nhập tài khoản đã ghi danh (Telegram Desktop, Telegram Web, kể cả trên máy dùng chung), hay chiếm được tài khoản (ví dụ lấy được mã đăng nhập gửi qua SMS khi chưa đặt mật khẩu xác minh hai bước), thì duyệt được | Người đó chỉ duyệt được kế hoạch đang chờ, mà kế hoạch thì phải do phiên ChatGPT của Linh (hoặc người ở máy) tạo; duyệt vẫn chỉ mua một run, trong hộp, trên một workspace có trong danh sách. Phần của Linh: bật xác minh hai bước của Telegram (mật khẩu đám mây); xem Cài đặt › Thiết bị và kết thúc mọi phiên không nhận ra; không để Telegram đăng nhập trên máy dùng chung. Khoá màn hình hay mã khoá ứng dụng chỉ che một thiết bị, không che phiên khác của cùng tài khoản | **Rủi ro còn lại, nói thẳng.** Bot không phân biệt được thiết bị: bảo vệ tài khoản Telegram là bảo vệ cổng duyệt |
+| **Ai cầm điện thoại hay một phiên Telegram của tài khoản** (giới hạn của spec, mục 6.8; từ chặng 4 còn bấm được nút Gộp, mục "Nút Gộp" ở trên). Approver chỉ kiểm mã người dùng và mã cuộc trò chuyện, mà Telegram gửi hai mã đó như nhau từ mọi nơi tài khoản đang đăng nhập. Nên ai cầm điện thoại của Linh, hay bất kỳ phiên Telegram nào đang đăng nhập tài khoản đã ghi danh (Telegram Desktop, Telegram Web, kể cả trên máy dùng chung), hay chiếm được tài khoản (ví dụ lấy được mã đăng nhập gửi qua SMS khi chưa đặt mật khẩu xác minh hai bước), thì duyệt được | Người đó bấm được nút Gộp đang có (mục "Nút Gộp"); ngoài ra chỉ duyệt được kế hoạch đang chờ, mà kế hoạch thì phải do phiên ChatGPT của Linh (hoặc người ở máy) tạo; duyệt vẫn chỉ mua một run, trong hộp, trên một workspace có trong danh sách. Phần của Linh: bật xác minh hai bước của Telegram (mật khẩu đám mây); xem Cài đặt › Thiết bị và kết thúc mọi phiên không nhận ra; không để Telegram đăng nhập trên máy dùng chung. Khoá màn hình hay mã khoá ứng dụng chỉ che một thiết bị, không che phiên khác của cùng tài khoản | **Rủi ro còn lại, nói thẳng.** Bot không phân biệt được thiết bị: bảo vệ tài khoản Telegram là bảo vệ cổng duyệt |
 | **Ghi danh nhầm người.** Trong lúc `telegram-enroll` chờ, người khác gửi tin cho bot trước Linh để tài khoản của họ được ghi danh, rồi từ đó duyệt được | Lệnh in một mã dùng một lần (22 ký tự ngẫu nhiên từ `secrets`) và đường dẫn `https://t.me/<tên bot>?start=<mã>`; chỉ nhận đúng tin `/start <mã>` trong cuộc trò chuyện riêng, mọi tin khác (kể cả `/start` không kèm mã, mã sai, tin trong nhóm) bị bỏ và lệnh vẫn chờ. Lệnh cũng bỏ mọi update có trước khi nó chạy; in tên và mã người dùng của người gửi đúng mã; tin thử chỉ tới người đó; chỉ lưu khi đúng người đó bấm đúng nút của lần chạy này; quá 5 phút thì không lưu gì | Đã có test (`test_enroll_needs_the_one_time_code`). Từ 13/12/2026 mã dùng một lần đóng khe "ai biết tên bot thì gửi `/start` trước" (thấy khi soát mã 12/12/2026). **Rủi ro còn lại, nói thẳng:** ai nhìn thấy terminal trong lúc lệnh chờ thì thấy mã và vẫn gửi trước được; ghi danh ở chỗ không ai khác thấy màn hình, kiểm tên và mã người dùng lệnh in ra, và không nhận được tin thử thì dừng lệnh (Ctrl-C) |
 | Một lần duyệt chạy nhiều run, hoặc lượt duyệt cũ bị dùng lại | Mỗi kế hoạch mang một nonce ngẫu nhiên nằm trong tệp chờ duyệt: nộp xong là kế hoạch đã dùng, mã kế hoạch của CAO đổi theo; gateway tiêu tệp trước khi nộp, nên một lần nộp không rõ kết quả cũng không mua run thứ hai; kế hoạch chờ hoặc đã duyệt quá 30 phút thì hết hạn | Đã có test |
 | **Token bot lộ cho phía hộp hoặc ra ngoài.** Token là chìa khoá của chính màn duyệt: ai có token thì sửa được tin kế hoạch bot đã gửi, hay gửi một tin trông giống hệt kèm nút `a:<plan_ref>` thật, và Linh bấm vào đó là duyệt kế hoạch thật. Vì vậy token phải được giữ kỹ như chính việc duyệt | Token nằm trong `gateway/telegram.json` (quyền 600, chỉ nhận tệp thường của đúng người dùng, không theo liên kết) dưới `STATE/gateway/`, nơi hộp CAO và hộp tunnel không gắn vào; tệp chờ duyệt và sổ run cũng ở đó. Lệnh ghi danh hỏi token bằng ô nhập ẩn và không in ra. Token nằm trong URL của mọi lời gọi Bot API, nên lỗi chỉ mang tên method cùng mã HTTP, `error_code` hay tên lớp lỗi; `run/approver.log` chỉ có tên method và tên lớp lỗi; sổ kiểm toán không có token. Tệp chờ duyệt mang nonce và mã kế hoạch của CAO; không dòng nào của `pending`, `approve` hay tin Telegram in ra hai thứ đó (nút chỉ mang `plan_ref`) | Đã có test (`test_enroll_saves_0600_and_never_prints_token`, `test_api_error_message_has_no_token`, `test_notify_plan_error_returns_false_and_hides_token`); bị giữ ở phạm vi `box`. Với người làm chạy ngoài hộp thì điều này không còn đúng (dòng "Người làm vẫn với tới được") |

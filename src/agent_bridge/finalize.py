@@ -2,6 +2,8 @@
 
 `finalize` đọc bảng đầu nhánh, gỡ worktree rỗng (hoặc giữ khi chuỗi còn câu hỏi đang mở), báo những gì run đã đổi
 ngoài nhánh của nó mà không sửa gì, rồi ghi kết quả vào sổ run (`host.final`). Gọi lại thì trả đúng kết quả đã lưu.
+Ở mức `merge`, run có commit ở ít nhất một repo giữ mọi worktree, kể cả worktree rỗng, tới khi `clean`: run đó còn có
+thể được nối tiếp để sửa PR (Codex có góp ý, CI đỏ), và lượt nối tiếp cần đủ worktree của chuỗi.
 
 Thứ tự (R40): trong khoá sổ, `finalized_at` được ghi trước, nên cổng từ chối mọi việc mới của run và vòng canh của
 phiên người làm giết phiên còn sống. Ngoài khoá sổ, `finalize` chờ khoá của chuỗi tối đa `FINALIZE_WAIT` giây. Không
@@ -25,13 +27,13 @@ Phát hiện push (`remote_refs_changed`) so sha256 của `git ls-remote origin`
 Một lần `ls-remote` mỗi repo (`_origin_views`, mọi repo cùng lúc) trả lời cả ba câu: ref nào đổi, nhánh của run có trên
 origin không, đầu nhánh main ở đâu.
 
-Mức giao `pr` (spec 18.3, 18.4; `level_pr`): run được push nhánh của nó, mở PR và bình luận, nên ở mức đó
+Mức giao `pr` và `merge` (spec 18.3, 18.4; `level_pushes`): run được push nhánh của nó, mở PR và bình luận, nên ở đó
 `remote_refs_changed` không thành `PUSH_WARNING` và không tự nó thành `needs_ack`; trường vẫn được ghi. Ở mức `branch`
-(và mọi dòng sổ không đọc được mức) mọi thứ như cũ. Dấu vết của chính lần push không là repo nguồn bị đổi, ở cả
-hai mức: khoá cấu hình `branch.<nhánh của run>.*` (`_without_own`), tệp `.git/config` trong băm `gitdir` và ref
+(và mọi dòng sổ không đọc được mức) mọi thứ như cũ. Dấu vết của chính lần push không là repo nguồn bị đổi, ở mọi
+mức: khoá cấu hình `branch.<nhánh của run>.*` (`_without_own`), tệp `.git/config` trong băm `gitdir` và ref
 `refs/remotes/<remote>/agent/*` trong `tracking` (`rundir.source_state`). Mọi khoá, tệp, ref khác vẫn bị báo.
 
-Hai vi phạm do code tìm ở mọi repo của run và ở cả hai mức (`violations` của bảng chốt, spec 18.4), không dựa vào lời
+Hai vi phạm do code tìm ở mọi repo của run và ở mọi mức (`violations` của bảng chốt, spec 18.4), không dựa vào lời
 kể của người làm:
 - `merged_pr` (`branch_prs`): một PR có nhánh nguồn là nhánh của run mang `merged_at`, hay còn mở mà đã bật tự gộp
   (`auto_merge` khác null: nó sẽ gộp sau lúc chốt). PR gộp trước lúc run mở không tính. Một lời gọi `gh api -X GET`.
@@ -152,6 +154,7 @@ KEPT_UNREADABLE = "the branch table could not be read"
 KEPT_ASKED = "the caller asked to keep the worktrees"
 KEPT_QUESTION = "the run stopped with a question for the user"
 KEPT_CONTINUATION = "a continuation of the chain ended without approval"
+KEPT_FIXABLE = "the pull requests of the run may still need a fix"
 # Trần chữ do người làm điều khiển trong `final` (Task 10, C1): một tiêu đề commit hay tên tệp khổng lồ làm dòng sổ
 # quá runs._MAX_FILE, book_read bỏ dòng đó, và mọi lớp bảo vệ `host` dựa vào dòng sổ thành mở. Trần tính theo byte mà sổ ghi
 # (JSON ensure_ascii: một emoji là 12 byte), không theo ký tự. Mỗi danh sách tối đa _LIST_MAX phần tử; các danh sách
@@ -347,11 +350,12 @@ def _clean_config(state: dict, branch: str) -> dict:
     return {k: v for k, v in _without_own(state, branch)["config"].items() if not _RUN_TRACKS.fullmatch(k)}
 
 
-def level_pr(entry: dict) -> bool:
-    """Mức giao của run là `pr` (spec 18.3): push nhánh của run, mở PR và bình luận là việc mong đợi. Dòng sổ không có
-    mức, mức không đọc được hay mức khác (`branch`, `merge`) đều là không: giữ mọi báo động của mức `branch`."""
+def level_pushes(entry: dict) -> bool:
+    """Mức giao của run là `pr` hay `merge` (spec 18.3): push nhánh của run, mở PR và bình luận là việc mong đợi (gộp
+    thì không: `merged_pr` vẫn là vi phạm). Dòng sổ không có mức, mức không đọc được hay mức khác đều là không: giữ mọi
+    báo động của mức `branch`."""
     i = entry.get("inputs") if isinstance(entry, dict) else None
-    return isinstance(i, dict) and i.get("deliver") == "pr"
+    return isinstance(i, dict) and i.get("deliver") in ("pr", "merge")
 
 
 def _changed_keys(b, a) -> list[str]:
@@ -1014,6 +1018,10 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
         src = {n: Path(spec["source"]) for n, spec in host["repos"].items()}
         # trước khi gỡ nhánh rỗng: reflog mất cùng nhánh
         made = {n: rundir.branch_log(p, host["branch"]) for n, p in src.items()}
+        # mức `merge`: xem docstring module. Đầu nhánh không đọc được (None) cũng là "có thể có commit": giữ
+        if (not reason and entry["inputs"].get("deliver") == "merge"
+                and any(r["head"] != host["repos"][n]["base"] for n, r in table.items())):
+            reason = KEPT_FIXABLE
         removed = _remove_empty(host, table) if table is not None and not reason else {}
         repos = None if table is None else {
             n: {**_clean_row(r, len(host["repos"])), "removed": removed.get(n, False)} for n, r in table.items()}
@@ -1066,8 +1074,8 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
             "ledger_error": _ledger(run_id, host, session_ids, end - LEDGER_MARGIN),
             "kept_worktrees": bool(reason),
             "kept_reason": reason,
-            # mức `pr`: nhánh của run trên origin là việc mong đợi, không cảnh báo (spec 18.4); vi phạm thì luôn có
-            "warnings": unread + [f"{n}: {PUSH_WARNING}" for n, v in pushed.items() if v and not level_pr(entry)]
+            # mức `pr`, `merge`: nhánh của run trên origin là việc mong đợi, không cảnh báo (spec 18.4); vi phạm thì luôn có
+            "warnings": unread + [f"{n}: {PUSH_WARNING}" for n, v in pushed.items() if v and not level_pushes(entry)]
             + [f"{n}: {REMOTE_SKIPPED}" for n, ok in safe.items() if not ok]
             + rule_warnings({"violations": rules}, host),
         }
@@ -1098,16 +1106,16 @@ _SMALL = ("remote_branch", "remote_refs_changed", "source_changed", "source_chan
 def needs_ack(entry: dict) -> bool:
     """Run đã chốt mà Linh chưa xem bảng bằng `finish`, trong khi bảng có điều cần xem: repo thật đổi, có cảnh báo
     (kể cả hai vi phạm của spec 18.4), không đọc được bảng đầu nhánh, hoặc ref trên origin của một repo bất kỳ đổi hay
-    không so được. Điều cuối không tính ở mức `pr` (`level_pr`): ở đó nhánh của run trên origin là việc mong đợi. Task
-    10 từ chối run host kế tiếp của workspace, và của mọi workspace có chung một thư mục nguồn với run đó, khi run
-    trước còn `needs_ack` (gateway._ack_gate)."""
+    không so được. Điều cuối không tính ở mức `pr`, `merge` (`level_pushes`): ở đó nhánh của run trên origin là việc
+    mong đợi. Task 10 từ chối run host kế tiếp của workspace, và của mọi workspace có chung một thư mục nguồn với run
+    đó, khi run trước còn `needs_ack` (gateway._ack_gate)."""
     h = entry.get("host") or {}
     if h.get("finalized_at") is None or h.get("acknowledged_at") is not None:
         return False
     f = h.get("final") or {}        # chốt dở (không có final): không biết gì, phải xem
     return bool(f.get("source_changed") or f.get("warnings") or f.get("global_config_changed")
                 or f.get("repos") is None
-                or (not level_pr(entry)
+                or (not level_pushes(entry)
                     and any(v is not False for v in by_repo(f, "remote_refs_changed", h).values())))
 
 
@@ -1343,10 +1351,10 @@ def _clean_chain(last: dict, repos: dict[str, str], ask: Callable[[str], bool], 
 
 
 def clean(book: Path, target: str, *, ask: Callable[[str], bool], now: float,
-          env: Mapping | None = None) -> list[str]:
+          env: Mapping | None = None, merges: Path | None = None) -> list[str]:
     """Dọn worktree, nhánh và thư mục run của một run (`target` là mã run) hay của mọi run `host` đã chốt (`--all`).
     Trả các dòng in cho Linh, tiếng Việt. `ask(câu hỏi)` True nghĩa là Linh đồng ý. Từ chối khi chuỗi còn run đang
-    chạy hay còn phiên người làm giữ khoá chuỗi."""
+    chạy hay còn phiên người làm giữ khoá chuỗi. `merges`: thư mục bản ghi nút Gộp (gateway.MERGES)."""
     rows = _host_rows(book)
     out: list[str] = []
     if target == "--all":
@@ -1389,10 +1397,29 @@ def clean(book: Path, target: str, *, ask: Callable[[str], bool], now: float,
             out.append(f"Chuỗi {chain}:")
             out += _clean_chain(members[-1]["host"], repos, ask, env)
             out += _remove_private(members)
+            if merges is not None and merges.is_dir():
+                out += _drop_merges(merges, chain, Path(members[-1]["host"]["run_dir"]))
     if target == "--all":
         out += _orphan_dirs(book)
     if not chains:
         out.append("Không có run nào để dọn.")
+    return out
+
+
+def _drop_merges(merges: Path, chain: str, run_dir: Path) -> list[str]:
+    """Xoá bản ghi nút Gộp của các repo vừa mất worktree. Repo còn worktree thì vẫn được theo dõi
+    (gateway.merge_candidates), nên bản ghi ở lại: xoá là quên câu "Không gộp" và gửi nút lần nữa."""
+    out = []
+    with runs.lock(merges):
+        for f in sorted(merges.glob("*.json")):
+            d = runs._load(f)
+            repo = d.get("repo") if isinstance(d, dict) and d.get("chain") == chain else None
+            if isinstance(repo, str) and rundir._NAME.fullmatch(repo) and not (run_dir / repo).is_dir():
+                try:
+                    f.unlink()
+                    out.append(f"Bản ghi nút Gộp của {repo} ({f}): đã xoá.")
+                except OSError:
+                    out.append(f"Bản ghi nút Gộp của {repo} ({f}): không xoá được; tự xoá nếu muốn.")
     return out
 
 

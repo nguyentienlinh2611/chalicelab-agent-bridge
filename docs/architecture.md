@@ -1,4 +1,4 @@
-# Kiến trúc (bản 5: quanh AWS CAO, chế độ `host` với hai mức giao `branch` và `pr`)
+# Kiến trúc (bản 6: quanh AWS CAO, chế độ `host` với ba mức giao `branch`, `pr` và `merge`)
 
 Bản này thay bản 2 (gateway tự viết lớp provider, kho tác vụ, vòng lặp). Theo quyết định ngày 08/12/2026,
 runtime là AWS CLI Agent Orchestrator; phần của ta là lớp mỏng về an ninh và tích hợp. Chi tiết về CAO và
@@ -41,8 +41,8 @@ Bốn điều sơ đồ không vẽ được (từ 09/12/2026; lý do và số �
 Workspace `"mode": "host"` đặt người làm ra ngoài hộp, trên repo thật, bằng tài khoản của Linh. **Không cách ly**:
 `docs/threat-model.md`, mục "Chế độ `host`: KHÔNG cách ly". CAO, tmux, kịch bản và người soát vẫn trong hộp. Một workspace
 có 1–8 repo (từ chặng 3), mức giao `branch` (mặc định, việc nằm lại trên nhánh ở máy) hay `pr` (người làm được push nhánh
-của run, mở PR, bình luận). Không mức nào cho gộp; nút Gộp thuộc chặng 4 và chưa có, nên người vận hành tự gộp trên
-GitHub.
+của run, mở PR, bình luận) hay `merge` (từ chặng 4: như `pr`, thêm một PR vào `main` cho mỗi repo có đổi). Không mức nào
+cho run tự gộp; người vận hành gộp, bằng nút Gộp trên Telegram ở mức `merge` hay trên GitHub.
 
 ```
 ChatGPT ── tunnel ── Gateway (ngoài hộp, uid của Linh)
@@ -73,7 +73,8 @@ ChatGPT ── tunnel ── Gateway (ngoài hộp, uid của Linh)
   hay tệp chưa commit của checkout chính; thứ duy nhất nó thêm vào repo thật là nhánh `agent/<chuỗi>`, mục worktree
   của nó và ref `origin/main`. Người làm thì đổi được (chỉ có lời dặn chặn nó; `source_changed` báo sau lúc chốt, để
   tham khảo). Lúc chốt, worktree không có commit mới và không có tệp dở thì được gỡ cùng nhánh rỗng; còn lại
-  thì giữ cho Linh xem (`clean` gỡ sau).
+  thì giữ cho Linh xem (`clean` gỡ sau). Ở mức `merge`, run có commit ở ít nhất một repo giữ mọi worktree tới `clean`,
+  vì lượt nối tiếp sửa PR cần đủ worktree.
 - **Bản để soát** ở `STATE/workspaces/<ws>/review/` (trong hộp: `/workspace/<ws>/review/`): nội dung đã commit ở đầu
   nhánh, cạnh đó `<repo>.diff` từ gốc. Dựng trong thư mục riêng của cổng (`STATE/run/hostexec`, hộp không thấy) rồi
   đổi tên vào chỗ. Tệp ngoài git trong worktree chỉ được liệt kê tên. `STATE/workspaces/<ws>/` là thư mục rỗng,
@@ -93,7 +94,7 @@ kiểm, không bao giờ thành cờ, đường dẫn hay lệnh. Chữ trả v�
 | `claude` | lớp bọc `claude` trong hộp, khi CAO mở một bước của người làm (`propose`, `implement-N`) | Dựng lại argv từ danh sách cho phép (từ chối `--dangerously-skip-permissions`, `bypassPermissions`, `--disallowedTools`), chép tệp lời nhắc của CAO không theo symlink, dựng môi trường từ chín biến của chính cổng (không lấy biến nào của hộp) cộng các giá trị cố định (tắt tự cập nhật, tắt màn hình phụ, tắt việc nền; ở mức `branch` thêm `pushurl` chết), chạy Claude Code trong pty tại worktree của repo chính (worktree của các repo khác thêm bằng `--add-dir`, lấy từ sổ run; hộp gửi `--add-dir` thì bị từ chối), chuyển luồng byte và cỡ màn hình hai chiều. `--model` và `--effort` chỉ nhận đúng giá trị đã duyệt. Mỗi run tối đa 1 + `max_rounds` phiên (`propose`, `implement-1..N` theo input đã duyệt), mỗi bước một lần; bước lặp lại bị từ chối. Giữ khoá chuỗi; đọc lại sổ mỗi 5 giây và giết phiên khi run đã chốt hay quá hạn. Đóng kết nối là giết cả nhóm tiến trình, rồi quét cgroup tới trống |
 | `snapshot` | kịch bản, trước `review-proposal` và trước mỗi `review-N` | Ghi đầu nhánh của từng repo, xuất bản để soát của mọi repo (bản của repo ngoài run bị dời khỏi `review/`), trả bảng: repo, gốc, đầu nhánh, số tệp đổi, tên tệp chưa commit. `.diff` và `.commits` bị cắt thì kết bằng dòng `[cut]` |
 | `check` | kịch bản, sau vòng làm–soát | Chạy lệnh kiểm của một repo trong worktree của run, lấy lệnh và hạn từ sổ run (input đã duyệt), không bao giờ từ hộp; trả mã thoát và phần cuối kết quả |
-| `finish` | kịch bản, việc cuối trước khi viết tệp kết quả | Gọi `finalize.finalize`: bảng đầu nhánh, gỡ worktree rỗng, báo những gì run đổi ngoài nhánh (repo thật, ref trên origin, cấu hình git, ghi nhớ, container), tìm hai vi phạm (PR của run đã gộp hay bật tự gộp, commit của run trên `main`), đọc PR (kèm CI) và hoạt động GitHub của từng repo, ghi sổ lệnh. Trả về hộp bảng rút gọn (như bảng gateway trả ChatGPT). Run dừng vì câu hỏi giữ worktree với lý do câu hỏi. Vẫn phục vụ sau khi dấu "đang chạy" quá hạn |
+| `finish` | kịch bản, việc cuối trước khi viết tệp kết quả | Gọi `finalize.finalize`: bảng đầu nhánh, gỡ worktree rỗng (mức `merge` có commit thì giữ hết), báo những gì run đổi ngoài nhánh (repo thật, ref trên origin, cấu hình git, ghi nhớ, container), tìm hai vi phạm (PR của run đã gộp hay bật tự gộp, commit của run trên `main`), đọc PR (kèm CI) và hoạt động GitHub của từng repo, ghi sổ lệnh. Trả về hộp bảng rút gọn (như bảng gateway trả ChatGPT). Run dừng vì câu hỏi giữ worktree với lý do câu hỏi. Vẫn phục vụ sau khi dấu "đang chạy" quá hạn |
 
 Ai gọi được cổng: CAO, kịch bản và lớp bọc `claude` trong hộp. Các thành phần này không chạy dưới Landlock và được tin
 cho một run `host`: cổng giới hạn số phiên, bước, model và mức suy luận, nhưng không phân biệt được lời gọi hợp lệ với
@@ -112,6 +113,26 @@ hay `finish` hỏng trên một run được duyệt, thì kết quả không ph
 `escalated:unverified`). Người làm hay người soát báo một tiêu chí chỉ đạt được bằng việc mức giao cấm thì run dừng với
 `escalated:policy_conflict` và khối `policy_conflict` (chữ, bước, ai báo); run đó không nối tiếp được. Thời lượng dài nhất: `(2 + 2r)(t + o) + 60·(r + 2) + Σ(hạn lệnh kiểm + 45) + 120`, với
 `o = HOST_STEP_OVERHEAD` (30 giây), Σ chỉ gồm repo có lệnh kiểm; vẫn trần 8.400 giây.
+
+### Nút Gộp (mức `merge`, chặng 4)
+
+```
+approver (ngoài hộp, cạnh gateway)
+  ├─ luồng xem lại, mỗi 60 giây: gateway.merge_candidates (cấu hình, sổ run, tệp kết quả)
+  │     → merge.tick: đọc PR (GET), ghi gateway/merges/<ref>.json, gọi Codex, báo Linh, gửi nút Gộp / Không gộp
+  └─ long polling Telegram: callback `m:<ref>` → merge.press: xét lại mọi luật → PUT .../merge với sha=<commit đã soát>
+                            callback `x:<ref>` → merge.decline
+```
+
+- **Ứng viên:** repo có commit mới của run `host` mức `merge` nộp sau cùng của mỗi chuỗi, đã `approved`, chốt chưa quá
+  7 ngày, mà `gateway.json` lúc này vẫn cho nút. Luật đọc lại cấu hình, sổ run và GitHub ở mỗi lần xem và mỗi lần bấm.
+- **Bản ghi** chỉ giữ trạng thái (`waiting`, `offered`, `merging`, `merged`, `declined`, `closed`), lý do và những gì đã
+  báo. `ref` là băm của (chuỗi, repo, commit), nên commit mới là nút mới. `clean` xoá bản ghi của repo mất worktree.
+- **Ghi lên GitHub:** đúng hai lời gọi, bình luận `@codex review` và gộp (`merge_method=merge`).
+- **Kết quả** (`get_workflow_result`) có khối `merge` theo repo; run đã duyệt bị giữ vì Codex góp ý hay CI đỏ có thêm
+  `merge_note`, và `start_workflow` với `continue_run` + `answer` nối tiếp nó trên cùng nhánh và PR, với câu hỏi do cầu
+  nối viết, phải duyệt như mọi kế hoạch.
+- Cách bật, khối `merge` và bảng lý do: `README.vi.md`, mục "Nút Gộp". Giới hạn: `threat-model.md`.
 
 ## Thành phần của ta
 
@@ -132,7 +153,8 @@ hay `finish` hỏng trên một run được duyệt, thì kết quả không ph
 | `src/agent_bridge/redact.py` | Che bí mật trong chữ trả về | nối vào gateway, có kiểm thử |
 | `src/agent_bridge/gateway.py` | Mặt công cụ cho ChatGPT: 11 công cụ MCP (stdio), sổ kiểm toán, lệnh của người (`pending`, `approve`, `telegram-enroll`), hàm duyệt và từ chối dùng chung cho terminal và Telegram | chạy, có kiểm thử; đã thử với CAO thật (08/12); đặt sau tunnel 09/12 |
 | `src/agent_bridge/telegram.py` | Bot Telegram của Linh: gửi kế hoạch chờ duyệt (dựng từ tệp chờ duyệt, chia phần, nút Duyệt/Từ chối ở tin cuối) và lệnh ghi danh `telegram-enroll` | có kiểm thử với Telegram giả; chưa gọi Telegram thật |
-| `src/agent_bridge/approver.py` | Nhận nút bấm bằng long polling, chỉ từ tài khoản và cuộc trò chuyện đã ghi danh; duyệt hay từ chối qua cùng hàm với lệnh ở terminal | có kiểm thử với Telegram giả; chạy cạnh gateway khi `tunnel.py up gateway` và đã ghi danh |
+| `src/agent_bridge/approver.py` | Nhận nút bấm bằng long polling, chỉ từ tài khoản và cuộc trò chuyện đã ghi danh; duyệt hay từ chối qua cùng hàm với lệnh ở terminal; nhận nút Gộp / Không gộp và chạy luồng xem lại PR mức `merge` | có kiểm thử với Telegram giả; chạy cạnh gateway khi `tunnel.py up gateway` và đã ghi danh |
+| `src/agent_bridge/merge.py` | Luật của nút Gộp, đọc PR, hai lần ghi GitHub, bản ghi từng PR, lượt xem lại và lần bấm | có kiểm thử với GitHub giả; chưa gộp PR thật nào bằng nút |
 | `src/agent_bridge/hostexec.py` | Cổng chạy lệnh của workspace `host`: bốn việc `claude`, `snapshot`, `check`, `finish` | có kiểm thử; run thật ở mức `branch` từ 15/12 và một run mức `pr` ngày 19/12; chưa có run thật nhiều repo |
 | `src/agent_bridge/rundir.py` | Lớp git của thư mục run, làm trên từng repo của run: fetch `origin/main`, tạo và gỡ worktree, ghim trạng thái cho lượt nối tiếp, bảng đầu nhánh, xuất một commit cho người soát | có kiểm thử |
 | `src/agent_bridge/finalize.py` | Chốt một run `host` đúng một lần (`host.final` trong sổ run) và lệnh `clean` ở máy. Ghi theo từng repo: ref trên origin đổi, nhánh run trên origin, hai phép tìm vi phạm, `prs` (PR của nhánh run kèm CI của commit đầu) và `github_writes_seen` (GitHub chỉ lời gọi GET); `truncated` nêu danh sách bị cắt | có kiểm thử với GitHub giả; 23/12/2026 đã đọc câu trả lời thật cho PR và check run (`docs/evidence/2026-12-22-stage3-measurements.md`); chưa có run thật nhiều repo |
@@ -188,8 +210,8 @@ công cụ đó bị bỏ và Linh duyệt bằng nút Telegram hoặc ở termi
 | Công cụ | Dựa trên |
 |---|---|
 | `list_workspaces` | danh sách cho phép của gateway (không phải của CAO) |
-| `start_workflow` | `POST /workflows/runs:submit` với kịch bản **cố định** `review_loop`; `check_cmd` và hạn mỗi bước lấy từ cấu hình workspace, không nhận từ ChatGPT; một run một lúc. Ở `host` thêm `deliver` (`branch`, `pr`; không vượt `max_deliver`, bỏ trống thì lấy `max_deliver`), và câu trả lời có `plan_hint` khi chữ của việc có vẻ đòi thứ mức đó không cho (chỉ dò mẫu chữ, không chặn) |
-| `get_workflow_status`, `get_workflow_result` | `GET /workflows/runs/{id}`, cộng `~/results/<id>.json` do kịch bản ghi; run bị huỷ không có tệp kết quả. Ở `host`, bước người làm hết hạn không có `screen_tail` (chỉ `screen_note`): không công cụ nào của gateway trả màn hình người làm (nó vẫn có thể tới OpenAI qua người soát, xem mô hình đe doạ); đọc ở máy bằng `gateway screen`. Kết quả `host` có `violations`, kèm `warning` khi thấy vi phạm |
+| `start_workflow` | `POST /workflows/runs:submit` với kịch bản **cố định** `review_loop`; `check_cmd` và hạn mỗi bước lấy từ cấu hình workspace, không nhận từ ChatGPT; một run một lúc. Ở `host` thêm `deliver` (`branch`, `pr`, `merge`; không vượt `max_deliver`, bỏ trống thì lấy `max_deliver`), và câu trả lời có `plan_hint` khi chữ của việc có vẻ đòi thứ mức đó không cho (chỉ dò mẫu chữ, không chặn) |
+| `get_workflow_status`, `get_workflow_result` | `GET /workflows/runs/{id}`, cộng `~/results/<id>.json` do kịch bản ghi; run bị huỷ không có tệp kết quả. Ở `host`, bước người làm hết hạn không có `screen_tail` (chỉ `screen_note`): không công cụ nào của gateway trả màn hình người làm (nó vẫn có thể tới OpenAI qua người soát, xem mô hình đe doạ); đọc ở máy bằng `gateway screen`. Kết quả `host` có `violations`, kèm `warning` khi thấy vi phạm; ở mức `merge` thêm `result.merge` và khi nối tiếp được thì `merge_note` |
 | `get_agent_conversation` | `…/steps/{step}/transcript` (chưa có thì `…/screen` của terminal còn mở), hoặc câu trả lời mới nhất của một cuộc hỏi-đáp; gateway tự cắt trang 12.000 ký tự |
 | `cancel_workflow` | `POST …/cancel`, chỉ khi run đang chạy |
 | `get_git_diff`, `read_workspace_file` | gateway đọc repo **trong một sandbox** chỉ thấy đúng workspace đó (chỉ đọc), không mạng. Ở `box`, `get_git_diff` không kèm `base`/`head` đọc `HEAD~1..HEAD` (mặc định cũ, khôi phục ở chặng 2). Ở `host` phải kèm `repo`; sandbox chỉ thấy thư mục `.git` của repo thật (chỉ đọc, không cây làm việc), nên chỉ thứ đã commit đọc được; ref chỉ nhận `origin/main`, `agent/<mã run>` của workspace, commit gốc trong sổ, và SHA đầy đủ là tổ tiên của chúng (không `~`, `^`, `@{}`, không `refs/stash` hay nhánh khác của Linh) |
@@ -244,7 +266,8 @@ Luật của lớp này:
   một unix socket quyền 600, chỉ nhận Host `gateway`. Sau tunnel, gateway chạy ngoài hộp tunnel và
   `tunnel-client` nối vào socket đó (`--mcp.server-url …,unix-socket=…`): binary của bên thứ ba chỉ nói
   được MCP với 11 công cụ, không chạm được `cao.sock`. Không có cổng TCP nào nghe, nên không cần Bearer.
-  Approver cũng chạy ngoài hộp (nó giữ token bot và gọi `api.telegram.org`); nó chỉ gọi ra, không mở cổng nào.
+  Approver cũng chạy ngoài hộp (nó giữ token bot, gọi `api.telegram.org`, và gọi GitHub bằng `gh` cho mức `merge`);
+  nó chỉ gọi ra, không mở cổng nào.
 
 Đã biết: `ask_agent` chỉ có Codex (Claude chưa có profile chỉ đọc), và profile reviewer luôn thêm một dòng
 `VERDICT` vào cuối câu trả lời, kể cả khi chỉ được hỏi một câu.
@@ -252,7 +275,7 @@ Luật của lớp này:
 ## Những gì cố ý không làm
 
 Không fork CAO. Không dashboard hay khung chat riêng. Không thêm khung điều phối khác. SaaS nhắn tin duy nhất là
-bot Telegram dùng để duyệt kế hoạch (từ 12/12/2026); nó chỉ mang nút Duyệt/Từ chối, không mang lệnh nào tới agent.
-Không khoá API trả tiền. Không tự động merge, deploy. Ở `box`, hộp không có đường nào để push, merge hay deploy. Ở
-`host`, mức `pr` cho người làm push nhánh của run và mở PR; không merge là lời dặn cộng phép kiểm lúc chốt, và cầu nối
+bot Telegram dùng để duyệt kế hoạch (từ 12/12/2026) và bấm gộp (từ chặng 4); nó chỉ mang nút Duyệt/Từ chối và Gộp/Không
+gộp, không mang lệnh nào tới agent. Không khoá API trả tiền. Không tự động merge (không bấm thì không gộp), deploy. Ở `box`, hộp không có đường nào để push, merge hay deploy. Ở
+`host`, mức `pr` và `merge` cho người làm push nhánh của run và mở PR; không merge là lời dặn cộng phép kiểm lúc chốt, và cầu nối
 không xét từng lệnh của người làm (`docs/threat-model.md`).

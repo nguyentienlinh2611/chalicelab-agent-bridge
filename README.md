@@ -141,6 +141,8 @@ question. The script stops at once (no check command, no review) with `escalated
 - Limits: a run's inputs may not exceed 32,768 bytes as CAO counts them (an accented letter costs six), so a
   long history is refused before submission with the number of bytes to cut; only a run that stopped to ask
   can be continued, and only while no later run on the same workspace has been started outside its chain.
+  One other kind of run can be continued: an approved `host` run at delivery level `merge` whose pull request has
+  Codex findings or failing checks (see [The Merge button](#the-merge-button-delivery-level-merge-stage-4)).
 
 ## Architecture
 
@@ -168,14 +170,14 @@ MCP gateway (outside the sandbox, same machine)
 | Executor | Claude Code | Box mode: read and write one workspace, run commands there (host mode: see [Host mode](#host-mode-stage-2-the-executor-is-not-isolated)). Never runs with `--dangerously-skip-permissions`; the wrapper refuses that flag. |
 | Independent verifier | Codex | Read the workspace and run read-only commands. Cannot write the repository. |
 | Runtime | AWS CAO | Sessions, the workflow ledger, plan approval. Installed at a pinned commit, not forked. |
-| Approver | A human, with a button in their own Telegram bot or at the machine | Approve each plan. No run is allowed to merge or deploy: the human merges on GitHub (on a `host` workspace this is an instruction plus a check at close, not a wall). A `host` run may push its own branch and open a pull request only at delivery level `pr`, which the operator turns on per workspace. |
+| Approver | A human, with a button in their own Telegram bot or at the machine | Approve each plan. No run is allowed to merge or deploy: the human merges, on GitHub or with the Merge button in Telegram (on a `host` workspace the ban on the run is an instruction plus a check at close, not a wall). A `host` run may push its own branch and open a pull request only at delivery level `pr` or `merge`, which the operator turns on per workspace. |
 
 ### The tools ChatGPT gets
 
 | Tool | Writes? | What it does |
 |---|---|---|
 | `list_workspaces` | no | Workspaces on the gateway's allow-list, each with its step-timeout range and its open question (if a run stopped to ask one), and the models and efforts a run may choose (`run_options`) |
-| `start_workflow` | yes | Start the fixed implement-and-review loop; may return `approval_required`. Optional `executor_model`, `executor_effort`, `reviewer_model`, `reviewer_effort`, `step_timeout_seconds`; the reply says what was chosen and the longest the run can take. With `continue_run` and `answer` it continues a run that stopped to ask a question. On a host workspace also `deliver` (`branch` or `pr`, never above the workspace's `max_deliver`), and the reply carries `plan_hint`: lines of the task that seem to ask for something the level does not allow |
+| `start_workflow` | yes | Start the fixed implement-and-review loop; may return `approval_required`. Optional `executor_model`, `executor_effort`, `reviewer_model`, `reviewer_effort`, `step_timeout_seconds`; the reply says what was chosen and the longest the run can take. With `continue_run` and `answer` it continues a run that stopped to ask a question. On a host workspace also `deliver` (`branch`, `pr` or `merge`, never above the workspace's `max_deliver`), and the reply carries `plan_hint`: lines of the task that seem to ask for something the level does not allow |
 | `get_workflow_status`, `get_workflow_result` | no | State, verdicts, final result of a run; `needs_input` when it stopped to ask, and for a timed-out step `screen_tail` (the last lines of its screen, read live from the step's still-open terminal with `screen_captured_at`, else from its saved transcript) |
 | `get_agent_conversation` | no | What an agent wrote in a step (for a timed-out step with no transcript yet, its live screen), or in an `ask_agent` conversation (paginated) |
 | `cancel_workflow` | yes | Stop a running workflow |
@@ -207,6 +209,8 @@ agent can be steered by what it reads. What stands between that agent and the re
 - **Every tool call is one line in an audit log.** So is every approval (`approve@telegram`,
   `approve@terminal`, `deny@telegram`) and every ignored Telegram update (`telegram:ignored`, with the sender's
   numeric id and the update kind only, never its text).
+- **ChatGPT cannot merge.** No tool merges a pull request. At delivery level `merge` the only way through the
+  bridge is your press of the Merge button in Telegram ([below](#the-merge-button-delivery-level-merge-stage-4)).
 - **Approval does not go through ChatGPT.** The Telegram message is built from the gateway's own plan file, the
   approver accepts presses only from the enrolled account in the enrolled chat (from any session of that
   account, see [Approving in Telegram](#approving-in-telegram)), and the bot token sits in a
@@ -223,7 +227,7 @@ ways around the first version. The history of what was found and fixed is in `do
 
 What this does **not** give you: two agents agreeing is not proof of correctness. One measured run was
 approved with four `.pyc` files in the commit. A human still reads the diff before anything is merged; at level `pr`
-of a host workspace the branch and the pull request are on GitHub before anyone has read them.
+or `merge` of a host workspace the branch and the pull request are on GitHub before anyone has read them.
 
 ## Host mode (stage 2): the executor is NOT isolated
 
@@ -232,16 +236,19 @@ sandbox.** The `claude` wrapper in the sandbox hands each executor step to an ex
 (`src/agent_bridge/hostexec.py`, a `systemd --user` socket), and the gate runs Claude Code on the machine, with the
 owner's own account, home directory and Claude sign-in, in git worktrees of real repositories (one each) on a branch
 `agent/<run id>`. CAO, tmux, the workflow script and the reviewer (Codex) stay in the sandbox. A host workspace has
-1–8 repositories (since stage 3) and two delivery levels:
+1–8 repositories (since stage 3) and three delivery levels:
 
-| | `branch` (default) | `pr` |
-|---|---|---|
-| Push | No: `origin`'s push URL is a dead path in the executor's session | Only the run's own branch `agent/<run id>` |
-| GitHub writes | Forbidden by instruction only | Open and edit a pull request from that branch, comment, create and edit issues, update the project board |
-| Never, at either level | Merge or enable auto-merge, push to the default branch or any other branch, delete remote branches or tags, release, run workflows, change repository settings | same |
+| | `branch` (default) | `pr` | `merge` (stage 4) |
+|---|---|---|---|
+| Push | No: `origin`'s push URL is a dead path in the executor's session | Only the run's own branch `agent/<run id>` | as `pr` |
+| GitHub writes by the executor | Forbidden by instruction only | Open and edit a pull request from that branch, comment, create and edit issues, update the project board | as `pr` |
+| Pull request | none | only when the objective or a criterion asks | required: one into `main` for each repository the run changed |
+| After the approved run | you take it from the local branch | you merge on GitHub | you merge with the [Merge button](#the-merge-button-delivery-level-merge-stage-4) or on GitHub |
+| Never, at any level | Merge or enable auto-merge, push to the default branch or any other branch, delete remote branches or tags, release, run workflows, change repository settings | same | same |
 
-A level is a permission, not a step: no pull request is opened unless the objective or a criterion asks for one.
-**You merge, on GitHub.** "Never merge" is a rule in the executor's instructions plus a check when the run closes, not a
+A level is a permission, not a step: no pull request is opened unless the objective or a criterion asks for one. The
+one exception is the pull request required at level `merge`.
+**The run never merges; you do.** "Never merge" is a rule in the executor's instructions plus a check when the run closes, not a
 wall: the executor uses your full GitHub login. On 18 December 2026 the operator of this project accepted that and had
 the bridge's own command blocker removed.
 
@@ -251,7 +258,8 @@ and the gate adds the other worktrees with `--add-dir`. The reviewer gets a revi
 a repository's own check command runs if it has one and the run committed there, and closing looks at each of them. If
 one repository cannot be fetched before the run, the whole run is refused. A repository whose branch has no commits and
 no uncommitted files at close loses its worktree and branch, unless the run keeps its worktrees, for example because it
-stopped to ask you a question. **No host run on more than one repository has been made for real yet**: this is covered
+stopped to ask you a question, or because it is at level `merge` and committed in some repository (then every worktree
+stays until `clean`). **No host run on more than one repository has been made for real yet**: this is covered
 by tests and by measurements (`docs/evidence/2026-12-22-stage3-measurements.md`).
 
 Read this before you enable it. Everything in [Security model](#security-model) is about the sandbox; for a host
@@ -306,11 +314,11 @@ executor most of it does not hold:
 
 What finalizing a run reports (`finish`, at the end of the run and at the machine): changes to the real checkouts
 (`source_changed`), changed memory files (`memory_changed`), changed git config keys, new containers, changed refs on
-origin (expected at level `pr`), the pull requests of the run's branch with the CI of their head commit (`prs`), and the
+origin (expected at levels `pr` and `merge`), the pull requests of the run's branch with the CI of their head commit (`prs`), and the
 two items below. What concerns a repository is reported per repository. The GitHub calls of all repositories run at the
 same time under one time limit; a repository that does not answer in time reads as not checked.
 
-- **Two broken rules, looked for by code at both levels** (`violations`): a pull request of the run's branch is merged,
+- **Two broken rules, looked for by code at every level** (`violations`): a pull request of the run's branch is merged,
   or is open with auto-merge enabled; or the head of origin's `main` is now a commit that the run's branch has or had.
   Either one puts a warning in the result and holds the next host run on that workspace, or on another one that shares a
   repository with it, until you run `finish`. If Telegram is enrolled, you also get a message "CẢNH BÁO" when the run is
@@ -425,13 +433,15 @@ tool schema changed (`deliver`, `repo`, `ref`). Keep `"write": false` until you 
 is your decision. Each run creates, for every repository, `~/Documents/chalicelab-runs/<chain>/<repo>/`, a worktree on
 `agent/<run id>`.
 
+**Level `merge`** has its own section: [The Merge button](#the-merge-button-delivery-level-merge-stage-4).
+
 **Turning on level `pr`:** edit `"max_deliver": "pr"` for that workspace in `gateway.json` yourself. It takes
 effect at the next call; no restart is needed. An agent never does this. From then on every new run of the workspace
 gets level `pr`
 unless it asks for `branch`; the approval message prints the level ("Mức giao: …") before you press the button, and a
 continuation keeps the level of its first run. On a public repository a push publishes whatever the executor committed.
 To turn it back, set `"branch"`: a run that was already approved keeps its level, and a chain of level `pr` can then no
-longer be continued. `"merge"` or an unknown value makes every start on that workspace refused; a file that is not valid
+longer be continued. An unknown value makes every start on that workspace refused; a file that is not valid
 JSON makes every tool that reads it answer with an internal error. With either, the gateway does not start again until
 you repair the file.
 
@@ -491,6 +501,135 @@ such as `hostexec.py` behind), restart the sandbox, run `setup.sh` and install t
 these steps: the run directory's project entry in `~/.claude.json`, `~/.claude/projects/<run dir>`, memory files the
 executor changed, and anything it did on the cluster or on GitHub.
 
+### The Merge button (delivery level `merge`, stage 4)
+
+At level `merge` the run does what a `pr` run does, and its instructions require one more thing: push the branch and
+open one pull request into `main` for each repository it changed. The run never merges. After the run is `approved`
+and closed, the approver watches those pull requests and sends a Telegram message with two buttons, **Gộp** (Merge)
+and **Không gộp** (Do not merge), for each pull request where every rule holds. The bridge merges nothing without a
+press. A press checks every rule again (configuration, run book and GitHub) and merges only the reviewed commit, as a
+merge commit. The limits of this are in `docs/threat-model.md`. **No pull request has been merged with the button on a
+real machine yet**: this is covered by tests with a fake GitHub and a fake Telegram.
+
+It needs: Telegram enrolled and the approver running (`tunnel.py up gateway`), `gh` signed in on the machine at
+`/usr/bin/gh`, and Codex code review enabled on GitHub for the repository (without a Codex answer there is never a
+button).
+
+**Turning it on.** You edit `gateway.json` yourself; an agent never does. Set `"max_deliver": "merge"` on the
+workspace and give each repository that may have a button a `merge` block with exactly two keys:
+
+```json
+"max_deliver": "merge",
+"repos": {"example-repo": {"source": "/home/<you>/Documents/example-repo",
+                           "merge": {"never": ["deploy/*", "*.sql"], "ci": true}}}
+```
+
+- `never` (required, may be `[]`): path patterns the button may not merge. A pattern is compared with the whole path
+  from the root of the repository, and also forbids everything below the path it matches: `deploy` forbids all of the
+  top-level directory `deploy` (`deploy/*` works too). For a directory further down write the full path (`src/orders`)
+  or `*/orders`. `*` also matches `/`. Matching is case sensitive and covers the old name of a renamed file. At most
+  100 patterns; a pattern may not be empty, have surrounding spaces, start with `/` or `./`, or end with `/`.
+- `.github/*` is always refused, without being listed.
+- `ci` (required): `true` means a pull request with no check run at all gets no button. `false` means having no check is
+  fine; a check that exists and failed or is still running blocks all the same.
+- A workspace at `merge` needs at least one repository with a `merge` block. Repositories without one still get a pull
+  request; you merge it on GitHub.
+- A broken block is an error at any level: starts on the workspace are refused, no button works, and the gateway does
+  not start again until it is repaired. If the file becomes invalid while the gateway runs, the buttons stop and no
+  message tells you; pressing an old button merges nothing.
+
+A change to the file takes effect at the next look or press, without a restart. The approval message of a run at level
+`merge` names the repositories with a button and those without.
+
+**Why no button came.** The bridge looks at each pull request about once a minute, and every ten minutes once there is
+nothing new to tell. When a reason has stood continuously for the time below, you get one Telegram message about it,
+once per run, reason, commit and pull request. A continuation run on the same commit is told again, and `unreadable` can
+be told again after a press whose result was not known. The same codes are in `result.merge.<repo>.waiting_for`.
+
+| Code | What it means | Told after |
+|---|---|---|
+| `needs_ack` | The run left something you must look at first, with `finish <run id>` on the machine | at once |
+| `unreadable` | GitHub could not be read completely (a failed or unexpected answer, or 100 or more comments or reviews) | 30 minutes |
+| `no_pr` | No open pull request from the run's branch | 10 minutes |
+| `pr_shape` | More than one open pull request, a draft, not into `main`, not the run's branch, from a fork, or auto-merge is on | at once |
+| `head_moved` | The head of the pull request, the branch head when the run closed and the commit the reviewer approved are not the same | at once |
+| `forbidden_path` | It changes a file the button may not merge | at once |
+| `files_incomplete` | Not all changed files could be listed (for example more than 100 files) | at once |
+| `conflict` | Conflict with `main` | at once |
+| `not_mergeable` | GitHub has not said the pull request can be merged | 10 minutes |
+| `ci_failed` | A check or commit status on the pull request failed | at once |
+| `ci_pending` | Checks are still running | 60 minutes |
+| `ci_missing` | The repository is declared `"ci": true` and no check ran | 10 minutes |
+| `codex_findings` | The Codex review on GitHub has comments | at once |
+| `codex_limit` | Codex is out of review quota; when it has quota again, comment `@codex review` on the pull request | at once |
+| `codex_waiting` | Codex has not finished reviewing this commit | 30 minutes |
+| `market_open` | Trading hours, for the trading repository | not told |
+
+**What the bridge writes to GitHub.** Two things, with your `gh` sign-in; every other call is a read:
+
+1. The comment `@codex review`, when Codex has left nothing for the commit after 3 minutes; at most once per run, commit
+   and pull request. A call that fails is not repeated.
+2. The merge of one pull request at one commit, after your press.
+
+**Trading hours are written in code for one repository name.** A repository whose GitHub name is `chalicelab-trading`
+is not merged on Monday to Friday from 08:45 to 11:30 and from 12:45 to 14:45 Vietnam time (the sessions plus
+15 minutes before each). Holidays are not known, so they are blocked like any weekday. The name is read from `origin`
+of the checkout in `source`; changing the hours or the name means changing `src/agent_bridge/merge.py`.
+
+**The buttons.**
+
+- **Gộp**: the bridge answers that it is checking, checks everything again and merges. The next message says it was
+  merged (with the reviewed and the merge commit), or why not. After a refusal by a rule or by GitHub the buttons are
+  removed and new ones are sent when the rules hold again.
+- When GitHub does not say whether it merged, the message says so and the bridge looks again for as long as it watches
+  that pull request; it then tells you that it was merged or that it was not. If GitHub still cannot be read 30 minutes
+  after the press, you are told once that it is not known yet. If you were told that it was not merged and GitHub
+  finishes that merge later, you are told that it was merged, unless you pressed **Không gộp** in the meantime.
+- The buttons are removed only after the message with the result was sent. When it cannot be sent (three tries), they
+  stay. Pressing again is a new press: when the pull request is already merged or declined, or an earlier press has no
+  result yet, you are only told so; otherwise it is checked again and merged if every rule holds.
+- The press is for the pull request number in the message. When another pull request from the same branch and commit has
+  taken its place and the bridge has not seen that yet, nothing is merged. Once the bridge has seen it, the new one gets
+  its own message when every rule holds, and an old button that is still there acts for it too: the same commit, into
+  `main`.
+- **Không gộp**: no more button for this commit. The pull request stays open. A new commit gets a new button.
+- A press of **Gộp** is started only within two minutes of the last moment the bridge knew that no press was waiting.
+  Later than that (approver off, machine asleep or offline, or still busy with an earlier press) it is not executed and
+  you are asked to press again; when the pull request is already merged or declined, or an earlier press has no result
+  yet, the answer says that instead. Late presses of **Không gộp** and of the plan buttons still count.
+- A button is for one commit. It does nothing while the latest run of the same work has not ended `approved` (still
+  running, or ended another way), or after that run changed the commit. When a later run was approved with the same
+  commit, the old button, if it is still there, works again: a press checks every rule again, and only a Codex answer
+  newer than that run counts.
+- A pull request is watched for 7 days after the latest run of the same work is closed. After that the old button does
+  nothing.
+- A press answered with "the button no longer works" removes the buttons. When the cause ends (you repair the
+  configuration, or a later run is approved with the same commit), a new button is sent when the rules hold.
+- A pull request you merge or close on GitHub yourself is recorded without a message, except a merge after a press of
+  **Gộp** for that commit was started and did not merge it: then you are told that it was merged. When one that was
+  closed without merging is open again at the same commit (reopened, or a new pull request), the bridge sees it within
+  about ten minutes and applies the same rules; pressing the old button of a reopened one does too.
+- Merging while another run is in progress is allowed; a level `branch` run sharing that repository may then report
+  that the refs on origin changed.
+
+**Continuing after findings or failing CI.** When a button is withheld for `codex_findings` or `ci_failed`,
+`get_workflow_result` of that run carries `merge_note`. Tell ChatGPT how to handle it; it calls `start_workflow` with
+only `workspace`, `continue_run` and `answer`. This is a new plan that you approve, and the approval message says the
+question comes from the bridge. The run works on the same branch and pull request. It is refused when the pull request
+is already merged or closed, when GitHub cannot be read just then, when a later run of the same work was approved, or
+when the workspace no longer allows the level.
+
+**Turning it off and going back.** Set `max_deliver` back to `"pr"`: no button of that workspace works any more, the
+ones already sent included, and chains of level `merge` can no longer be continued. To drop one repository only, remove
+its `merge` key; if it was the only one, set `max_deliver` back to `"pr"` as well. Otherwise the configuration is
+invalid, the same as a broken block: no new run, no button works, and the gateway does not start again until it is
+fixed.
+Before checking out code older than stage 4 (`6dc8078` or earlier), with no host run in progress: set `max_deliver`
+back to `"pr"` in every workspace, because older code refuses `"merge"` and its gateway does not start. Run `finish`
+on the runs of level `merge`, or the older code will ask for it (to it, their pushed branch is an unexpected change on
+origin). Then restart the sandbox and the tunnel and install that commit's profiles (`sh deploy/setup.sh`) and workflow
+script. Older code ignores the `merge` blocks and does not answer the merge buttons.
+
 ## Status
 
 Measured on the author's machine, 8–9 December 2026 (Claude Code 2.1.332, CAO 2.6.0, ChatGPT Business).
@@ -503,6 +642,8 @@ runs from 15 December 2026 on, including one at level `pr` on 19 December in whi
 unattended `git push`, `gh pr create` and `gh issue comment` through
 (`docs/evidence/2026-12-14-stage2-acceptance.md`). Stage 3 (1–8 repositories in one run) is covered by tests and by
 measurements (`docs/evidence/2026-12-22-stage3-measurements.md`); no host run on several repositories has been made yet.
+Stage 4 (level `merge` and the Merge button) is covered by tests only; its acceptance runs have not been made
+(`docs/evidence/2026-12-24-stage4-acceptance.md`).
 The GitHub calls that look for merged pull requests and read CI were run read-only against real GitHub on 23 December
 2026; an open pull request with auto-merge enabled and a check still running were not seen there. What follows was
 measured before stage 1:
@@ -578,15 +719,15 @@ tail ~/.local/share/chalicelab-agent-bridge/gateway/audit.log
 
 The one-time code ties the enrolled account to the person at the terminal: someone who only knows the bot's
 username cannot enrol. Whoever sees the terminal output while the command waits can, so enrol where nobody else
-sees your screen. If the test message did not reach you, stop the command (Ctrl-C). Deleting `gateway/telegram.json` turns Telegram approval off; the approver then stops by itself (within
-about a minute). To enrol again: stop the tunnel (`python3 deploy/tunnel.py down` or Ctrl-C), delete
+sees your screen. If the test message did not reach you, stop the command (Ctrl-C). Deleting `gateway/telegram.json` turns Telegram approval and the Merge button off; the approver then stops by itself
+(within about a minute). To enrol again: stop the tunnel (`python3 deploy/tunnel.py down` or Ctrl-C), delete
 `gateway/telegram.json`, run `telegram-enroll`, then start the tunnel again. The approver exits for good when that
 file changes and the tunnel does not restart it, and enrolling while it polls the same bot makes Telegram refuse
 one of the two; until the tunnel restarts, the buttons do not answer.
 
-Approval is tied to the Telegram account, not to the phone. The approver checks only the user id and the chat id,
+Approval (and the Merge button) is tied to the Telegram account, not to the phone. The approver checks only the user id and the chat id,
 and Telegram sends the same two from every client, so any logged-in session of the enrolled account (phone,
-Telegram Desktop, Telegram Web) can press Approve, and so can whoever takes the account over. Turn on Telegram's
+Telegram Desktop, Telegram Web) can press Approve or Merge, and so can whoever takes the account over. Turn on Telegram's
 two-step verification (cloud password), check Settings › Devices and end sessions you don't recognise, and don't
 stay logged in on shared machines. A screen lock or an app passcode protects one device, not the other sessions.
 
@@ -613,7 +754,8 @@ Installing the workflow script, running a workflow without ChatGPT, keeping the 
 |---|---|
 | `src/agent_bridge/gateway.py` | The MCP gateway: 11 tools, audit log, the human commands (`pending`, `approve`, `telegram-enroll`, and for host runs `finish`, `clean`, `screen`) |
 | `src/agent_bridge/telegram.py` | Sends a waiting plan to your Telegram bot with the Approve and Deny buttons; the one-time `telegram-enroll` |
-| `src/agent_bridge/approver.py` | Receives the button presses (long polling, enrolled account only) and approves or denies through the same function as the terminal command |
+| `src/agent_bridge/approver.py` | Receives the button presses (long polling, enrolled account only): approves or denies through the same function as the terminal command, handles the Merge buttons, and watches the pull requests of level `merge` |
+| `src/agent_bridge/merge.py` | The Merge button: the rules, reading a pull request, the only two GitHub writes, and the record of each button |
 | `src/agent_bridge/hostexec.py` | The exec gate for host workspaces: four fixed jobs (`claude`, `snapshot`, `check`, `finish`) behind a `systemd --user` socket |
 | `src/agent_bridge/rundir.py`, `src/agent_bridge/finalize.py` | Run directories and worktrees in the real repository, the review copy, and finalizing and cleaning a host run |
 | `src/agent_bridge/ledger.py` | The command ledger of a host run: the executor's tool calls, taken from its own session transcript, with secrets masked |

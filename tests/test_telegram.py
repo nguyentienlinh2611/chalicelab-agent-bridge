@@ -137,6 +137,13 @@ def test_plan_text_continuation_shows_question_and_answer():
     assert text.index("bỏ dở") < text.index("Mục tiêu:")
 
 
+def test_plan_text_says_when_the_bridge_asked():
+    show = {**SHOW, "continue_run": "wf-20261212-101010-abcd", "question": "Pull request #7 …", "answer": "Sửa."}
+    asked, by_bridge = telegram.plan_text(REF, show), telegram.plan_text(REF, {**show, "question_by_bridge": True})
+    assert "Câu hỏi của người làm:\nPull request #7" in asked            # tệp chờ duyệt cũ không có cờ
+    assert by_bridge == asked.replace("Câu hỏi của người làm:", "Câu hỏi của cầu nối:")
+
+
 HOST = {**SHOW, "head": "", "uncommitted_files": 0, "mode": "host", "deliver": "branch",
         "repos": [{"name": "chalicelab-workspace", "base": "d" * 40, "uncommitted": 0, "head": ""}]}
 
@@ -171,9 +178,21 @@ def test_plan_text_host_level_line_follows_the_level():
     pr = telegram.plan_text(REF, {**HOST, "deliver": "pr"})
     assert PR_LINE + "\n" in pr and "không push" not in pr
     assert telegram.host_lines({**HOST, "deliver": "pr"})[0] == PR_LINE
-    for odd in ("merge", "", "PR", "branch ", None, ["pr"], {"pr": 1}):
+    for odd in ("Merge", "", "PR", "branch ", None, ["pr"], {"pr": 1}):
         text = telegram.plan_text(REF, {**HOST, "deliver": odd})
         assert "không push" not in text and "được push" not in text and "(mức không rõ: đừng duyệt)\n" in text
+
+
+def test_plan_text_merge_level_names_the_repos_with_a_button():
+    show = {**HOST, "deliver": "merge", "merge": {"button": ["chalicelab-workspace"], "none": ["chalicelab-quant"]}}
+    assert telegram.host_lines(show)[:2] == [
+        "Mức giao: merge (được push nhánh của run, mở PR, bình luận; bạn bấm nút Gộp riêng cho từng PR)",
+        "Nút Gộp: chalicelab-workspace. Không có nút: chalicelab-quant."]
+    both = {**show, "merge": {"button": ["a", "b"], "none": []}}
+    assert telegram.host_lines(both)[1] == "Nút Gộp: a, b."
+    none = {**show, "merge": {"button": [], "none": ["a"]}}
+    assert telegram.host_lines(none)[1] == "Nút Gộp: không repo nào. Không có nút: a."
+    assert not any("Nút Gộp" in x for x in telegram.host_lines(HOST))
 
 
 def test_plan_text_hint_block_says_what_the_lines_mean():
@@ -214,6 +233,24 @@ def test_notify_text_sends_plain_parts_without_buttons(conf, monkeypatch):
     assert "".join(body_of(c[2]["text"]) for c in rec.calls) == text
     monkeypatch.setattr(telegram, "CONF", conf.parent / "none.json")
     assert telegram.notify_text("x") is False
+
+
+# --- notify_buttons ---
+
+def test_notify_buttons_puts_the_row_on_the_last_part_only(conf, monkeypatch):
+    enrolled(conf)
+    rec = Recorder()
+    monkeypatch.setattr(telegram, "api", rec)
+    text = "PR\u202e\n" + vietnamese(6000)
+    assert telegram.notify_buttons(text, [("Gộp", f"m:{REF}"), ("Không gộp", f"x:{REF}")]) is True
+    assert len(rec.calls) >= 2 and all("reply_markup" not in c[2] for c in rec.calls[:-1])
+    assert rec.calls[-1][2]["reply_markup"] == {"inline_keyboard": [[
+        {"text": "Gộp", "callback_data": f"m:{REF}"}, {"text": "Không gộp", "callback_data": f"x:{REF}"}]]}
+    assert all("parse_mode" not in c[2] and "\u202e" not in c[2]["text"] for c in rec.calls)
+    monkeypatch.setattr(telegram, "api", Recorder(fail=telegram.TelegramError("sendMessage: HTTP 400")))
+    assert telegram.notify_buttons("x", [("Gộp", "m:x")]) is False
+    monkeypatch.setattr(telegram, "CONF", conf.parent / "none.json")
+    assert telegram.notify_buttons("x", [("Gộp", "m:x")]) is False
 
 
 # --- notify_plan ---

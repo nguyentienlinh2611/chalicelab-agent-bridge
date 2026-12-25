@@ -74,7 +74,8 @@ def load() -> dict | None:
     return {"token": d["token"], "user_id": d["user_id"], "chat_id": d["chat_id"]}
 
 
-LEVEL_NOTE = {"branch": "không push", "pr": "được push nhánh của run, mở PR, bình luận; không gộp"}
+LEVEL_NOTE = {"branch": "không push", "pr": "được push nhánh của run, mở PR, bình luận; không gộp",
+              "merge": "được push nhánh của run, mở PR, bình luận; bạn bấm nút Gộp riêng cho từng PR"}
 
 
 def host_lines(show: dict) -> list[str]:
@@ -83,6 +84,9 @@ def host_lines(show: dict) -> list[str]:
     level = show["deliver"]       # spec 18.3: nói đúng điều mức đó cho; mức lạ không bao giờ in "không push"
     note = LEVEL_NOTE.get(level) if isinstance(level, str) else None
     out = [f"Mức giao: {level} ({note or 'mức không rõ: đừng duyệt'})"]
+    if button := show.get("merge"):      # chỉ kế hoạch mức `merge`
+        none = f" Không có nút: {', '.join(button['none'])}." if button["none"] else ""
+        out.append(f"Nút Gộp: {', '.join(button['button']) or 'không repo nào'}.{none}")
     if show.get("primary"):      # kế hoạch chờ viết trước chặng 3 không có khoá này
         out.append(f"Người làm đứng ở: {show['primary']}")
     for r in show["repos"]:
@@ -118,7 +122,8 @@ def plan_text(ref: str, show: dict) -> str:
         f"cả run dài nhất khoảng {s['worst_case_minutes']} phút",
     ]
     if s["continue_run"]:
-        lines += [f"Nối tiếp run {s['continue_run']}", "", "Câu hỏi của người làm:", s["question"], "",
+        who = "cầu nối" if s.get("question_by_bridge") else "người làm"     # tệp chờ duyệt cũ không có cờ này
+        lines += [f"Nối tiếp run {s['continue_run']}", "", f"Câu hỏi của {who}:", s["question"], "",
                   "Câu trả lời (ChatGPT chuyển):", s["answer"]]
     if s["abandons"]:
         lines += ["", f"Run mới này bỏ dở câu hỏi đang mở của run {s['abandons']}."]
@@ -173,31 +178,22 @@ def split(text: str, limit: int = LIMIT) -> list[str]:
 
 
 def notify_text(text: str) -> bool:
-    """Gửi một tin chữ trơn (cảnh báo) tới cuộc trò chuyện đã ghi danh, không nút, cùng trần SEND_SECONDS.
-    False nếu chưa ghi danh, Telegram lỗi hay hết giờ."""
-    conf = load()
-    if conf is None:
-        return False
-    deadline = time.monotonic() + SEND_SECONDS
-    try:
-        for part in split(runs.plain(text)):
-            left = deadline - time.monotonic()
-            if left <= 0:
-                return False
-            api(conf["token"], "sendMessage", {"chat_id": conf["chat_id"], "text": part,
-                                               "link_preview_options": {"is_disabled": True}}, timeout=left)
-    except TelegramError:
-        return False
-    return True
+    """Gửi một tin chữ trơn (cảnh báo), không nút."""
+    return notify_buttons(text, [])
 
 
 def notify_plan(ref: str, show: dict) -> bool:
-    """Gửi kế hoạch tới cuộc trò chuyện đã ghi danh, nút Duyệt/Từ chối ở tin cuối. False nếu chưa ghi danh, Telegram
-    lỗi, hay hết SEND_SECONDS trước tin cuối (khi đó không gửi nút: không ai duyệt một kế hoạch chưa đọc hết)."""
+    """Gửi kế hoạch với nút Duyệt/Từ chối."""
+    return notify_buttons(plan_text(ref, show), [("Duyệt", f"a:{ref}"), ("Từ chối", f"d:{ref}")])
+
+
+def notify_buttons(text: str, buttons: list[tuple[str, str]]) -> bool:
+    """Gửi chữ trơn tới cuộc trò chuyện đã ghi danh, một hàng nút (chữ, dữ liệu) ở tin cuối. False nếu chưa ghi danh,
+    Telegram lỗi, hay hết SEND_SECONDS trước tin cuối (khi đó không gửi nút: không ai duyệt thứ chưa đọc hết)."""
     conf = load()
     if conf is None:
         return False
-    parts = split(plan_text(ref, show))
+    parts = split(runs.plain(text))
     deadline = time.monotonic() + SEND_SECONDS
     try:
         for i, part in enumerate(parts, 1):
@@ -205,9 +201,8 @@ def notify_plan(ref: str, show: dict) -> bool:
             if left <= 0:
                 return False
             body = {"chat_id": conf["chat_id"], "text": part, "link_preview_options": {"is_disabled": True}}
-            if i == len(parts):
-                body["reply_markup"] = {"inline_keyboard": [[{"text": "Duyệt", "callback_data": f"a:{ref}"},
-                                                             {"text": "Từ chối", "callback_data": f"d:{ref}"}]]}
+            if buttons and i == len(parts):
+                body["reply_markup"] = {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in buttons]]}
             api(conf["token"], "sendMessage", body, timeout=left)
     except TelegramError:
         return False
