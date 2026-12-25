@@ -1802,22 +1802,22 @@ def _iso(epoch):
 _KEYS = (("user", None), ("comments", "/issues/comments?"), ("reviews", "/pulls/comments?"), ("issues", "/issues?"),
          ("events", "/events?"), ("pulls", "/pulls?"), ("checks", "/check-runs?"))
 # các đường đọc một PR (merge.py), so bằng regex trên path
-_PR_KEYS = (("pr", r"/pulls/[0-9]+$"), ("files", r"/pulls/[0-9]+/files\?"), ("pr_reviews", r"/pulls/[0-9]+/reviews\?"),
-            ("pr_comments", r"/issues/[0-9]+/comments\?"), ("status", r"/commits/[0-9a-f]+/status\?"))
+_PR_KEYS = (("pr", r"/pulls/[0-9]+$"), ("files", r"/pulls/[0-9]+/files\?"),
+            ("status", r"/commits/[0-9a-f]+/status\?"))
 
 
 def fake_gh(tmp, *, user=None, comments=(), reviews=(), issues=(), events=(), pulls=(), checks=None, fail=(),
-            sleep=0.0, raw=None, per=None, pr=None, files=(), pr_reviews=(), pr_comments=(), status=None, write=None):
+            sleep=0.0, raw=None, per=None, pr=None, files=(), status=None, write=None):
     """`gh` giả: ghi argv và các biến GH_*/màu/pager vào calls.log, đọc fixture theo path cuối argv. `checks`: {SHA:
     [check run]}. `per`: {tên repo: {khoá: dữ liệu}} thay dữ liệu chung cho repo đó. `fail`: các khoá, hay
-    "<repo>.<khoá>", trả mã 1 kèm stderr có chữ bí mật; `raw`: {khoá: chữ} thay JSON. `write`: trả lời cho PUT/POST
+    "<repo>.<khoá>", trả mã 1 kèm stderr có chữ bí mật; `raw`: {khoá: chữ} thay JSON. `write`: trả lời cho lần ghi
     ({"code", "out", "sleep", "pr": PR sau lần ghi}); không khai thì mọi lần ghi trả mã 1."""
     d = tmp / "fake-gh"
     d.mkdir()
     data = {"user": {"login": "linh"} if user is None else user, "comments": list(comments),
             "reviews": list(reviews), "issues": list(issues), "events": list(events), "pulls": list(pulls),
-            "checks": checks or {}, "pr": pr, "files": list(files), "pr_reviews": list(pr_reviews),
-            "pr_comments": list(pr_comments), "status": status or {"state": "pending", "total_count": 0}}
+            "checks": checks or {}, "pr": pr, "files": list(files),
+            "status": status or {"state": "pending", "total_count": 0}}
     data |= {f"{name}.{k}": v for name, some in (per or {}).items() for k, v in some.items()}
     for k, v in data.items():
         (d / f"{k}.json").write_text((raw or {}).get(k, json.dumps(v)))

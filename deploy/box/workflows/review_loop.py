@@ -138,8 +138,7 @@ LEVEL_RULES = {
         "Delivery level: merge. The work is delivered as commits on {branch}. " + PR_ALLOWS + " One thing is required "
         "at this level, whether or not the task asks for it: before you reply, push every commit of {branch} and open "
         "one pull request into main for each repository you changed, not as a draft; if the branch already has an open "
-        "pull request, reuse it. Do not comment \"@codex review\" on it: the bridge asks for that review itself after "
-        "the run."),
+        "pull request, reuse it. Do not comment \"@codex review\" on it: this run already has its own reviewer."),
 }
 NEVER_RULES = (
     "Never merge a pull request (including enabling auto-merge), never push to the default branch or to any branch "

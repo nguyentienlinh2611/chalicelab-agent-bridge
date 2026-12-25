@@ -15,16 +15,17 @@ run thật sau bản sửa. Tắt: `python3 deploy/tunnel.py down`, `python3 dep
 Chặng 1 (12/2026, chỉ workspace `box`): duyệt kế hoạch bằng nút trên Telegram hoặc ở terminal (gateway có mười
 một công cụ, không công cụ nào duyệt được), mỗi lần duyệt chỉ chạy một run, trần 8.400 giây cho một run, và run
 dừng để hỏi Linh rồi chạy nối tiếp. Bản đầu cho ChatGPT chuyển mã sáu số tới `approve_plan`; ngày 11/12/2026
-ChatGPT từ chối chuyển mã, nên từ 12/12/2026 thay bằng nút Telegram. Đã có kiểm thử (Telegram thay bằng bản giả,
-chưa gọi Telegram thật); điều đã thấy trên ChatGPT ghi ở `docs/evidence/2026-12-10-stage1-acceptance.md`.
+ChatGPT từ chối chuyển mã, nên từ 12/12/2026 thay bằng nút Telegram. Đã có kiểm thử với Telegram giả, và
+chạy trên Telegram thật từ 13/12/2026; điều đã thấy trên ChatGPT ghi ở `docs/evidence/2026-12-10-stage1-acceptance.md`.
 Chặng 2 (12/2026): workspace `host`, người làm chạy ngoài hộp bằng tài khoản của Linh, **không cách ly**,
 hai mức giao `branch` và `pr` (mục "Chế độ `host`" dưới đây). Đã có kiểm thử, các phép đo trước khi viết mã
 (`docs/evidence/2026-12-14-stage2-measurements.md`) và run thật từ 15/12/2026, gồm một run mức `pr` ngày 19/12
 (`docs/evidence/2026-12-14-stage2-acceptance.md`).
-Chặng 3 (12/2026): một run `host` làm trên 1–8 repo. Đã có kiểm thử và phép đo
-(`docs/evidence/2026-12-22-stage3-measurements.md`); **chưa có run `host` thật nào trên nhiều repo**.
-Chặng 4 (12/2026): mức giao `merge` và nút Gộp trên Telegram (mục "Nút Gộp"). Mới có kiểm thử; chưa chạy các phép
-nghiệm thu (`docs/evidence/2026-12-24-stage4-acceptance.md`).
+Chặng 3 (12/2026): một run `host` làm trên 1–8 repo. Đã có kiểm thử, phép đo
+(`docs/evidence/2026-12-22-stage3-measurements.md`) và run thật trên hai và tám repo
+(`docs/evidence/2026-12-22-stage3-acceptance.md`).
+Chặng 4 (12/2026): mức giao `merge` và nút Gộp trên Telegram (mục "Nút Gộp"). Đã có kiểm thử và một lần gộp
+thật ngày 25/12/2026; các phép nghiệm thu còn lại chưa chạy (`docs/evidence/2026-12-24-stage4-acceptance.md`).
 Đọc theo thứ tự: `docs/poc-results.md` → `docs/architecture.md` → `docs/cao-integration.md` →
 `docs/threat-model.md` → `docs/implementation-plan.md`.
 
@@ -224,8 +225,8 @@ khi hết hạn, kẻo agent cũ chạy song song với lượt nối tiếp tr�
   nó nói khác**, nên một câu trả lời duyệt vội có thể nới tiêu chí.
 - Chỉ nối tiếp được run đã dừng để hỏi, do cầu nối này nộp trên đúng workspace đó, và khi chưa có run nào ngoài
   chuỗi được nộp sau nó. Mở một run mới ngoài chuỗi khi còn câu hỏi đang mở thì màn duyệt của run mới nêu mã run bị
-  bỏ dở (`abandons`). Ngoại lệ duy nhất cho "đã dừng để hỏi": run `host` mức `merge` đã duyệt mà PR còn góp ý của Codex
-  hay CI đỏ (mục "Nút Gộp").
+  bỏ dở (`abandons`). Ngoại lệ duy nhất cho "đã dừng để hỏi": run `host` mức `merge` đã duyệt mà PR có
+  CI đỏ (mục "Nút Gộp").
 
 ### Model, mức suy luận, hạn bước
 
@@ -450,11 +451,14 @@ tiếp trên cùng worktree và nhánh. Lúc chốt, worktree không có commit 
 cho mỗi repo có đổi. Run không bao giờ gộp. Sau khi run `approved` và đã chốt, approver theo dõi các PR đó. PR nào đạt
 mọi luật thì bạn nhận một tin Telegram có hai nút **Gộp** và **Không gộp**. Cầu nối không gộp gì khi bạn chưa bấm. Lúc
 bấm, mọi luật được kiểm lại (cấu hình, sổ run, GitHub), và chỉ đúng commit đã soát được gộp, bằng một merge commit.
-Giới hạn của cơ chế này ở `docs/threat-model.md`. **Chưa có PR nào được gộp bằng nút trên máy thật**: phần này mới có
-kiểm thử với GitHub giả và Telegram giả.
+Giới hạn của cơ chế này ở `docs/threat-model.md`. Trên máy thật mới có một PR (một tệp tài liệu) được gộp bằng nút,
+ngày 25/12/2026; phần còn lại mới có kiểm thử với GitHub giả và Telegram giả.
 
-Cần có: Telegram đã ghi danh và approver đang chạy (`tunnel.py up gateway`); `gh` đã đăng nhập ở `/usr/bin/gh`; repo đã
-bật Codex soát PR trên GitHub (Codex không trả lời thì không bao giờ có nút).
+Lần soát mã duy nhất mà nút dựa vào là lần soát trong run: người soát (Codex) đã đọc đúng commit sẽ được gộp và đã
+duyệt. Cầu nối không gọi thêm lượt soát nào trên GitHub, và không đọc bình luận hay góp ý ở đó. Nếu có người hay công
+cụ khác soát PR của bạn trên GitHub thì bạn tự đọc trước khi bấm.
+
+Cần có: Telegram đã ghi danh và approver đang chạy (`tunnel.py up gateway`); `gh` đã đăng nhập ở `/usr/bin/gh`.
 
 **Bật.** Người vận hành tự sửa `gateway.json`; agent không bao giờ làm việc này. Đặt `"max_deliver": "merge"` cho
 workspace, và thêm khối `merge` có đúng hai khoá cho mỗi repo được phép có nút:
@@ -489,7 +493,7 @@ Cùng các mã này nằm ở `result.merge.<repo>.waiting_for` mà ChatGPT đ�
 | Mã | Nghĩa là | Báo sau |
 |---|---|---|
 | `needs_ack` | Run còn điều bạn cần xem trước ở máy, bằng lệnh `finish <mã run>` | ngay |
-| `unreadable` | Chưa đọc được đủ dữ kiện từ GitHub (lời gọi hỏng, câu trả lời lạ, hay từ 100 bình luận hoặc góp ý trở lên) | 30 phút |
+| `unreadable` | Chưa đọc được đủ dữ kiện từ GitHub (lời gọi hỏng hay câu trả lời lạ) | 30 phút |
 | `no_pr` | Không có PR đang mở nào từ nhánh của run | 10 phút |
 | `pr_shape` | Hơn một PR đang mở, PR nháp, đích không phải `main`, không phải nhánh của run, từ bản fork, hay đang bật tự gộp | ngay |
 | `head_moved` | Đầu PR, đầu nhánh lúc chốt và commit người soát đã duyệt không phải cùng một commit | ngay |
@@ -500,16 +504,10 @@ Cùng các mã này nằm ở `result.merge.<repo>.waiting_for` mà ChatGPT đ�
 | `ci_failed` | Có phép kiểm CI hay commit status hỏng | ngay |
 | `ci_pending` | CI chưa chạy xong | 60 phút |
 | `ci_missing` | Repo được khai `"ci": true` mà không có phép kiểm CI nào chạy | 10 phút |
-| `codex_findings` | Codex có góp ý trên PR | ngay |
-| `codex_limit` | Codex đã hết lượt soát; khi Codex có lượt lại, bình luận `@codex review` trên PR | ngay |
-| `codex_waiting` | Codex chưa soát xong commit này | 30 phút |
 | `market_open` | Đang trong giờ giao dịch, với repo giao dịch | không báo |
 
-**Cầu nối ghi gì lên GitHub.** Đúng hai việc, bằng đăng nhập `gh` của bạn; mọi lời gọi khác chỉ đọc:
-
-1. Bình luận `@codex review`, khi sau 3 phút Codex chưa để lại gì cho commit đó; nhiều nhất một lần cho mỗi run, commit
-   và PR. Lời gọi hỏng thì không gọi lại.
-2. Gộp một PR ở đúng một commit, sau khi bạn bấm.
+**Cầu nối ghi gì lên GitHub.** Đúng một việc, bằng đăng nhập `gh` của bạn: gộp một PR ở đúng một commit, sau khi bạn
+bấm. Mọi lời gọi khác chỉ đọc.
 
 **Giờ giao dịch được viết cứng trong mã cho đúng một tên repo.** Repo có tên trên GitHub là `chalicelab-trading` không
 được gộp từ thứ Hai tới thứ Sáu trong các khoảng 08:45–11:30 và 12:45–14:45 giờ Việt Nam (phiên giao dịch và 15 phút
@@ -538,7 +536,7 @@ thư mục `source`; đổi giờ hay đổi tên repo thì phải sửa `src/ag
   **Không gộp** và của nút Duyệt, Từ chối thì vẫn có tác dụng.
 - Mỗi nút là cho đúng một commit. Nút không làm gì khi lượt run mới nhất của công việc chưa kết thúc ở `approved` (còn
   đang chạy, hay kết thúc kiểu khác), hoặc sau khi lượt đó đã đổi commit. Khi một lượt sau được duyệt với đúng commit cũ
-  thì nút cũ, nếu còn đó, dùng lại được: lần bấm kiểm lại mọi luật, và chỉ tính câu trả lời của Codex mới hơn lượt đó.
+  thì nút cũ, nếu còn đó, dùng lại được: lần bấm kiểm lại mọi luật.
 - PR được theo dõi 7 ngày kể từ lúc lượt run mới nhất của công việc được chốt. Quá hạn đó, nút cũ không còn làm gì.
 - Lần bấm được trả lời "Nút … không còn hiệu lực" thì nút bị gỡ. Khi nguyên nhân hết (bạn sửa lại cấu hình, hay một
   lượt sau được duyệt với đúng commit cũ) thì nút mới được gửi khi đủ điều kiện.
@@ -548,11 +546,11 @@ thư mục `source`; đổi giờ hay đổi tên repo thì phải sửa `src/ag
   được mở lại cũng vậy.
 - Gộp khi một run khác đang chạy vẫn được; run mức `branch` dùng chung repo đó khi chốt có thể báo ref trên origin đổi.
 
-**Nối tiếp khi Codex góp ý hay CI đỏ.** Khi nút bị giữ vì `codex_findings` hay `ci_failed`, `get_workflow_result` của
-run có thêm `merge_note`. Bạn nói với ChatGPT cách xử lý; ChatGPT gọi `start_workflow` chỉ với `workspace`,
-`continue_run` và `answer`. Đó là một kế hoạch mới bạn phải duyệt, và tin duyệt ghi "Câu hỏi của cầu nối". Run làm tiếp
-trên đúng nhánh và PR cũ. Lượt nối tiếp bị từ chối khi PR đã gộp hay đã đóng, khi lúc đó không đọc được GitHub, khi một
-lượt sau của công việc đã được duyệt, hay khi workspace không còn cho mức này.
+**Nối tiếp khi CI đỏ.** Khi nút bị giữ vì `ci_failed`, `get_workflow_result` của run có thêm `merge_note`. Bạn nói với
+ChatGPT cách xử lý; ChatGPT gọi `start_workflow` chỉ với `workspace`, `continue_run` và `answer`. Đó là một kế hoạch mới
+bạn phải duyệt, và tin duyệt ghi "Câu hỏi của cầu nối". Run làm tiếp trên đúng nhánh và PR cũ. Lượt nối tiếp bị từ chối
+khi PR đã gộp hay đã đóng, khi lúc đó không đọc được GitHub, khi một lượt sau của công việc đã được duyệt, hay khi
+workspace không còn cho mức này.
 
 **Tắt và quay về.** Đặt lại `"max_deliver": "pr"`: mọi nút của workspace hết tác dụng, kể cả nút đã gửi, và chuỗi mức
 `merge` không nối tiếp được nữa. Chỉ muốn bỏ một repo thì xoá khoá `merge` của nó; nếu đó là repo cuối cùng có khoá này
@@ -566,6 +564,9 @@ dùng được, và gateway không khởi động lại được tới khi sửa
    lạ trên origin.
 3. Checkout mã cũ, khởi động lại hộp và tunnel, chạy `sh deploy/setup.sh` và cài lại kịch bản của bản đó. Mã cũ bỏ qua
    khối `merge` và không trả lời nút Gộp.
+
+Chỉ lùi về `c2fa788` (bản chặng 4 còn chờ Codex soát trên GitHub) thì không cần các bước trên, nhưng bản đó không đọc
+được bản ghi PR do bản sau viết: commit bạn đã chọn **Không gộp** có thể có nút lại.
 
 ### Quay lui chặng 3 về chặng 2
 

@@ -984,9 +984,9 @@ def start_workflow(*, workspace: str, objective: str = "", criteria: str = "", m
     workspace, continue_run (that run's id) and answer (the user's own answer, max 1000 chars). Never write the
     answer yourself. The objective, criteria and options stay those of the original run; the answer wins where it
     differs from a criterion. A continuation is a new plan: the user approves it in Telegram or at the server terminal, like any run.
-    continue_run may also name an approved run whose result has a merge_note (the Codex review on GitHub left findings,
-    or checks failed on its pull request): the server writes the question itself, so show merge_note to the user first
-    and pass their answer the same way. The continuation works on the same branch and pull request.
+    continue_run may also name an approved run whose result has a merge_note (checks failed on its pull request): the
+    server writes the question itself, so show merge_note to the user first and pass their answer the same way.
+    The continuation works on the same branch and pull request.
 
     deliver is the delivery level of a run on a "host" workspace: "" (the workspace's max_deliver, see
     list_workspaces), "branch", "pr" or "merge". A level above the workspace's max_deliver is refused. At "branch"
@@ -1157,7 +1157,7 @@ def _open_in(entries: list[dict], chain: str) -> dict | None:
 
 
 def _to_fix(entries: list[dict], entry: dict, res: dict | None) -> list[dict]:
-    """Bản ghi các PR mà một run đã duyệt còn phải sửa (Codex có góp ý, CI đỏ) theo lần xem sau cùng, hoặc Refused. Run
+    """Bản ghi các PR mà một run đã duyệt còn phải sửa (CI đỏ) theo lần xem sau cùng, hoặc Refused. Run
     phải là run đóng chuỗi sau cùng: lượt sau đã duyệt thì lượt đó mới là lượt để nối tiếp, còn lượt sau hết hạn hay bị
     giết không đóng gì, nên gọi lại được. Lần xem đó không đọc được GitHub thì chưa biết có gì để sửa không: thử lại,
     đừng mở run mới."""
@@ -1874,9 +1874,8 @@ def merge_candidates(now: float) -> list[dict]:
             owner, repo = origin
             found.append({"ref": merge.ref_of(r["chain"], owner, repo, head), "chain": r["chain"],
                           "run_id": r["run_id"], "workspace": r["workspace"], "branch": h["branch"],
-                          "since": r["submitted_at"], "repo": name, "owner": owner, "name": repo, "head": head,
-                          "result_head": seen, "rules": now_cfg["merge"], "needs_ack": finalize.needs_ack(r),
-                          "agent_files": agent})
+                          "repo": name, "owner": owner, "name": repo, "head": head, "result_head": seen,
+                          "rules": now_cfg["merge"], "needs_ack": finalize.needs_ack(r), "agent_files": agent})
         out += [{**c, "no_button": no_button} for c in found]
     return out
 
@@ -2071,13 +2070,12 @@ def get_workflow_result(*, run_id: str) -> dict:
     (more than one pull request, a draft, not into main, from a fork or with auto-merge), head_moved (the pull
     request head is not the reviewed commit), forbidden_path (it changes files the button may not merge),
     files_incomplete (not all changed files could be listed), conflict, not_mergeable (GitHub has not said it can be
-    merged), ci_failed, ci_pending, ci_missing (checks expected, none ran), codex_findings (the Codex review on
-    GitHub has comments), codex_limit (Codex is out of review quota), codex_waiting (Codex has not finished), and
-    market_open (trading hours). Only the user can merge: the button is in Telegram and no tool can press it. merge
-    is null when the run is not at level merge or not closed yet, and also when it could not be read.
-    merge_note is present only when this approved run can be continued to fix its pull requests (codex_findings or
-    ci_failed): it names them and says how. It is a question for the user: show it to the user and never answer it
-    yourself. It is absent while a continuation is running and when GitHub could not be read just now."""
+    merged), ci_failed, ci_pending, ci_missing (checks expected, none ran), and market_open (trading hours). Only the
+    user can merge: the button is in Telegram and no tool can press it. merge is null when the run is not at level
+    merge or not closed yet, and also when it could not be read.
+    merge_note is present only when this approved run can be continued to fix its pull requests (ci_failed): it names
+    them and says how. It is a question for the user: show it to the user and never answer it yourself.
+    It is absent while a continuation is running and when GitHub could not be read just now."""
     r, res = _run(run_id), _result_file(run_id)
     host, entry = _book_entry(run_id, r)
     final = (entry["host"].get("final") if entry is not None and entry.get("mode") == "host" else None) \
