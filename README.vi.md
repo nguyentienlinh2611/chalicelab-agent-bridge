@@ -24,8 +24,8 @@ hai mức giao `branch` và `pr` (mục "Chế độ `host`" dưới đây). Đ�
 Chặng 3 (12/2026): một run `host` làm trên 1–8 repo. Đã có kiểm thử, phép đo
 (`docs/evidence/2026-12-22-stage3-measurements.md`) và run thật trên hai và tám repo
 (`docs/evidence/2026-12-22-stage3-acceptance.md`).
-Chặng 4 (12/2026): mức giao `merge` và nút Gộp trên Telegram (mục "Nút Gộp"). Đã có kiểm thử và một lần gộp
-thật ngày 25/12/2026; các phép nghiệm thu còn lại chưa chạy (`docs/evidence/2026-12-24-stage4-acceptance.md`).
+Chặng 4 (12/2026): mức giao `merge` và nút Gộp trên Telegram (mục "Nút Gộp"). Đã có kiểm thử và run
+thật ngày 25/12/2026, trong đó ba PR được gộp bằng nút (`docs/evidence/2026-12-24-stage4-acceptance.md`).
 Đọc theo thứ tự: `docs/poc-results.md` → `docs/architecture.md` → `docs/cao-integration.md` →
 `docs/threat-model.md` → `docs/implementation-plan.md`.
 

@@ -345,7 +345,6 @@ ChatGPT có thể vẫn gọi theo danh sách công cụ cũ (xem `docs/tunnel-s
   2 trong `docs/acceptance-criteria.md` chưa ghi đủ kết quả. Một run mức `pr` ngày 19/12 (H31) cho thấy chế độ `auto`
   không chặn `git push`, `gh pr create`, `gh issue comment`. Câu trả lời thật của GitHub cho phép tìm PR đã gộp đã đọc
   ngày 23/12/2026 (H32), trừ PR đang bật tự gộp.
-- Chặng 3: chưa có run `host` thật nào trên nhiều repo.
 
 ## Điều kiện trước khi cho chạy trên repo thật
 

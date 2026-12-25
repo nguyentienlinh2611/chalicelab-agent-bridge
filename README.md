@@ -642,7 +642,7 @@ unattended `git push`, `gh pr create` and `gh issue comment` through
 (`docs/evidence/2026-12-14-stage2-acceptance.md`). Stage 3 (1–8 repositories in one run) is covered by tests and by
 measurements (`docs/evidence/2026-12-22-stage3-measurements.md`) and by real runs on two and on eight repositories
 (`docs/evidence/2026-12-22-stage3-acceptance.md`). Stage 4 (level `merge` and the Merge button) is covered by tests and
-by one real merge on 25 December 2026; the other acceptance runs have not been made
+by real runs on 25 December 2026, three of them merged with the button
 (`docs/evidence/2026-12-24-stage4-acceptance.md`).
 The GitHub calls that look for merged pull requests and read CI were run read-only against real GitHub on 23 December
 2026; an open pull request with auto-merge enabled and a check still running were not seen there. What follows was
