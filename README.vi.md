@@ -523,7 +523,8 @@ thư mục `source`; đổi giờ hay đổi tên repo thì phải sửa `src/ag
   khi đủ điều kiện.
 - Khi GitHub không cho biết đã gộp hay chưa, tin trả lời nói đúng như vậy và cầu nối xem lại chừng nào còn theo dõi PR
   đó, rồi báo bạn là đã gộp hay không gộp được. Sau lần bấm 30 phút mà vẫn không đọc được GitHub thì bạn được báo một
-  lần là vẫn chưa biết. Đã báo là không gộp được mà về sau GitHub mới gộp xong thì bạn được báo là đã gộp.
+  lần là vẫn chưa biết. Đã báo là không gộp được mà về sau GitHub mới gộp xong thì bạn được báo là đã gộp, trừ khi
+  trong lúc đó bạn đã bấm **Không gộp**.
 - Nút chỉ được gỡ sau khi đã gửi được tin kết quả. Không gửi được (thử ba lần) thì nút còn đó. Bấm lại là một lần bấm
   mới: PR đã gộp, đã chọn không gộp, hay lần bấm trước chưa có kết quả thì bạn chỉ được báo như vậy; còn lại thì mọi
   luật được kiểm lại, và đạt hết thì gộp.

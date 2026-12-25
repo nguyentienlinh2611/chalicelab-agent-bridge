@@ -805,6 +805,19 @@ def test_a_broken_configuration_is_answered_and_merges_nothing(pull, monkeypatch
         ("error", "JSONDecodeError", "error")]
 
 
+@pytest.mark.parametrize("kind", ["m", "x"])
+@pytest.mark.parametrize("left", [None, "{hỏng"])
+def test_an_error_without_a_record_is_still_answered(pull, monkeypatch, kind, left):
+    """Bản ghi đã mất hay hỏng, và việc của nút cũng hỏng: Linh vẫn phải có câu trả lời."""
+    def broken(*a, **kw):
+        raise OSError("hỏng")
+    path = gateway.MERGES / f"{pull.ref}.json"
+    path.unlink() if left is None else path.write_text(left)
+    monkeypatch.setattr(merge, "press" if kind == "m" else "decline", broken)
+    pull.press(kind)
+    assert pull.said() == ["PR này: máy gặp lỗi khi xử lý lần bấm này, lần bấm này không gộp gì. Bấm lại sau."]
+
+
 def test_a_full_disk_does_not_hide_a_merge(pull, monkeypatch):
     """Đã gộp rồi mới hỏng cả bản ghi lẫn stderr: Linh phải đọc "Đã gộp", không phải "không gộp gì"."""
     real = merge._save

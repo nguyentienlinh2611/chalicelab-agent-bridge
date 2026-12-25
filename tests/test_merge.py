@@ -1615,9 +1615,9 @@ def test_a_merge_that_github_finishes_late_is_told_once(button, after):
         (["merged"], "not sent")] * 2 + [(["merged"], None)]
 
 
-@pytest.mark.parametrize("pr, notes", [(MERGED, 1), ({"state": "closed"}, 0)])
+@pytest.mark.parametrize("pr, notes", [(MERGED, 1), (MERGED | {"base": "dev"}, 0), ({"state": "closed"}, 0)])
 def test_a_merge_by_hand_after_a_blocked_press_is_told(button, pr, notes):
-    """Linh bấm Gộp, bị chặn, rồi tự làm trên GitHub: đã gộp thì nói; chỉ đóng thì im như trước."""
+    """Linh bấm Gộp, bị chặn, rồi tự làm trên GitHub: đã gộp vào main thì nói; gộp vào nhánh khác hay chỉ đóng thì im."""
     d = button.desk
     d.facts[TRADING] = facts_(TRADING, codex="findings")
     assert button.press()[0] == "blocked"
@@ -1986,6 +1986,16 @@ def test_another_pull_request_starts_afresh(button, pressed):
     for _ in range(3):
         d.tick(button.cand, after=600)
     assert [t.split(" của ")[0] for _, t in d.offers] == ["PR #7", "PR #8"] and button.merges == []
+
+
+def test_another_pull_request_does_not_keep_the_old_wait(button):
+    """#7 bị chặn, rồi #8 thay nó đã gộp mà chưa báo được: không được nói #8 "đủ điều kiện, nút gửi ở tin riêng"."""
+    d = button.desk
+    d.facts[TRADING] = facts_(TRADING, codex="findings")
+    assert button.press()[0] == "blocked"
+    d.facts[TRADING], d.say_ok = facts_(TRADING, pr=MERGED | {"number": 8}, prs_open=0), False
+    rec = d.tick(button.cand, after=600)
+    assert rec["number"] == 8 and merge._where(rec) == "đang chờ lượt xem kế tiếp."
 
 
 def test_press_on_a_record_that_names_no_number_merges(button):

@@ -584,7 +584,7 @@ of the checkout in `source`; changing the hours or the name means changing `src/
 - When GitHub does not say whether it merged, the message says so and the bridge looks again for as long as it watches
   that pull request; it then tells you that it was merged or that it was not. If GitHub still cannot be read 30 minutes
   after the press, you are told once that it is not known yet. If you were told that it was not merged and GitHub
-  finishes that merge later, you are told that it was merged.
+  finishes that merge later, you are told that it was merged, unless you pressed **Không gộp** in the meantime.
 - The buttons are removed only after the message with the result was sent. When it cannot be sent (three tries), they
   stay. Pressing again is a new press: when the pull request is already merged or declined, or an earlier press has no
   result yet, you are only told so; otherwise it is checked again and merged if every rule holds.

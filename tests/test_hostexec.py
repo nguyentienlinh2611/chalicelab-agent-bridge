@@ -248,8 +248,11 @@ def test_header_has_one_deadline_for_the_whole_line(gate, monkeypatch):
         took = time.monotonic() - t0
         a.settimeout(5)
         data = b""
-        while chunk := a.recv(65536):
-            data += chunk
+        try:
+            while chunk := a.recv(65536):
+                data += chunk
+        except ConnectionResetError:    # còn một byte chưa đọc khi `serve` đóng: câu trả lời vẫn tới trước lỗi này
+            pass
     finally:
         a.close()
     assert not t.is_alive() and took < 2.0, took

@@ -636,12 +636,12 @@ def unsure_text(rec: dict) -> str:
 
 
 def press_text(out: str, rec: dict) -> str:
-    """Câu trả lời cho một lần bấm Gộp hay Không gộp. `rec` rỗng khi không còn bản ghi."""
+    """Câu trả lời cho một lần bấm Gộp hay Không gộp. Không còn bản ghi thì `rec` rỗng, hay chỉ có `cause`."""
     if out == "merged":
         return merged_text(rec)
     if out == "blocked":
         return f"{notice_text(rec, rec['why'])}\n{_AGAIN}"
-    who = f"{_called(rec)} của {rec['name']}" if rec else "PR này"
+    who = f"{_called(rec)} của {rec['name']}" if "name" in rec else "PR này"
     if out == "gone" and rec.get("state") == "merging":     # không còn ứng viên thì `tick` cũng không xem lại
         return f"{who}: {_lost(rec)}"
     if out == "already" or (out == "gone" and rec and _past(rec)):
@@ -760,11 +760,12 @@ def _look(cand: dict, root: Path, at: Callable[[], float], say, gh: str | None, 
         # PR khác từ cùng nhánh, cùng commit: xét lại từ đầu, và phải có tin của nó. Tin cũ bấm sau đó vẫn gộp đúng
         # commit này vào đúng nhánh này: chấp nhận
         rec = _save(root, rec, now, number=pr["number"], url=pr["url"], state="waiting", why={}, since={}, told=[],
-                    pinged_at=None)
+                    pinged_at=None, next_at=None)
         if rec is None:
             return None
     if done := _finished(cand, pr, now):
-        if done["merged_sha"] and rec["merging_at"] is not None:     # Linh đã bấm và nghe là chưa gộp hay chưa biết
+        # Linh đã bấm và nghe là chưa gộp hay chưa biết; gộp vào nhánh khác thì không được nói là vào main
+        if done["merged_sha"] and rec["merging_at"] is not None and pr["base"] == "main":
             return _resolve(cand, rec, facts, root, now, say, note, t0)
         _save(root, rec, now, **done)
         return None
