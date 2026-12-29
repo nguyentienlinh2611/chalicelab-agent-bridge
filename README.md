@@ -24,7 +24,7 @@ sequenceDiagram
     autonumber
     actor H as Human
     participant G as ChatGPT.com
-    participant GW as Gateway (MCP, 11 tools)
+    participant GW as Gateway (MCP, 13 tools)
     participant T as Telegram bot and approver
     participant C as CAO server (in the sandbox)
     participant X as Claude Code (executor)
@@ -151,7 +151,7 @@ ChatGPT.com
    │  Secure MCP Tunnel: tunnel-client dials OUT to api.openai.com:443, no inbound port
    ▼
 MCP gateway (outside the sandbox, same machine)
-   │  11 tools · workspace and permission checks · secret redaction · audit log
+   │  13 tools · workspace and permission checks · secret redaction · audit log
    │  unix socket, mode 600
    ▼
 ╔═ SANDBOX (bubblewrap: own HOME, loopback only, own PID namespace, no_new_privs) ═════════╗
@@ -166,7 +166,7 @@ MCP gateway (outside the sandbox, same machine)
 
 | Role | Agent | What it can do |
 |---|---|---|
-| Strategic controller, only chat interface | ChatGPT.com | Call the 11 gateway tools. Nothing else. None of them approves a plan. |
+| Strategic controller, only chat interface | ChatGPT.com | Call the 13 gateway tools. Nothing else. None of them approves a plan. |
 | Executor | Claude Code | Box mode: read and write one workspace, run commands there (host mode: see [Host mode](#host-mode-stage-2-the-executor-is-not-isolated)). Never runs with `--dangerously-skip-permissions`; the wrapper refuses that flag. |
 | Independent verifier | Codex | Read the workspace and run read-only commands. Cannot write the repository. |
 | Runtime | AWS CAO | Sessions, the workflow ledger, plan approval. Installed at a pinned commit, not forked. |
@@ -177,6 +177,8 @@ MCP gateway (outside the sandbox, same machine)
 | Tool | Writes? | What it does |
 |---|---|---|
 | `list_workspaces` | no | Workspaces on the gateway's allow-list, each with its step-timeout range and its open question (if a run stopped to ask one), and the models and efforts a run may choose (`run_options`) |
+| `register_workspace` | yes | Ask you to add a GitHub repository as a workspace, under a profile you defined; creates nothing until you approve ([details](#registering-a-workspace-from-chatgpt)) |
+| `get_workspace_status` | no | Whether a workspace can be used now: `ready`, `restart_required` or `unavailable` for a registered one |
 | `start_workflow` | yes | Start the fixed implement-and-review loop; may return `approval_required`. Optional `executor_model`, `executor_effort`, `reviewer_model`, `reviewer_effort`, `step_timeout_seconds`; the reply says what was chosen and the longest the run can take. With `continue_run` and `answer` it continues a run that stopped to ask a question. On a host workspace also `deliver` (`branch`, `pr` or `merge`, never above the workspace's `max_deliver`), and the reply carries `plan_hint`: lines of the task that seem to ask for something the level does not allow |
 | `get_workflow_status`, `get_workflow_result` | no | State, verdicts, final result of a run; `needs_input` when it stopped to ask, and for a timed-out step `screen_tail` (the last lines of its screen, read live from the step's still-open terminal with `screen_captured_at`, else from its saved transcript) |
 | `get_agent_conversation` | no | What an agent wrote in a step (for a timed-out step with no transcript yet, its live screen), or in an `ask_agent` conversation (paginated) |
@@ -701,6 +703,59 @@ uv run python -m agent_bridge.gateway approve <plan_ref>   # approve at the term
 tail ~/.local/share/chalicelab-agent-bridge/gateway/audit.log
 ```
 
+### Registering a workspace from ChatGPT
+
+`register_workspace(name, repository, ref, profile)` lets ChatGPT *ask* for a new workspace; nothing is created
+until you approve it. ChatGPT gives a new name, `owner/name` on github.com, a branch name and the name of a profile. It
+cannot give a path, a command or a URL. Everything else comes from the profiles you write in `gateway.json`. Without
+`register_profiles` registration is off; a wrong or unknown key stops the gateway from starting.
+
+```json
+{"workspaces": {},
+ "register_profiles": {
+   "sandbox":       {"mode": "box", "write": true, "check_cmd": "", "step_timeout": 900},
+   "host-checkout": {"mode": "host", "source": "checkout", "write": true, "max_deliver": "branch"},
+   "host-clone":    {"mode": "host", "source": "clone", "write": true, "max_deliver": "pr", "max_rounds": 2,
+                     "check_cmd": "", "check_timeout": 300, "step_timeout": 900}}}
+```
+
+| Profile | Where the repository comes from | Branch | What a run starts from |
+|---|---|---|---|
+| `box` | A new one-branch clone in `STATE/workspaces/<name>`, with its remote removed | any | The clone, created at the approved commit. It never updates by itself |
+| `host`, `source: checkout` | Your existing main checkout `~/Documents/<repo>`. It must be a real directory, not a worktree or a symlink, and its `origin` must be that repository | `main` only | `origin/main`, fetched at each run |
+| `host`, `source: clone` | A new clone in `~/Documents/chalicelab-managed/<name>/<repo>` | `main` only | `origin/main`, fetched at each run |
+
+`write` defaults to `false` (read only), `max_deliver` to `branch`. Level `merge` is not available here: the Merge button
+needs an entry you write yourself.
+
+1. ChatGPT calls the tool. The server reads the branch's current commit and sends you a plan (Telegram buttons, or
+   `approve <plan_ref>` at the terminal) with the repository, branch, commit, profile and its settings.
+2. After you approve, ChatGPT calls the tool again with the same arguments within 30 minutes. Only then is the workspace
+   created. One approval creates one workspace. If the branch or the profile changed, nothing is created and you get a
+   new plan. If creating it fails, what was made is removed and a new approval is needed.
+3. **Restart the sandbox** (`python3 deploy/box.py down`, then `up`) while no run is active. Until then the workspace
+   shows `readiness: restart_required` in `list_workspaces` and `get_workspace_status`, and `start_workflow` and
+   `ask_agent` refuse it.
+
+**Approving a `host` profile lets an agent run with your account on that repository**, and Claude Code loads the
+repository's `CLAUDE.md` and `.claude/` settings, hooks included. Approve only repositories you trust.
+
+Limits:
+
+- There is no tool to change or remove a registered workspace. Your own entry in `gateway.json` with the same name
+  always wins, so `"<name>": {"write": false}` there blocks new runs. Changing a profile later does not
+  change workspaces already registered.
+- One repository per registration. For several, write the entry yourself.
+- Repositories are read over HTTPS with the machine's own git login; only branches can be used, not tags or commits.
+- Host profiles need the exec gate installed ([Setting up a host workspace](#setting-up-a-host-workspace)).
+- `STATE` and `~/Documents` must be on the same file system for `source: clone`.
+- If the machine stops at the very moment a clone is moved into place, its directory stays without a registry entry and
+  that name is refused until you remove the directory by hand.
+- After installing this version, restart the tunnel and the sandbox, and refresh the ChatGPT connection (two new tools).
+
+The registry is `STATE/gateway/registry/workspaces.json`, separate from `gateway.json`, which the bridge never writes. If
+it is damaged, the registered workspaces disappear from the list, `list_workspaces` says so, and nothing overwrites it.
+
 ### Approving in Telegram
 
 1. Create a new bot with BotFather, **separate from any other bot you run**, so a leaked token does not take the
@@ -752,7 +807,8 @@ Installing the workflow script, running a workflow without ChatGPT, keeping the 
 
 | Path | What it is |
 |---|---|
-| `src/agent_bridge/gateway.py` | The MCP gateway: 11 tools, audit log, the human commands (`pending`, `approve`, `telegram-enroll`, and for host runs `finish`, `clean`, `screen`) |
+| `src/agent_bridge/gateway.py` | The MCP gateway: 13 tools, audit log, the human commands (`pending`, `approve`, `telegram-enroll`, and for host runs `finish`, `clean`, `screen`) |
+| `src/agent_bridge/registry.py` | Workspaces registered through MCP: argument checks, profiles, the registry file, and creating a workspace with rollback |
 | `src/agent_bridge/telegram.py` | Sends a waiting plan to your Telegram bot with the Approve and Deny buttons; the one-time `telegram-enroll` |
 | `src/agent_bridge/approver.py` | Receives the button presses (long polling, enrolled account only): approves or denies through the same function as the terminal command, handles the Merge buttons, and watches the pull requests of level `merge` |
 | `src/agent_bridge/merge.py` | The Merge button: the rules, reading a pull request, the only two GitHub writes, and the record of each button |

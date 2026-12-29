@@ -794,6 +794,15 @@ def remote_heads(source: Path, *, timeout: int = 20, env: Mapping | None = None)
     return _heads(p.stdout.splitlines()) if _ok(p) else None
 
 
+def branch_head(source: Path | str, branch: str, remote: str, *, timeout: float = 20,
+                env: Mapping | None = None) -> str | None:
+    """Commit của một nhánh trên `remote` (tên remote của `source`, hay một URL), không ghi gì. "" khi remote trả lời mà
+    không có nhánh đó, None khi không hỏi được."""
+    ref = f"refs/heads/{branch}"
+    p = _remote_git(source, "ls-remote", remote, ref, timeout=timeout, env=env)
+    return _heads(p.stdout.splitlines()).get(ref, "") if _ok(p) else None
+
+
 def git_global_state(source: Path | str | None = None, env: Mapping | None = None) -> str:
     """sha256 của cấu hình git chung của người dùng, phần git đọc thêm vào cấu hình của repo: các tệp
     (`~/.gitconfig`, `$XDG_CONFIG_HOME/git/config`; `_env` bỏ GIT_CONFIG_GLOBAL nên git không đọc tệp đó; tệp cuối không đi theo symlink, không có thì
