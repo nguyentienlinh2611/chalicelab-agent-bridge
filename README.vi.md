@@ -96,7 +96,7 @@ Sau khi duyệt, bên gọi phải gọi lại `start_workflow` với đúng tha
 
 ### Đăng ký workspace từ ChatGPT
 
-`register_workspace(workspace, repository, ref, profile)`: ChatGPT chỉ *xin*; chưa duyệt thì chưa tạo gì. Nó đưa tên mới,
+`register_workspace(name, repository, ref, profile)`: ChatGPT chỉ *xin*; chưa duyệt thì chưa tạo gì. Nó đưa tên mới,
 `owner/tên` trên github.com, tên nhánh và TÊN một profile; không đưa được đường dẫn, lệnh hay URL. Profile do Linh viết
 trong `gateway.json`; thiếu khối này thì việc đăng ký tắt, sai hay lạ một khoá thì gateway không khởi động:
 

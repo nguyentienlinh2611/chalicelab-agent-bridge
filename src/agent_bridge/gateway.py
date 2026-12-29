@@ -1006,11 +1006,12 @@ def _register_check(name: str, prof: dict) -> None:
 
 
 @tool(read_only=False, title="Register a workspace")
-def register_workspace(*, workspace: str, repository: str, ref: str, profile: str) -> dict:
-    """Ask the user to add a GitHub repository to this bridge as a new workspace. workspace is the new name (letters,
-    digits, dot, dash, underscore), repository is owner/name on github.com, ref is a branch name, and profile is one of
-    register_profiles from list_workspaces. The profile is written by the user on the server and decides everything
-    else (sandbox or host, delivery level, check command); no path, command or URL is accepted here.
+def register_workspace(*, name: str, repository: str, ref: str, profile: str) -> dict:
+    """Ask the user to add a GitHub repository to this bridge as a new workspace. name is the new workspace's name
+    (letters, digits, dot, dash, underscore; the other tools take it as workspace), repository is owner/name on
+    github.com, ref is a branch name, and profile is one of register_profiles from list_workspaces. The profile is
+    written by the user on the server and decides everything else (sandbox or host, delivery level, check command); no
+    path, command or URL is accepted here.
 
     The first call changes nothing: it returns status "approval_required" with the plan, which pins the branch's
     current commit and the profile. The user approves it in Telegram or at the server terminal; then call this tool
@@ -1024,7 +1025,7 @@ def register_workspace(*, workspace: str, repository: str, ref: str, profile: st
     profile works on a copy of the branch at the approved commit. A "host" profile accepts only ref main, and each run
     starts from origin/main as fetched at that time, not from the approved commit. A registered workspace cannot be
     changed or removed with a tool; the user's own workspaces always win over a registered one of the same name."""
-    name = _name(workspace, "workspace")
+    _name(name, "name")
     try:
         registry.split_repository(repository)
         registry.check_ref(ref)

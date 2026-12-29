@@ -1,5 +1,6 @@
 """Đăng ký workspace qua MCP: kiểm tham số, duyệt một lần, dựng có gỡ lại, chỉ chạy được sau khi hộp nạp. Mọi repo là
 repo tạm trên đĩa, HOME và STATE giả, CAO và Telegram giả; không mở hộp, không gọi mạng."""
+import asyncio
 import importlib.util
 import json
 import os
@@ -12,6 +13,7 @@ import types
 from pathlib import Path
 
 import pytest
+from mcp import Client
 
 from agent_bridge import approver, cao, gateway, registry, rundir, runs, telegram
 from test_approver import CONF, Bot, press
@@ -56,8 +58,8 @@ def reg(state, clock, tmp_path, monkeypatch):  # noqa: F811
     sock.close()
 
 
-def ask(profile="box", workspace="new", repository="acme/app", ref="main"):
-    return gateway.register_workspace(workspace=workspace, repository=repository, ref=ref, profile=profile)
+def ask(profile="box", name="new", repository="acme/app", ref="main"):
+    return gateway.register_workspace(name=name, repository=repository, ref=ref, profile=profile)
 
 
 def approved(**kw):
@@ -104,6 +106,23 @@ def box_up(root, monkeypatch, during, building=lambda: None):
 
 # ---------------------------------------------------------------- tham số và profile
 
+def test_mcp_call_takes_name_repository_ref_profile(reg):
+    """Gọi qua lớp MCP, như ChatGPT: đúng bốn tham số đã chốt, đều bắt buộc; `workspace` không phải tên tham số."""
+    args = {"name": "new", "repository": "acme/app", "ref": "main", "profile": "box"}
+
+    async def go():
+        async with Client(gateway.mcp) as c:
+            schema = next(t for t in (await c.list_tools()).tools if t.name == "register_workspace").input_schema
+            old = await c.call_tool("register_workspace", {"workspace": "new", **{k: args[k] for k in list(args)[1:]}})
+            return schema, old, await c.call_tool("register_workspace", args)
+    schema, old, made = asyncio.run(go())
+    assert set(schema["properties"]) == set(schema["required"]) == set(args)
+    assert old.is_error and not made.is_error
+    plan = json.loads(made.content[0].text)
+    assert (plan["status"], plan["plan"]["workspace"]) == ("approval_required", "new")
+    nothing_made(reg)
+
+
 @pytest.mark.parametrize("repository", ["", "app", "acme/app/x", "https://github.com/acme/app", "acme/..", "../app",
                                         "acme/app.git", "-x/app", "acme/-app", "acme/app\n", "git@github.com:acme/app",
                                         "/etc/passwd", "acme/a b", "acme-/app"])
@@ -121,8 +140,8 @@ def test_bad_ref(reg, ref):
 
 @pytest.mark.parametrize("name", ["", ".x", "../x", "a/b", "a b", "x" * 81])
 def test_bad_name(reg, name):
-    with pytest.raises(gateway.Refused, match="invalid workspace"):
-        ask(workspace=name)
+    with pytest.raises(gateway.Refused, match="invalid name"):
+        ask(name=name)
 
 
 def test_profile_must_be_listed_and_enabled(reg):
@@ -155,9 +174,9 @@ def test_bad_profile_is_refused_at_startup_and_at_call(reg, raw, why):
 
 def test_operator_entry_wins(reg):
     with pytest.raises(gateway.Refused, match="already exists"):
-        ask(workspace="demo")
+        ask(name="demo")
     with pytest.raises(gateway.Refused, match="a directory for workspace 'unlisted' already exists"):
-        ask(workspace="unlisted")       # thư mục có sẵn mà chưa ai liệt kê: không dùng lại
+        ask(name="unlisted")       # thư mục có sẵn mà chưa ai liệt kê: không dùng lại
     approved()
     assert ask()["readiness"] == "restart_required"
     edit(workspaces={"new": {"write": False}})
@@ -251,7 +270,7 @@ def test_changed_profile_needs_a_new_plan(reg, approve):
 
 def test_an_approval_does_not_fit_other_arguments(reg):
     approved()
-    for kw in ({"workspace": "other"}, {"ref": "feat/x"}, {"profile": "clone"}):
+    for kw in ({"name": "other"}, {"ref": "feat/x"}, {"profile": "clone"}):
         assert ask(**kw)["status"] == "approval_required"
     nothing_made(reg)
 
@@ -422,7 +441,7 @@ def test_leftover_staging_is_cleared_and_foreign_directory_kept(reg):
     assert ask()["status"] == "registered" and not left.exists()
     (gateway.WS_ROOT / "mine").mkdir()
     with pytest.raises(gateway.Refused, match="already exists"):
-        ask(workspace="mine")
+        ask(name="mine")
     assert (gateway.WS_ROOT / "mine").is_dir()
 
 
@@ -433,7 +452,7 @@ def test_damaged_registry_is_never_overwritten(reg):
     assert path.stat().st_mode & 0o777 == 0o600
     path.write_text("{broken")
     with pytest.raises(gateway.Refused, match="registry on the server cannot be read"):
-        ask(workspace="two")
+        ask(name="two")
     out = gateway.list_workspaces()
     assert "registry_error" in out and {w["name"] for w in out["workspaces"]} == {"demo", "ro"}
     gateway._check_config()             # gateway vẫn khởi động

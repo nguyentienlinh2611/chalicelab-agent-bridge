@@ -705,7 +705,7 @@ tail ~/.local/share/chalicelab-agent-bridge/gateway/audit.log
 
 ### Registering a workspace from ChatGPT
 
-`register_workspace(workspace, repository, ref, profile)` lets ChatGPT *ask* for a new workspace; nothing is created
+`register_workspace(name, repository, ref, profile)` lets ChatGPT *ask* for a new workspace; nothing is created
 until you approve it. ChatGPT gives a new name, `owner/name` on github.com, a branch name and the name of a profile. It
 cannot give a path, a command or a URL. Everything else comes from the profiles you write in `gateway.json`. Without
 `register_profiles` registration is off; a wrong or unknown key stops the gateway from starting.
