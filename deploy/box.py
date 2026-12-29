@@ -137,15 +137,39 @@ def pins():
     return a
 
 
-def host_workspaces():
-    """Tên các workspace `mode: host` trong gateway.json (tên sai dạng bị bỏ). Không có tệp thì rỗng."""
+def managed():
+    """{tên: mục} của sổ workspace đăng ký qua MCP (agent_bridge.registry). Tệp hỏng thì coi như rỗng kèm một dòng
+    stderr: một mục do ChatGPT xin không được làm hộp thôi khởi động."""
+    try:
+        d = json.loads((STATE / "gateway" / "registry" / "workspaces.json").read_text())
+        return {n: e for n, e in d.items() if NAME.fullmatch(n) and isinstance(e["id"], str) and isinstance(e["config"], dict)}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        print(f"box: bỏ qua sổ workspace đăng ký, không đọc được ({type(e).__name__})", file=sys.stderr)
+        return {}
+
+
+def operator_workspaces():
+    """Khối `workspaces` của gateway.json. Không có tệp hay sai khuôn thì rỗng."""
     try:
         cfg = json.loads((STATE / "gateway.json").read_text())
     except FileNotFoundError:
-        return []
+        return {}
     ws = cfg.get("workspaces") if isinstance(cfg, dict) else None
-    if not isinstance(ws, dict):
-        return []
+    return ws if isinstance(ws, dict) else {}
+
+
+def managed_ids():
+    """Mã của các mục đăng ký mà hộp dựng lúc này sẽ phục vụ (trừ mục bị gateway.json che)."""
+    mine = operator_workspaces()
+    return sorted(e["id"] for n, e in managed().items() if n not in mine)
+
+
+def host_workspaces():
+    """Tên các workspace `mode: host` trong gateway.json và trong sổ đăng ký (gateway.json thắng khi trùng tên; tên sai
+    dạng bị bỏ). Không có tệp nào thì rỗng."""
+    ws = {**{n: e["config"] for n, e in managed().items()}, **operator_workspaces()}
     return sorted(n for n, c in ws.items() if isinstance(c, dict) and c.get("mode") == "host" and NAME.fullmatch(n))
 
 
@@ -219,6 +243,8 @@ def main():
     if cmd not in ("up", "run"):
         print(__doc__)
         return 2
+    # Đọc TRƯỚC khi dựng mount (pins, exec_mount): mục đăng ký sau thời điểm này chưa được ghim nên không được ghi là đã nạp
+    loaded, loaded_ids = STATE / "run" / "loaded-workspaces.json", managed_ids()
     sock = STATE / "run" / ("proxy.sock" if cmd == "up" else f"proxy-{os.getpid()}.sock")
     start_proxy(sock)
     inner = ["/opt/box/init.sh"] + (["cao-server"] if cmd == "up" else sys.argv[3:] if sys.argv[2:3] == ["--"] else sys.argv[2:])
@@ -232,6 +258,10 @@ def main():
         pidfile.write_text(str(os.getpid()))
         signal.signal(signal.SIGTERM, lambda *_: p.terminate())
     try:
+        if cmd == "up":
+            tmp = loaded.with_suffix(".tmp")
+            tmp.write_text(json.dumps(loaded_ids))
+            os.replace(tmp, loaded)     # gateway đọc: mục nào có ở đây thì `ready`
         return p.wait()
     except KeyboardInterrupt:
         p.terminate()
@@ -240,6 +270,7 @@ def main():
         sock.unlink(missing_ok=True)
         if cmd == "up":
             pidfile.unlink(missing_ok=True)
+            loaded.unlink(missing_ok=True)
             (STATE / "run" / "cao.sock").unlink(missing_ok=True)
 
 

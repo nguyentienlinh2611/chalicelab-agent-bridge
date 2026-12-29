@@ -101,8 +101,29 @@ def host_lines(show: dict) -> list[str]:
     return out
 
 
+def register_lines(show: dict) -> list[str]:
+    """Kế hoạch đăng ký một workspace. Dùng chung cho tin Telegram và lệnh duyệt ở terminal."""
+    s, host = show, show["mode"] == "host"
+    where = {"checkout": "checkout sẵn có của bạn trong ~/Documents", "clone": "bản clone mới do cầu nối quản lý"}
+    out = [f"Đăng ký workspace mới: {s['workspace']}", f"Repo: github.com/{s['repository']}",
+           f"Nhánh {s['ref']}, commit {s['commit']}",
+           f"Profile {s['profile']}: chế độ {s['mode']}" + (f", nguồn là {where[s['source']]}" if host else "")]
+    if host:
+        out += [f"Mức giao cao nhất: {s['max_deliver']} ({LEVEL_NOTE[s['max_deliver']]})",
+                "Người làm sẽ chạy NGOÀI hộp bằng quyền của bạn, và nạp CLAUDE.md, .claude/ (cả hook) của repo này. "
+                "Chỉ duyệt repo bạn tin."]
+    out += [f"Cho chạy workflow: {'có' if s['write'] else 'không'}",
+            f"Lệnh kiểm{' (chạy ngoài hộp, bằng quyền của bạn)' if host else ''}: {s['check_cmd'] or 'không có'}",
+            f"Hạn mỗi bước {s['step_timeout']} giây (tối đa {s['step_timeout_max']})",
+            "Duyệt xong: bảo ChatGPT gọi lại register_workspace, rồi khởi động lại hộp (deploy/box.py) để dùng được."]
+    return out
+
+
 def plan_text(ref: str, show: dict) -> str:
     """Chữ của tin, chỉ từ `show` của tệp chờ duyệt. Câu về model và hạn giờ như lệnh duyệt ở terminal."""
+    if show.get("kind") == "register":
+        return runs.plain("\n".join([f"Kế hoạch chờ duyệt: {ref}", *register_lines(show)]))
+
     def say(v: object) -> str:
         return str(v) if v else "mặc định của CLI"
 

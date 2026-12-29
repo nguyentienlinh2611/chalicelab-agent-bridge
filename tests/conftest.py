@@ -2,7 +2,7 @@
 máy đã ghi danh sẽ gửi tin thật mỗi lần test lập kế hoạch. Test cần ghi danh tự đặt CONF của mình."""
 import pytest
 
-from agent_bridge import approver, cao, finalize, gateway, hostexec, telegram
+from agent_bridge import approver, cao, finalize, gateway, hostexec, registry, telegram
 
 
 @pytest.fixture(autouse=True)
@@ -23,8 +23,14 @@ def _never_reach_the_real_bridge(tmp_path, monkeypatch):
     """Không test nào nói với CAO thật hay chạm sổ, tệp chờ duyệt, kết quả của máy (mặc định nằm dưới STATE thật):
     một lời gọi CAO chưa được giả thì gặp socket không có. Test tự đặt các đường dẫn của nó sau fixture này."""
     monkeypatch.setattr(cao, "SOCK", tmp_path / "no-cao" / "cao.sock")
-    for name in ("BOOK", "PENDING", "MERGES", "RESULTS", "AUDIT"):
+    for name in ("BOOK", "PENDING", "MERGES", "RESULTS", "AUDIT", "REGISTRY", "LOADED", "EXEC_SOCK"):
         monkeypatch.setattr(gateway, name, tmp_path / "no-real-state" / name.lower())
+
+
+@pytest.fixture(autouse=True)
+def _never_clone_from_github(tmp_path, monkeypatch):
+    """register_workspace hỏi và tải từ `registry.url_of`: mặc định trỏ tới một repo không có. Test tự đặt repo bare."""
+    monkeypatch.setattr(registry, "url_of", lambda repository: str(tmp_path / "no-github" / repository))
 
 
 @pytest.fixture(autouse=True)

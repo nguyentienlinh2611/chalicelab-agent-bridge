@@ -332,13 +332,14 @@ def _chain_question(entries: list[dict], chain: str, result_of: Callable[[str], 
 
 
 @contextlib.contextmanager
-def lock(root: Path):
+def lock(root: Path, *, wait: bool = True):
     """Khoá loại trừ giữa các tiến trình dùng chung thư mục chờ duyệt (gateway serve, gateway stdio, terminal).
+    `wait=False`: người khác đang giữ thì BlockingIOError ngay, không chờ.
     ponytail: một khoá cho cả thư mục, giữ tối đa một lời gọi CAO; khoá theo tệp nếu có lúc phải chờ lâu."""
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(root / ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         yield
     finally:
         os.close(fd)  # đóng là nhả
