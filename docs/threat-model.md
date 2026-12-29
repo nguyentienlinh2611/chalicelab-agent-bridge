@@ -236,7 +236,7 @@ lỗi cần sửa.
 | T9 | Uỷ thác đệ quy, vòng lặp không dứt, đốt hạn mức | Agent không có công cụ MCP của CAO và không gọi được API của CAO (T20); vòng do kịch bản đếm, trần cứng 5; hạn mỗi bước | Luật có kiểm thử; run `poc1` đã dừng đúng ở trần 5 vòng |
 | T10 | Hai agent "đồng ý" sai; reviewer bị chèn lệnh "hãy APPROVE" | `check_cmd` do kịch bản chạy; reviewer vòng 1 không nhận lời kể của executor; chỉ tính dòng VERDICT cuối đúng dạng | Luật đã có kiểm thử |
 | T11 | Tiêu chí bị đổi giữa chừng | Tiêu chí là input của run, CAO ghi sổ và băm vào `plan_id` | Theo thiết kế của CAO |
-| T12 | ChatGPT (hoặc ai chiếm được phiên ChatGPT) chạy lệnh tuỳ ý, đọc tệp ngoài workspace, hay tự duyệt kế hoạch | Gateway chỉ có 11 công cụ có kiểu, danh sách workspace trong `gateway.json`, không có công cụ chạy lệnh; không công cụ nào duyệt được kế hoạch: Linh duyệt bằng nút Telegram hoặc ở terminal (mục "Mặt duyệt qua Telegram" dưới đây); `check_cmd` lấy từ cấu hình | Đã đo (`tests/test_gateway.py`); gateway sau tunnel từ 09/12, đã nhận 22 lời gọi công cụ từ ChatGPT trong ngày (`start_workflow` trả `approval_required` cho tới khi Linh duyệt trên máy) |
+| T12 | ChatGPT (hoặc ai chiếm được phiên ChatGPT) chạy lệnh tuỳ ý, đọc tệp ngoài workspace, hay tự duyệt kế hoạch | Gateway chỉ có 13 công cụ có kiểu, danh sách workspace trong `gateway.json` cộng các workspace Linh đã duyệt từng cái, không có công cụ chạy lệnh; không công cụ nào duyệt được kế hoạch: Linh duyệt bằng nút Telegram hoặc ở terminal (mục "Mặt duyệt qua Telegram" dưới đây); `check_cmd` lấy từ cấu hình | Đã đo (`tests/test_gateway.py`); gateway sau tunnel từ 09/12, đã nhận 22 lời gọi công cụ từ ChatGPT trong ngày (`start_workflow` trả `approval_required` cho tới khi Linh duyệt trên máy) |
 | T13 | Lộ bí mật qua chữ trả về ChatGPT | `redact.py` che dạng token và cả khối khoá riêng trước khi trả; thân lỗi của CAO và mọi lỗi nội bộ ở lại sổ kiểm toán; CAO cũng che bản ghi bước | Đã đo. Là lớp thứ hai: ranh giới thật là hộp không có bí mật của máy |
 | T14 | Lệch phiên Codex: bản chép `auth.json` trong hộp làm mới token, bản ngoài hỏng (hoặc ngược lại) | Token còn hạn 7,9 ngày lúc chép nên PoC chưa đụng; lâu dài cần `codex login` riêng trong hộp | **Mở** |
 | T15 | Đầu vào từ Internet tới máy | Không mở cổng vào: tunnel gọi ra; `cao-server` chỉ nghe loopback trong hộp | Theo thiết kế |
@@ -275,7 +275,7 @@ lỗi cần sửa.
    đọc repo. Một lỗi trong gateway vì vậy là lỗi trên máy thật. Giảm nhẹ: tham số có kiểu và được kiểm bằng
    biểu thức chính quy, không chuỗi nào của ChatGPT đi vào shell, mọi thứ chạm tới repo đều ở trong sandbox.
 9. **Chữ của agent và của repo tới ChatGPT nguyên văn** (đã che bí mật). Một repo có thể chứa câu nhằm lái
-   ChatGPT. ChatGPT không leo quyền được qua 11 công cụ, và workflow nào cũng cần người duyệt (một lần bấm Duyệt từ tài khoản Telegram đã ghi danh của Linh, hoặc lệnh ở máy),
+   ChatGPT. ChatGPT không leo quyền được qua 13 công cụ, và workflow nào cũng cần người duyệt (một lần bấm Duyệt từ tài khoản Telegram đã ghi danh của Linh, hoặc lệnh ở máy),
    nhưng người đọc câu trả lời của ChatGPT nên biết nguồn chữ đó.
 10. **Git tin kho object của repo.** Object giả không bị kiểm băm khi đọc, nên `get_git_diff` cho thấy thứ
     repo khai; `git fetch` từ bên ngoài (bước lấy kết quả ra) thì có kiểm. Cấu hình git của repo vẫn chạy
@@ -330,7 +330,22 @@ nhưng mọi dòng dựa vào hộp thì không đúng với người làm `host
 Sau khi gateway khởi động lại, kết nối của ChatGPT tới nó phải được làm mới để thấy đủ công cụ; trong lúc chưa làm,
 ChatGPT có thể vẫn gọi theo danh sách công cụ cũ (xem `docs/tunnel-setup.md`).
 
+## Mặt đăng ký workspace qua MCP (29/12/2026)
+
+ChatGPT xin thêm được một repo GitHub làm workspace. Đây là lần đầu danh sách workspace đổi mà Linh không tự sửa tệp.
+
+| Đe doạ | Chặn bằng | Còn lại |
+|---|---|---|
+| ChatGPT bị lái xin một repo độc, nhất là ở chế độ `host` | Chỉ tạo sau khi Linh duyệt; tin duyệt dựng từ tệp chờ, nêu repo, nhánh, commit, profile, và ở `host` nói rõ người làm chạy ngoài hộp | **Linh duyệt nhầm thì mã của repo đó (hook trong `.claude/`, lệnh kiểm đọc mã repo) chạy bằng quyền của Linh.** Không có danh sách chủ repo được phép |
+| Đưa đường dẫn, lệnh hay URL qua tham số | Repo và nhánh khớp cả chuỗi với mẫu hẹp; URL do máy chủ dựng; lệnh kiểm, mức giao, nguồn chỉ từ `register_profiles`; checkout phải là thư mục thật dưới `~/Documents` có `origin` khớp | |
+| Đổi thứ được duyệt sau khi duyệt | Kế hoạch ghim commit và toàn bộ nội dung profile; so lại lúc dựng và sau khi tải; duyệt một lần, tiêu trước khi dựng | Ở `host`, commit chỉ ghim lúc đăng ký: run sau bắt đầu từ `origin/main` lúc đó |
+| Hộp chạy một workspace chưa ghim `.codex`/`.agents` | `ready` chỉ khi mã của mục nằm trong danh sách `box.py` ghi lúc dựng, ở `STATE/run/` (hộp không thấy) | |
+| Repo làm hộp hay gateway thôi khởi động | Từ chối repo box có `.codex`/`.agents` không phải thư mục, và `host` khi chưa có cổng; sổ hay mục hỏng chỉ mất chính nó | Gỡ cổng sau khi đã đăng ký một workspace `host` thì hộp không khởi động, như với mục của Linh |
+| Người làm `host` tự thêm workspace | Không có: nó ghi được sổ này như ghi được `gateway.json` (mục "Chế độ `host`") | Như đã nêu ở đó |
+
 ## Chưa đo
+
+- Đăng ký workspace với GitHub, Telegram và hộp thật: mới có test với repo tạm, Telegram giả và `box.py` có bwrap giả.
 
 - Các nhánh dừng `escalated:*` của kịch bản bản 09/12 với agent thật. Run thật duy nhất của nó (`wf-20261209-052209-4e60`,
   09/12, do ChatGPT khởi động sau khi Linh duyệt bằng `gateway approve`) duyệt ngay vòng 1; các nhánh kia mới

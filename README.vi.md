@@ -94,9 +94,37 @@ tail ~/.local/share/chalicelab-agent-bridge/gateway/audit.log   # mỗi lời g�
 
 Sau khi duyệt, bên gọi phải gọi lại `start_workflow` với đúng tham số cũ, trong 30 phút.
 
+### Đăng ký workspace từ ChatGPT
+
+`register_workspace(workspace, repository, ref, profile)`: ChatGPT chỉ *xin*; chưa duyệt thì chưa tạo gì. Nó đưa tên mới,
+`owner/tên` trên github.com, tên nhánh và TÊN một profile; không đưa được đường dẫn, lệnh hay URL. Profile do Linh viết
+trong `gateway.json`; thiếu khối này thì việc đăng ký tắt, sai hay lạ một khoá thì gateway không khởi động:
+
+```json
+"register_profiles": {
+  "sandbox":       {"mode": "box", "write": true, "check_cmd": "", "step_timeout": 900},
+  "host-checkout": {"mode": "host", "source": "checkout", "write": true, "max_deliver": "branch"},
+  "host-clone":    {"mode": "host", "source": "clone", "write": true, "max_deliver": "pr"}}
+```
+
+- `box`: bản clone một nhánh (nhánh nào cũng được) trong hộp, ở đúng commit đã duyệt, bỏ remote; không tự cập nhật.
+- `host` + `checkout`: checkout chính sẵn có `~/Documents/<repo>` (thư mục thật, không phải worktree, `origin` đúng repo đó).
+- `host` + `clone`: bản clone mới ở `~/Documents/chalicelab-managed/<tên>/<repo>`.
+- Hai kiểu `host` chỉ nhận nhánh `main`, và mỗi run bắt đầu từ `origin/main` vừa fetch, không phải commit lúc duyệt. Mức
+  giao cao nhất là `pr`; mức `merge` cần mục do Linh tự viết.
+
+Duyệt bằng nút Telegram hay `approve <plan_ref>`, rồi ChatGPT gọi lại đúng tham số cũ trong 30 phút. Một lần duyệt tạo một
+workspace; nhánh hay profile đã đổi thì không tạo gì và có kế hoạch mới; hỏng giữa chừng thì gỡ hết, phải duyệt lại. Sau
+đó **khởi động lại hộp** (`box.py down` rồi `up`, lúc không có run): trước đó workspace là `restart_required`, và
+`start_workflow`, `ask_agent` từ chối.
+
+**Duyệt một profile `host` là cho agent chạy bằng quyền của Linh trên repo đó, và Claude Code nạp cả hook trong
+`.claude/` của repo.** Chưa có công cụ sửa hay bỏ workspace đã đăng ký; mục trùng tên trong `gateway.json` luôn thắng, nên
+thêm `"<tên>": {"write": false}` ở đó là chặn được run mới. Các giới hạn khác: mục cùng tên trong `README.md`.
+
 ### Duyệt kế hoạch: nút Telegram hoặc ở terminal
 
-Gateway có mười một công cụ và không công cụ nào duyệt được kế hoạch. `start_workflow` trả `approval_required` kèm
+Gateway có mười ba công cụ và không công cụ nào duyệt được kế hoạch. `start_workflow` trả `approval_required` kèm
 `plan_ref` và `plan` (workspace, commit gốc, mục tiêu và tiêu chí nguyên văn, model và mức của hai vai, số vòng, số
 phút dài nhất); ChatGPT trình cho Linh. Linh duyệt bằng một trong hai đường dưới đây, rồi bảo ChatGPT gọi lại
 `start_workflow` với đúng tham số cũ.
