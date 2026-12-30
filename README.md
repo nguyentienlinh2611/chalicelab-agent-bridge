@@ -24,7 +24,7 @@ sequenceDiagram
     autonumber
     actor H as Human
     participant G as ChatGPT.com
-    participant GW as Gateway (MCP, 13 tools)
+    participant GW as Gateway (MCP, 15 tools)
     participant T as Telegram bot and approver
     participant C as CAO server (in the sandbox)
     participant X as Claude Code (executor)
@@ -151,7 +151,7 @@ ChatGPT.com
    │  Secure MCP Tunnel: tunnel-client dials OUT to api.openai.com:443, no inbound port
    ▼
 MCP gateway (outside the sandbox, same machine)
-   │  13 tools · workspace and permission checks · secret redaction · audit log
+   │  15 tools · workspace and permission checks · secret redaction · audit log
    │  unix socket, mode 600
    ▼
 ╔═ SANDBOX (bubblewrap: own HOME, loopback only, own PID namespace, no_new_privs) ═════════╗
@@ -166,7 +166,7 @@ MCP gateway (outside the sandbox, same machine)
 
 | Role | Agent | What it can do |
 |---|---|---|
-| Strategic controller, only chat interface | ChatGPT.com | Call the 13 gateway tools. Nothing else. None of them approves a plan. |
+| Strategic controller, only chat interface | ChatGPT.com | Call the 15 gateway tools. Nothing else. None of them approves a plan. |
 | Executor | Claude Code | Box mode: read and write one workspace, run commands there (host mode: see [Host mode](#host-mode-stage-2-the-executor-is-not-isolated)). Never runs with `--dangerously-skip-permissions`; the wrapper refuses that flag. |
 | Independent verifier | Codex | Read the workspace and run read-only commands. Cannot write the repository. |
 | Runtime | AWS CAO | Sessions, the workflow ledger, plan approval. Installed at a pinned commit, not forked. |
@@ -178,7 +178,9 @@ MCP gateway (outside the sandbox, same machine)
 |---|---|---|
 | `list_workspaces` | no | Workspaces on the gateway's allow-list, each with its step-timeout range and its open question (if a run stopped to ask one), and the models and efforts a run may choose (`run_options`) |
 | `register_workspace` | yes | Ask you to add a GitHub repository as a workspace, under a profile you defined; creates nothing until you approve ([details](#registering-a-workspace-from-chatgpt)) |
-| `get_workspace_status` | no | Whether a workspace can be used now: `ready`, `restart_required` or `unavailable` for a registered one |
+| `get_workspace_status` | no | Whether a workspace can be used now: `ready`, `restart_required`, `disabled` or `unavailable` for a registered one |
+| `disable_workspace` | yes | Turn a registered workspace off at once, without an approval; deletes nothing ([details](#disabling-and-changing-a-registered-workspace)) |
+| `update_workspace` | yes | Ask you to turn a registered workspace on again, or to change its branch or profile; only the Telegram button approves it ([details](#disabling-and-changing-a-registered-workspace)) |
 | `start_workflow` | yes | Start the fixed implement-and-review loop; may return `approval_required`. Optional `executor_model`, `executor_effort`, `reviewer_model`, `reviewer_effort`, `step_timeout_seconds`; the reply says what was chosen and the longest the run can take. With `continue_run` and `answer` it continues a run that stopped to ask a question. On a host workspace also `deliver` (`branch`, `pr` or `merge`, never above the workspace's `max_deliver`), and the reply carries `plan_hint`: lines of the task that seem to ask for something the level does not allow |
 | `get_workflow_status`, `get_workflow_result` | no | State, verdicts, final result of a run; `needs_input` when it stopped to ask, and for a timed-out step `screen_tail` (the last lines of its screen, read live from the step's still-open terminal with `screen_captured_at`, else from its saved transcript) |
 | `get_agent_conversation` | no | What an agent wrote in a step (for a timed-out step with no transcript yet, its live screen), or in an `ask_agent` conversation (paginated) |
@@ -742,9 +744,9 @@ repository's `CLAUDE.md` and `.claude/` settings, hooks included. Approve only r
 
 Limits:
 
-- There is no tool to change or remove a registered workspace. Your own entry in `gateway.json` with the same name
-  always wins, so `"<name>": {"write": false}` there blocks new runs. Changing a profile later does not
-  change workspaces already registered.
+- There is no tool to remove a registered workspace, only to [disable or change
+  it](#disabling-and-changing-a-registered-workspace). Your own entry in `gateway.json` with the same name always wins.
+  Changing a profile later does not change workspaces already registered; `update_workspace` with that profile does.
 - One repository per registration. For several, write the entry yourself.
 - Repositories are read over HTTPS with the machine's own git login; only branches can be used, not tags or commits.
 - Host profiles need the exec gate installed ([Setting up a host workspace](#setting-up-a-host-workspace)).
@@ -755,6 +757,44 @@ Limits:
 
 The registry is `STATE/gateway/registry/workspaces.json`, separate from `gateway.json`, which the bridge never writes. If
 it is damaged, the registered workspaces disappear from the list, `list_workspaces` says so, and nothing overwrites it.
+
+### Disabling and changing a registered workspace
+
+Both tools work only on workspaces added with `register_workspace`. Entries you wrote in `gateway.json` are refused.
+
+`disable_workspace(name)` takes effect at once and needs no approval, because it only takes something away. New runs,
+continuations and new `ask_agent` conversations are refused (`readiness: disabled`), and plans still waiting for that
+workspace are dropped, approved or not. The checkout, its commits and the status, results and diffs of past runs stay
+readable. A run that is already going continues, and you can still cancel it; follow-ups in an `ask_agent` conversation
+that is already open also still work.
+
+`update_workspace(name, ref="", profile="", enable=false)` asks for a change. Empty means "keep"; without `enable: true` a
+disabled workspace stays disabled.
+
+| Change | Allowed? |
+|---|---|
+| Turn on again | Yes. The files are not touched. No sandbox restart if the running sandbox had already loaded the workspace |
+| Another profile, or the same one after you edited it, with the same `mode` and `source` | Yes. Only the settings change |
+| Another branch of a `box` workspace, or the newest commit of the same one | Yes, as a new clone; then restart the sandbox. Refused if the workspace ever had a run, or if its checkout has commits, branches, tags, a stash, worktrees, or modified, untracked or ignored files of its own. Register the branch under a new name instead |
+| `box` to `host` or back, `checkout` to `clone` or back, a `host` branch other than `main`, another repository | No |
+
+- **Only the Telegram button approves an update**; `approve <plan_ref>` at the terminal shows the plan and refuses. If the
+  plan cannot be sent to Telegram, no plan is kept. Registration can still be approved either way.
+- One approval makes one change, within 30 minutes. The plan is pinned to the exact target (repository, branch, commit,
+  every setting) and to the revision of the whole registry, so registering or disabling *any* workspace in between makes it
+  stale, and you get a new plan. Plans for runs made under the old settings are dropped when the change is made.
+- A change of branch or profile is refused while any run is active, or when the orchestrator cannot be asked. Everything is
+  checked again, with new runs and conversations held back, just before the change is written.
+- A change of branch closes an open `ask_agent` conversation. If that one is still being answered, the change is refused
+  and needs a new approval once it has finished.
+- While a registration or an update is downloading, `disable_workspace` is refused too: call it again.
+- The old checkout is moved to `STATE/gateway/registry/retired/<name>-<id>`, never deleted; remove it by hand. If a step
+  fails, the old checkout and the old registry entry are put back, and a new approval is needed.
+- If the machine stops in the middle of a branch change, the workspace stays `unavailable`. To repair it with the gateway
+  stopped: if `retired/` has the directory that the entry's `updating` key names, move it back to
+  `STATE/workspaces/<name>` (move away what is there); then delete the `updating` key from the entry in `workspaces.json`.
+- An older version of the bridge does not know the `disabled_at` key and would treat a disabled workspace as enabled.
+- After installing this version, restart the tunnel and refresh the ChatGPT connection (two new tools).
 
 ### Approving in Telegram
 
@@ -807,7 +847,7 @@ Installing the workflow script, running a workflow without ChatGPT, keeping the 
 
 | Path | What it is |
 |---|---|
-| `src/agent_bridge/gateway.py` | The MCP gateway: 13 tools, audit log, the human commands (`pending`, `approve`, `telegram-enroll`, and for host runs `finish`, `clean`, `screen`) |
+| `src/agent_bridge/gateway.py` | The MCP gateway: 15 tools, audit log, the human commands (`pending`, `approve`, `telegram-enroll`, and for host runs `finish`, `clean`, `screen`) |
 | `src/agent_bridge/registry.py` | Workspaces registered through MCP: argument checks, profiles, the registry file, and creating a workspace with rollback |
 | `src/agent_bridge/telegram.py` | Sends a waiting plan to your Telegram bot with the Approve and Deny buttons; the one-time `telegram-enroll` |
 | `src/agent_bridge/approver.py` | Receives the button presses (long polling, enrolled account only): approves or denies through the same function as the terminal command, handles the Merge buttons, and watches the pull requests of level `merge` |
