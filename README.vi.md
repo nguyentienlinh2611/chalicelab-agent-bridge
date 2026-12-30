@@ -136,6 +136,8 @@ Chỉ cho workspace đăng ký qua MCP; mục Linh viết trong `gateway.json` t
 - Từ chối: đổi repo, đổi `box`/`host` hay `checkout`/`clone`, nhánh khác `main` ở `host`; đổi nhánh hay profile khi có run
   đang chạy hoặc không hỏi được CAO; đổi nhánh khi workspace từng có run hay checkout có việc chưa nằm trong commit đã
   duyệt (khi đó đăng ký tên mới).
+- Đổi nhánh đóng cuộc hỏi-đáp đang mở. Nó còn đang trả lời, hay vừa nhận câu hỏi chưa tới một phút, thì lượt đổi bị từ
+  chối và phải duyệt lại.
 - Checkout cũ sang `gateway/registry/retired/`, không bị xoá, Linh dọn tay. Hỏng giữa chừng thì trở lại như cũ. Máy tắt
   giữa chừng thì workspace là `unavailable`; cách sửa: mục cùng tên trong `README.md`.
 

@@ -785,8 +785,10 @@ disabled workspace stays disabled.
   stale, and you get a new plan. Plans for runs made under the old settings are dropped when the change is made.
 - A change of branch or profile is refused while any run is active, or when the orchestrator cannot be asked. Everything is
   checked again, with new runs and conversations held back, just before the change is written.
-- A change of branch closes an open `ask_agent` conversation. If that one is still being answered, the change is refused
-  and needs a new approval once it has finished.
+- A change of branch closes an open `ask_agent` conversation. If that one is still being answered, or got a message
+  less than a minute ago (its status cannot be trusted yet), the change is refused and needs a new approval once it has
+  finished. A follow-up that arrives while the change is being written waits, and is then refused because the conversation
+  is closed.
 - While a registration or an update is downloading, `disable_workspace` is refused too: call it again.
 - The old checkout is moved to `STATE/gateway/registry/retired/<name>-<id>`, never deleted; remove it by hand. If a step
   fails, the old checkout and the old registry entry are put back, and a new approval is needed.

@@ -345,6 +345,7 @@ ChatGPT xin thêm được một repo GitHub làm workspace. Đây là lần đ�
 | ChatGPT tự bật lại hay nới quyền một workspace (`update_workspace`) | Mọi lượt bật lại và sửa cần một lần bấm nút Telegram; `approve_ref` từ chối kênh khác cho loại kế hoạch này. Lượt duyệt dùng một lần, ghim bản sổ (bộ đếm chỉ tăng, nên tắt rồi bật không làm sống lại lượt cũ), repo, nhánh, commit và mọi thiết lập; tin nêu giá trị cũ và mới | Linh bấm nhầm; ai chiếm được tài khoản Telegram của Linh |
 | Lượt duyệt một run có từ trước khi tắt chạy sau khi bật lại | Tắt và sửa đều bỏ mọi kế hoạch chờ của workspace đó | |
 | Tắt hay sửa đua với `start_workflow`, `ask_agent` | Chung khoá, kiểm lại ngay trước khi nộp, trước khi tạo phiên và trước khi gửi câu hỏi; phiên vừa tạo bị đóng | Run và cuộc hỏi-đáp đã mở từ trước vẫn chạy tiếp |
+| Đổi nhánh đóng một cuộc hỏi-đáp vừa nhận câu hỏi | `ask_agent`, `send_agent_message` gửi trong cùng khoá với lúc xem và đóng phiên; 60 giây sau lần gửi, trạng thái rảnh của CAO không được tin | Quá 60 giây mà CAO vẫn báo rảnh cho một lượt đang chạy thì phiên bị đóng; mất câu trả lời đó, không mất việc trong repo |
 | Đổi nhánh làm mất việc trong checkout | Từ chối khi có run đang chạy, có run trong sổ, hay checkout khác commit đã duyệt ở bất cứ điểm nào (đọc trong sandbox); checkout cũ chuyển sang `retired/`, không xoá | `retired/` lớn dần tới khi Linh dọn |
 | ChatGPT bị lái tắt workspace của Linh | Chỉ tắt được mục đăng ký qua MCP; không mất gì | Phải bấm duyệt để bật lại |
 

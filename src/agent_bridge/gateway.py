@@ -1207,16 +1207,36 @@ def _drop_plans(name: str) -> bool:
 
 
 def _ask_turn():
-    """Khoá của lúc mở một cuộc hỏi-đáp: từ phép kiểm sẵn sàng tới khi câu hỏi đã gửi. Lấy TRƯỚC `_START`."""
+    """Khoá của mọi lần gửi vào một cuộc hỏi-đáp: từ phép kiểm (sẵn sàng, phiên còn mở) tới khi câu hỏi đã gửi. Lấy
+    TRƯỚC `_START`."""
     return runs.lock(REGISTRY / "asks")
 
 
+# CAO nhận câu hỏi xong vẫn báo trạng thái của lượt trước (`idle`, `completed`) tới khi thấy màn hình đổi, và không phải
+# lượt nào cũng đóng dấu lại trạng thái (utils/terminal.py của CAO cũng phải chặn bằng thời gian).
+# ponytail: một khoảng cố định, dài hơn hạn 30 giây của lời gọi gửi; so `dispatch_boundary` nếu cần đóng sớm hơn.
+ASK_SETTLE_SECONDS = 60
+
+
+def _ask_send(terminal: str, message: str) -> None:
+    """Gửi một câu hỏi. Gọi trong `_ask_turn`. Giờ gửi ghi TRƯỚC: lời gọi hỏng giữa chừng có thể đã tới nơi."""
+    mark, now = REGISTRY / "asks" / "sent", _now()
+    mark.touch(mode=0o600)
+    os.utime(mark, (now, now))
+    cao.call("POST", f"/terminals/{terminal}/input", params={"message": message})
+
+
 def _close_asks() -> None:
-    """Đóng cuộc hỏi-đáp đang mở trước khi checkout nó đọc bị chuyển đi. Đang trả lời thì Refused."""
+    """Đóng cuộc hỏi-đáp đang mở trước khi checkout nó đọc bị chuyển đi. Đang trả lời, hay vừa nhận câu hỏi nên trạng
+    thái chưa tin được, thì Refused. Gọi trong `_ask_turn`: không câu hỏi nào tới giữa lúc xem và lúc đóng."""
+    settling = False
+    with contextlib.suppress(FileNotFoundError):    # chưa gửi câu nào từ khi có tệp này
+        settling = _now() - (REGISTRY / "asks" / "sent").stat().st_mtime < ASK_SETTLE_SECONDS
     for s in cao.call("GET", "/sessions"):
         if not (session := str(s.get("name", ""))).startswith("cao-ask-"):
             continue
-        if any(t.get("status") not in ("idle", "completed") for t in cao.call("GET", f"/sessions/{session}/terminals")):
+        terminals = cao.call("GET", f"/sessions/{session}/terminals")
+        if settling or any(t.get("status") not in ("idle", "completed") for t in terminals):
             raise Refused("an ask_agent conversation is still being answered; call again when it has finished")
         cao.call("DELETE", f"/sessions/{session}")
 
@@ -1290,7 +1310,8 @@ def update_workspace(*, name: str, ref: str = "", profile: str = "", enable: boo
     Refused: a profile with another mode (box, host) or another source (checkout, clone); a ref other than main on a
     "host" workspace; any change of ref or profile while a run is active or the orchestrator cannot be asked; and a new
     ref on a "box" workspace that has ever had a run, or whose checkout has commits, branches or files of its own
-    (register the other branch under a new name instead). A new ref closes an open ask_agent conversation."""
+    (register the other branch under a new name instead). A new ref closes an open ask_agent conversation, and is
+    refused while that one is being answered or got a message less than a minute ago."""
     _name(name, "name")
     if type(enable) is not bool:
         raise Refused("enable must be true or false")
@@ -2807,17 +2828,18 @@ def ask_agent(*, workspace: str, question: str, agent: Literal["codex"] = "codex
             except (cao.CaoError, OSError) as e:    # phiên trống, mã của nó không ra ngoài; ask_agent sau sẽ đóng
                 _audit("ask_agent:close", {"session": session}, time.time(), type(e).__name__)
             raise
-        cao.call("POST", f"/terminals/{t['id']}/input", params={"message": question})
+        _ask_send(t["id"], question)
     return {"conversation_id": t["id"], "agent": agent, "status": "processing"}
 
 
 @tool(read_only=False, title="Send a follow-up message")
 def send_agent_message(*, conversation_id: str, message: str) -> dict:
     """Send a follow-up message in a conversation started with ask_agent. Cannot reach workflow agents."""
-    _ask_terminal(conversation_id)
     if not (message or "").strip() or len(message) > 4000:
         raise Refused("message is required (max 4000 chars)")
-    cao.call("POST", f"/terminals/{conversation_id}/input", params={"message": message})
+    with _ask_turn():   # update_workspace giữ khoá này từ lúc xem phiên có rảnh tới lúc đóng nó
+        _ask_terminal(conversation_id)
+        _ask_send(conversation_id, message)
     return {"conversation_id": conversation_id, "status": "processing"}
 
 

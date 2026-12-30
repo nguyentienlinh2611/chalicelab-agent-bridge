@@ -240,7 +240,9 @@ Luật của lớp này:
   → khoá tệp chờ. `disable_workspace` và lần ghi của `update_workspace` nằm trong hai khoá cuối, là hai khoá mà
   `start_workflow` giữ khi nộp và kiểm lại ở đầu, nên lượt tắt hay sửa xong giữa một lời gọi luôn thắng. `ask_agent` giữ
   khoá hỏi-đáp từ phép kiểm sẵn sàng tới lúc gửi câu hỏi, kiểm lại trước khi tạo phiên và trước khi gửi, và đóng phiên vừa
-  tạo nếu bị từ chối. Đổi nhánh: clone vào `staging/` ngoài khoá; trong khoá thì ghi `updating`, chuyển checkout cũ sang
+  tạo nếu bị từ chối. `send_agent_message` cũng giữ khoá đó từ lúc xem phiên còn mở tới lúc gửi, nên không câu nào lọt
+  giữa lúc `update_workspace` xem phiên có rảnh và lúc đóng nó. CAO còn báo trạng thái của lượt trước một lúc sau khi nhận
+  câu hỏi, nên trong 60 giây từ lần gửi gần nhất (`asks/sent`) mọi phiên đều tính là đang trả lời. Đổi nhánh: clone vào `staging/` ngoài khoá; trong khoá thì ghi `updating`, chuyển checkout cũ sang
   `retired/`, chuyển bản mới vào, ghi mục cuối (mã mới, nên `restart_required`). Hỏng ở đâu cũng trở lại bằng đổi tên;
   máy tắt giữa chừng thì `updating` giữ mục ở `unavailable`.
 - **Duyệt là việc của người, bằng nút Telegram hoặc ở máy.** Khi CAO đòi duyệt, `start_workflow` trả

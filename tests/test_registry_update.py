@@ -553,6 +553,10 @@ def asking(reg, hook):
             return [{"name": n} for n in live]
         if p.endswith("/terminals"):
             return [{"id": "0a1b2c3d", "status": live[p.split("/")[2]]}]
+        if (m, p) == ("GET", "/terminals/0a1b2c3d"):
+            if not live:
+                raise cao.CaoError(404, {})
+            return {"id": "0a1b2c3d", "session_name": next(iter(live)), "status": next(iter(live.values()))}
         if (m, p) == ("POST", "/sessions"):
             live["cao-" + kw["params"]["session_name"]] = "idle"
             return {"id": "0a1b2c3d"}
@@ -628,6 +632,91 @@ def test_ref_change_waits_for_ask_agent_and_respects_a_busy_one(reg, sent):
         assert snapshot() == before and got == []
     t.join(20)
     assert got[0]["status"] == "updated" and live == {}
+
+
+def follow_up():
+    return gateway.send_agent_message(conversation_id="0a1b2c3d", message="và?")
+
+
+def inputs(reg):
+    return [p for _, p, _ in reg.state.calls if p.endswith("/input")]
+
+
+def test_a_follow_up_never_lands_between_the_check_and_the_close(reg, sent):
+    """Câu hỏi tiếp tới đúng lúc phiên vừa được xem là rảnh: nó chờ, rồi bị từ chối vì phiên đã đóng; không bao giờ được
+    gửi vào một phiên sắp bị xoá."""
+    made(), feature(reg)
+    got, threads = [], []
+
+    def late():
+        try:
+            got.append(follow_up())
+        except gateway.Refused as e:
+            got.append(str(e))
+
+    def hook(m, p):
+        if (m, p) == ("GET", "/sessions/cao-ask-old/terminals"):
+            threads.append(threading.Thread(target=late))
+            threads[0].start()
+            threads[0].join(0.5)
+            assert got == [] and inputs(reg) == []
+    live = asking(reg, hook)
+    tapped(ref="feat/x")
+    assert update(ref="feat/x")["status"] == "updated" and live == {}
+    threads[0].join(10)
+    assert got == ["unknown or closed conversation"] and inputs(reg) == []
+
+
+def test_a_change_waits_for_a_follow_up_being_sent_and_then_leaves_it_alone(reg, sent):
+    """Chiều ngược lại. CAO giả giữ trạng thái `idle` của lượt trước sau khi nhận câu hỏi, như CAO thật lúc đầu lượt."""
+    made(), feature(reg)
+    got, threads = [], []
+
+    def change():
+        try:
+            got.append(update(ref="feat/x"))
+        except gateway.Refused as e:
+            got.append(str(e))
+
+    def hook(m, p):
+        if p.endswith("/input"):
+            threads.append(threading.Thread(target=change))
+            threads[0].start()
+            threads[0].join(0.5)
+            assert got == [] and "cao-ask-old" in live
+    live = asking(reg, hook)
+    tapped(ref="feat/x")
+    before = snapshot()
+    assert follow_up()["status"] == "processing"
+    threads[0].join(10)
+    assert "still being answered" in got[0] and "cao-ask-old" in live and snapshot() == before
+
+
+@pytest.mark.parametrize("how", ["question", "follow-up", "failed"])
+def test_a_ready_status_just_after_a_message_is_not_trusted(reg, sent, clock, how):  # noqa: F811
+    made(), feature(reg)
+
+    def hook(m, p):
+        if how == "failed" and p.endswith("/input"):    # hết giờ chờ câu trả lời: có thể CAO đã nhận
+            raise TimeoutError
+    live = asking(reg, hook)
+    if how == "question":
+        gateway.ask_agent(workspace="new", question="?")
+    elif how == "follow-up":
+        follow_up()
+    else:
+        with pytest.raises(Exception):
+            follow_up()
+    open_now = dict(live)
+    assert list(open_now.values()) == ["idle"]
+    tapped(ref="feat/x")
+    before = snapshot()
+    with pytest.raises(gateway.Refused, match="still being answered"):
+        update(ref="feat/x")
+    assert live == open_now and snapshot() == before
+    clock.now += gateway.ASK_SETTLE_SECONDS
+    tapped(ref="feat/x")
+    assert update(ref="feat/x")["status"] == "updated" and live == {}
 
 
 # ---------------------------------------------------------------- hỏng giữa chừng
