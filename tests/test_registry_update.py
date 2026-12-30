@@ -544,27 +544,44 @@ def test_a_change_during_start_workflow_wins(reg, sent, monkeypatch, profile, ch
 
 
 def asking(reg, hook):
-    """CAO giả có phiên: `hook(method, path)` chạy trước mỗi câu trả lời. Trả tập phiên còn mở."""
+    """CAO giả có phiên: `hook(method, path)` chạy trước mỗi câu trả lời. Trả tập phiên còn mở.
+
+    Như CAO 2.6.0 thật: nhận câu hỏi xong nó vẫn báo trạng thái của lượt trước, bao lâu cũng vậy, tới khi lượt mới in ra
+    màn hình. `POST …/input` trả `dispatch_boundary`; `GET /terminals/<id>` trả `status_generation`, và số này chỉ vượt
+    mốc của lần gửi khi trạng thái có được từ chữ in ra sau lần gửi đó (`answered`)."""
     live = {"cao-ask-old": "idle"}
+    gen = reg.state.fake.gen = {"output": 7, "status": 7}      # lượt trước đóng dấu ở chữ mới nhất: mốc của lần gửi kế bằng nó
 
     def reply(m, p, kw):
         hook(m, p)
         if (m, p) == ("GET", "/sessions"):
             return [{"name": n} for n in live]
         if p.endswith("/terminals"):
-            return [{"id": "0a1b2c3d", "status": live[p.split("/")[2]]}]
+            return [{"id": "0a1b2c3d", "status": live[p.split("/")[2]]}]    # danh sách không kèm thế hệ, như CAO thật
         if (m, p) == ("GET", "/terminals/0a1b2c3d"):
             if not live:
                 raise cao.CaoError(404, {})
-            return {"id": "0a1b2c3d", "session_name": next(iter(live)), "status": next(iter(live.values()))}
+            return {"id": "0a1b2c3d", "session_name": next(iter(live)), "status": next(iter(live.values())),
+                    "status_generation": gen["status"], "output_generation": gen["output"]}
         if (m, p) == ("POST", "/sessions"):
             live["cao-" + kw["params"]["session_name"]] = "idle"
             return {"id": "0a1b2c3d"}
+        if p.endswith("/input"):
+            return {"success": True, "dispatch_boundary": gen["output"]}
         if m == "DELETE":
             del live[p.removeprefix("/sessions/")]
         return []
     reg.state.fake.reply = reply
     return live
+
+
+def answered(reg, live):
+    """Lượt vừa gửi đã in câu trả lời: CAO đóng dấu lại trạng thái ở một thế hệ sau mốc của lần gửi."""
+    gen = reg.state.fake.gen
+    gen["output"] += 4
+    gen["status"] = gen["output"]
+    for name in live:
+        live[name] = "completed"
 
 
 @pytest.mark.parametrize("at, opened", [(("GET", "/sessions"), 0), (("DELETE", "/sessions/cao-ask-old"), 0),
@@ -692,31 +709,76 @@ def test_a_change_waits_for_a_follow_up_being_sent_and_then_leaves_it_alone(reg,
     assert "still being answered" in got[0] and "cao-ask-old" in live and snapshot() == before
 
 
-@pytest.mark.parametrize("how", ["question", "follow-up", "failed"])
-def test_a_ready_status_just_after_a_message_is_not_trusted(reg, sent, clock, how):  # noqa: F811
-    made(), feature(reg)
-
-    def hook(m, p):
-        if how == "failed" and p.endswith("/input"):    # hết giờ chờ câu trả lời: có thể CAO đã nhận
-            raise TimeoutError
-    live = asking(reg, hook)
-    if how == "question":
-        gateway.ask_agent(workspace="new", question="?")
-    elif how == "follow-up":
-        follow_up()
-    else:
-        with pytest.raises(Exception):
-            follow_up()
+def refused_as_unanswered(live):
+    """Một lượt đổi nhánh đã duyệt bị từ chối, và cả phiên lẫn workspace còn nguyên."""
     open_now = dict(live)
-    assert list(open_now.values()) == ["idle"]
     tapped(ref="feat/x")
     before = snapshot()
     with pytest.raises(gateway.Refused, match="still being answered"):
         update(ref="feat/x")
     assert live == open_now and snapshot() == before
-    clock.now += gateway.ASK_SETTLE_SECONDS
+
+
+@pytest.mark.parametrize("how", ["question", "follow-up"])
+def test_a_ready_status_from_before_the_last_message_is_never_trusted(reg, sent, clock, how):  # noqa: F811
+    """CAO báo `idle` của lượt trước cho một câu hỏi nó đã nhận. Chờ bao lâu thì trạng thái đó vẫn không nói gì về lượt
+    mới: chỉ khi nó có được sau lần gửi (câu trả lời đã in ra) phiên mới được đóng."""
+    made(), feature(reg)
+    live = asking(reg, lambda m, p: None)
+    if how == "question":
+        gateway.ask_agent(workspace="new", question="?")
+    else:
+        follow_up()
+    assert list(live.values()) == ["idle"]
+    refused_as_unanswered(live)
+    clock.now += 3600
+    refused_as_unanswered(live)
+    answered(reg, live)
     tapped(ref="feat/x")
     assert update(ref="feat/x")["status"] == "updated" and live == {}
+
+
+def test_a_message_that_may_have_arrived_keeps_the_conversation_until_a_later_one_is_answered(reg, sent, clock):  # noqa: F811
+    """Lời gọi gửi hết giờ: có thể CAO đã nhận, và không có mốc nào để so. Trạng thái rảnh sau đó, kể cả một trạng thái
+    mới, không chứng minh được câu ấy đã trả lời xong; gửi lại được thì có mốc của lần gửi lại."""
+    made(), feature(reg)
+
+    def hook(m, p):
+        if lost and p.endswith("/input"):
+            raise TimeoutError
+    lost = [True]
+    live = asking(reg, hook)
+    with pytest.raises(Exception):
+        follow_up()
+    refused_as_unanswered(live)
+    clock.now += 3600
+    answered(reg, live)
+    refused_as_unanswered(live)
+    lost.clear()
+    follow_up()
+    refused_as_unanswered(live)
+    answered(reg, live)
+    tapped(ref="feat/x")
+    assert update(ref="feat/x")["status"] == "updated" and live == {}
+
+
+def test_a_conversation_that_never_got_a_message_is_closed_when_idle(reg, sent):
+    """Câu gần nhất đã gửi vào một terminal khác (phiên ấy đã đóng): phiên còn lại chưa nhận câu nào, rảnh là đóng được."""
+    made(), feature(reg)
+    live = asking(reg, lambda m, p: None)
+    with gateway._ask_turn():
+        gateway._ask_send("ffffffff", "?")
+    tapped(ref="feat/x")
+    assert update(ref="feat/x")["status"] == "updated" and live == {}
+
+
+def test_an_unreadable_mark_of_the_last_message_closes_nothing(reg, sent):
+    made(), feature(reg)
+    live = asking(reg, lambda m, p: None)
+    follow_up()
+    answered(reg, live)
+    (gateway.REGISTRY / "asks" / "sent").write_text("{")
+    refused_as_unanswered(live)
 
 
 # ---------------------------------------------------------------- hỏng giữa chừng

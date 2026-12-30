@@ -1212,32 +1212,51 @@ def _ask_turn():
     return runs.lock(REGISTRY / "asks")
 
 
-# CAO nhận câu hỏi xong vẫn báo trạng thái của lượt trước (`idle`, `completed`) tới khi thấy màn hình đổi, và không phải
-# lượt nào cũng đóng dấu lại trạng thái (utils/terminal.py của CAO cũng phải chặn bằng thời gian).
-# ponytail: một khoảng cố định, dài hơn hạn 30 giây của lời gọi gửi; so `dispatch_boundary` nếu cần đóng sớm hơn.
-ASK_SETTLE_SECONDS = 60
-
+# CAO nhận câu hỏi xong vẫn báo trạng thái của lượt trước (`idle`, `completed`) tới khi lượt mới in ra màn hình, bao lâu
+# cũng vậy: giá trị trạng thái không mang tuổi của nó, nên không khoảng chờ nào làm nó tin được. CAO 2.6.0 mang tuổi ấy
+# riêng: `POST /terminals/<id>/input` trả `dispatch_boundary`, `GET /terminals/<id>` trả `status_generation`, và trạng
+# thái chỉ nói về lần gửi ấy khi số sau lớn hơn hẳn số trước (docstring của `send_terminal_input` trong api/main.py).
 
 def _ask_send(terminal: str, message: str) -> None:
-    """Gửi một câu hỏi. Gọi trong `_ask_turn`. Giờ gửi ghi TRƯỚC: lời gọi hỏng giữa chừng có thể đã tới nơi."""
-    mark, now = REGISTRY / "asks" / "sent", _now()
-    mark.touch(mode=0o600)
-    os.utime(mark, (now, now))
-    cao.call("POST", f"/terminals/{terminal}/input", params={"message": message})
+    """Gửi một câu hỏi. Gọi trong `_ask_turn`. Dấu ghi TRƯỚC, chưa có mốc: lời gọi hỏng giữa chừng có thể đã tới nơi,
+    và khi đó không trạng thái nào chứng minh được câu ấy đã trả lời xong."""
+    mark = REGISTRY / "asks" / "sent"
+    runs._write(mark, {"terminal": terminal})
+    sent = cao.call("POST", f"/terminals/{terminal}/input", params={"message": message})
+    runs._write(mark, {"terminal": terminal, "boundary": sent.get("dispatch_boundary") if isinstance(sent, dict) else None})
+
+
+def _ask_sent() -> tuple[object, object] | None:
+    """(terminal, mốc) của lần gửi gần nhất; None khi chưa gửi câu nào. Dấu hỏng hay lần gửi chưa có mốc: phần thiếu
+    là None."""
+    mark = REGISTRY / "asks" / "sent"
+    if not os.path.lexists(mark):
+        return None
+    d = runs._load(mark)
+    d = d if isinstance(d, dict) else {}
+    return d.get("terminal"), d.get("boundary")
 
 
 def _close_asks() -> None:
-    """Đóng cuộc hỏi-đáp đang mở trước khi checkout nó đọc bị chuyển đi. Đang trả lời, hay vừa nhận câu hỏi nên trạng
-    thái chưa tin được, thì Refused. Gọi trong `_ask_turn`: không câu hỏi nào tới giữa lúc xem và lúc đóng."""
-    settling = False
-    with contextlib.suppress(FileNotFoundError):    # chưa gửi câu nào từ khi có tệp này
-        settling = _now() - (REGISTRY / "asks" / "sent").stat().st_mtime < ASK_SETTLE_SECONDS
+    """Đóng cuộc hỏi-đáp đang mở trước khi checkout nó đọc bị chuyển đi. Chỉ đóng phiên CHẮC CHẮN đã trả lời xong: CAO báo
+    rảnh, và nếu câu gần nhất gửi vào chính terminal ấy thì trạng thái rảnh phải có được sau lần gửi. Còn lại là Refused,
+    bao lâu cũng vậy; lối ra là gửi tiếp một câu (có mốc mới) hay `ask_agent` (đóng phiên cũ). Gọi trong `_ask_turn`:
+    không câu hỏi nào tới giữa lúc xem và lúc đóng."""
+    last = _ask_sent()
     for s in cao.call("GET", "/sessions"):
         if not (session := str(s.get("name", ""))).startswith("cao-ask-"):
             continue
-        terminals = cao.call("GET", f"/sessions/{session}/terminals")
-        if settling or any(t.get("status") not in ("idle", "completed") for t in terminals):
-            raise Refused("an ask_agent conversation is still being answered; call again when it has finished")
+        for listed in cao.call("GET", f"/sessions/{session}/terminals"):
+            t = cao.call("GET", f"/terminals/{listed['id']}")   # trạng thái và thế hệ của nó là một cặp; danh sách không kèm thế hệ
+            done = t.get("status") in ("idle", "completed")
+            # ask_agent đóng mọi phiên cũ trước khi mở phiên mới, nên terminal khác terminal của dấu chưa nhận câu nào
+            if done and last is not None and last[0] in (None, t.get("id")):
+                earned = t.get("status_generation")
+                done = type(last[1]) is int and type(earned) is int and earned > last[1]
+            if not done:
+                raise Refused("an ask_agent conversation is still being answered, or its last message is not confirmed "
+                              "as answered; call again when it has finished. If that never comes, send it a follow-up "
+                              "or start a new conversation with ask_agent")
         cao.call("DELETE", f"/sessions/{session}")
 
 
@@ -1311,7 +1330,7 @@ def update_workspace(*, name: str, ref: str = "", profile: str = "", enable: boo
     "host" workspace; any change of ref or profile while a run is active or the orchestrator cannot be asked; and a new
     ref on a "box" workspace that has ever had a run, or whose checkout has commits, branches or files of its own
     (register the other branch under a new name instead). A new ref closes an open ask_agent conversation, and is
-    refused while that one is being answered or got a message less than a minute ago."""
+    refused until that conversation has answered the last message it was sent."""
     _name(name, "name")
     if type(enable) is not bool:
         raise Refused("enable must be true or false")

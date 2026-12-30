@@ -5,7 +5,8 @@
     STATE/gateway/registry/staging/         bản clone đang dựng; chỉ người giữ khoá đăng ký chạm vào
     STATE/gateway/registry/retired/         checkout cũ của lượt đổi nhánh: không đoạn mã nào xoá, Linh dọn tay
     STATE/gateway/registry/asks/.lock       khoá của mọi lần gửi vào một cuộc hỏi-đáp (gateway._ask_turn)
-    STATE/gateway/registry/asks/sent        tệp trống, mtime là giờ gửi câu hỏi gần nhất (gateway._ask_send)
+    STATE/gateway/registry/asks/sent        {"terminal"[, "boundary"]} của lần gửi câu hỏi gần nhất; "boundary" là mốc CAO
+                                            trả cho lần gửi, vắng khi lời gọi gửi chưa trả về (gateway._ask_send)
     STATE/gateway/registry/.lock            khoá flock của mọi lượt đăng ký, sửa và tắt
 
 Ba khoá cuối của một mục có thể vắng (mục đăng ký trước khi có chúng): `revision` đếm số lần mục đổi, chỉ tăng;
