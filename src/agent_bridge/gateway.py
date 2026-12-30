@@ -1,4 +1,4 @@
-"""Gateway MCP: mặt công cụ DUY NHẤT mà ChatGPT.com thấy. Mười ba công cụ có kiểu quanh API của CAO.
+"""Gateway MCP: mặt công cụ DUY NHẤT mà ChatGPT.com thấy. Mười lăm công cụ có kiểu quanh API của CAO.
 
     python -m agent_bridge.gateway             nói MCP trên stdin/stdout
     python -m agent_bridge.gateway serve SOCK  nói MCP (streamable HTTP) trên một unix socket; không mở cổng TCP
@@ -13,7 +13,7 @@ Luật của lớp này (đầu vào từ ChatGPT là dữ liệu lạ; nội du
   - chỉ workspace có tên trong STATE/gateway.json, hay trong sổ đăng ký (agent_bridge.registry) mà người đã duyệt từng
     mục; thiếu cả hai thì mọi công cụ đều từ chối;
   - không có công cụ chạy lệnh, chọn thư mục, cài profile hay sửa kịch bản; không công cụ nào duyệt kế hoạch: người duyệt
-    bằng nút Telegram hoặc ở terminal;
+    bằng nút Telegram hoặc ở terminal (kế hoạch sửa một workspace đã đăng ký: chỉ bằng nút Telegram);
   - chạy workflow viết mã chỉ khi workspace đặt "write": true; lệnh kiểm lấy từ cấu hình, không từ ChatGPT;
   - đọc repo (git diff, tệp) chạy trong một sandbox chỉ thấy /usr và đúng workspace đó (chỉ đọc), không mạng,
     không /proc. Repo do agent viết: cấu hình git của nó CHẠY ĐƯỢC chương trình (gpg.program, uploadpack...),
@@ -88,10 +88,20 @@ REGISTER_MESSAGE = (
     "yourself. When the user says they approved, call register_workspace again with exactly the same arguments within "
     "30 minutes. Show the user the `plan` field.")
 REGISTER_CHANGED = "the branch or the profile changed since the earlier plan was made; this is a new plan to approve"
+UPDATE_MESSAGE = (
+    "The plan is in the user's Telegram with Approve and Deny buttons, and can be approved only there, not at the "
+    "server terminal. There is no tool to approve a plan: do not approve it yourself. When the user says they approved, "
+    "call update_workspace again with exactly the same arguments within 30 minutes. Show the user the `plan` field.")
+UPDATE_SENT_ONCE = ("sent when this plan was made; not sent again. If the user no longer has the message for {ref}, wait "
+                    "until the plan expires (30 minutes after it was made) and call again for a new one")
+UPDATE_CHANGED = ("the workspace registry, the branch or the profile changed since the earlier plan was made; this is a "
+                  "new plan to approve")
 READY_NOTE = {
     "ready": "start_workflow can use this workspace",
     "restart_required": ("the sandbox has not loaded this workspace yet: the user restarts it on the server "
                          "(python3 deploy/box.py down, then up) while no run is active; no tool can do that"),
+    "disabled": ("start_workflow and ask_agent refuse this workspace; its files, commits and past runs are kept and can "
+                 "be read. update_workspace with enable true asks the user to turn it on again"),
     "unavailable": "the files or the configuration of this workspace on the server are no longer valid; the user looks "
                    "at the server",
 }
@@ -240,7 +250,8 @@ mcp = MCPServer("chalicelab-agent-bridge", instructions=(
     "to their Telegram, or at the server terminal. A reply with a `telegram` field was not sent there this time: "
     "follow that field. "
     "register_workspace asks the user to add a GitHub repository as a workspace; it is usable only when its readiness "
-    "is ready. "
+    "is ready. disable_workspace turns a registered workspace off at once; update_workspace asks the user to turn it on "
+    "again or to change its branch or profile, and only their Telegram button approves that. "
     "A run can stop with a question for the user: show it word for word and never answer it yourself."))
 
 
@@ -451,9 +462,10 @@ def _runs_link() -> Path | None:
     return None
 
 
-def _readiness(name: str, entry: dict) -> str:
-    """ready | restart_required | unavailable của một mục đăng ký. Hộp ghim .codex/.agents và danh sách workspace `host`
-    lúc dựng, nên chỉ mục mà box.py ghi là đã nạp mới chạy được."""
+def _files_ok(name: str, entry: dict) -> bool:
+    """Thư mục và cấu hình của một mục đăng ký còn dùng được, và không có lượt đổi nhánh nào dở dang."""
+    if "updating" in entry:
+        return False
     path, cfg = WS_ROOT / name, entry["config"]
     ok = not path.is_symlink() and (path.is_dir() if _is_host(cfg) else (path / ".git").is_dir())
     if ok and _is_host(cfg):
@@ -462,22 +474,34 @@ def _readiness(name: str, entry: dict) -> str:
         except ValueError:
             ok = False
         ok = ok and _runs_link() is None
-    if not ok:
+    return ok
+
+
+def _readiness(name: str, entry: dict) -> str:
+    """ready | restart_required | disabled | unavailable của một mục đăng ký. Hộp ghim .codex/.agents và danh sách
+    workspace `host` lúc dựng, nên chỉ mục mà box.py ghi là đã nạp mới chạy được."""
+    if not _files_ok(name, entry):
         return "unavailable"
+    if "disabled_at" in entry:
+        return "disabled"
     loaded = runs._load(LOADED)
     return "ready" if isinstance(loaded, list) and entry["id"] in loaded else "restart_required"
 
 
 def _managed_state(name: str, entry: dict) -> dict:
     ready = _readiness(name, entry)
-    return {"managed": True, **{k: entry[k] for k in ("repository", "ref", "commit", "profile")}, "readiness": ready,
-            "readiness_note": READY_NOTE[ready]}
+    return {"managed": True, **{k: entry[k] for k in ("repository", "ref", "commit", "profile")},
+            "enabled": "disabled_at" not in entry, "readiness": ready, "readiness_note": READY_NOTE[ready]}
 
 
 def _require_ready(name: str) -> None:
     """Mục đăng ký chưa `ready` thì không agent nào được chạy ở đó. Mục của Linh không qua phép kiểm này."""
+    if name in _operator_config():
+        return
     entry = _managed().get(name)
-    if entry is not None and (ready := _readiness(name, entry)) != "ready":
+    if entry is None:   # sổ hỏng giữa chừng: đóng, không coi là mục của Linh
+        raise Refused(f"unknown workspace {name!r}; call list_workspaces")
+    if (ready := _readiness(name, entry)) != "ready":
         raise Refused(f"workspace {name!r} is not ready ({ready}): {READY_NOTE[ready]}")
 
 
@@ -528,6 +552,13 @@ def _ws_runs(name: str) -> tuple[Path, dict]:
         raise Refused(f"workflows are disabled for workspace {name!r}")
     _require_ready(name)
     return path, cfg
+
+
+def _recheck(name: str, cfg: dict) -> None:
+    """Gọi TRONG `_START` và `runs.lock(PENDING)`, trước khi nộp: disable_workspace và update_workspace ghi sổ dưới đúng
+    hai khoá đó, nên lượt tắt hay sửa xong giữa lời gọi này được thấy ở đây. `cfg` là cấu hình lời gọi đã đọc."""
+    if name not in _operator_config() and _ws_runs(name)[1] != cfg:
+        raise Refused(f"the settings of workspace {name!r} changed during this call; call start_workflow again")
 
 
 def _hcfg(name: str, cfg: dict) -> dict:
@@ -891,7 +922,7 @@ def tool(*, read_only: bool, destructive: bool = False, title: str):
     return wrap
 
 
-# ---------------------------------------------------------------- 13 công cụ
+# ---------------------------------------------------------------- 15 công cụ
 
 def _open_question(workspace: str) -> dict | None:
     """Câu hỏi đang mở của workspace, hoặc None. Sổ hỏng hay CAO lỗi không làm hỏng danh sách."""
@@ -946,8 +977,9 @@ def list_workspaces() -> dict:
 
     An entry with managed: true was added with register_workspace: repository, ref and commit are what the user
     approved, and readiness says whether it can be used ("ready"), waits for the user to restart the sandbox
-    ("restart_required") or is broken on the server ("unavailable"). register_profiles lists the profiles
-    register_workspace accepts; empty means registration is not enabled."""
+    ("restart_required"), was turned off with disable_workspace ("disabled") or is broken on the server
+    ("unavailable"). register_profiles lists the profiles register_workspace and update_workspace accept; empty means
+    registration is not enabled."""
     out = []
     for name, cfg in sorted(_config().items()):
         path = WS_ROOT / name
@@ -993,14 +1025,33 @@ def list_workspaces() -> dict:
     return {"workspaces": out, "run_options": _run_options(), "register_profiles": offered, **extra}
 
 
+@contextlib.contextmanager
+def _registry_turn():
+    """Một lượt đăng ký, sửa hay tắt một lúc; không chờ, vì tải repo có thể lâu. Lỗi của `registry` thành Refused."""
+    try:
+        with contextlib.ExitStack() as held:
+            try:
+                held.enter_context(runs.lock(REGISTRY, wait=False))
+            except BlockingIOError:
+                raise Refused("another registration or update is still running on the server; try again in a "
+                              "minute") from None
+            yield
+    except registry.RegistryError as e:
+        raise Refused(str(e), detail=repr(e.__cause__) if e.__cause__ else "") from None
+
+
+def _need_exec_gate() -> None:
+    if not EXEC_SOCK.is_socket():   # hộp từ chối khởi động khi có workspace `host` mà không có cổng
+        raise Refused("host workspaces are not set up on this server (the exec gate is not installed)")
+
+
 def _register_check(name: str, prof: dict) -> None:
     """Mọi điều kiện trên máy của một lượt đăng ký, trước khi hỏi GitHub hay tạo gì."""
     registry.check_free(name, prof, WS_ROOT)
     if runs.book_of(BOOK, name):    # run và câu hỏi cũ của tên này sẽ thành của repo mới
         raise Refused(f"the run book on the server still has runs of a workspace named {name!r}; choose another name")
     if prof["mode"] == "host":
-        if not EXEC_SOCK.is_socket():   # hộp từ chối khởi động khi có workspace `host` mà không có cổng
-            raise Refused("host workspaces are not set up on this server (the exec gate is not installed)")
+        _need_exec_gate()
         if _runs_link() is not None:
             raise Refused("the run folder on the server passes through a symlink, so host workspaces cannot be used")
 
@@ -1023,8 +1074,9 @@ def register_workspace(*, name: str, repository: str, ref: str, profile: str) ->
     status "registered" does not mean usable yet: readiness is "restart_required" until the user restarts the sandbox
     on the server, and start_workflow and ask_agent refuse until it is "ready" (see get_workspace_status). A "box"
     profile works on a copy of the branch at the approved commit. A "host" profile accepts only ref main, and each run
-    starts from origin/main as fetched at that time, not from the approved commit. A registered workspace cannot be
-    changed or removed with a tool; the user's own workspaces always win over a registered one of the same name."""
+    starts from origin/main as fetched at that time, not from the approved commit. A registered workspace is changed with
+    update_workspace and turned off with disable_workspace; no tool removes one. The user's own workspaces always win
+    over a registered one of the same name."""
     _name(name, "name")
     try:
         registry.split_repository(repository)
@@ -1035,11 +1087,7 @@ def register_workspace(*, name: str, repository: str, ref: str, profile: str) ->
                           "registering workspaces is not enabled on this server")
         if name in _operator_config():
             raise Refused(f"workspace {name!r} already exists")
-        with contextlib.ExitStack() as held:
-            try:    # một lượt đăng ký một lúc; không chờ, vì tải repo có thể lâu
-                held.enter_context(runs.lock(REGISTRY, wait=False))
-            except BlockingIOError:
-                raise Refused("another registration is still running on the server; try again in a minute") from None
+        with _registry_turn():
             return _register(name, {"repository": repository, "ref": ref, "profile": profile}, profs[profile])
     except registry.RegistryError as e:
         raise Refused(str(e), detail=repr(e.__cause__) if e.__cause__ else "") from None
@@ -1086,8 +1134,8 @@ def _register(name: str, asked: dict, prof: dict) -> dict:
 @tool(read_only=True, title="Workspace status")
 def get_workspace_status(*, workspace: str) -> dict:
     """Whether a workspace can be used now. For one added with register_workspace: what the user approved (repository,
-    ref, commit, profile) and readiness: "ready", "restart_required" (the user restarts the sandbox on the server) or
-    "unavailable". For one the user configured on the server, managed is false and there is no readiness check. A
+    ref, commit, profile) and readiness: "ready", "restart_required" (the user restarts the sandbox on the server),
+    "disabled" (turned off with disable_workspace) or "unavailable". For one the user configured on the server, managed is false and there is no readiness check. A
     registration that still waits for approval has status "approval_required"."""
     name = _name(workspace, "workspace")
     if (cfg := _operator_config().get(name)) is not None:
@@ -1104,6 +1152,227 @@ def get_workspace_status(*, workspace: str) -> dict:
                 "note": "waiting for the user's approval" if d["approved_at"] is None else
                 "approved: call register_workspace again with the same arguments"}
     raise Refused(f"unknown workspace {name!r}; call list_workspaces")
+
+
+# Lệnh kiểm "không có việc nào chỉ nằm trong checkout này", chạy trong sandbox: nhánh đang đứng, mọi ref (kể cả stash và
+# tag), mọi tệp đã sửa, lạ hay bị bỏ qua, tệp bị giấu khỏi `status` (assume-unchanged, skip-worktree), worktree khác.
+_PRISTINE = ('g="git --no-pager -c core.quotepath=off -c core.fsmonitor=false -c core.fileMode=true"; '
+             '$g symbolic-ref HEAD && $g for-each-ref --format="%(objectname) %(refname)" && '
+             '$g status --porcelain --untracked-files=all --ignored --ignore-submodules=none && '
+             '$g ls-files -v >/tmp/v && { grep -v "^H " /tmp/v; ls -A .git/worktrees 2>/dev/null; true; }')
+
+
+def _no_work(name: str, entry: dict) -> None:
+    """Refused khi checkout `box` này giữ, hay có thể giữ, việc của ai đó: nó sắp bị thay bằng một bản clone khác."""
+    if runs.book_of(BOOK, name) or _unreadable_rows():
+        raise Refused(f"workspace {name!r} has runs in the run book, or the run book has an entry that cannot be read, so "
+                      "its checkout must stay as it is; register the other branch under a new name")
+    ref = f"refs/heads/{entry['ref']}"
+    if _sandbox(WS_ROOT / name, ["sh", "-c", _PRISTINE], timeout=30) != f"{ref}\n{entry['commit']} {ref}\n":
+        raise Refused(f"the checkout of workspace {name!r} has commits, branches or files that were not in the approved "
+                      "commit, so it is not replaced; register the other branch under a new name")
+
+
+def _update_guard(name: str, entry: dict, pin: dict) -> None:
+    """Mọi điều kiện của một lượt sửa. Gọi hai lần: trước khi lập kế hoạch (hay tiêu lượt duyệt), và trong các khoá của
+    `_update_commit`, ngay trước khi ghi."""
+    if name in _operator_config():
+        raise Refused(f"workspace {name!r} is configured by the user on the server; no tool changes it")
+    if not _files_ok(name, entry):
+        raise Refused(f"workspace {name!r} cannot be changed now: {READY_NOTE['unavailable']}")
+    settings = registry.settings_of(name, entry)
+    if settings["mode"] == "host":
+        _need_exec_gate()
+        source = entry["config"]["repos"][registry.split_repository(entry["repository"])[1]]["source"]
+        registry.check_source(Path(source), entry["repository"])
+        _hcfg(name, registry.config_for(entry, pin["settings"]))
+    moved = (pin["ref"], pin["commit"]) != (entry["ref"], entry["commit"])
+    if moved or pin["settings"] != settings:
+        _busy_in_lock()
+    if moved:
+        _no_work(name, entry)
+
+
+def _drop_plans(name: str) -> bool:
+    """Bỏ mọi kế hoạch chờ của workspace, đã duyệt hay chưa. Người gọi giữ `runs.lock(PENDING)`. False khi còn sót."""
+    ok = True
+    for f in sorted(PENDING.glob("*.json")):
+        d = runs.pending_load(PENDING, f.stem, _now())
+        if d is not None and d["request"]["workspace"] == name:
+            try:
+                runs.pending_drop(PENDING, d["plan_ref"])
+            except OSError:
+                ok = False
+    return ok
+
+
+def _ask_turn():
+    """Khoá của lúc mở một cuộc hỏi-đáp: từ phép kiểm sẵn sàng tới khi câu hỏi đã gửi. Lấy TRƯỚC `_START`."""
+    return runs.lock(REGISTRY / "asks")
+
+
+def _close_asks() -> None:
+    """Đóng cuộc hỏi-đáp đang mở trước khi checkout nó đọc bị chuyển đi. Đang trả lời thì Refused."""
+    for s in cao.call("GET", "/sessions"):
+        if not (session := str(s.get("name", ""))).startswith("cao-ask-"):
+            continue
+        if any(t.get("status") not in ("idle", "completed") for t in cao.call("GET", f"/sessions/{session}/terminals")):
+            raise Refused("an ask_agent conversation is still being answered; call again when it has finished")
+        cao.call("DELETE", f"/sessions/{session}")
+
+
+@contextlib.contextmanager
+def _update_commit(name: str, pin: dict, profile: str):
+    """Các khoá và lần kiểm cuối của một lượt sửa. Trong lúc này không run nào nộp được và không cuộc hỏi-đáp nào mở
+    được. Kế hoạch chờ lập theo cấu hình cũ bị bỏ trước khi ghi."""
+    with _ask_turn(), _START, runs.lock(PENDING):
+        entries = registry.load(REGISTRY)
+        if registry.revision(entries) != pin["revision"] or profile and _profiles().get(profile) != pin["settings"]:
+            raise Refused("the workspace registry or the profile changed while the update was being prepared; nothing was "
+                          "changed. Call update_workspace again for a new plan")
+        _update_guard(name, entries[name], pin)
+        if (pin["ref"], pin["commit"]) != (entries[name]["ref"], entries[name]["commit"]):
+            _close_asks()
+        if not _drop_plans(name):
+            raise Refused("a plan waiting on the server could not be removed, so nothing was changed")
+        yield
+
+
+def _registered(name: str) -> dict:
+    """Mục đăng ký tên `name`, hoặc Refused. Gọi trong `_registry_turn`."""
+    if name in _operator_config():
+        raise Refused(f"workspace {name!r} is configured by the user on the server; no tool changes it")
+    entry = registry.load(REGISTRY).get(name)
+    if entry is None:
+        raise Refused(f"unknown workspace {name!r}; call list_workspaces")
+    return entry
+
+
+@tool(read_only=False, title="Disable a workspace")
+def disable_workspace(*, name: str) -> dict:
+    """Turn off a workspace that was added with register_workspace. It takes effect at once, without an approval:
+    start_workflow (also a continuation) and ask_agent refuse the workspace, and every plan still waiting for it is
+    dropped, approved or not. Nothing is deleted: the checkout, its commits and all past runs stay readable, a run that is
+    already going continues (stop it with cancel_workflow), and so does an open ask_agent conversation. Calling it again
+    changes nothing. To use the workspace again, call update_workspace with enable true; the user must approve that in
+    Telegram. Workspaces the user configured on the server cannot be disabled here."""
+    _name(name, "name")
+    with _registry_turn():
+        _registered(name)
+        with _START, runs.lock(PENDING):    # sau khối này không lượt start_workflow nào còn dùng cấu hình cũ
+            try:
+                entry = registry.disable(REGISTRY, name, now=_now())
+            except OSError as e:
+                raise Refused("the registry on the server could not be written, so the workspace was not disabled",
+                              detail=f"{type(e).__name__}: {e}"[:300]) from None
+            dropped = _drop_plans(name)
+        with _ask_turn():   # ask_agent đang mở dở thấy mục đã tắt và tự đóng phiên, hay đã gửi xong câu hỏi: chờ nó
+            pass
+    return {"status": "disabled", "workspace": name, **_managed_state(name, entry),
+            **({} if dropped else {"note": "the workspace is disabled, but a plan waiting on the server could not be "
+                                           "removed; call disable_workspace again"})}
+
+
+@tool(read_only=False, title="Change or re-enable a workspace")
+def update_workspace(*, name: str, ref: str = "", profile: str = "", enable: bool = False) -> dict:
+    """Ask the user to change a workspace that was added with register_workspace, or to turn a disabled one on again. ref
+    is another branch (or the same one, to take its newest commit), profile is one of register_profiles from
+    list_workspaces (or the same name, to take its current settings); empty keeps what the workspace has. enable true
+    turns a disabled workspace on; without it a disabled workspace stays disabled. The repository cannot be changed.
+
+    The first call changes nothing: it returns status "approval_required" with the plan (before, after, and the registry
+    revision it is pinned to). The user can approve it only with the button in Telegram; then call this tool again with
+    exactly the same arguments within 30 minutes. One approval makes one change. If anything in the registry, the branch
+    or the profile changed in between, nothing is changed and a new plan is returned. Status "updated" means it was
+    done, "unchanged" that the workspace already is as asked. Afterwards look at readiness: a new ref on a "box"
+    workspace needs the user to restart the sandbox ("restart_required").
+
+    Refused: a profile with another mode (box, host) or another source (checkout, clone); a ref other than main on a
+    "host" workspace; any change of ref or profile while a run is active or the orchestrator cannot be asked; and a new
+    ref on a "box" workspace that has ever had a run, or whose checkout has commits, branches or files of its own
+    (register the other branch under a new name instead). A new ref closes an open ask_agent conversation."""
+    _name(name, "name")
+    if type(enable) is not bool:
+        raise Refused("enable must be true or false")
+    with _registry_turn():
+        if ref != "":
+            registry.check_ref(ref)
+        entry = _registered(name)
+        return _update(name, entry, {"ref": ref, "profile": profile, "enable": enable})
+
+
+def _update_pin(name: str, entry: dict, asked: dict) -> dict:
+    """Đích chính xác của một lượt sửa, đủ để áp mà không đọc lại tham số; hoặc Refused."""
+    ref, profile, now = asked["ref"], asked["profile"], registry.settings_of(name, entry)
+    settings = now
+    if profile != "":
+        profs = _profiles()
+        if not isinstance(profile, str) or profile not in profs:
+            raise Refused(f"profile must be one of {sorted(profs)}" if profs else
+                          "registering workspaces is not enabled on this server")
+        settings = profs[profile]
+        if any(settings.get(k) != now.get(k) for k in ("mode", "source")):
+            raise Refused("a workspace cannot switch between box and host, or between checkout and clone; register a new "
+                          "workspace instead")
+    if now["mode"] == "host" and ref not in ("", "main"):
+        raise Refused("a host profile works on main only: every host run starts from origin/main")
+    at = {k: entry[k] for k in ("ref", "commit")}   # `host`: commit chỉ ghi lúc đăng ký, run luôn lấy origin/main mới
+    if now["mode"] == "box" and ref != "":
+        at = {"ref": ref, "commit": registry.resolve(entry["repository"], ref, settings)}
+    return {"revision": registry.revision(registry.load(REGISTRY)), "id": entry["id"], "repository": entry["repository"],
+            **at, "profile": profile or entry["profile"], "settings": settings,
+            "enabled": asked["enable"] or "disabled_at" not in entry}
+
+
+def _update(name: str, entry: dict, asked: dict) -> dict:
+    """Phần của update_workspace chạy trong khoá đăng ký."""
+    if "updating" in entry:
+        raise Refused(f"workspace {name!r} cannot be changed now: an earlier update did not finish; the user repairs it on "
+                      "the server")
+    pin = _update_pin(name, entry, asked)
+    before = {**{k: entry[k] for k in ("ref", "commit", "profile")}, "settings": registry.settings_of(name, entry),
+              "enabled": "disabled_at" not in entry}
+    if all(pin[k] == v for k, v in before.items()):
+        return {"status": "unchanged", "workspace": name, **_managed_state(name, entry)}
+    _update_guard(name, entry, pin)
+    request, note = {"workspace": name, "kind": "update", "repository": entry["repository"], **asked}, {}
+    with runs.lock(PENDING):
+        pend = runs.pending_find(PENDING, request, _now())
+        fresh = pend is not None and {k: v for k, v in pend["inputs"].items() if k != "nonce"} == pin
+        if fresh and pend["approved_at"] is None:
+            return {"status": "approval_required", "plan_ref": pend["plan_ref"], "plan": pend["show"],
+                    "message": UPDATE_MESSAGE, "telegram": UPDATE_SENT_ONCE.format(ref=pend["plan_ref"])}
+        if pend:    # như _register: đã duyệt thì tiêu TRƯỚC khi làm gì; đã cũ thì bỏ
+            try:
+                runs.pending_drop(PENDING, pend["plan_ref"])
+            except OSError as e:
+                raise Refused("the plan waiting on the server could not be claimed, so nothing was changed; see the "
+                              "gateway audit log", detail=type(e).__name__) from None
+            note = {} if fresh else {"note": UPDATE_CHANGED}
+        if not fresh:
+            inputs = {**pin, "nonce": secrets.token_hex(16)}
+            plan_id = "plan-v2:" + hashlib.sha256(json.dumps([request, inputs], sort_keys=True).encode()).hexdigest()
+
+            def side(v: dict) -> dict:
+                cmd = redact(runs.plain_line(v["settings"]["check_cmd"]))   # cả lệnh: chỗ đổi có thể nằm ở cuối
+                return {**{k: v[k] for k in ("ref", "commit", "profile", "enabled")}, **v["settings"], "check_cmd": cmd}
+            shown = {"plan_ref": plan_id[8:24], "kind": "update", "workspace": name, "repository": entry["repository"],
+                     "registry_revision": pin["revision"], "before": side(before), "after": side(pin),
+                     "check_cmd_changed": before["settings"]["check_cmd"] != pin["settings"]["check_cmd"]}
+            ref = runs.pending_write(PENDING, plan_id, request=request, inputs=inputs, show=shown, now=_now())
+    if fresh:
+        entry = registry.update(REGISTRY, WS_ROOT, name, pin, commit=lambda: _update_commit(name, pin, asked["profile"]))
+        return {"status": "updated", "workspace": name, **_managed_state(name, entry)}
+    if not _send_plan(ref, shown, "update_workspace"):
+        with runs.lock(PENDING):    # không nút nào tới tay Linh và terminal không duyệt được: không để kế hoạch treo
+            d = runs.pending_load(PENDING, ref, _now())
+            if d is None or d["approved_at"] is None:   # đã duyệt: tin tới nơi, chỉ câu trả lời của Telegram là chậm
+                with contextlib.suppress(OSError):
+                    runs.pending_drop(PENDING, ref)
+                raise Refused("the plan could not be sent to the user's Telegram, and this change can be approved only "
+                              "there, so nothing was changed and no plan is waiting. The user checks the Telegram "
+                              "enrolment on the server (python -m agent_bridge.gateway telegram-enroll); then call again")
+    return {"status": "approval_required", "plan_ref": ref, "plan": shown, "message": UPDATE_MESSAGE, **note}
 
 
 _START = threading.Lock()  # ponytail: gateway là một tiến trình; nhiều tiến trình thì khoá tệp
@@ -1290,6 +1559,7 @@ def start_workflow(*, workspace: str, objective: str = "", criteria: str = "", m
     # tìm tệp chờ duyệt, lấy tệp, nộp, ghi lại: hai lời gọi (hai luồng hay hai tiến trình, kể cả terminal đang đánh
     # dấu duyệt) không bao giờ chạy chung một lượt duyệt
     with _START, runs.lock(PENDING):
+        _recheck(workspace, cfg)
         request = {"workspace": workspace, **fixed}
         pend, note = runs.pending_find(PENDING, request, _now()), {}
         while True:
@@ -1883,6 +2153,7 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
     # Mục 13: lượt nối tiếp giữ khoá chuỗi từ kiểm H29 tới khi ghi sổ xong; `finalize.clean` giữ cùng khoá khi gỡ.
     chain_hold = contextlib.ExitStack()
     with _START, runs.lock(PENDING), chain_hold:
+        _recheck(workspace, cfg)
         pend, note = runs.pending_find(PENDING, request, _now()), {}
         if probe is not None and pend is None:
             raise Refused("the waiting plan was claimed by another call; call start_workflow again")
@@ -2005,7 +2276,8 @@ def _send_plan(ref: str, show: dict, what: str = "start_workflow") -> bool:
 
 
 def approve_ref(ref: str, *, via: str) -> str:
-    """Duyệt một kế hoạch chờ (terminal hay Telegram): approved | already | gone | cao_down | cao_error.
+    """Duyệt một kế hoạch chờ (terminal hay Telegram): approved | already | gone | cao_down | cao_error, hay
+    telegram_only khi kế hoạch sửa workspace (`update`) không được duyệt bằng nút Telegram: nó vẫn chờ, chưa duyệt.
     Lấy khoá PENDING; người gõ/bấm ở ngoài khoá, kiểm lại ở trong. Kế hoạch đã duyệt thì không gọi lại CAO."""
     t0, ws = time.time(), ""
     with runs.lock(PENDING):
@@ -2014,9 +2286,11 @@ def approve_ref(ref: str, *, via: str) -> str:
             out, err = "gone", "gone"
         else:
             ws = d["request"]["workspace"]
-            if d["approved_at"] is not None:
+            if d["request"].get("kind") == "update" and via != "telegram":
+                out = err = "telegram_only"
+            elif d["approved_at"] is not None:
                 out, err = "already", None
-            elif d["request"].get("kind") == "register":    # không có run nào: CAO không biết kế hoạch này
+            elif d["request"].get("kind") in ("register", "update"):    # không có run nào: CAO không biết kế hoạch này
                 out, err = ("approved", None) if runs.pending_mark(PENDING, ref, _now()) else ("gone", "gone")
             else:
                 try:
@@ -2512,13 +2786,28 @@ def ask_agent(*, workspace: str, question: str, agent: Literal["codex"] = "codex
     if not (question or "").strip() or len(question) > 4000:
         raise Refused("question is required (max 4000 chars)")
     provider, profile = ASK_AGENTS[agent]
-    for s in cao.call("GET", "/sessions"):  # ponytail: một cuộc hỏi-đáp một lúc; thêm hạn mức nếu cần song song
-        if str(s.get("name", "")).startswith("cao-ask-"):
-            cao.call("DELETE", f"/sessions/{s['name']}")
-    t = cao.call("POST", "/sessions", timeout=90, params={
-        "provider": provider, "agent_profile": profile, "working_directory": f"/workspace/{workspace}",
-        "session_name": f"ask-{secrets.token_hex(4)}"})
-    cao.call("POST", f"/terminals/{t['id']}/input", params={"message": question})
+    # disable_workspace ghi sổ rồi chờ khoá này; update_workspace giữ nó trong lúc đổi checkout. Nên khi một trong hai
+    # trả lời xong, không phiên nào của workspace còn đang được mở theo trạng thái cũ.
+    with _ask_turn():
+        _require_ready(workspace)
+        old = [s["name"] for s in cao.call("GET", "/sessions") if str(s.get("name", "")).startswith("cao-ask-")]
+        _require_ready(workspace)
+        for name in old:    # ponytail: một cuộc hỏi-đáp một lúc; thêm hạn mức nếu cần song song
+            cao.call("DELETE", f"/sessions/{name}")
+        _require_ready(workspace)
+        session = f"ask-{secrets.token_hex(4)}"
+        t = cao.call("POST", "/sessions", timeout=90, params={
+            "provider": provider, "agent_profile": profile, "working_directory": f"/workspace/{workspace}",
+            "session_name": session})
+        try:
+            _require_ready(workspace)
+        except Refused:     # tắt trong lúc phiên đang mở: chưa gửi câu hỏi nào, đóng phiên
+            try:
+                cao.call("DELETE", f"/sessions/cao-{session}")
+            except (cao.CaoError, OSError) as e:    # phiên trống, mã của nó không ra ngoài; ask_agent sau sẽ đóng
+                _audit("ask_agent:close", {"session": session}, time.time(), type(e).__name__)
+            raise
+        cao.call("POST", f"/terminals/{t['id']}/input", params={"message": question})
     return {"conversation_id": t["id"], "agent": agent, "status": "processing"}
 
 
@@ -2894,7 +3183,8 @@ def _gate_log(run_id: str) -> list[dict] | None:
 
 # ---------------------------------------------------------------- phần của người, trên máy
 
-GONE = "Kế hoạch không còn (không có hoặc đã hết hạn 30 phút). Gọi lại start_workflow (hay register_workspace)."
+GONE = ("Kế hoạch không còn (không có hoặc đã hết hạn 30 phút). Gọi lại start_workflow (hay register_workspace, "
+        "update_workspace).")
 
 
 _plain = runs.plain
@@ -3162,6 +3452,10 @@ def _human(argv: list[str]) -> int:
     i, show = d["inputs"], d["show"]
     if show.get("kind") == "register":
         return _approve_typed(ref, telegram.register_lines(show), show, "register_workspace")
+    if show.get("kind") == "update":    # in để đọc, không hỏi: approve_ref cũng từ chối
+        print(_plain("\n".join(telegram.update_lines(show))))
+        print("Kế hoạch sửa workspace chỉ duyệt được bằng nút Duyệt trong tin Telegram, không ở terminal.", file=sys.stderr)
+        return 1
     t, n = i.get("step_timeout"), i.get("max_rounds")
     host = show.get("mode") == "host"
     try:

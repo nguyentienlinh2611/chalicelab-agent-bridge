@@ -101,6 +101,10 @@ def host_lines(show: dict) -> list[str]:
     return out
 
 
+HOST_WARNING = ("Người làm sẽ chạy NGOÀI hộp bằng quyền của bạn, và nạp CLAUDE.md, .claude/ (cả hook) của repo này. "
+                "Chỉ duyệt repo bạn tin.")
+
+
 def register_lines(show: dict) -> list[str]:
     """Kế hoạch đăng ký một workspace. Dùng chung cho tin Telegram và lệnh duyệt ở terminal."""
     s, host = show, show["mode"] == "host"
@@ -110,8 +114,7 @@ def register_lines(show: dict) -> list[str]:
            f"Profile {s['profile']}: chế độ {s['mode']}" + (f", nguồn là {where[s['source']]}" if host else "")]
     if host:
         out += [f"Mức giao cao nhất: {s['max_deliver']} ({LEVEL_NOTE[s['max_deliver']]})",
-                "Người làm sẽ chạy NGOÀI hộp bằng quyền của bạn, và nạp CLAUDE.md, .claude/ (cả hook) của repo này. "
-                "Chỉ duyệt repo bạn tin."]
+                HOST_WARNING]
     out += [f"Cho chạy workflow: {'có' if s['write'] else 'không'}",
             f"Lệnh kiểm{' (chạy ngoài hộp, bằng quyền của bạn)' if host else ''}: {s['check_cmd'] or 'không có'}",
             f"Hạn mỗi bước {s['step_timeout']} giây (tối đa {s['step_timeout_max']})",
@@ -119,8 +122,40 @@ def register_lines(show: dict) -> list[str]:
     return out
 
 
+_FIELDS = {"enabled": "Trạng thái", "ref": "Nhánh", "commit": "Commit", "profile": "Profile", "write": "Cho chạy workflow",
+           "max_deliver": "Mức giao cao nhất", "max_rounds": "Số vòng mặc định", "check_cmd": "Lệnh kiểm",
+           "check_timeout": "Hạn lệnh kiểm (giây)", "step_timeout": "Hạn mỗi bước (giây)",
+           "step_timeout_max": "Hạn bước tối đa (giây)"}
+
+
+def update_lines(show: dict) -> list[str]:
+    """Kế hoạch sửa hay bật lại một workspace đã đăng ký: mọi giá trị sau khi duyệt, và giá trị cũ ở chỗ đổi."""
+    old, new = show["before"], show["after"]
+
+    def say(key: str, v: object) -> str:
+        if key == "enabled":
+            return "đang bật" if v else "đang tắt"
+        return {True: "có", False: "không", "": "không có"}.get(v, str(v)) if isinstance(v, (bool, str)) else str(v)
+    out = [f"Sửa workspace đã đăng ký: {show['workspace']}", f"Repo (không đổi): github.com/{show['repository']}",
+           f"Chế độ (không đổi): {new['mode']}" + (f", nguồn {new['source']}" if new["mode"] == "host" else "")]
+    for key, label in _FIELDS.items():
+        if key in new:
+            same = old[key] == new[key] and not (key == "check_cmd" and show["check_cmd_changed"])  # chỗ đổi bị che
+            out.append(f"{label}: {say(key, new[key])}" if same else
+                       f"ĐỔI — {label}: {say(key, old[key])} → {say(key, new[key])}")
+    if new["mode"] == "host":
+        out += [f"Mức {new['max_deliver']}: {LEVEL_NOTE[new['max_deliver']]}. Lệnh kiểm chạy ngoài hộp.", HOST_WARNING]
+    if (old["ref"], old["commit"]) != (new["ref"], new["commit"]):
+        out.append("Checkout cũ được chuyển sang gateway/registry/retired/, không bị xoá; sau đó phải khởi động lại hộp "
+                   "(deploy/box.py).")
+    return out + [f"Bản sổ đăng ký: {show['registry_revision'][:12]} (sổ đổi thì kế hoạch này hết hiệu lực)",
+                  "Chỉ duyệt được bằng nút dưới tin này. Duyệt xong: bảo ChatGPT gọi lại update_workspace."]
+
+
 def plan_text(ref: str, show: dict) -> str:
     """Chữ của tin, chỉ từ `show` của tệp chờ duyệt. Câu về model và hạn giờ như lệnh duyệt ở terminal."""
+    if show.get("kind") == "update":
+        return runs.plain("\n".join([f"Kế hoạch chờ duyệt: {ref}", *update_lines(show)]))
     if show.get("kind") == "register":
         return runs.plain("\n".join([f"Kế hoạch chờ duyệt: {ref}", *register_lines(show)]))
 
