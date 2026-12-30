@@ -119,12 +119,31 @@ workspace; nhánh hay profile đã đổi thì không tạo gì và có kế ho�
 `start_workflow`, `ask_agent` từ chối.
 
 **Duyệt một profile `host` là cho agent chạy bằng quyền của Linh trên repo đó, và Claude Code nạp cả hook trong
-`.claude/` của repo.** Chưa có công cụ sửa hay bỏ workspace đã đăng ký; mục trùng tên trong `gateway.json` luôn thắng, nên
-thêm `"<tên>": {"write": false}` ở đó là chặn được run mới. Các giới hạn khác: mục cùng tên trong `README.md`.
+`.claude/` của repo.** Không công cụ nào xoá workspace đã đăng ký; mục trùng tên trong `gateway.json` luôn thắng. Các giới
+hạn khác: mục cùng tên trong `README.md`.
+
+### Tắt, bật lại và sửa một workspace đã đăng ký
+
+Chỉ cho workspace đăng ký qua MCP; mục Linh viết trong `gateway.json` thì cả hai công cụ từ chối.
+
+- `disable_workspace(name)`: có hiệu lực ngay, không cần duyệt. Run mới, lượt nối tiếp và cuộc `ask_agent` mới bị từ chối
+  (`disabled`); mọi kế hoạch đang chờ của nó bị bỏ, kể cả đã duyệt. Không xoá gì: checkout, commit, trạng thái và kết quả
+  run cũ vẫn đọc được. Run đang chạy thì chạy tiếp (vẫn huỷ được), cuộc hỏi-đáp đang mở cũng vậy.
+- `update_workspace(name, ref, profile, enable)`: xin bật lại (`enable: true`), đổi profile (cùng `mode` và `source`), hay
+  đổi nhánh của workspace `box` (bản clone mới, sau đó khởi động lại hộp). Bỏ trống là giữ nguyên.
+- **Chỉ nút Telegram duyệt được**, lệnh `approve` ở terminal từ chối; không gửi được tin thì không có kế hoạch nào chờ. Một
+  lượt duyệt đổi một lần, ghim đúng đích và bản sổ đăng ký hiện tại: sổ đổi (kể cả vì workspace khác) thì phải duyệt lại.
+- Từ chối: đổi repo, đổi `box`/`host` hay `checkout`/`clone`, nhánh khác `main` ở `host`; đổi nhánh hay profile khi có run
+  đang chạy hoặc không hỏi được CAO; đổi nhánh khi workspace từng có run hay checkout có việc chưa nằm trong commit đã
+  duyệt (khi đó đăng ký tên mới).
+- Đổi nhánh đóng cuộc hỏi-đáp đang mở. Nó còn đang trả lời, hay vừa nhận câu hỏi chưa tới một phút, thì lượt đổi bị từ
+  chối và phải duyệt lại.
+- Checkout cũ sang `gateway/registry/retired/`, không bị xoá, Linh dọn tay. Hỏng giữa chừng thì trở lại như cũ. Máy tắt
+  giữa chừng thì workspace là `unavailable`; cách sửa: mục cùng tên trong `README.md`.
 
 ### Duyệt kế hoạch: nút Telegram hoặc ở terminal
 
-Gateway có mười ba công cụ và không công cụ nào duyệt được kế hoạch. `start_workflow` trả `approval_required` kèm
+Gateway có mười lăm công cụ và không công cụ nào duyệt được kế hoạch. `start_workflow` trả `approval_required` kèm
 `plan_ref` và `plan` (workspace, commit gốc, mục tiêu và tiêu chí nguyên văn, model và mức của hai vai, số vòng, số
 phút dài nhất); ChatGPT trình cho Linh. Linh duyệt bằng một trong hai đường dưới đây, rồi bảo ChatGPT gọi lại
 `start_workflow` với đúng tham số cũ.

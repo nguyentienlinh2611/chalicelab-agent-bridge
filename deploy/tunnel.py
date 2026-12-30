@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Hộp chạy tunnel-client của OpenAI: đường để ChatGPT.com gọi vào MỘT máy chủ MCP.
 
-    tunnel.py up gateway      gateway 13 công cụ sau tunnel (tiền cảnh; Ctrl-C hoặc `down` để tắt), cùng approver
+    tunnel.py up gateway      gateway 15 công cụ sau tunnel (tiền cảnh; Ctrl-C hoặc `down` để tắt), cùng approver
                               (nút Duyệt/Từ chối trên Telegram) nếu đã ghi danh Telegram
     tunnel.py up probe        máy chủ thử hai công cụ sau tunnel (cổng 5), không chạm tới CAO
     tunnel.py run -- CMD...   chạy một lệnh trong hộp giống hệt nhưng KHÔNG có mã tunnel và khoá (để đo ranh giới)
@@ -15,7 +15,7 @@ Ranh giới mà hộp ép (hộp riêng, không chung gì với hộp CAO ở bo
   - tệp: /usr, tệp chạy tunnel-client, mã của repo này (chỉ đọc); ghi được đúng STATE/tunnel.
     Không có HOME thật, ~/.ssh, ~/.config, tệp bí mật, hay STATE/run (socket của CAO).
   - gateway chạy NGOÀI hộp này (nó cần socket của CAO); tunnel-client chỉ thấy tệp socket MCP của gateway,
-    tức chỉ nói được MCP với 13 công cụ.
+    tức chỉ nói được MCP với 15 công cụ.
   - máy chủ không ghi gì vào STATE/tunnel (thư mục hộp ghi được): socket, nhật ký của gateway và tệp pid
     nằm ở STATE/run, nơi hộp không thấy. Tệp trong STATE/tunnel do tunnel-client viết: đừng tin nội dung.
   - kênh: chỉ `main`. Harpoon (máy khách HTTP mà tunnel-client có thể mở tới địa chỉ nội bộ) và việc dò

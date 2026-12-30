@@ -1,4 +1,4 @@
-"""Gateway: mặt công cụ đúng 13 cái, không có đường duyệt hay chạy lệnh, và đọc repo không chạm tới máy chủ."""
+"""Gateway: mặt công cụ đúng 15 cái, không có đường duyệt hay chạy lệnh, và đọc repo không chạm tới máy chủ."""
 import asyncio
 import contextlib
 import fcntl
@@ -27,7 +27,8 @@ SRC = str(Path(__file__).parents[1] / "src")
 TOOLS = {"list_workspaces": True, "ask_agent": False, "start_workflow": False, "get_workflow_status": True,
          "get_workflow_result": True, "get_agent_conversation": True, "send_agent_message": False,
          "cancel_workflow": False, "get_git_diff": True, "read_workspace_file": True,
-         "get_execution_evidence": True, "register_workspace": False, "get_workspace_status": True}  # tên → chỉ đọc?
+         "get_execution_evidence": True, "register_workspace": False, "get_workspace_status": True,
+         "disable_workspace": False, "update_workspace": False}  # tên → chỉ đọc?
 PLAN_ID = "plan-v2:" + "ab" * 32
 
 
@@ -123,7 +124,7 @@ def waiting(ref):
 
 
 def test_tool_surface_over_stdio(tmp_path):
-    """Qua MCP thật: đúng 13 công cụ, nhãn chỉ-đọc đúng, và không có STATE thì không lộ workspace nào."""
+    """Qua MCP thật: đúng 15 công cụ, nhãn chỉ-đọc đúng, và không có STATE thì không lộ workspace nào."""
     server = StdioServerParameters(command=sys.executable, args=["-m", "agent_bridge.gateway"],
                                    env={"PYTHONPATH": SRC, "BRIDGE_STATE": str(tmp_path)})
 
@@ -137,7 +138,7 @@ def test_tool_surface_over_stdio(tmp_path):
     assert {t.name for t in tools if t.annotations.destructive_hint} == {"cancel_workflow"}
     forbidden = ("shell", "command", "profile", "install", "terminal", "push", "merge")
     assert not [t.name for t in tools if any(w in t.name for w in forbidden)]
-    assert len(tools) == 13 and not [t.name for t in tools if "approve" in t.name]
+    assert len(tools) == 15 and not [t.name for t in tools if "approve" in t.name]
     assert not listed.is_error and "poc1" not in str(listed.content)
     assert denied.is_error and "unknown workspace" in denied.content[0].text
     line = json.loads((tmp_path / "gateway" / "audit.log").read_text().splitlines()[-1])
@@ -934,9 +935,9 @@ def audit():
     return [json.loads(row) for row in gateway.AUDIT.read_text().splitlines()]
 
 
-def test_tools_are_thirteen_without_approve_plan():
+def test_tools_are_fifteen_without_approve_plan():
     names = [t.name for t in asyncio.run(gateway.mcp.list_tools())]
-    assert len(names) == 13 and "approve_plan" not in names
+    assert len(names) == 15 and "approve_plan" not in names
 
 
 def test_approval_required_reply_has_plan_key(state, clock):
@@ -5920,7 +5921,7 @@ def test_finish_prints_the_merge_line(merge_run, capsys):
 def test_tool_surface_unchanged():
     """Không công cụ nào thêm vì nút Gộp, và ChatGPT được dặn rằng mức `merge` không cho run gộp."""
     names = re.findall(r"^@tool\(.*\)\ndef (\w+)", Path(gateway.__file__).read_text(), re.M)
-    assert sorted(names) == sorted(TOOLS) and len(names) == 13
+    assert sorted(names) == sorted(TOOLS) and len(names) == 15
     doc = " ".join(gateway.start_workflow.__doc__.split())
     assert "merge each pull request with a button in Telegram" in doc
     assert "Merging is never part of a run, at any level: the user merges." in doc

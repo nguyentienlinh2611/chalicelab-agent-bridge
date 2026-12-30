@@ -91,14 +91,14 @@ chức của tunnel, hoặc thêm một dòng `org-...` vào tệp (đường n�
 
 ```bash
 python3 deploy/tunnel.py up probe   # máy chủ thử hai công cụ (cổng 5 đã đo bằng chế độ này)
-python3 deploy/tunnel.py up gateway # gateway 13 công cụ sau tunnel, cùng approver nếu đã ghi danh Telegram (cần Linh duyệt, cần hộp CAO đang chạy)
+python3 deploy/tunnel.py up gateway # gateway 15 công cụ sau tunnel, cùng approver nếu đã ghi danh Telegram (cần Linh duyệt, cần hộp CAO đang chạy)
 python3 deploy/tunnel.py down       # nhật ký của tunnel-client ở ~/.local/share/chalicelab-agent-bridge/tunnel/
 ```
 
 Ở chế độ gateway, `tunnel.py` chạy gateway **ngoài** hộp tunnel (`python -m agent_bridge.gateway serve`,
 nghe MCP qua HTTP trên unix socket quyền 600 `run/gateway.sock`, nhật ký `run/gateway.log`) rồi cho
 `tunnel-client` nối vào socket đó bằng `--mcp.server-url "channel=main,url=http://gateway/mcp,unix-socket=…"`.
-Binary của bên thứ ba vì vậy chỉ nói được MCP với 13 công cụ; nó không thấy socket của CAO. Đo cục bộ
+Binary của bên thứ ba vì vậy chỉ nói được MCP với 15 công cụ; nó không thấy socket của CAO. Đo cục bộ
 08/12: từ trong hộp tunnel (không khoá, không nối OpenAI) `curl` qua socket gọi được `tools/list` (11 công
 cụ) và `list_workspaces`; Host khác `gateway` bị 421, có `Origin` lạ bị 403. Đo 09/12 khi chạy `up gateway` (Linh duyệt): `tunnel-client` 0.0.22 nhận cờ `unix-socket=`, nhật ký ghi
 `mcp session initialized … server_name=chalicelab-agent-bridge`, và `/health?details=true` báo `control-plane`
@@ -243,7 +243,8 @@ role assignment to propagate."
 ## Sau khi gateway khởi động lại
 
 - **Làm mới kết nối trên ChatGPT sau mỗi lần gateway khởi động lại với danh sách công cụ đổi.** Bản có
-  đăng ký workspace thêm hai công cụ (`register_workspace`, `get_workspace_status`), thành mười ba. Từ 12/12/2026
+  đăng ký workspace thêm hai công cụ (`register_workspace`, `get_workspace_status`), thành mười ba; bản có tắt và sửa workspace thêm
+  `disable_workspace` và `update_workspace`, thành mười lăm. Từ 12/12/2026
   gateway có mười một công cụ: `approve_plan`, công cụ duyệt bằng mã sáu số của bản đầu chặng 1, bị bỏ vì ngày
   11/12/2026 ChatGPT từ chối chuyển mã. ChatGPT có thể giữ danh sách công cụ đã đọc lúc kết nối; chưa làm mới thì nó
   có thể vẫn thấy công cụ cũ hoặc gọi theo lược đồ cũ (chưa đo cách ChatGPT xử lý). Gateway chạy không giữ phiên
