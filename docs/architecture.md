@@ -242,11 +242,12 @@ Luật của lớp này:
   khoá hỏi-đáp từ phép kiểm sẵn sàng tới lúc gửi câu hỏi, kiểm lại trước khi tạo phiên và trước khi gửi, và đóng phiên vừa
   tạo nếu bị từ chối. `send_agent_message` cũng giữ khoá đó từ lúc xem phiên còn mở tới lúc gửi, nên không câu nào lọt
   giữa lúc `update_workspace` xem phiên có rảnh và lúc đóng nó. CAO còn báo trạng thái của lượt trước sau khi nhận câu
-  hỏi, bao lâu cũng vậy, nên phiên chỉ bị đóng khi trạng thái rảnh có được SAU lần gửi gần nhất: `status_generation` của
-  terminal lớn hơn `dispatch_boundary` CAO trả cho lần gửi ấy (ghi ở `asks/sent`). Lần gửi không có mốc (lời gọi hỏng
-  giữa chừng) thì không đóng; gửi tiếp một câu hay mở cuộc hỏi-đáp mới là lối ra. Đổi nhánh: clone vào `staging/` ngoài khoá; trong khoá thì ghi `updating`, chuyển checkout cũ sang
-  `retired/`, chuyển bản mới vào, ghi mục cuối (mã mới, nên `restart_required`). Hỏng ở đâu cũng trở lại bằng đổi tên;
-  máy tắt giữa chừng thì `updating` giữ mục ở `unavailable`.
+  hỏi, bao lâu cũng vậy, nên phiên chỉ bị đóng khi trạng thái `completed` có được SAU lần gửi gần nhất:
+  `status_generation` của terminal lớn hơn `dispatch_boundary` CAO trả cho lần gửi ấy (ghi ở `asks/sent`). Lần gửi không
+  có mốc (lời gọi hỏng giữa chừng) thì không đóng; gửi tiếp một câu hay mở cuộc hỏi-đáp mới là lối ra. Đổi nhánh: clone
+  vào `staging/` ngoài khoá; trong khoá thì ghi `updating`, chuyển checkout cũ sang `retired/`, chuyển bản mới vào, ghi
+  mục cuối (mã mới, nên `restart_required`). Hỏng ở đâu cũng trở lại bằng đổi tên; máy tắt giữa chừng thì `updating` giữ
+  mục ở `unavailable`.
 - **Duyệt là việc của người, bằng nút Telegram hoặc ở máy.** Khi CAO đòi duyệt, `start_workflow` trả
   `approval_required` kèm `plan_ref` và `plan`, và ghi input (cùng nonce và mã kế hoạch của CAO) vào
   `gateway/pending/`, nơi hộp không thấy. Hai đường, cùng một hàm (`approve_ref`, `deny_ref` trong `gateway.py`),

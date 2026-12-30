@@ -1239,7 +1239,7 @@ def _ask_sent() -> tuple[object, object] | None:
 
 def _close_asks() -> None:
     """Đóng cuộc hỏi-đáp đang mở trước khi checkout nó đọc bị chuyển đi. Chỉ đóng phiên CHẮC CHẮN đã trả lời xong: CAO báo
-    rảnh, và nếu câu gần nhất gửi vào chính terminal ấy thì trạng thái rảnh phải có được sau lần gửi. Còn lại là Refused,
+    rảnh, và nếu câu gần nhất gửi vào chính terminal ấy thì phải là `completed` có được sau lần gửi. Còn lại là Refused,
     bao lâu cũng vậy; lối ra là gửi tiếp một câu (có mốc mới) hay `ask_agent` (đóng phiên cũ). Gọi trong `_ask_turn`:
     không câu hỏi nào tới giữa lúc xem và lúc đóng."""
     last = _ask_sent()
@@ -1248,11 +1248,14 @@ def _close_asks() -> None:
             continue
         for listed in cao.call("GET", f"/sessions/{session}/terminals"):
             t = cao.call("GET", f"/terminals/{listed['id']}")   # trạng thái và thế hệ của nó là một cặp; danh sách không kèm thế hệ
-            done = t.get("status") in ("idle", "completed")
+            status = t.get("status")
+            done = status in ("idle", "completed")
             # ask_agent đóng mọi phiên cũ trước khi mở phiên mới, nên terminal khác terminal của dấu chưa nhận câu nào
             if done and last is not None and last[0] in (None, t.get("id")):
+                # `idle` có sau lần gửi vẫn chưa nói gì: CAO báo nó cả khi câu hỏi đã hiện mà chưa có chữ trả lời nào
+                # (providers/codex.py; utils/terminal.py: "IDLE is ambiguous"). Chỉ `completed` là lượt đã xong.
                 earned = t.get("status_generation")
-                done = type(last[1]) is int and type(earned) is int and earned > last[1]
+                done = status == "completed" and type(last[1]) is int and type(earned) is int and earned > last[1]
             if not done:
                 raise Refused("an ask_agent conversation is still being answered, or its last message is not confirmed "
                               "as answered; call again when it has finished. If that never comes, send it a follow-up "

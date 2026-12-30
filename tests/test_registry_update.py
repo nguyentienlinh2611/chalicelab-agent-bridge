@@ -575,13 +575,13 @@ def asking(reg, hook):
     return live
 
 
-def answered(reg, live):
+def answered(reg, live, status="completed"):
     """Lượt vừa gửi đã in câu trả lời: CAO đóng dấu lại trạng thái ở một thế hệ sau mốc của lần gửi."""
     gen = reg.state.fake.gen
     gen["output"] += 4
     gen["status"] = gen["output"]
     for name in live:
-        live[name] = "completed"
+        live[name] = status
 
 
 @pytest.mark.parametrize("at, opened", [(("GET", "/sessions"), 0), (("DELETE", "/sessions/cao-ask-old"), 0),
@@ -756,6 +756,19 @@ def test_a_message_that_may_have_arrived_keeps_the_conversation_until_a_later_on
     refused_as_unanswered(live)
     lost.clear()
     follow_up()
+    refused_as_unanswered(live)
+    answered(reg, live)
+    tapped(ref="feat/x")
+    assert update(ref="feat/x")["status"] == "updated" and live == {}
+
+
+def test_an_idle_status_earned_after_the_last_message_does_not_prove_an_answer(reg, sent):
+    """CAO báo `idle` cả cho một câu hỏi đã hiện trên màn hình mà chưa có chữ trả lời nào (và cho một lượt kết thúc bằng
+    ô lỗi). Với terminal vừa nhận câu hỏi, chỉ `completed` có sau lần gửi mới là đã trả lời xong."""
+    made(), feature(reg)
+    live = asking(reg, lambda m, p: None)
+    follow_up()
+    answered(reg, live, "idle")
     refused_as_unanswered(live)
     answered(reg, live)
     tapped(ref="feat/x")
