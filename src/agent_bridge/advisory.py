@@ -6,7 +6,9 @@ Ranh giới là một lượt ĐÃ KẾT THÚC. Không có gì được gõ vào
 
 Thứ tự ghi, với lượt hỏi ở `implement-N` (mọi thứ dưới PRIVATE/<chuỗi>.d, hộp không thấy, `finalize.clean` tự xoá):
 1. phiên `implement-N` hết, cổng CHỨNG MINH được nhóm tiến trình đã chết và cgroup trống → `record_settled` ghi biên nhận.
-   Không chứng minh được (kể cả khi việc quét bị bỏ qua) thì không có biên nhận, và mọi bước sau từ chối;
+   Không chứng minh được (kể cả khi việc quét bị bỏ qua) thì không có biên nhận, và mọi bước sau từ chối. Luật này áp
+   cho mọi phiên của run (`pending`): thiếu biên nhận hay lượt hỏi còn dở thì cổng cũng từ chối `snapshot` và `check`, và
+   `finish` báo `writer_settled: false`, nên không lượt soát cuối hay kết quả `approved` nào đứng trên phiên đó;
 2. `ask`: worktree sạch → `qr.create`, `qr.ask` → `cp.create` với đúng hai bước [`advice-N` đọc, `implement-(N+1)` ghi], gốc
    là vân tay vừa hỏi → `qr.settle` → `cp.begin(advice-N)`;
 3. `advise`: `cp.complete(advice-N)` (worktree phải y nguyên) → `qr.advise`; trả lại bản đọc từ đĩa;
@@ -36,6 +38,7 @@ EXECUTOR, REVIEWER, SOURCE = "executor", "reviewer", "exec-gate"    # vai do c�
 GENERATION = 1                      # checkpoint của lượt hỏi không bao giờ bị ngắt
 RECEIPT_MAX = 4096
 _STEP = re.compile(r"implement-([1-9])")
+_CLAIMED = re.compile(r"step-(.+)\.claimed")     # dấu bước của cổng (`hostexec._claim_step`)
 _RECEIPT = {"version": lambda v: type(v) is int and v == 1, "chain": cp._name, "run_id": cp._name, "step": cp._name,
             "attempt_id": cp._name, "role": lambda v: v == EXECUTOR, "group": lambda v: v == "gone",
             "cgroup": lambda v: v == "empty"}
@@ -225,9 +228,27 @@ def advise(priv: Path, entry: dict, step: object, text: object) -> dict:
 
 # --- phiên người làm nối tiếp ---------------------------------------------------------------------------------------
 
-def pending(priv: Path, entry: dict, step: str) -> dict | None:
-    """Chỉ đọc, trước khi cổng đặt dấu bước. None: chuỗi không có lượt hỏi nào còn dở. Có thì phiên `step` phải đúng là
-    `implement-(N+1)` của cùng run và đã có câu trả lời; mọi phiên khác bị từ chối."""
+def _all_settled(priv: Path, entry: dict) -> None:
+    """Mọi phiên đã có dấu bước của run được duyệt với `advice` phải có biên nhận; thiếu một (không chứng minh được phiên
+    đã dừng, ghi biên nhận hỏng, cổng chết giữa phiên) thì có thể còn người đang ghi worktree."""
+    if not enabled(entry):
+        return
+    try:
+        names = os.listdir(_root(priv, entry))
+    except FileNotFoundError:           # chưa phiên nào chạy
+        return
+    except OSError:
+        raise AdviceError("not_settled") from None
+    for m in filter(None, map(_CLAIMED.fullmatch, names)):
+        _settled(priv, entry, m[1])
+
+
+def pending(priv: Path, entry: dict, step: str = "") -> dict | None:
+    """Chỉ đọc; cổng gọi trong khoá chuỗi trước mỗi phiên người làm (trước khi đặt dấu bước), `snapshot` và `check`, và
+    trước `finish`. Từ chối khi một phiên trước chưa được chứng minh là đã dừng. None: chuỗi không có lượt hỏi nào còn dở.
+    Có thì phiên `step` phải đúng là `implement-(N+1)` của cùng run và đã có câu trả lời; mọi phiên và mọi việc khác
+    (`step` rỗng) bị từ chối."""
+    _all_settled(priv, entry)
     root, chain = _root(priv, entry), entry["chain"]
     if not os.path.lexists(root / chain):
         return None

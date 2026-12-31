@@ -241,7 +241,7 @@ qua, và bước không vào `log`. Lượt soát cuối trên đúng đầu nh�
 | `ask` | sổ hỏi đáp `create`, `ask`; checkpoint `create` với hai bước `advice-N` (đọc), `implement-(N+1)` (ghi), `generation` 1; `settle`; `begin(advice-N)` | gọi lại y hệt đi tiếp và trả cùng biên nhận |
 | `advise` | `complete(advice-N)` (worktree phải y nguyên), rồi `advise` | như trên; chữ khác thì từ chối |
 | `implement-(N+1)` bắt đầu | dấu bước; `consume`; `begin(implement-(N+1))` | bước không chạy lần hai; chuỗi dừng ở đó |
-| `implement-(N+1)` hết | biên nhận, rồi `complete` | bước còn `started`: mọi phiên người làm sau của chuỗi bị từ chối |
+| `implement-(N+1)` hết | biên nhận, rồi `complete` | thiếu biên nhận hay bước còn `started`: mọi phiên người làm sau, `snapshot` và `check` bị từ chối |
 
 `implement-N` không phải một bước của checkpoint: nó xong trước khi checkpoint mở, và biên nhận là bằng chứng của nó. Vì
 vậy không cần `interrupt`, `generation` không tăng, và không có chấp thuận nào phải dựng lên. Hai chỗ của AB-QA1 được nới,
@@ -258,6 +258,13 @@ chỉ cho `AGENT_ADVICE`: `settle` nhận `generation` bằng lúc hỏi khi vâ
   không phải đầu nhánh, câu trả lời không có đoạn `ADVICE:`, có bí mật hay sổ hỏng: run dừng ở `escalated:advice_parked`,
   không chạy lệnh kiểm, giữ worktree và commit. Chưa nối tiếp được run đó (thuộc QA2B); tạo run mới. Bước người soát hết
   hạn vẫn là `escalated:step_timeout`: câu hỏi nằm trong sổ, không gửi thẳng cho phiên nào.
+- **Không soát, không kiểm, không duyệt trên một phiên chưa chắc đã dừng.** Áp cho mọi phiên của run `advice`, có hỏi hay
+  không. Phiên đã có dấu bước mà không có biên nhận (việc quét bị bỏ qua, nhóm còn sống, ghi hỏng, cổng chết giữa phiên),
+  hay checkpoint còn dở, thì `advisory.pending` làm cổng từ chối `claude`, `snapshot` và `check`. Kịch bản dừng ở
+  `escalated:advice_parked` mà không gọi người soát. Bằng chứng mất sau lượt soát cuối: `check` bị từ chối thì ra
+  `escalated:check_failed`; `finish` vẫn chốt, luôn giữ worktree và trả `writer_settled: false`, thì ra
+  `escalated:unverified`. `NEEDS_INPUT` của người làm không đổi, vì nó dừng run trước mọi việc này. Run không có
+  `advice` không có phép kiểm này.
 - **Người soát chỉ thấy commit.** Phần chưa commit không tới được bản để soát, nên worktree dở thì không hỏi.
 
 Giới hạn: cổng không biết lời khuyên có thật do Codex viết không, phần đó tin kịch bản trong hộp như mọi việc khác.

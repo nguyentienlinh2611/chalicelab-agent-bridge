@@ -117,7 +117,7 @@ a question), `escalated:unverified` (the reviewer approved, but the final state 
 `host` run has one more: `escalated:policy_conflict` (a criterion can only be met by something the run's delivery level
 forbids, such as a merge; the run cannot be continued, so rewrite the task and start a new one). A `host` workspace with
 `advice` on can also end in `escalated:advice_parked` (the one technical question could not be answered or continued
-safely; the commits are kept, start a new run).
+safely, or an executor session could not be proven to have ended; the commits are kept, start a new run).
 
 **Longest run:** a run whose worst case (rounds times step timeout, with the check command and overheads) could
 exceed 8,400 seconds is refused, and the refusal names the most rounds that fit. CAO kills a script at 8,700

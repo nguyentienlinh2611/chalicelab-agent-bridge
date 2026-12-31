@@ -71,7 +71,7 @@ def host(gate, monkeypatch):                                     # noqa: F811
 
     return SimpleNamespace(
         gate=gate, turn=turn, session=session, job=job, chain=chain, entry=lambda: runs.book_read(gateway.BOOK, RUN),
-        questions=lambda: qr.load(chain, RUN).doc, steps=lambda: cp.load(chain, RUN).doc)
+        monkeypatch=monkeypatch, questions=lambda: qr.load(chain, RUN).doc, steps=lambda: cp.load(chain, RUN).doc)
 
 
 @pytest.fixture
@@ -253,11 +253,75 @@ def test_a_skipped_or_unproven_sweep_is_never_a_settled_turn(flow, host, monkeyp
         real = hostexec._signal_group
         monkeypatch.setattr(hostexec, "_signal_group", lambda pid, sig: True if sig == 0 else real(pid, sig))
         monkeypatch.setattr(hostexec, "KILL_GRACE", 0.2)
+    r = flow({}, {})
+    assert r.ids == ["propose"] and not list(host.chain.glob("settled-*"))      # cả người soát cũng không được gọi
+    unproven_run(r, host, "not_settled")
+    assert [x["settled"] for x in host.gate.log_lines() if x["job"] == "claude"] == [False]
+
+
+def unproven_run(r, host, code: str) -> None:
+    """Một phiên không được chứng minh là đã dừng: không lượt soát, lệnh kiểm hay kết quả thành công nào sau nó."""
+    assert r.out["status"] == "escalated:advice_parked" and r.out["advice"]["state"] == "parked"
+    assert code in r.out["advice"]["error"], r.out["advice"]["error"]
+    assert "check" not in r.jobs and r.jobs[-1] == "finish" and r.out["kept_worktrees"] is True
+    assert host.gate.wt.is_dir() and all(e["verdict"] != "APPROVE" or e["step"] == "review-proposal" for e in r.out["log"])
+
+
+def break_settlement(monkeypatch, why: str, step: str) -> None:
+    """Hỏng đúng ở phiên `step`: không quét được, nhóm còn sống, hay một trong hai lần ghi hỏng (đĩa đầy)."""
+    if why in ("sweep-skipped", "group-alive"):
+        name = {"sweep-skipped": "_sweep_cgroup", "group-alive": "_group_gone"}[why]
+        real, relay, at = getattr(hostexec, name), hostexec._claim_step, {}
+        monkeypatch.setattr(hostexec, "_claim_step", lambda run, s, e: (at.update(step=s), relay(run, s, e))[1])
+        monkeypatch.setattr(hostexec, name, lambda *a: real(*a) and at.get("step") != step)
+        return
+    real, target = cp._replace, {"receipt-write": f"settled-{step}.json", "checkpoint-write": "ledger.json"}[why]
+
+    def full(fd, name, data):
+        if name == target and (why == "receipt-write" or any(
+                (a["step"], a["status"]) == (step, "completed") for a in json.loads(data).get("attempts", []))):
+            raise OSError(28, "No space left on device")
+        real(fd, name, data)
+    monkeypatch.setattr(cp, "_replace", full)
+
+
+@pytest.mark.parametrize("why, code", [("sweep-skipped", "not_settled"), ("group-alive", "not_settled"),
+                                       ("receipt-write", "not_settled"), ("checkpoint-write", "advice_open")])
+def test_an_unproven_continuation_is_never_reviewed_checked_or_approved(flow, host, monkeypatch, why, code):
+    """Người soát sẽ APPROVE và lệnh kiểm sẽ qua, nhưng `implement-2` không được chứng minh là đã dừng."""
+    break_settlement(monkeypatch, why, "implement-2")
+    r = flow({"implement-1": ASKED, "advice-1": ADVISED}, {"implement-1": work("half"), "implement-2": work("rest")})
+    assert r.ids[2:] == ["implement-1", "advice-1", "implement-2"]
+    assert r.jobs == ["snapshot", "ask", "advise", "snapshot", "finish"]
+    unproven_run(r, host, code)
+    assert [a["status"] for a in host.steps()["attempts"]] == ["completed", "started"]
+    assert (r.out["advice"]["question"], r.out["advice"]["answer"], len(r.out["advice"]["receipts"])) == (Q, TIP, 2)
+    assert git(host.gate.wt, "log", "-1", "--format=%s") == "rest"          # commit đã làm còn nguyên
+
+
+def test_an_unproven_asking_turn_is_parked_and_keeps_its_commit(flow, host, monkeypatch):
+    break_settlement(monkeypatch, "sweep-skipped", "implement-1")
     r = flow({"implement-1": ASKED}, {"implement-1": work("half")})
     parked(r, "not_settled")
-    assert "advice-1" not in r.ids and not list(host.chain.glob("settled-*")) and not (host.chain / RUN).exists()
-    assert [x["settled"] for x in host.gate.log_lines() if x["job"] == "claude"] == [False, False]
-    assert git(host.gate.wt, "log", "-1", "--format=%s") == "half"          # commit của lượt hỏi còn nguyên
+    assert "advice-1" not in r.ids and not (host.chain / RUN).exists()
+    assert git(host.gate.wt, "log", "-1", "--format=%s") == "half"
+
+
+@pytest.mark.parametrize("lost", ["check", "finish"])
+def test_the_gate_checks_again_after_the_final_review(flow, host, lost):
+    """Bằng chứng mất sau khi người soát đã APPROVE: `check` rồi `finish` vẫn không cho run thành công."""
+    receipt = host.chain / "settled-implement-2.json"
+    says = {"implement-1": ASKED, "advice-1": ADVISED}
+    does = {"implement-1": work("half"), "implement-2": work("rest")}
+    if lost == "check":
+        does["review-2"] = receipt.unlink
+    else:
+        real = hostexec.check
+        host.monkeypatch.setattr(hostexec, "check", lambda *a: (real(*a), receipt.unlink())[0])
+    r = flow(says, does)
+    assert r.out["review_verdict"] == "APPROVE" and r.jobs[-2:] == ["check", "finish"]
+    assert r.out["status"] == {"check": "escalated:check_failed", "finish": "escalated:unverified"}[lost]
+    assert r.out["kept_worktrees"] is True
 
 
 def test_a_dirty_worktree_is_parked_before_anyone_is_asked(flow, host):
@@ -355,7 +419,7 @@ def test_the_next_session_needs_the_stored_answer_and_the_same_tree(asked):
     assert asked.session("implement-2", work("rest"))["error"].endswith("(snapshot_changed)")
     late.unlink()
     r = asked.session("implement-2", work("rest"))               # dấu bước đã đặt: không bao giờ chạy lại
-    assert r["error"] == "this step already had an executor session"
+    assert r["error"].endswith("(not_settled)")
     assert git(asked.gate.wt, "log", "-1", "--format=%s") == "half"
 
 
@@ -366,7 +430,9 @@ def test_an_unproven_continuation_blocks_every_later_session(asked, monkeypatch)
     assert asked.session("implement-2", work("rest"))["ok"]
     monkeypatch.setattr(hostexec, "_GATE", True)
     assert [a["status"] for a in asked.steps()["attempts"]] == ["completed", "started"]
-    assert asked.session("implement-3", work("more"))["error"].endswith("(advice_open)")
+    assert asked.session("implement-3", work("more"))["error"].endswith("(not_settled)")
+    for job, kw in (("snapshot", {}), ("check", {"repo": REPO})):           # cổng tự từ chối, không dựa vào kịch bản
+        assert asked.job(job, **kw)["error"] == "the advice turn was refused (not_settled)"
     for job, kw in (("ask", {"question": Q}), ("advise", {"text": TIP})):
         assert asked.job(job, **kw)["error"].endswith("(stale)")
 

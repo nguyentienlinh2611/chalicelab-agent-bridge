@@ -638,10 +638,20 @@ def finish_args(header: dict) -> tuple[bool | None, bool]:
 def finish(entry: dict, keep: bool | None, now: float | None = None, question: bool = False) -> dict:
     """`finalize.finalize` của run, trả bảng rút gọn như ra ChatGPT (`gateway._host_final`: không đường dẫn bản ghi
     phiên, tệp ghi nhớ chỉ còn số, khoá cấu hình chỉ còn tên đã lọc), vì trả lời này vào ~/results và tới người soát.
-    Bảng đủ nằm trong sổ cho `finish` ở máy. Gọi KHÔNG giữ khoá chuỗi (xem docstring module)."""
-    return gateway._host_final(finalize.finalize(gateway.BOOK, entry["run_id"], keep_worktrees=keep,
-                                                 now=time.time() if now is None else now,
-                                                 result_of=gateway._result_file, question=question))
+    Bảng đủ nằm trong sổ cho `finish` ở máy. Gọi KHÔNG giữ khoá chuỗi (xem docstring module).
+
+    Run được duyệt với `advice` có thêm `writer_settled`: sai khi một phiên chưa được chứng minh là đã dừng (hay lượt hỏi
+    còn dở). Khi đó vẫn chốt, luôn giữ worktree, và kịch bản không được coi run là `approved`."""
+    settled = True
+    if advisory.enabled(entry):
+        try:
+            _advice(lambda: advisory.pending(PRIVATE, entry))
+        except Refused:
+            settled, keep = False, True
+    final = gateway._host_final(finalize.finalize(gateway.BOOK, entry["run_id"], keep_worktrees=keep,
+                                                  now=time.time() if now is None else now,
+                                                  result_of=gateway._result_file, question=question))
+    return final | ({"writer_settled": settled} if advisory.enabled(entry) else {})
 
 
 def _size(v: object) -> bool:
@@ -983,8 +993,9 @@ def run_claude(conn: socket.socket, header: dict, entry: dict, *, now: Callable[
     ghi dòng sổ sớm khi quét lâu). `info` nhận các trường cho sổ của cổng.
 
     Chỉ khi run được duyệt với `advice`: phiên kết thúc mà cả hai điều đó được CHỨNG MINH thì có biên nhận
-    (`advisory.record_settled`), ghi trước khi nhả khoá; `settled` trong sổ cổng nói có hay không. Chuỗi đang có lượt hỏi
-    dở thì chỉ nhận đúng phiên nối tiếp của nó."""
+    (`advisory.record_settled`), ghi trước khi nhả khoá; `settled` trong sổ cổng nói có hay không. Không có thì mã thoát
+    của phiên vẫn như thường (khung `X` đã gửi), nhưng `advisory.pending` chặn mọi phiên, `snapshot` và `check` sau nó. Chuỗi
+    đang có lượt hỏi dở thì chỉ nhận đúng phiên nối tiếp của nó."""
     argv, rows, cols, term = header.get("argv"), header.get("rows"), header.get("cols"), header.get("term")
     if not (isinstance(argv, list) and all(isinstance(a, str) for a in argv) and _size(rows) and _size(cols)
             and (term is None or isinstance(term, str))):
@@ -1030,7 +1041,7 @@ def run_claude(conn: socket.socket, header: dict, entry: dict, *, now: Callable[
         if advisory.enabled(entry):
             info["settled"] = False
             if swept and _group_gone(session.get("pid")):
-                try:                    # hỏng thì chỉ lượt hỏi mất đường đi tiếp; phiên này vẫn kết thúc như thường
+                try:                    # hỏng thì trên đĩa không có bằng chứng, và `advisory.pending` chặn mọi việc sau
                     proof = advisory.record_settled(PRIVATE, entry, step, attempt)
                     if owner:
                         advisory.complete(PRIVATE, entry, owner, proof)
@@ -1111,13 +1122,17 @@ def _with_chain(entry: dict, job: str, now: Callable[[], float], work: Callable[
                 late: Callable[[int | None], None]) -> dict:
     """`work(dòng sổ đọc lại)` trong khoá chuỗi; không giành được trong `CLAIM_WAIT` thì từ chối. Như phiên người làm,
     khoá chỉ nhả khi cgroup của unit chỉ còn cổng (`_sweep_cgroup`): con tự tách phiên của lệnh kiểm sống qua killpg.
-    `work` tự gửi câu trả lời, nên client không chờ việc quét."""
+    `work` tự gửi câu trả lời, nên client không chờ việc quét. `snapshot` và `check` chỉ chạy khi mọi phiên trước đó của
+    run `advice` được chứng minh là đã dừng (`ask`, `advise` tự kiểm phần của chúng)."""
     with finalize.chain_lock(entry["chain"], CLAIM_WAIT) as got:
         if not got:
             raise Refused("an executor session of this run is still running")
         reply = None
         try:
-            reply = work(authorise(entry["run_id"], job, now()))
+            entry = authorise(entry["run_id"], job, now())
+            if job in ("snapshot", "check"):
+                _advice(lambda: advisory.pending(PRIVATE, entry))
+            reply = work(entry)
         finally:
             _sweep_cgroup(info, lambda: late(reply.get("exit_code", 0) if reply is not None else None))
         return reply

@@ -20,7 +20,8 @@ Lượt hỏi kỹ thuật (AB-QA2A, chỉ `host`, chỉ khi input `advice` là 
 bằng đoạn TECH_QUESTION, tối đa một lần mỗi chuỗi. Khi phiên đó đã dừng thật, cổng ghi câu hỏi (`ask`) và xuất bản để soát;
 bước `advice-N` (hồ sơ và model của người soát) trả đoạn ADVICE, cổng lưu nó (`advise`), và `implement-(N+1)` nhận bản đã
 lưu. Bước đó thay chỗ `review-N`, không bao giờ được đọc như VERDICT, và lượt soát cuối cùng lệnh kiểm vẫn bắt buộc. Không
-chứng minh được là an toàn thì run dừng ở `escalated:advice_parked`; câu hỏi thuộc người vận hành thì dừng ở `needs_input`.
+chứng minh được là an toàn, kể cả khi một phiên người làm bất kỳ của run chưa chắc đã dừng, thì run dừng ở
+`escalated:advice_parked`; câu hỏi thuộc người vận hành thì dừng ở `needs_input`.
 
 Kịch bản này chạy NGOÀI lớp Landlock của agent (nó phải ghi được ~/results). Vì vậy mọi lệnh nó chạy trên
 repo đều bị giới hạn riêng: repo do executor viết, lệnh kiểm chạy mã của executor, và cấu hình git của repo
@@ -116,6 +117,7 @@ GATE_JOB_SECONDS = 60       # = options.GATE_JOB_SECONDS: snapshot, finish, ask 
 CHECK_EXTRA = 45
 CHECK_TIMEOUT_MAX = 1800    # = options.CHECK_TIMEOUT_MAX
 LIST_MAX = 200          # = rundir.LIST_MAX: cổng gửi tối đa chừng này tên mỗi danh sách, không nói có cắt không
+ADVICE_REFUSED = "the advice turn was refused"  # = đầu câu từ chối của hostexec._advice
 KEPT_RUNNING = "executor still running"     # = finalize.KEPT_RUNNING: khoá chuỗi chưa nhả, đầu nhánh có thể còn đổi
 GATE_REPLY_MAX = 8 << 20    # byte tối đa của dòng trả lời
 CHECK_KEYS = ("exit_code", "output", "seconds", "timed_out", "ended", "head_before", "head_after")  # = hostexec.check
@@ -975,7 +977,18 @@ def host_main(i: dict) -> None:
             raise Halt("escalated:advice_parked") from None
 
     def snapshot(at: str) -> tuple[dict, str]:
-        return review_table(gate("snapshot", GATE_JOB_SECONDS, step=at).get("repos"))
+        """Bản để soát. Run `advice` mà cổng từ chối vì một phiên người làm chưa được chứng minh là đã dừng: dừng ở
+        advice_parked, không gọi người soát."""
+        try:
+            rows = gate("snapshot", GATE_JOB_SECONDS, step=at).get("repos")
+        except RuntimeError as e:
+            if not h["advice"] or not str(e).startswith(ADVICE_REFUSED):
+                raise
+            for k, v in (("asked_at_step", None), ("question", None), ("answer", None), ("receipts", [])):
+                advice.setdefault(k, v)
+            advice.update(state="parked", error=normalise(str(e), 300))
+            raise Halt("escalated:advice_parked") from None
+        return review_table(rows)
 
     def review_table(rows: object) -> tuple[dict, str]:
         heads, table = {}, []
@@ -1094,7 +1107,9 @@ def host_main(i: dict) -> None:
     rows = {n: frepos.get(n) if isinstance(frepos.get(n), dict) else {} for n in repos}
     # Đầu nhánh lúc chốt chỉ đáng tin khi finish trả bảng đủ mọi repo, đúng gốc, và khoá chuỗi đã nhả (không còn tiến
     # trình nào của người làm commit được sau khi bảng được đọc).
+    # Run `advice`: cổng cũng phải nói mọi phiên người làm được chứng minh là đã dừng.
     verified = (finish_error is None and final.get("kept_reason") != KEPT_RUNNING
+                and (not h["advice"] or final.get("writer_settled") is True)
                 and all(isinstance(frepos.get(n), dict) and frepos[n].get("base") == b for n, b in repos.items()))
     bad = [n for n in repos if states[n] not in CHECK_OK]
     if status == "approved" and bad:
