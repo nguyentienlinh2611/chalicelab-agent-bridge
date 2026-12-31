@@ -1,0 +1,54 @@
+exit=0 0.0s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-185022-6751/chalicelab-agent-bridge/src TMPDIR=/var/tmp/ab-qa2a-r2-2pk4x9_l timeout -k 5 20 git rev-parse HEAD
+5026d9760e13119df5f06a8779ccf6cc2f1596e7
+exit=0 0.0s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-185022-6751/chalicelab-agent-bridge/src TMPDIR=/var/tmp/ab-qa2a-r2-2pk4x9_l timeout -k 5 20 git status --porcelain
+exit=0 0.0s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-185022-6751/chalicelab-agent-bridge/src TMPDIR=/var/tmp/ab-qa2a-r2-2pk4x9_l timeout -k 5 20 git diff --check 4b2aaf13279c9407efa34116d683bfa2b6abd88a HEAD
+exit=0 0.0s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-185022-6751/chalicelab-agent-bridge/src TMPDIR=/var/tmp/ab-qa2a-r2-2pk4x9_l timeout -k 5 20 git merge-base --is-ancestor e3d5507f9eb730b2a63b4e9bb33866c2dddd6b2f HEAD
+exit=0 0.0s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-185022-6751/chalicelab-agent-bridge/src TMPDIR=/var/tmp/ab-qa2a-r2-2pk4x9_l timeout -k 5 20 git rev-list --reverse 4b2aaf13279c9407efa34116d683bfa2b6abd88a..e3d5507f9eb730b2a63b4e9bb33866c2dddd6b2f
+c9b75f3e764f288fefaab512a99c6a367b19f515
+3463d689719a5d915461526c5bf1266061c67746
+cb3419dca906b80051935884833621a000954d7b
+939e7856c334c97d41f407c516bbcf68f1cfc01d
+fe42f1985b051b0802132740a1beaad3a2d65f8c
+be1e55f7712f7c321a92ae1bb77e008501eb4616
+e3d5507f9eb730b2a63b4e9bb33866c2dddd6b2f
+exit=0 0.0s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-185022-6751/chalicelab-agent-bridge/src TMPDIR=/var/tmp/ab-qa2a-r2-2pk4x9_l timeout -k 5 20 git rev-parse 'e3d5507f9eb730b2a63b4e9bb33866c2dddd6b2f^{tree}'
+dbcbb47d193c6c26a3d24cbd04c4c6173f2c1536
+exit=0 8.7s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-185022-6751/chalicelab-agent-bridge/src TMPDIR=/var/tmp/ab-qa2a-r2-2pk4x9_l timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q --basetemp=/var/tmp/ab-qa2a-r2-2pk4x9_l/b0 tests/test_hostexec.py tests/test_advisory.py -k 'claim_that_is_not_durable or synced_before_the_writer or finalized_while_the_claim or crash_right_after_the_claim or lost_receipt_or_ledger'
+## new: 17 passed, 311 deselected in 8.09s
+exit=0 26.9s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-185022-6751/chalicelab-agent-bridge/src TMPDIR=/var/tmp/ab-qa2a-r2-2pk4x9_l timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q --basetemp=/var/tmp/ab-qa2a-r2-2pk4x9_l/b1 tests/test_hostexec.py tests/test_advisory.py -k 'capped_at_propose or prompt_cannot_be_read or holds_the_chain or rereads_the_book or builds_the_session or technical_question_is_answered or without_advice or never_became_durable or failure_that_passes or continuation_whose_receipt or durability_is_confirmed or replay_after_a_failure or every_file_and_every or no_writer_can_start or finish_proves_nothing'
+## kept: 30 passed, 298 deselected in 26.21s
+
+## guards removed one at a time (every run must fail)
+### no-sync: '            os.fsync(fd)\n        for parent' -> '            pass\n        for parent'
+exit=1 2.4s $ cd /var/tmp/ab-qa2a-r2-2pk4x9_l/m-no-sync && PYTHONPATH=/var/tmp/ab-qa2a-r2-2pk4x9_l/m-no-sync/src TMPDIR=/var/tmp/ab-qa2a-r2-2pk4x9_l timeout -k 5 30 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q --basetemp=/var/tmp/ab-qa2a-r2-2pk4x9_l/g-no-sync tests/test_hostexec.py -k 'claim_that_is_not_durable or synced_before_the_writer'
+8 failed, 237 deselected in 1.79s
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[file]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[run-dir]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[hostexec]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[run]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[state]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[renamed]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[mode]
+FAILED tests/test_hostexec.py::test_the_claim_and_every_directory_to_the_state_are_synced_before_the_writer
+### file-only: '        for fd in reversed(fds):\n' -> '        for fd in fds[-1:]:\n'
+exit=1 2.3s $ cd /var/tmp/ab-qa2a-r2-2pk4x9_l/m-file-only && PYTHONPATH=/var/tmp/ab-qa2a-r2-2pk4x9_l/m-file-only/src TMPDIR=/var/tmp/ab-qa2a-r2-2pk4x9_l timeout -k 5 30 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q --basetemp=/var/tmp/ab-qa2a-r2-2pk4x9_l/g-file-only tests/test_hostexec.py -k 'claim_that_is_not_durable or synced_before_the_writer'
+5 failed, 3 passed, 237 deselected in 1.69s
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[run-dir]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[hostexec]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[run]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[state]
+FAILED tests/test_hostexec.py::test_the_claim_and_every_directory_to_the_state_are_synced_before_the_writer
+### no-identity: '                raise OSError("claim path changed")' -> '                pass'
+exit=1 1.0s $ cd /var/tmp/ab-qa2a-r2-2pk4x9_l/m-no-identity && PYTHONPATH=/var/tmp/ab-qa2a-r2-2pk4x9_l/m-no-identity/src TMPDIR=/var/tmp/ab-qa2a-r2-2pk4x9_l timeout -k 5 30 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q --basetemp=/var/tmp/ab-qa2a-r2-2pk4x9_l/g-no-identity tests/test_hostexec.py -k renamed
+1 failed, 244 deselected in 0.38s
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[renamed]
+### no-privacy: '            raise OSError("claim is not a private regular file")' -> '            pass'
+exit=1 1.0s $ cd /var/tmp/ab-qa2a-r2-2pk4x9_l/m-no-privacy && PYTHONPATH=/var/tmp/ab-qa2a-r2-2pk4x9_l/m-no-privacy/src TMPDIR=/var/tmp/ab-qa2a-r2-2pk4x9_l timeout -k 5 30 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q --basetemp=/var/tmp/ab-qa2a-r2-2pk4x9_l/g-no-privacy tests/test_hostexec.py -k 'claim_that_is_not_durable and mode'
+1 failed, 244 deselected in 0.39s
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[mode]
+### no-reread: '        entry = authorise(run_id, "claude", now())      # fsync' -> '        pass      # fsync'
+exit=1 1.0s $ cd /var/tmp/ab-qa2a-r2-2pk4x9_l/m-no-reread && PYTHONPATH=/var/tmp/ab-qa2a-r2-2pk4x9_l/m-no-reread/src TMPDIR=/var/tmp/ab-qa2a-r2-2pk4x9_l timeout -k 5 30 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q --basetemp=/var/tmp/ab-qa2a-r2-2pk4x9_l/g-no-reread tests/test_hostexec.py -k finalized_while_the_claim
+1 failed, 244 deselected in 0.39s
+FAILED tests/test_hostexec.py::test_a_run_finalized_while_the_claim_syncs_opens_no_writer
+
+total 43.6s, OK
