@@ -373,8 +373,11 @@ def pending(priv: Path, entry: dict, step: str = "") -> dict | None:
             raise AdviceError("stale")
         if _snapshot(entry)["digest"] != pin["snapshot_digest"]:
             raise AdviceError("tree_changed")
-    if pin and not left and (step in done or not r["consumed"] or r["consumed"]["linked"] != pin["linked"]):
-        raise AdviceError("stale")      # xong rồi mà dấu bước mất, hay người làm đã xong không phải attempt được duyệt
+    if pin and not left:
+        if not r["consumed"] or r["consumed"]["linked"] != pin["linked"]:
+            raise AdviceError("stale")          # người làm đã xong không phải attempt được duyệt
+        if step in done:                        # không dựa vào dấu bước: nó có thể đã mất
+            raise AdviceError("writer_claimed")
     if enabled(entry):                  # run nối tiếp không có biên nhận của run đầu trong tay
         _bound(priv, entry, r, doc)
     return r if left else None

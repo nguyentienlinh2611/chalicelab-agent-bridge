@@ -467,8 +467,9 @@ def test_a_completed_step_is_never_run_again_by_the_recovery(b):
     for step in ("propose", "implement-1"):
         assert b.session(r2, step).endswith("(advice_open)")
     assert b.session(r2, "implement-2", work("rest")) is None
-    for step in ("propose", "implement-1", "implement-2"):
+    for step in ("propose", "implement-1"):
         assert b.session(r2, step, work("again")) == "this step already had an executor session"
+    assert b.session(r2, "implement-2", work("again")).endswith("(writer_claimed)")     # hai sổ nói trước cả dấu bước
     assert b.ran() == ran + 1 and sh(b.wt, "log", "-1", "--format=%s") == "rest"
 
 
@@ -562,7 +563,7 @@ def test_a_finished_recovery_is_not_run_again_when_only_its_claim_is_gone(b):
     ran = b.ran()
     assert b.job("snapshot", r2)["ok"]
     (b.dir / "step-implement-2.claimed").unlink()
-    assert b.session(r2, "implement-2", work("again")).endswith("(stale)")
+    assert b.session(r2, "implement-2", work("again")).endswith("(writer_claimed)")
     assert b.ran() == ran and not (b.dir / "step-implement-2.claimed").exists()
     f = gateway.BOOK / f"{r2}.json"                              # người làm đã xong không phải attempt được duyệt
     row = json.loads(f.read_text())
