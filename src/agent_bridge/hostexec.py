@@ -9,7 +9,8 @@ duyệt còn đang chạy (dòng sổ của gateway, `runs.book_running`):
   duyệt), mỗi bước một lần (`_claim_step`). Đóng kết nối là giết cả nhóm tiến trình của phiên.
 - `snapshot`: xuất đúng nội dung đã commit ở đầu nhánh run vào `review/` của workspace cho người soát chỉ đọc; tệp
   không thuộc git chỉ được liệt kê tên.
-- `check`: chạy lệnh kiểm đã duyệt, lấy từ sổ run (`host.checks`), không bao giờ từ hộp.
+- `check`: chạy lệnh kiểm đã duyệt, lấy từ sổ run (`host.checks`), không bao giờ từ hộp; trả kèm đầu nhánh ngay trước
+  và ngay sau lệnh, để kịch bản biết lệnh chạy đúng trên commit đã soát.
 - `finish`: gọi `finalize.finalize` (vẫn phục vụ sau khi dấu "đang chạy" quá hạn, Quyết định R12), rồi, khi đã trả lời
   hộp, gửi các tin Telegram của bảng chốt (`gateway._warn_github`: vi phạm, lần ghi GitHub).
 
@@ -108,6 +109,7 @@ SNAPSHOT_MAX_FILES = 50_000                 # mỗi repo
 SNAPSHOT_MAX_BYTES = 200 * 1024 * 1024      # nội dung blob mỗi repo
 DIFF_MAX = 5 * 1024 * 1024
 OUTPUT_TAIL = 4000                          # ký tự cuối của đầu ra lệnh kiểm
+HEAD_TIMEOUT = 4                            # giây mỗi lần đọc đầu nhánh quanh lệnh kiểm (hai lần, trong CHECK_EXTRA)
 INTERNAL = "internal error; see the gate log"
 FRAME = struct.Struct(">cI")
 FRAME_MAX = 1 << 20                         # byte tối đa của một khung từ client
@@ -549,20 +551,31 @@ def _pump(sel: selectors.BaseSelector, fd: int, tail: bytearray, timeout: float)
     return True
 
 
+def _checked_head(worktree: Path, branch: str) -> str | None:
+    """Commit mà worktree đang đứng, chỉ khi đó cũng là đầu nhánh `branch` của run; mọi trường hợp khác (worktree rời
+    nhánh, nhánh mất, git hỏng hay quá hạn) là None: không biết lệnh kiểm chạy trên commit nào."""
+    p = rundir._git(worktree, "rev-parse", "HEAD", f"refs/heads/{branch}", timeout=HEAD_TIMEOUT)
+    shas = p.stdout.decode("ascii", "replace").split() if rundir._ok(p) else []
+    return shas[0] if len(shas) == 2 and shas[0] == shas[1] and rundir._HEX40.fullmatch(shas[0]) else None
+
+
 def check(entry: dict, repo: str, still: Callable[[], bool] = lambda: True) -> dict:
     """Chạy lệnh kiểm đã duyệt của `repo` (sổ run, `host.checks`, Quyết định R14) bằng `/bin/sh -c` trong worktree,
     nhóm tiến trình riêng, env `claude_env` theo mức giao của run (`deliver_level`). Quá hạn: SIGTERM cả nhóm, SIGKILL
     sau `KILL_GRACE`. Như `_relay`, mỗi `WATCH_EVERY` giây hỏi `still()` (run còn chạy, client còn nối); sai thì dừng
     nhóm như quá hạn và trả `ended: True`, để `finalize` (đang chờ khoá chuỗi) không chốt khi lệnh còn chạy. Xong (hay quá hạn) thì mọi tiến trình còn lại của nhóm cũng bị dừng như vậy; tiến trình tự tách
-    nhóm chỉ được chờ thêm một giây để lấy đầu ra. Đầu ra qua `runs.plain` (giữ xuống dòng) trước khi về hộp."""
+    nhóm chỉ được chờ thêm một giây để lấy đầu ra. Đầu ra qua `runs.plain` (giữ xuống dòng) trước khi về hộp.
+    `head_before`, `head_after`: `_checked_head` ngay trước và ngay sau lệnh, dưới cùng khoá chuỗi."""
     host = entry["host"]
     if not isinstance(repo, str) or repo not in host["repos"]:
         raise Refused("unknown repository")
     if repo not in host["checks"]:
         raise Refused("no check command for this repository")
     cmd, timeout = host["checks"][repo]
+    worktree = Path(host["run_dir"]) / repo
+    head_before = _checked_head(worktree, host["branch"])
     t0 = time.monotonic()
-    p = subprocess.Popen(["/bin/sh", "-c", cmd], cwd=Path(host["run_dir"]) / repo,
+    p = subprocess.Popen(["/bin/sh", "-c", cmd], cwd=worktree,
                          env=claude_env(os.environ, None, deliver_level(entry)), stdin=subprocess.DEVNULL,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     fd = p.stdout.fileno()
@@ -601,7 +614,8 @@ def check(entry: dict, repo: str, still: Callable[[], bool] = lambda: True) -> d
             p.wait()
     output = runs.plain(tail.decode("utf-8", "replace"))[-OUTPUT_TAIL:]   # ESC, BEL, đảo chiều chữ hiện thành \\uXXXX
     return {"exit_code": None if timed_out or ended else code, "output": output,
-            "seconds": round(time.monotonic() - t0, 3), "timed_out": timed_out, "ended": ended}
+            "seconds": round(time.monotonic() - t0, 3), "timed_out": timed_out, "ended": ended,
+            "head_before": head_before, "head_after": _checked_head(worktree, host["branch"])}
 
 
 # ---------------------------------------------------------------- finish, claude

@@ -101,8 +101,11 @@ In words:
    the repository at the new commit and answers with a `VERDICT` line. Codex does not get Claude's report in
    the first round; it reads the code and runs its own read-only commands.
 6. **Code decides when to stop, not a model.** The transition rules are a regular expression on the last
-   `VERDICT` line and a counter. After an approval the script runs the workspace's check command itself and
-   compares `HEAD` with the commit the reviewer saw.
+   `VERDICT` line and a counter. The reviewer judges the commit that exists; when the loop ends, the script runs the
+   workspace's check command itself, once, and compares `HEAD` with the commit the reviewer saw. The reviewer is told that
+   this result comes later, so it does not block on it. The result keeps the two apart: `review_verdict` and
+   `check_state` (`passed`, `failed`, `timeout`, `unknown`, `not_configured` or `not_applicable`). When a check ran on new
+   commits, only `passed` can be approved: exit code 0, complete evidence, and the reviewed commit before and after it.
 7. **ChatGPT reads the outcome** through read-only tools: status, result, per-step conversation, git diff,
    files, and the execution evidence (exit code of the check command, verdict and commit of each round,
    outbound connections made during the run).
@@ -110,9 +113,9 @@ In words:
 A run ends in exactly one of: `approved`, `escalated:max_rounds`, `escalated:stalled` (two rounds without a
 new commit), `escalated:no_verdict`, `escalated:check_failed`, `escalated:head_moved`,
 `escalated:step_timeout` (one step ran out of time; CAO does not close its terminal on a 504, so the script closes it at once and records `terminal_closed`), `escalated:needs_input` (the executor stopped to ask you
-a question). A `host` run has two more: `escalated:policy_conflict` (a criterion can only be met by something the run's
-delivery level forbids, such as a merge; the run cannot be continued, so rewrite the task and start a new one) and
-`escalated:unverified` (the reviewer approved, but the final state of the branch could not be confirmed).
+a question), `escalated:unverified` (the reviewer approved, but the final state of the branch could not be confirmed). A
+`host` run has one more: `escalated:policy_conflict` (a criterion can only be met by something the run's delivery level
+forbids, such as a merge; the run cannot be continued, so rewrite the task and start a new one).
 
 **Longest run:** a run whose worst case (rounds times step timeout, with the check command and overheads) could
 exceed 8,400 seconds is refused, and the refusal names the most rounds that fit. CAO kills a script at 8,700
