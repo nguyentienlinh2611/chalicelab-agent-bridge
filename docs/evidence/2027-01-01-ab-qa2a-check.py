@@ -31,7 +31,8 @@ GUARDS = [
      "never_reviewed or checks_again or blocks_every_later"),
     ("check-serves-unproven", GATE, 'if job in ("snapshot", "check"):', 'if job in ("snapshot",):', "checks_again"),
     ("receipts-not-required", ADV, "    _all_settled(priv, entry)\n", "", "never_reviewed or checks_again or skipped_or_unproven"),
-    ("open-turn-ignored", ADV, "    if left != [step] or ", "    if False and left != [step] or ",
+    ("open-turn-ignored", ADV, '    if left != [step] or r["origin"]["run_id"] != entry["run_id"] or r["status"] != "resolved" or '
+     'r["consumed"]:', "    if False:",
      "never_reviewed or next_session or another_plan"),
     ("finish-does-not-keep", GATE, "settled, keep = False, True", "settled, keep = False, keep", "checks_again"),
     ("finish-flag-ignored", FLOW, 'final.get("writer_settled") is True', "True", "checks_again"),
