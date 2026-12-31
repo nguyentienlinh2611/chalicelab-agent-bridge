@@ -417,7 +417,7 @@ def test_a_missing_ledger_is_reported_and_not_created(env):
     assert list(env.root.iterdir()) == []
 
 
-def test_only_the_standard_library_is_used_and_nothing_live_imports_the_router():
+def test_only_the_standard_library_is_used_and_only_the_advice_turn_uses_the_router():
     path = Path(qr.__file__)
     nodes = [n for n in ast.walk(ast.parse(path.read_text())) if isinstance(n, (ast.Import, ast.ImportFrom))]
     names = {(n.module + "." if isinstance(n, ast.ImportFrom) else "") + a.name for n in nodes for a in n.names}
@@ -425,8 +425,11 @@ def test_only_the_standard_library_is_used_and_nothing_live_imports_the_router()
     assert {m for m in names if m.startswith("agent_bridge")} == {
         "agent_bridge.checkpoint", "agent_bridge.ledger", "agent_bridge.redact.redact", "agent_bridge.runs"}
     deploy = path.parent.parent.parent / "deploy"
-    assert [p for p in [*path.parent.glob("*.py"), *deploy.rglob("*.py")]
-            if p != path and "question_router" in p.read_text()] == []
+    # advisory.py là người gọi duy nhất (AB-QA2A); hostexec.py chỉ nhập lớp lỗi để rẽ nhánh theo mã
+    assert sorted(p.name for p in [*path.parent.glob("*.py"), *deploy.rglob("*.py")]
+                  if p != path and "question_router" in p.read_text()) == ["advisory.py", "hostexec.py"]
+    assert [x for x in (path.parent / "hostexec.py").read_text().splitlines() if "question_router" in x] == [
+        "from agent_bridge.question_router import QuestionError"]
 
 
 # --- 2: hỏi ai, ai trả lời, ai duyệt -------------------------------------------------------------------------------

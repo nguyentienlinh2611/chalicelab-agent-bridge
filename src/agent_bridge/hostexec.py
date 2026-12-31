@@ -1,7 +1,7 @@
 """Cổng chạy lệnh ngoài hộp (chặng 2, workspace `host`). Một socket systemd --user, `Accept=yes`: mỗi kết nối là một
 tiến trình `python -m agent_bridge.hostexec` với kết nối ở fd 0.
 
-Hộp (CAO, người soát, kịch bản) chỉ chạm tới máy qua bốn việc cố định của cổng này, và chỉ cho một run `host` đã
+Hộp (CAO, người soát, kịch bản) chỉ chạm tới máy qua sáu việc cố định của cổng này, và chỉ cho một run `host` đã
 duyệt còn đang chạy (dòng sổ của gateway, `runs.book_running`):
 - `claude`: phiên người làm. Cổng dựng lại argv từ danh sách cho phép (`--model`/`--effort` chỉ nhận đúng giá trị đã
   duyệt), chép tệp lời nhắc không theo symlink, dựng môi trường từ môi trường của chính nó (không lấy biến nào của hộp),
@@ -13,9 +13,12 @@ duyệt còn đang chạy (dòng sổ của gateway, `runs.book_running`):
   và ngay sau lệnh, để kịch bản biết lệnh chạy đúng trên commit đã soát.
 - `finish`: gọi `finalize.finalize` (vẫn phục vụ sau khi dấu "đang chạy" quá hạn, Quyết định R12), rồi, khi đã trả lời
   hộp, gửi các tin Telegram của bảng chốt (`gateway._warn_github`: vi phạm, lần ghi GitHub).
+- `ask`, `advise` (AB-QA2A, `advisory.py`): chỉ cho run được duyệt với `advice`. `ask` ghi câu hỏi kỹ thuật của phiên
+  người làm vừa kết thúc và xuất bản để soát; `advise` lưu lời khuyên và trả lại bản đã lưu. Cả hai cần biên nhận rằng
+  phiên hỏi đã dừng thật (`run_claude`), và không việc nào cho ra VERDICT, chấp thuận hay quyền.
 
 Phần không bị giới hạn của hộp (máy chủ CAO, tmux, kịch bản `review_loop`, phía khách của cổng) được tin cho một run
-`host`: nó chọn lúc gọi bốn việc trên. Cổng chỉ giới hạn số phiên, bước, model và mức suy luận; nó không phân biệt
+`host`: nó chọn lúc gọi các việc trên. Cổng chỉ giới hạn số phiên, bước, model và mức suy luận; nó không phân biệt
 được một lời gọi hợp lệ với một lời gọi do phần đó bị chiếm.
 
 Mọi thứ đến từ hộp là dữ liệu lạ: header chỉ được đọc qua các khoá đã kiểm, không bao giờ thành cờ, đường dẫn hay lệnh.
@@ -24,7 +27,8 @@ chỉ ghi tên lớp lỗi.
 
 Khoá (Quyết định R40). Không bao giờ chờ khoá chuỗi trong lúc giữ khoá sổ (`runs.lock`): `finalize` giữ khoá chuỗi rồi
 lấy khoá sổ. Cổng không bao giờ lấy khoá sổ khi đang giữ khoá chuỗi (đọc sổ không cần khoá: ghi bằng `os.replace`).
-- `claude`, `snapshot`, `check` giữ khoá chuỗi (`finalize.chain_lock`, chờ tối đa `CLAIM_WAIT`) trong lúc làm việc, rồi
+- `claude`, `snapshot`, `check`, `ask`, `advise` giữ khoá chuỗi (`finalize.chain_lock`, chờ tối đa `CLAIM_WAIT`)
+  trong lúc làm việc, rồi
   đọc lại sổ sau khi giành được khoá: `finalize` ghi `finalized_at` trước rồi chờ khoá chuỗi, nên nó chờ việc đang chạy
   xong, và việc nào giành khoá sau đó thấy run đã chốt. `snapshot` giữ khoá để không xuất khi phiên người làm của bước
   trước chưa chết hẳn; `check` giữ khoá vì nó chạy trong worktree mà `finalize` có thể gỡ.
@@ -66,7 +70,9 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
-from agent_bridge import cao, finalize, gateway, options, rundir, runs
+from agent_bridge import advisory, cao, finalize, gateway, options, rundir, runs
+from agent_bridge.checkpoint import CheckpointError
+from agent_bridge.question_router import QuestionError
 
 STATE = cao.STATE
 SOCK_DIR = STATE / "exec"
@@ -85,7 +91,7 @@ EXECUTOR_STEP = re.compile(r"propose|implement-[0-9]{1,2}")
 TERMINAL = re.compile(r"[0-9a-f]{8}")
 STEP = re.compile(r"[a-z0-9-]{1,40}")       # tên bước chỉ để ghi sổ, như gateway.STEP
 TERMS = {"tmux-256color", "screen-256color", "xterm-256color"}
-JOBS = ("claude", "snapshot", "check", "finish")
+JOBS = ("claude", "snapshot", "check", "finish", "ask", "advise")
 # M7: chín tên đủ cho gh, git, kubectl, aws, docker dưới systemd --user. Giá trị lấy từ môi trường của cổng.
 ENV_NAMES = ("HOME", "USER", "LOGNAME", "LANG", "PATH", "SHELL", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
              "SSH_AUTH_SOCK")
@@ -118,6 +124,7 @@ DRAIN_QUIET = 0.05                          # claude thoát: đọc nốt màn h
 DRAIN_MAX = 1.0                             # ... nhưng không quá chừng này
 END_SEND = 1.0                              # giây gửi nốt màn hình + khung E khi run chốt hay khung sai
 SWEEP_MAX = 5.0                             # quét cgroup lâu hơn chừng này thì ghi sổ sớm (vẫn giữ khoá, quét tiếp)
+GROUP_WAIT = 1.0                            # giây chờ nhóm của phiên được gặt hết, sau khi cgroup đã trống
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 SELF_CGROUP = Path("/proc/self/cgroup")
 UNIT_CGROUP = re.compile(r"agent-bridge-exec@[^/]+\.service")     # chỉ quét cgroup của chính unit cổng
@@ -769,9 +776,11 @@ def _cgroup_others(cg: Path, me: int) -> list[int]:
     return sorted({int(x) for f in files for x in f.read_text().split()} - {me})
 
 
-def _sweep_cgroup(info: dict, late: Callable[[], None]) -> None:
-    """Chỉ trả về khi cgroup của unit cổng (và mọi cgroup con) chỉ còn cổng; không phải cổng hay không phải unit thì trả
-    về ngay. SIGKILL mọi tiến trình khác rồi đọc lại mỗi 0,05 s. Tiến trình tự tách nhóm (`setsid`, fork kép) sống qua
+def _sweep_cgroup(info: dict, late: Callable[[], None]) -> bool:
+    """True: đã đọc được cgroup của unit cổng (và mọi cgroup con) và nó chỉ còn cổng. False: KHÔNG quét gì (không phải
+    cổng, không phải unit, hay `/proc/self/cgroup` không đọc được), nên không chứng minh được gì; trả về ngay.
+
+    SIGKILL mọi tiến trình khác rồi đọc lại mỗi 0,05 s. Tiến trình tự tách nhóm (`setsid`, fork kép) sống qua
     killpg của `_relay`, còn `KillMode` của unit chỉ giết chúng SAU khi cổng thoát, tức là sau khi khoá chuỗi đã nhả
     (R40); nên người gọi giữ khoá trong lúc quét. Không bao giờ bỏ cuộc: thoát cũng nhả flock. Quá `SWEEP_MAX` thì gọi
     `late()` một lần (ghi dòng sổ của cổng để finalize vẫn thấy phiên) rồi quét tiếp; `RuntimeMaxSec` của unit chặn
@@ -779,7 +788,7 @@ def _sweep_cgroup(info: dict, late: Callable[[], None]) -> None:
     coi là CHƯA trống (ghi tên lớp lỗi vào `info`)."""
     cg = _unit_cgroup()
     if cg is None:
-        return
+        return False
     me, end, warned = os.getpid(), time.monotonic() + SWEEP_MAX, False
     while True:
         try:
@@ -788,7 +797,7 @@ def _sweep_cgroup(info: dict, late: Callable[[], None]) -> None:
             info.setdefault("sweep_error", type(e).__name__)
             others = None
         if others == []:
-            return
+            return True
         if not warned and time.monotonic() >= end:
             warned = True
             info["sweep"] = "late"
@@ -813,6 +822,7 @@ def _relay(conn: socket.socket, session: dict, *, now: Callable[[], float]) -> i
     vào cho claude đầy (`BUF_CAP`), cổng thôi đọc kết nối nhưng vẫn hỏi poll xem client đã đóng chưa. Trả mã thoát của
     claude (âm: chết vì tín hiệu)."""
     pid, master = _spawn(session)
+    session["pid"] = pid
     status: list[int] = []
 
     def reap(block: bool = False) -> None:
@@ -913,6 +923,39 @@ def _relay(conn: socket.socket, session: dict, *, now: Callable[[], float]) -> i
     return status[0] if status else -signal.SIGKILL
 
 
+def _group_gone(pid: object) -> bool:
+    """Nhóm tiến trình của phiên không còn thành viên nào. Tiến trình vừa bị SIGKILL cần một lúc để được gặt."""
+    end = time.monotonic() + GROUP_WAIT
+    while type(pid) is int:
+        if not _signal_group(pid, 0):
+            return True
+        if time.monotonic() >= end:
+            break
+        time.sleep(0.05)
+    return False
+
+
+def _advice(work: Callable[[], object]) -> object:
+    """Mọi lời từ chối của lượt hỏi ra hộp là một câu cố định cùng mã của nó."""
+    try:
+        return work()
+    except (CheckpointError, QuestionError) as e:
+        raise Refused(f"the advice turn was refused ({e.code})") from None
+    except advisory.AdviceError as e:
+        raise Refused(f"the advice turn was refused ({e.args[0]})") from None
+
+
+def advice_job(entry: dict, header: dict, ws_dir: Path) -> dict:
+    """Việc `ask` hay `advise`. Header chỉ có bước và chữ: vai, attempt, chuỗi, generation, digest đều do cổng đặt, nên
+    khoá lạ (một vai hay quyền tự khai) làm cả yêu cầu bị từ chối."""
+    key = "question" if header["job"] == "ask" else "text"
+    if header.keys() != {"v", "job", "run_id", "step", key} or not isinstance(header[key], str):
+        raise Refused("bad request")
+    if key == "question":
+        return _advice(lambda: advisory.ask(PRIVATE, entry, header["step"], header[key], lambda: snapshot(entry, ws_dir)))
+    return _advice(lambda: advisory.advise(PRIVATE, entry, header["step"], header[key]))
+
+
 def _claim_step(run_id: str, step: str, entry: dict) -> None:
     """I3: mỗi run tối đa 1 (`propose`) + `max_rounds` đã duyệt (`implement-1..N`) phiên người làm, mỗi bước một lần.
     Hộp (không bị giới hạn khi run là `host`) gõ được mọi thứ vào phiên người làm thay Linh, nên số phiên nó mở được
@@ -937,7 +980,11 @@ def run_claude(conn: socket.socket, header: dict, entry: dict, *, now: Callable[
     """Phần kiểm của việc `claude`, rồi `_relay`. Kiểm header, bước, terminal và argv trước (không tác dụng phụ); rồi
     giành khoá chuỗi (một phiên người làm mỗi chuỗi, R40), đọc lại sổ, chép lời nhắc, dựng môi trường. Khoá chỉ nhả khi
     nhóm của phiên đã chết VÀ cgroup của unit chỉ còn cổng (`_sweep_cgroup`, không bao giờ bỏ cuộc; `late(mã thoát)`
-    ghi dòng sổ sớm khi quét lâu). `info` nhận các trường cho sổ của cổng."""
+    ghi dòng sổ sớm khi quét lâu). `info` nhận các trường cho sổ của cổng.
+
+    Chỉ khi run được duyệt với `advice`: phiên kết thúc mà cả hai điều đó được CHỨNG MINH thì có biên nhận
+    (`advisory.record_settled`), ghi trước khi nhả khoá; `settled` trong sổ cổng nói có hay không. Chuỗi đang có lượt hỏi
+    dở thì chỉ nhận đúng phiên nối tiếp của nó."""
     argv, rows, cols, term = header.get("argv"), header.get("rows"), header.get("cols"), header.get("term")
     if not (isinstance(argv, list) and all(isinstance(a, str) for a in argv) and _size(rows) and _size(cols)
             and (term is None or isinstance(term, str))):
@@ -963,20 +1010,33 @@ def run_claude(conn: socket.socket, header: dict, entry: dict, *, now: Callable[
             raise Refused("another executor session of this run is still alive")
         entry = authorise(run_id, "claude", now())
         copy_prompt(STATE, terminal, prompt_dir)
+        answered = _advice(lambda: advisory.pending(PRIVATE, entry, step))
         _claim_step(run_id, step, entry)
+        attempt = f"{step}-{secrets.token_hex(8)}"
+        owner = _advice(lambda: advisory.resume(PRIVATE, entry, step, answered, attempt)) if answered else None
         env = claude_env(os.environ, term, deliver_level(entry))    # dòng sổ vừa đọc lại trong khoá chuỗi
         sid = full[full.index("--session-id") + 1]
         version = binary.name if _VERSION.fullmatch(binary.name) else "unknown"
         info.update(session_id=sid, claude_version=version, terminal_id=terminal, env=sorted(env))
         host = entry["host"]
-        rc = None
+        session = {"argv": full, "env": env, "cwd": Path(host["run_dir"]) / host["primary"],
+                   "rows": rows, "cols": cols, "session_id": sid, "terminal_id": terminal,
+                   "claude_version": version, "run_id": run_id, "chain": entry["chain"], "pending": pending}
+        rc, swept = None, False
         try:
-            rc = _relay(conn, {"argv": full, "env": env, "cwd": Path(host["run_dir"]) / host["primary"],
-                               "rows": rows, "cols": cols, "session_id": sid, "terminal_id": terminal,
-                               "claude_version": version, "run_id": run_id, "chain": entry["chain"],
-                               "pending": pending}, now=now)
+            rc = _relay(conn, session, now=now)
         finally:
-            _sweep_cgroup(info, lambda: late(rc))
+            swept = _sweep_cgroup(info, lambda: late(rc))
+        if advisory.enabled(entry):
+            info["settled"] = False
+            if swept and _group_gone(session.get("pid")):
+                try:                    # hỏng thì chỉ lượt hỏi mất đường đi tiếp; phiên này vẫn kết thúc như thường
+                    proof = advisory.record_settled(PRIVATE, entry, step, attempt)
+                    if owner:
+                        advisory.complete(PRIVATE, entry, owner, proof)
+                    info["settled"] = True
+                except (OSError, CheckpointError) as e:
+                    info["settle_error"] = type(e).__name__
         return rc
 
 
@@ -1099,6 +1159,10 @@ def serve(conn: socket.socket, *, now: Callable[[], float] = time.time) -> int:
             if job == "snapshot":
                 _with_chain(entry, job, now, lambda e: answer(snapshot(e, STATE / "workspaces" / e["workspace"])),
                             info=extra, late=log_once)
+                exit_code = 0
+            elif job in ("ask", "advise"):
+                _with_chain(entry, job, now, lambda e: answer(
+                    advice_job(e, header, STATE / "workspaces" / e["workspace"])), info=extra, late=log_once)
                 exit_code = 0
             elif job == "check":
                 def still() -> bool:

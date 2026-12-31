@@ -298,7 +298,7 @@ def test_a_missing_chain_is_reported_and_not_created(env):
     assert list(env.root.iterdir()) == []
 
 
-def test_the_module_uses_only_the_standard_library_and_nothing_live_imports_it():
+def test_the_module_uses_only_the_standard_library_and_only_the_advice_turn_uses_it():
     src = Path(cp.__file__).parent
     mods = {n.module if isinstance(n, ast.ImportFrom) else a.name for n in ast.walk(ast.parse(
         Path(cp.__file__).read_text())) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
@@ -306,8 +306,11 @@ def test_the_module_uses_only_the_standard_library_and_nothing_live_imports_it()
     assert {m.split(".")[0] for m in mods} - set(sys.stdlib_module_names) == {"agent_bridge"}
     deploy = src.parent.parent / "deploy"
     users = [p for p in [*src.glob("*.py"), *deploy.rglob("*.py")]
-             if p.name not in ("checkpoint.py", "question_router.py") and "checkpoint" in p.read_text()]
-    assert users == []
+             if "agent_bridge.checkpoint" in p.read_text() or "import checkpoint" in p.read_text()]
+    # advisory.py là người gọi duy nhất của luồng thật (AB-QA2A); hostexec.py chỉ nhập lớp lỗi
+    assert sorted(p.name for p in users) == ["advisory.py", "hostexec.py", "question_router.py"]
+    assert [x for x in (src / "hostexec.py").read_text().splitlines() if "agent_bridge.checkpoint" in x] == [
+        "from agent_bridge.checkpoint import CheckpointError"]
 
 
 # --- 2: begin / complete / takeover --------------------------------------------------------------------------------

@@ -87,6 +87,9 @@ def host_lines(show: dict) -> list[str]:
     if button := show.get("merge"):      # chỉ kế hoạch mức `merge`
         none = f" Không có nút: {', '.join(button['none'])}." if button["none"] else ""
         out.append(f"Nút Gộp: {', '.join(button['button']) or 'không repo nào'}.{none}")
+    if show.get("advice"):
+        out.append("Hỏi kỹ thuật: người làm được hỏi người soát tối đa một câu, thay cho một lượt soát; câu trả lời chỉ là "
+                   "góp ý, không phải duyệt")
     if show.get("primary"):      # kế hoạch chờ viết trước chặng 3 không có khoá này
         out.append(f"Người làm đứng ở: {show['primary']}")
     for r in show["repos"]:

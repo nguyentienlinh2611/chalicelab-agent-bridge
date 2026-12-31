@@ -58,21 +58,22 @@ def max_rounds_within(step_timeout: int, ceiling: int = RUN_CEILING_SECONDS) -> 
 
 
 def worst_case_host(max_rounds: int, step_timeout: int, check_timeouts: Sequence[int], ship_timeout: int = 0,
-                    step_overhead: int = HOST_STEP_OVERHEAD) -> int:
+                    step_overhead: int = HOST_STEP_OVERHEAD, advice: bool = False) -> int:
     """Thời lượng dài nhất của run `host`: hai bước kế hoạch và hai bước mỗi vòng (mỗi bước cộng phần chờ thêm), một
     việc 60 giây của cổng cho mỗi snapshot (trước review-proposal, trước mỗi review-N) và cho `finish`, cộng hạn mọi
     lệnh kiểm (chỉ repo có check_cmd) kèm CHECK_EXTRA mỗi lệnh, một lần CLOSE_TIMEOUT (bước hết hạn: kịch bản đóng
-    terminal trước khi dừng) và bước giao nếu có."""
+    terminal trước khi dừng) và bước giao nếu có. `advice`: lượt hỏi kỹ thuật thay chỗ một lượt soát (`ask` thay
+    `snapshot`, `advice-N` thay `review-N`), nên chỉ thêm một việc của cổng (`advise`)."""
     o = step_overhead
-    return ((2 + 2 * max_rounds) * (step_timeout + o) + GATE_JOB_SECONDS * (max_rounds + 2)
+    return ((2 + 2 * max_rounds) * (step_timeout + o) + GATE_JOB_SECONDS * (max_rounds + 2 + advice)
             + sum(t + CHECK_EXTRA for t in check_timeouts) + CLOSE_TIMEOUT + (ship_timeout + o if ship_timeout else 0))
 
 
 def max_rounds_within_host(step_timeout: int, check_timeouts: Sequence[int], ship_timeout: int = 0,
-                           ceiling: int = RUN_CEILING_SECONDS) -> int:
+                           ceiling: int = RUN_CEILING_SECONDS, advice: bool = False) -> int:
     """Số vòng lớn nhất trong 1-5 mà worst_case_host không quá trần; 0 nếu hạn bước này không vòng nào vừa."""
-    return max((n for n in range(1, 6) if worst_case_host(n, step_timeout, check_timeouts, ship_timeout) <= ceiling),
-               default=0)
+    return max((n for n in range(1, 6)
+                if worst_case_host(n, step_timeout, check_timeouts, ship_timeout, advice=advice) <= ceiling), default=0)
 
 
 def variant_name(role: str, effort: str) -> str:
