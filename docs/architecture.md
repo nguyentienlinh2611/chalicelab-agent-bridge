@@ -326,3 +326,34 @@ Không bảo đảm: tệp bị ignore và tác động ngoài worktree (push, A
 phải bản sao: phần dở chỉ nằm trong worktree. Bằng chứng tiến trình đã dừng và chấp thuận là do người gọi đưa; thư viện
 chỉ kiểm hình dạng và việc chúng gắn đúng attempt. Phép che bí mật nhận dạng theo mẫu, nên phạm vi đưa vào không được
 chứa bí mật.
+
+## Sổ hỏi đáp của một chuỗi (`src/agent_bridge/question_router.py`, AB-QA1)
+
+**Mới là thư viện, chưa có gì gọi nó.** Đường `needs_input`, nút Duyệt trên Telegram, gateway và CAO không đổi; nối vào
+luồng thực thi là AB-QA2. Sổ là `<root>/<chain>/questions.json`, có `version`, để và khoá như sổ checkpoint, và là nguồn
+sự thật duy nhất: metadata của CAO (terminal còn hay mất, có báo "needs you" hay không) không quyết định gì.
+
+| Loại | Khi nào | Ai trả lời |
+| --- | --- | --- |
+| `AGENT_ADVICE` | người gọi đặt `topic="technical"` và một vai có trong `advice_roles` của kế hoạch | đúng vai đó, qua `advise` |
+| `OWNER_INPUT` | mọi thứ còn lại: mơ hồ, yêu cầu, phạm vi, quyền, chi phí, gộp, deploy | chủ sở hữu, `owner_decide("answer")` |
+| `PLAN_APPROVAL` | chỉ qua `open_plan` | chủ sở hữu, `owner_decide("approve")` cho đúng digest bản mới nhất |
+
+- **Trả lời khác với duyệt.** Lời khuyên luôn ghi tác giả là agent, vai và nguồn, và không bao giờ thành câu trả lời hay
+  phê duyệt của chủ sở hữu. Quyết định của chủ sở hữu cần bản ghi của đường duyệt hiện có, gắn đúng câu hỏi, việc và nội
+  dung. Chữ của agent không chọn loại hay vai; phép dò từ chỉ đẩy câu hỏi về phía chủ sở hữu.
+- **Plan Mode.** `propose` và `feedback` thêm các bản có số và digest cố định. Chúng chỉ là chữ trong sổ: không ghi repo,
+  không cấp quyền. Duyệt xong thì không thêm bản nào nữa.
+- **Đi tiếp một lần.** `waiting` thành `resolved`, `rejected` hay `expired`. `consume` chỉ nhận một attempt nối tiếp, khớp
+  chuỗi, attempt đã hỏi, generation, digest kế hoạch, vân tay checkpoint và câu trả lời, kèm chấp thuận "continue" cho
+  đúng attempt đó. Nó không khởi chạy gì: `checkpoint.begin` vẫn tự chụp worktree và tự đòi chấp thuận.
+- **Trả lại compute.** Chỉ sau `settle`, tức là khi đã có bằng chứng tiến trình dừng. Lúc đó chỉ CPU và bộ nhớ được trả:
+  worktree, checkpoint và rào chắn tác động ngoài vẫn thuộc chuỗi đang đỗ.
+- **`host` và `box`.** Mỗi chuỗi `host` có sổ riêng, nên câu hỏi của A còn nguyên khi terminal đóng hay B chạy. Trên `box`
+  các chuỗi dùng chung checkout, nên chuỗi mới hơn vẫn được bỏ dở câu hỏi đang mở (`abandon`) như hiện nay; `host` từ
+  chối lời gọi đó.
+- **Bí mật.** Trong câu hỏi thì bị che, để câu hỏi không mất; trong câu trả lời, đề xuất hay góp ý thì bị từ chối, vì che
+  sẽ đổi chính thứ được duyệt. Phép nhận dạng theo mẫu, nên có thể sót.
+
+Không bảo đảm: thư viện không xác thực người hay agent, không biết tiến trình đã dừng thật chưa, và tin vai, chấp thuận
+cùng bằng chứng do người gọi đưa. Câu trả lời đã có mà worktree đổi thì không đi tiếp được; phải mở chuỗi mới.
