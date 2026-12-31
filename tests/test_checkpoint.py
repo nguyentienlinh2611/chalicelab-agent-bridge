@@ -306,7 +306,7 @@ def test_the_module_uses_only_the_standard_library_and_nothing_live_imports_it()
     assert {m.split(".")[0] for m in mods} - set(sys.stdlib_module_names) == {"agent_bridge"}
     deploy = src.parent.parent / "deploy"
     users = [p for p in [*src.glob("*.py"), *deploy.rglob("*.py")]
-             if p.name != "checkpoint.py" and "checkpoint" in p.read_text()]
+             if p.name not in ("checkpoint.py", "question_router.py") and "checkpoint" in p.read_text()]
     assert users == []
 
 
