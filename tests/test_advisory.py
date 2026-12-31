@@ -439,6 +439,43 @@ def test_an_unproven_continuation_blocks_every_later_session(asked, monkeypatch)
         assert asked.job(job, **kw)["error"].endswith("(stale)")
 
 
+# --- dấu bước bền: mất biên nhận hay sổ sau một lần sập không mở lại bước đã làm (AB-QA2A-R2) --------------------------
+
+@pytest.mark.parametrize("advice", ["true", "false"])
+def test_a_crash_right_after_the_claim_parks_the_step(host, advice):
+    host.gate.book(inputs={"advice": advice})
+
+    def die(*a, **kw):
+        raise Crash
+    with host.monkeypatch.context() as m:
+        m.setattr(hostexec, "claude_env", die)                  # bước đầu tiên sau dấu bền, trước khi có tiến trình nào
+        header = {"step": "propose", "terminal": TID, "argv": GOOD, "rows": 50, "cols": 220, "term": None}
+        with pytest.raises(Crash):
+            hostexec.run_claude(None, header, host.entry(), now=lambda: T0, info={})
+    assert (host.chain / "step-propose.claimed").exists()
+    # có `advice` thì bị chặn sớm hơn: dấu không có biên nhận
+    assert host.session("propose", work("again"))["error"] == (
+        "the advice turn was refused (not_settled)" if advice == "true" else "this step already had an executor session")
+    assert not (host.gate.tmp / "pwd").exists()                 # `claude` giả chưa chạy lần nào
+
+
+@pytest.mark.parametrize("advice", ["true", "false"])
+@pytest.mark.parametrize("lost", ["settled-implement-1.json", f"{RUN}/ledger.json", "all"])
+def test_a_lost_receipt_or_ledger_never_reopens_a_claimed_step(asked, lost, advice):
+    """Sau sập, tệp ghi muộn hơn dấu có thể không còn; dấu còn, nên bước đã commit không chạy lần hai."""
+    assert asked.job("ask", question=Q)["ok"] and asked.job("advise", text=TIP)["ok"]
+    assert asked.session("implement-2", work("rest"))["ok"]
+    head, ran = git(asked.gate.wt, "rev-parse", "HEAD"), sessions(asked)
+    for f in [*asked.chain.glob("settled-*.json"), *(asked.chain / RUN).glob("*.json")] if lost == "all" else [
+            asked.chain / lost]:
+        f.unlink(missing_ok=True)
+    asked.gate.book(inputs={"advice": advice})
+    for step in ("implement-1", "implement-2"):
+        assert not asked.session(step, work("again"))["ok"]
+        assert (asked.chain / f"step-{step}.claimed").exists()
+    assert sessions(asked) == ran and git(asked.gate.wt, "rev-parse", "HEAD") == head
+
+
 class Crash(BaseException):
     pass
 

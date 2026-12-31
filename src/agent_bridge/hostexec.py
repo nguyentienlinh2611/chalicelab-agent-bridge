@@ -982,18 +982,40 @@ def _claim_step(run_id: str, step: str, entry: dict) -> None:
     Hộp (không bị giới hạn khi run là `host`) gõ được mọi thứ vào phiên người làm thay Linh, nên số phiên nó mở được
     phải là số bước Linh đã duyệt. Bước được ghi bằng một tệp tạo O_EXCL trong `PRIVATE/<run>.d` (hộp không thấy),
     trong khoá chuỗi, ngay trước khi phiên chạy: không đua, và không đọc sổ của cổng (sổ chỉ ghi sau khi nhả khoá).
-    Cái giá: một bước chết giữa chừng không chạy lại được (CAO `resume` một run host không được dùng, xem tài liệu)."""
+
+    Chỉ trả về khi dấu đã bền (AB-QA2A-R2): fsync tệp, thư mục của nó và mọi thư mục cha tới STATE (gốc tin cậy), rồi
+    mọi tên trên đường đó vẫn trỏ đúng thứ đã fsync. Hỏng thì từ chối và không mở phiên; dấu đã tạo thì để nguyên, không
+    xoá, không thử lại. Cái giá: một bước chết sau khi có dấu không chạy lại được (CAO `resume` một run host không được
+    dùng, xem tài liệu)."""
     rounds = (entry.get("inputs") or {}).get("max_rounds")
     allowed = {"propose"} | ({f"implement-{n}" for n in range(1, rounds + 1)} if type(rounds) is int else set())
     if step not in allowed:
         raise Refused("step is outside the approved rounds")
-    fd = _run_private(run_id)
+    os.close(_run_private(run_id))                              # tạo các thư mục khi chưa có
+    names = (*(PRIVATE / f"{run_id}.d").relative_to(STATE).parts, f"step-{step}.claimed")
+    fds: list[int] = []                                         # STATE, từng thư mục dưới nó, rồi tệp dấu
     try:
-        _write_new(fd, f"step-{step}.claimed", b"", 0o600)
-    except FileExistsError:
-        raise Refused("this step already had an executor session") from None
+        fds.append(_open_owned(STATE))
+        for name in names[:-1]:
+            fds.append(_open_owned(name, fds[-1]))
+        try:
+            fds.append(os.open(names[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
+                               dir_fd=fds[-1]))
+        except FileExistsError:
+            raise Refused("this step already had an executor session") from None
+        for fd in reversed(fds):
+            os.fsync(fd)
+        for parent, name, fd in zip(fds, names, fds[1:]):
+            named, held = os.stat(name, dir_fd=parent, follow_symlinks=False), os.fstat(fd)
+            if (named.st_dev, named.st_ino) != (held.st_dev, held.st_ino):
+                raise OSError("claim path changed")
+        if not stat.S_ISREG(named.st_mode) or named.st_uid != os.getuid() or named.st_nlink != 1 or named.st_mode & 0o077:
+            raise OSError("claim is not a private regular file")
+    except OSError:
+        raise Refused("the step claim is not durable; no session was started") from None
     finally:
-        os.close(fd)
+        for fd in fds:
+            os.close(fd)
 
 
 def run_claude(conn: socket.socket, header: dict, entry: dict, *, now: Callable[[], float], info: dict,
@@ -1034,6 +1056,7 @@ def run_claude(conn: socket.socket, header: dict, entry: dict, *, now: Callable[
         copy_prompt(STATE, terminal, prompt_dir)
         answered = _advice(lambda: advisory.pending(PRIVATE, entry, step))
         _claim_step(run_id, step, entry)
+        entry = authorise(run_id, "claude", now())      # fsync dấu có thể lâu: `finish` chen vào thì không mở phiên
         attempt = f"{step}-{secrets.token_hex(8)}"
         owner = _advice(lambda: advisory.resume(PRIVATE, entry, step, answered, attempt)) if answered else None
         env = claude_env(os.environ, term, deliver_level(entry))    # dòng sổ vừa đọc lại trong khoá chuỗi

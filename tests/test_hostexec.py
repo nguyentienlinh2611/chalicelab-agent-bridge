@@ -1,5 +1,6 @@
 """Cổng chạy lệnh (hostexec): bốn việc chỉ cho run `host` đã duyệt còn hạn. Cổng chạy trong một luồng trên
 `socket.socketpair()`; STATE, HOME, repo và sổ đều là thư mục tạm. Không test nào mở systemd, CAO hay claude thật."""
+import errno
 import fcntl
 import json
 import os
@@ -1004,6 +1005,69 @@ def test_a_step_whose_prompt_cannot_be_read_is_not_spent(gate, claude_ready):
     assert gate.ask(claude_ready.header)["error"] == "the prompt file cannot be read"
     prompt.with_suffix(".away").rename(prompt)
     assert gate.ask(claude_ready.header)["ok"] is True
+
+
+# --- dấu bước phải bền TRƯỚC khi có phiên người làm (AB-QA2A-R2) -----------------------------------------------------
+
+NOT_DURABLE = "the step claim is not durable; no session was started"
+
+
+def claim_paths(gate) -> dict:
+    priv = gate.state / "run" / "hostexec"
+    return {"file": priv / f"{RUN}.d" / "step-implement-1.claimed", "run-dir": priv / f"{RUN}.d",
+            "hostexec": priv, "run": gate.state / "run", "state": gate.state}
+
+
+def inode(p) -> tuple[int, int]:
+    st = os.stat(p) if not isinstance(p, int) else os.fstat(p)
+    return st.st_dev, st.st_ino
+
+
+@pytest.mark.parametrize("where", ["file", "run-dir", "hostexec", "run", "state", "renamed", "mode"])
+def test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed(gate, claude_ready, monkeypatch, where):
+    """EIO giả ở fsync của tệp dấu hay một thư mục trên đường tới STATE; tên đổi sang tệp khác trong lúc fsync; dấu mở
+    quyền cho người khác. Dấu vẫn thấy được, không có phiên, và gọi lại bị từ chối kể cả khi đĩa đã hết lỗi."""
+    paths, real, broken = claim_paths(gate), os.fsync, [True]
+
+    def syncing(fd):
+        if broken[0] and where in paths and paths[where].exists() and inode(fd) == inode(paths[where]):
+            raise OSError(errno.EIO, "Input/output error")
+        if broken[0] and where == "renamed" and paths["file"].exists() and inode(fd) == inode(paths["file"]):
+            paths["file"].rename(paths["file"].with_suffix(".gone"))
+            paths["file"].touch(0o600)
+        if broken[0] and where == "mode" and paths["file"].exists() and inode(fd) == inode(paths["file"]):
+            os.fchmod(fd, 0o640)
+        return real(fd)
+    monkeypatch.setattr(os, "fsync", syncing)
+    r = gate.ask(claude_ready.header)
+    assert r["ok"] is False and r["error"] == NOT_DURABLE and r["rc"] == 1
+    assert claude_ready.seen == {} and paths["file"].exists() and not [k for k, _ in r["frames"] if k == b"X"]
+    broken[0] = False
+    assert gate.ask(claude_ready.header)["error"] == "this step already had an executor session"
+    assert claude_ready.seen == {}
+
+
+def test_the_claim_and_every_directory_to_the_state_are_synced_before_the_writer(gate, claude_ready, monkeypatch):
+    paths, real, synced, at_writer = claim_paths(gate), os.fsync, [], []
+    monkeypatch.setattr(os, "fsync", lambda fd: (synced.append(inode(fd)), real(fd))[1])
+    monkeypatch.setattr(hostexec, "_relay", lambda conn, session, **kw: at_writer.extend(synced) or 0)
+    assert gate.ask(claude_ready.header)["ok"] is True
+    assert at_writer == [inode(p) for p in paths.values()]
+
+
+def test_a_run_finalized_while_the_claim_syncs_opens_no_writer(gate, claude_ready, monkeypatch):
+    real = os.fsync
+
+    def finalize_meanwhile(fd):
+        with runs.lock(gateway.BOOK):
+            runs.book_update(gateway.BOOK, RUN, finalized_at=T0 - 1)
+        monkeypatch.setattr(os, "fsync", real)          # `book_update` cũng fsync
+        return real(fd)
+    path = claim_paths(gate)["file"]
+    monkeypatch.setattr(os, "fsync",
+                        lambda fd: finalize_meanwhile(fd) if path.exists() and inode(fd) == inode(path) else real(fd))
+    assert gate.ask(claude_ready.header)["error"] == "run is not running"
+    assert claude_ready.seen == {} and path.exists()
 
 
 def test_claude_job_refuses_while_another_session_holds_the_chain(gate, claude_ready, monkeypatch):
