@@ -32,7 +32,7 @@ GUARDS = [
     ("file-only", "        for fd in reversed(fds):\n", "        for fd in fds[-1:]:\n",
      "claim_that_is_not_durable or synced_before_the_writer"),
     ("no-identity", '                raise OSError("claim path changed")', "                pass", "renamed"),
-    ("no-privacy", '            raise OSError("claim is not a private regular file")', "            pass", "mode"),
+    ("no-privacy", '            raise OSError("claim is not a private regular file")', "            pass", "claim_that_is_not_durable and mode"),
     ("no-reread", '        entry = authorise(run_id, "claude", now())      # fsync', "        pass      # fsync",
      "finalized_while_the_claim"),
 ]
