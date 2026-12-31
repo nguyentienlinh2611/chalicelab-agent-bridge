@@ -24,19 +24,42 @@ R2 chỉ đổi `tests/local_push.py`, `tests/test_local_push.py` và thêm tệ
 ## Test
 
 Venv sẵn có của checkout (chỉ đọc), mã lấy từ `src/` của worktree, `--basetemp` riêng dưới scratchpad `/tmp` của phiên,
-`timeout 60` mỗi lệnh.
+`timeout 60` cho mỗi lệnh pytest. Lệnh dưới đây chép từ log của phiên đã đo, chạy ở
+`/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-154032-f94a/chalicelab-agent-bridge`.
+
+Lượt đỏ (helper R1 ở `e276510`, test mới chưa commit), giới hạn lệnh của công cụ 90000 ms:
 
 ```
+S=/tmp/claude-1000/s/503896489987/scratchpad; mkdir -p $S; df -i /tmp | tail -1
 export PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=$PWD/src
-# đỏ, helper R1 (e276510) với test mới:
-timeout 60 <venv>/bin/python -m pytest -q -p no:cacheprovider --basetemp=<tmp> tests/test_local_push.py -k "linked or dot_git"
-# xanh, ec52ed3:
-N="tests/test_local_push.py
- tests/test_gateway.py::test_host_first_call_fetches_and_shows_repos_and_deliver
- tests/test_hostexec.py::test_push_from_the_claude_env_fails_at_branch_and_works_at_pr"
-timeout 60 <venv>/bin/python -m pytest -q -p no:cacheprovider --basetemp=<tmp> $N
-env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0=/nonexistent/agent-bridge-no-push \
-  timeout 60 <venv>/bin/python -m pytest -q -p no:cacheprovider --basetemp=<tmp> $N
+s=$(date +%s.%N); timeout 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=$S/bt-red tests/test_local_push.py -k "linked or dot_git" 2>&1 | grep -E "passed|failed|^FAILED|^E  " | head -60; echo exit=${PIPESTATUS[0]}; echo "s=$(echo "$(date +%s.%N)-$s"|bc)"
+```
+
+Hai lượt xanh ở `ec52ed3`, giới hạn lệnh của công cụ 200000 ms (cùng lời gọi có `git commit` trước đó):
+
+```
+S=/tmp/claude-1000/s/503896489987/scratchpad
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=$PWD/src
+P=/home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python
+N="tests/test_local_push.py tests/test_gateway.py::test_host_first_call_fetches_and_shows_repos_and_deliver tests/test_hostexec.py::test_push_from_the_claude_env_fails_at_branch_and_works_at_pr"
+df -i /tmp | tail -1
+for mode in normal inherited; do
+  s=$(date +%s.%N)
+  if [ $mode = normal ]; then timeout 60 $P -m pytest -q -p no:cacheprovider --basetemp=$S/bt-$mode $N > $S/$mode.log 2>&1; rc=$?
+  else env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0=/nonexistent/agent-bridge-no-push timeout 60 $P -m pytest -q -p no:cacheprovider --basetemp=$S/bt-$mode $N > $S/$mode.log 2>&1; rc=$?; fi
+  echo "$mode exit=$rc wall=$(echo "$(date +%s.%N)-$s"|bc)"; grep -E "passed|failed|^FAILED" $S/$mode.log | tail -6
+done
+df -i /tmp | tail -1
+env | grep -c '^GIT_CONFIG' 
+s=$(date +%s.%N); timeout 60 $P -m pytest -q -p no:cacheprovider --collect-only tests/test_local_push.py 2>&1 | tail -1
+git show 03db3c1:tests/test_local_push.py | grep -c "^def test_"; grep -c "^def test_" tests/test_local_push.py
+rm -rf $S/bt-red $S/bt-normal $S/bt-inherited $S/rx; df -i /tmp | tail -1; git status --short
+```
+
+Kiểm tay `<bare>/.git` (chỉ `git push` có `timeout 60`; các lệnh dựng repo không có timeout riêng):
+
+```
+( cd $S && rm -rf rx && mkdir rx && cd rx && export GIT_CONFIG_NOSYSTEM=1 HOME=$S/rx && git init -q -b main src && git -C src -c user.name=t -c user.email=t@t commit -q --allow-empty -m b && git init -q --bare o.git && git init -q --bare out.git && echo "gitdir: $S/rx/out.git" > o.git/.git && timeout 60 git -C src push -q $S/rx/o.git main; echo push=$?; echo "o.git: [$(git --git-dir=o.git for-each-ref)]"; echo "out.git: [$(git --git-dir=out.git for-each-ref)]" )
 ```
 
 | Lượt | Kết quả | pytest | Cả lệnh | Exit |
@@ -45,7 +68,8 @@ env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0
 | normal | 68 passed | 4.34s | 4.98s | 0 |
 | inherited guard | 67 passed, 1 failed | 5.25s | 5.88s | 1 |
 
-Số test trong `tests/test_local_push.py`: 52 ở R1, 66 ở R2 (6 hàm `test_` thành 9). Cộng hai node ngoài tệp: 54 → 68.
+Số test trong `tests/test_local_push.py`: 66 ở R2 (`--collect-only`), 6 hàm `test_` thành 9. Cộng hai node ngoài tệp: 68.
+52 ở R1 (54 với hai node) suy từ `52 deselected` của lượt đỏ, không phải lượt đếm riêng.
 
 Inode `/tmp` (tmpfs, `df -i`, tổng 1048576, đã dùng):
 
@@ -55,6 +79,22 @@ Inode `/tmp` (tmpfs, `df -i`, tổng 1048576, đã dùng):
 | trước lượt xanh (còn scratch của lượt đỏ) | 977566 | 71010 |
 | sau hai lượt xanh | 991888 | 56688 |
 | sau khi xoá scratch của run | 975789 | 72787 |
+
+## Chạy lại sau review (đầu nhánh `109a3d6`, mã không đổi: hai blob trùng bảng trên)
+
+Cùng khối lệnh "hai lượt xanh", từ `S=` tới `df -i` sau vòng lặp, với `S=/tmp/claude-1000/s/748087625576/scratchpad`;
+giới hạn lệnh của công cụ 150000 ms. Sau đó:
+
+```
+rm -rf $S/bt-normal $S/bt-inherited $S/normal.log $S/inherited.log; df -i /tmp | tail -1; git status --short
+```
+
+| Lượt | Kết quả | pytest | Cả lệnh | Exit |
+| --- | --- | --- | --- | --- |
+| normal | 68 passed | 4.52s | 5.18s | 0 |
+| inherited guard | 67 passed, 1 failed (node ở mục Hạn chế) | 4.87s | 5.51s | 1 |
+
+Inode `/tmp` đã dùng: trước 975794, sau hai lượt 990116, sau khi xoá scratch 975794.
 
 ## Hạn chế
 
