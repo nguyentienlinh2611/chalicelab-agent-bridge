@@ -170,6 +170,24 @@ outer exit=0
 
 Inode `/tmp` đã dùng: trước 975811, sau hai lượt 978905, sau khi xoá scratch riêng 975810.
 
+## `git diff --check` với base (R3, sau review)
+
+Chạy tại gốc worktree của run `wf-20261231-160034-902c`, base `ab8c759831a772d660dcb657cfe6b3541dbdb0b0`,
+HEAD `95ba96cd2d89ed1e9a5610c595e9c67671d9b513`:
+
+```
+git diff --check ab8c759831a772d660dcb657cfe6b3541dbdb0b0 95ba96cd2d89ed1e9a5610c595e9c67671d9b513; echo "exit=$?"
+```
+
+Output (không có dòng lỗi nào):
+
+```
+exit=0
+```
+
+Lần kiểm này chạy sau khi PR #18 đã mở; tệp này không có kết quả ghi lại của lần kiểm trước khi mở PR, nên không
+khẳng định bước đó. Commit thêm mục này chỉ đổi tệp này và được kiểm lại bằng cùng lệnh trước khi push.
+
 ## Hạn chế
 
 - Đỏ có sẵn khi kế thừa lớp chặn, không đổi từ R1: `test_push_from_the_claude_env_fails_at_branch_and_works_at_pr`.
