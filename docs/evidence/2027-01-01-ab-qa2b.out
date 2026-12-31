@@ -1,42 +1,42 @@
-commit 50720615f81007bad7fc046a682d90115c319e91
+commit 54358d06bd628b1342071fde3dbad30cc0e6d6c8
 status: 0 tệp đã theo dõi bị đổi
 $ git diff --check 0e4d0d6cb3be729cdf6c204f8f26e83684e108e5 HEAD
 exit=0
 
 $ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/gw tests/test_gateway.py -k tools_are_fifteen\ or\ tool_surface\ or\ approve_ref\ or\ one_approval\ or\ host_continuation\ or\ advice\ or\ docstrings
 ................                                                         [100%]
-16 passed, 613 deselected in 3.79s
+16 passed, 613 deselected in 3.80s
 exit=0 wall=4.6s
 
 $ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/qa2a tests/test_advisory.py -k technical_question_is_answered\ or\ never_replaces\ or\ without_advice
 ....                                                                     [100%]
-4 passed, 79 deselected in 2.56s
-exit=0 wall=3.3s
+4 passed, 79 deselected in 2.62s
+exit=0 wall=3.4s
 
 $ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/r1 tests/test_advice_recovery.py -k stored_advice\ or\ unanswered
 ....                                                                     [100%]
-4 passed, 31 deselected in 6.94s
+4 passed, 37 deselected in 7.02s
 exit=0 wall=7.7s
 
 $ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/r2 tests/test_advice_recovery.py -k dies\ or\ final_review\ or\ nothing_runs\ or\ read_again\ or\ unknown_origin\ or\ exact_authorization
 ..........                                                               [100%]
-10 passed, 25 deselected in 11.11s
-exit=0 wall=11.8s
+10 passed, 31 deselected in 9.97s
+exit=0 wall=11.0s
 
 $ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/r3 tests/test_advice_recovery.py -k unproven\ or\ every_reason\ or\ two_ledgers
 ..........                                                               [100%]
-10 passed, 25 deselected in 9.12s
-exit=0 wall=9.8s
+10 passed, 31 deselected in 9.15s
+exit=0 wall=9.9s
 
 $ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/r4 tests/test_advice_recovery.py -k not\ \(stored_advice\ or\ unanswered\ or\ dies\ or\ final_review\ or\ nothing_runs\ or\ read_again\ or\ unknown_origin\ or\ exact_authorization\ or\ unproven\ or\ every_reason\ or\ two_ledgers\)
-...........                                                              [100%]
-11 passed, 24 deselected in 6.53s
-exit=0 wall=7.6s
+.................                                                        [100%]
+17 passed, 24 deselected in 11.30s
+exit=0 wall=12.0s
 
 $ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/script tests/test_review_loop.py tests/test_question_router.py -k gate\ or\ host_inputs\ or\ wrong\ or\ authorization
 ........................................................................ [ 86%]
 ...........                                                              [100%]
-83 passed, 529 deselected in 3.63s
+83 passed, 529 deselected in 3.67s
 exit=0 wall=4.4s
 
-total exit=0 wall=11.9s
+total exit=0 wall=12.0s

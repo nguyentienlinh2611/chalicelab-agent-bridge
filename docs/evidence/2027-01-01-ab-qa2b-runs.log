@@ -660,3 +660,164 @@ tests/test_rundir.py::test_create_puts_a_worktree_on_a_new_branch_from_base
 tests/test_rundir.py::test_replace_refs_do_not_change_what_is_shown
 tests/test_telegram.py::test_no_token_shaped_string_in_the_repo
 [docs] exit=0 wall=1.065627864 :: 3 passed in 0.49s
+
+===== lượt sửa sau soát (mất bằng chứng đã ghim); $T là scratch riêng của mỗi lần, $PY như ở lượt đo cuối
+### 1. Test mới, mã nguồn còn ở ed9adf1 (phải đỏ)
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/b tests/test_advice_recovery.py --tb=line -k evidence\ or\ claim_is_gone
+FFFFF.F                                                                  [100%]
+=================================== FAILURES ===================================
+E   AttributeError: 'NoneType' object has no attribute 'endswith'
+/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-192319-c819/chalicelab-agent-bridge/tests/test_advice_recovery.py:526: AttributeError: 'NoneType' object has no attribute 'endswith'
+E   AttributeError: 'NoneType' object has no attribute 'endswith'
+/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-192319-c819/chalicelab-agent-bridge/tests/test_advice_recovery.py:526: AttributeError: 'NoneType' object has no attribute 'endswith'
+E   AttributeError: 'NoneType' object has no attribute 'endswith'
+/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-192319-c819/chalicelab-agent-bridge/tests/test_advice_recovery.py:526: AttributeError: 'NoneType' object has no attribute 'endswith'
+E   AssertionError: assert ('approved' == 'escalated:advice_parked'
+
+      - escalated:advice_parked
+      + approved)
+/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-192319-c819/chalicelab-agent-bridge/tests/test_advice_recovery.py:549: AssertionError: assert ('approved' == 'escalated:advice_parked'
+E   AssertionError: assert ('approved' == 'escalated:advice_parked'
+
+      - escalated:advice_parked
+      + approved)
+/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-192319-c819/chalicelab-agent-bridge/tests/test_advice_recovery.py:549: AssertionError: assert ('approved' == 'escalated:advice_parked'
+E   AttributeError: 'NoneType' object has no attribute 'endswith'
+/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-192319-c819/chalicelab-agent-bridge/tests/test_advice_recovery.py:571: AttributeError: 'NoneType' object has no attribute 'endswith'
+=========================== short test summary info ============================
+FAILED tests/test_advice_recovery.py::test_a_recovery_whose_evidence_is_gone_opens_no_session[both-ledgers]
+FAILED tests/test_advice_recovery.py::test_a_recovery_whose_evidence_is_gone_opens_no_session[chain-folder]
+FAILED tests/test_advice_recovery.py::test_a_recovery_whose_evidence_is_gone_opens_no_session[empty-ledger]
+FAILED tests/test_advice_recovery.py::test_a_recovery_that_loses_its_evidence_is_parked_with_its_worktree[before-the-writer]
+FAILED tests/test_advice_recovery.py::test_a_recovery_that_loses_its_evidence_is_parked_with_its_worktree[during-the-writer]
+FAILED tests/test_advice_recovery.py::test_a_finished_recovery_is_not_run_again_when_only_its_claim_is_gone
+6 failed, 1 passed, 35 deselected in 11.66s
+exit=1 wall=12.3s
+
+### 1b. Gỡ lỗi: in kết quả chốt (assert 0 tạm, không commit)
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/b tests/test_advice_recovery.py --tb=short -k killed_recovery_without
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_ test_a_killed_recovery_without_evidence_keeps_a_worktree_that_has_no_commit __
+tests/test_advice_recovery.py:561: in test_a_killed_recovery_without_evidence_keeps_a_worktree_that_has_no_commit
+    assert 0, (b.wt.is_dir(), runs.book_read(gateway.BOOK, r2)["host"]["final"], b.hs.telegram[-1])
+E   AssertionError: (True, {'repos': {'chalicelab-workspace': {'base': 'e6688c427559a3d4f77d2dd85f29f9dfe240829f', 'head': 'e6688c427559a3...iây: cả run dài nhất khoảng 105 phút
+E     Nối tiếp run wf-20261231-194608-5e22
+E
+E     Mục tiêu:
+E     O
+E
+E     Tiêu chí nghiệm thu:
+E     C')
+E   assert 0
+=========================== short test summary info ============================
+FAILED tests/test_advice_recovery.py::test_a_killed_recovery_without_evidence_keeps_a_worktree_that_has_no_commit
+1 failed, 41 deselected in 3.11s
+exit=1 wall=3.7s
+
+### 2. Cùng các test đó, sau khi sửa advisory.pending
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/b tests/test_advice_recovery.py --tb=short -k evidence\ or\ claim_is_gone
+...F..                                                                   [100%]
+=================================== FAILURES ===================================
+_ test_a_recovery_that_loses_its_evidence_is_parked_with_its_worktree[before-the-writer] _
+tests/test_advice_recovery.py:547: in test_a_recovery_that_loses_its_evidence_is_parked_with_its_worktree
+    r = b.play(r2, does={"implement-2": does})
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_advice_recovery.py:142: in play
+    wf.main()
+deploy/box/workflows/review_loop.py:543: in main
+    host_main(i)
+deploy/box/workflows/review_loop.py:1091: in host_main
+    impl = run_step(*executor, prompt + tests_rule + ASK_RULE + (TECH_RULE if can_ask else "") + conflict_rule,
+deploy/box/workflows/review_loop.py:443: in run_step
+    raise e from None
+deploy/box/workflows/review_loop.py:436: in run_step
+    return step(*args, **kw)
+           ^^^^^^^^^^^^^^^^^
+tests/test_advice_recovery.py:126: in step
+    raise wf.ShimHTTPError(500, error)
+E   test_review_loop.wf.<locals>.ShimHTTPError: (500, 'the advice turn was refused (evidence_lost)')
+=========================== short test summary info ============================
+FAILED tests/test_advice_recovery.py::test_a_recovery_that_loses_its_evidence_is_parked_with_its_worktree[before-the-writer]
+1 failed, 5 passed, 35 deselected in 10.02s
+exit=1 wall=10.7s
+
+### 3. Sửa mong đợi của trường hợp before-the-writer; lý do evidence_lost ở status
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/b tests/test_advice_recovery.py --tb=short -k evidence\ or\ claim_is_gone\ or\ every_reason
+.......                                                                  [100%]
+7 passed, 34 deselected in 13.51s
+exit=0 wall=14.1s
+
+### 4. Cả tệp test_advisory.py (QA2A), commit 1b10069e29ebc64edac79dd2b63faade14bf0c82
+$ timeout -k 5 80 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/b tests/test_advisory.py
+........................................................................ [ 86%]
+...........                                                              [100%]
+83 passed in 64.41s (0:01:04)
+exit=0 wall=65.1s
+
+### 5. Lượt đo đầu ở 1b10069: ĐỎ 1 test (chữ từ chối đổi vì phép kiểm mới đứng trước dấu bước; phiên vẫn bị từ chối)
+commit 1b10069e29ebc64edac79dd2b63faade14bf0c82
+status: 0 tệp đã theo dõi bị đổi
+$ git diff --check 0e4d0d6cb3be729cdf6c204f8f26e83684e108e5 HEAD
+exit=0
+
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/gw tests/test_gateway.py -k tools_are_fifteen\ or\ tool_surface\ or\ approve_ref\ or\ one_approval\ or\ host_continuation\ or\ advice\ or\ docstrings
+................                                                         [100%]
+16 passed, 613 deselected in 3.93s
+exit=0 wall=5.1s
+
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/qa2a tests/test_advisory.py -k technical_question_is_answered\ or\ never_replaces\ or\ without_advice
+....                                                                     [100%]
+4 passed, 79 deselected in 2.67s
+exit=0 wall=3.4s
+
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/r1 tests/test_advice_recovery.py -k stored_advice\ or\ unanswered
+....                                                                     [100%]
+4 passed, 37 deselected in 7.16s
+exit=0 wall=7.9s
+
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/r2 tests/test_advice_recovery.py -k dies\ or\ final_review\ or\ nothing_runs\ or\ read_again\ or\ unknown_origin\ or\ exact_authorization
+..........                                                               [100%]
+10 passed, 31 deselected in 9.99s
+exit=0 wall=10.7s
+
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/r3 tests/test_advice_recovery.py -k unproven\ or\ every_reason\ or\ two_ledgers
+..........                                                               [100%]
+10 passed, 31 deselected in 9.35s
+exit=0 wall=10.1s
+
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/r4 tests/test_advice_recovery.py -k not\ \(stored_advice\ or\ unanswered\ or\ dies\ or\ final_review\ or\ nothing_runs\ or\ read_again\ or\ unknown_origin\ or\ exact_authorization\ or\ unproven\ or\ every_reason\ or\ two_ledgers\)
+.F...............                                                        [100%]
+=================================== FAILURES ===================================
+___________ test_a_completed_step_is_never_run_again_by_the_recovery ___________
+
+b = namespace(hs=namespace(c=namespace(approved={'plan-v2:dda0156909a7df76bc2285cdd71d4361a6e510eb1208d066178d787c7e86b9cd...r=PosixPath('/var/tmp/ab-qa2b-NIzYkz/r4/test_a_completed_step_is_never0/state/run/hostexec/wf-20261231-194825-d89b.d'))
+
+    def test_a_completed_step_is_never_run_again_by_the_recovery(b):
+        r2, ran = b.go(continue_run=b.interrupted("advise"), **RESUME), b.ran()
+        assert b.job("recover", r2) == b.job("recover", r2)          # câu trả lời đã lưu: chỉ đọc, gọi lại ra y hệt
+        for step in ("propose", "implement-1"):
+            assert b.session(r2, step).endswith("(advice_open)")
+        assert b.session(r2, "implement-2", work("rest")) is None
+        for step in ("propose", "implement-1", "implement-2"):
+>           assert b.session(r2, step, work("again")) == "this step already had an executor session"
+E           AssertionError: assert 'the advice t...fused (stale)' == 'this step al...cutor session'
+E
+E             - this step already had an executor session
+E             + the advice turn was refused (stale)
+
+tests/test_advice_recovery.py:471: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_advice_recovery.py::test_a_completed_step_is_never_run_again_by_the_recovery
+1 failed, 16 passed, 24 deselected in 11.44s
+exit=1 wall=12.2s
+
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/script tests/test_review_loop.py tests/test_question_router.py -k gate\ or\ host_inputs\ or\ wrong\ or\ authorization
+........................................................................ [ 86%]
+...........                                                              [100%]
+83 passed, 529 deselected in 3.69s
+exit=0 wall=4.5s
+
+total exit=1 wall=12.2s
+
+### 6. Lượt đo cuối ở 54358d0: xem 2027-01-01-ab-qa2b.out
