@@ -143,7 +143,7 @@ Chỉ cho workspace đăng ký qua MCP; mục Linh viết trong `gateway.json` t
 
 ### Duyệt kế hoạch: nút Telegram hoặc ở terminal
 
-Gateway có mười lăm công cụ và không công cụ nào duyệt được kế hoạch. `start_workflow` trả `approval_required` kèm
+Gateway có mười bảy công cụ và không công cụ nào duyệt được kế hoạch. `start_workflow` trả `approval_required` kèm
 `plan_ref` và `plan` (workspace, commit gốc, mục tiêu và tiêu chí nguyên văn, model và mức của hai vai, số vòng, số
 phút dài nhất); ChatGPT trình cho Linh. Linh duyệt bằng một trong hai đường dưới đây, rồi bảo ChatGPT gọi lại
 `start_workflow` với đúng tham số cũ.
@@ -285,8 +285,30 @@ và mức của từng vai, hạn bước, số vòng và thời lượng dài n
 ```json
 {"workspaces": {"<tên>": {"write": true, "check_cmd": "…", "step_timeout": 900, "step_timeout_max": 1800}},
  "run_options": {"executor": {"models": ["sonnet", "opus", "fable"], "efforts": ["medium", "high"]},
-                 "reviewer": {"models": ["gpt-6-astra"], "efforts": ["medium", "high", "xhigh"]}}}
+                 "reviewer": {"model_efforts": {"gpt-6-astra": ["medium", "high", "xhigh"]}}}}
 ```
+
+**Người soát chọn theo từng cặp model và mức** (`model_efforts`). Dùng được đúng bốn model đã thấy trong danh mục của
+Codex CLI 0.155.1 trong hộp (31/12/2026), ghi cứng ở `REVIEWER_MODELS` trong `options.py`: `gpt-6-astra`, `gpt-6-sol`,
+`gpt-6-luna`, `gpt-5.6-luna`. Cả bốn nhận `low`, `medium`, `high`, `xhigh`, `max`; `ultra` chỉ Astra và Sol. Tên khác bị
+bỏ, kể cả khi Linh tự viết. Sai một chỗ trong `model_efforts`, hay để nó cạnh hai khoá cũ, thì không model nào của người
+soát được bật và `list_workspaces` nói lý do (`run_options_error`). Dạng cũ `{"models", "efforts"}` vẫn chạy.
+
+Bật thêm model sau khi cài bản này (ví dụ Sol và hai Luna, Astra đã bật sẵn):
+
+1. Khởi động lại tunnel (gateway và approver cùng chạy mã mới) và làm mới kết nối ChatGPT. Hộp không phải khởi động lại.
+2. Bảo ChatGPT gọi `list_reviewer_models`, rồi `update_reviewer_options` với danh sách **đầy đủ** (gồm cả Astra) và
+   `config_revision` vừa đọc.
+3. Đọc các cặp trong tin Telegram rồi bấm Duyệt (terminal không duyệt được); ChatGPT gọi lại đúng tham số cũ trong 30 phút.
+4. Chạy thử một run nhỏ với mỗi model mới. Có trong danh mục **không** chứng minh gói thuê bao gọi được.
+
+Bị từ chối khi: cặp không có trong danh mục lúc đó, danh mục không đọc được, `gateway.json` đã đổi từ lúc đọc
+`config_revision`, đang có run hay không hỏi được CAO. Chỉ khối `run_options.reviewer` đổi; tệp được thay nguyên tử, quyền
+600, thụt lề mới. Danh mục không được đọc lúc chạy run, nên nó đổi sau khi duyệt thì run vẫn dùng đúng model đã duyệt.
+
+Quay lui: xin lại danh sách `previous` trong câu trả lời (một lượt duyệt mới), hoặc khi không có run nào đang chạy:
+`cd ~/.local/share/chalicelab-agent-bridge && cp gateway.json.before gateway.json` (bỏ luôn mọi chỗ Linh sửa tay sau lần
+đổi đó). Về bản cầu nối cũ thì viết lại khối này theo dạng cũ trước: bản cũ không biết `model_efforts`.
 
 Mức suy luận đi qua biến thể profile `claude_executor_<mức>` / `codex_reviewer_<mức>` do `sh deploy/setup.sh` sinh
 từ hai profile gốc (11 biến thể). Hai CLI không từ chối model hay mức sai, nên **trước khi thêm một giá trị vào
@@ -703,7 +725,7 @@ tệp ghi nhớ người làm đã đổi (`memory_changed`), và thứ người
 | `run/approver.log` lặp dòng `approver: getUpdates: TelegramError` | Token bị thu hồi, hoặc máy mất mạng (cũng có thể: một tiến trình khác đang hỏi cùng bot). Nhật ký cố ý chỉ giữ tên lớp lỗi, vì chữ lỗi có thể mang token, nên không phân biệt được các trường hợp: thử mạng trước, rồi ghi danh lại |
 | Bấm nút, bot báo "Kế hoạch <mã> không còn (…)" | Kế hoạch đã chạy, đã bị từ chối, hoặc quá 30 phút. Vẫn muốn chạy thì bảo ChatGPT gọi lại `start_workflow` để có kế hoạch mới |
 | `escalated:head_moved` | `HEAD` sau lệnh kiểm khác commit reviewer vừa duyệt: executor (hoặc lệnh kiểm) đã commit thêm |
-| `start_workflow` trả `… is not enabled on this server` | `gateway.json` chưa có `run_options` cho vai đó |
+| `start_workflow` trả `… is not enabled on this server` | `gateway.json` chưa có `run_options` cho vai đó, hay khối `reviewer` sai dạng: xem `run_options_error` trong `list_workspaces` |
 | `start_workflow` trả "a workflow is already running" sau khi hộp hay CAO khởi động lại, hoặc sau khi đăng xuất | Run đó chết theo hộp nhưng CAO vẫn liệt kê là đang chạy: bảo ChatGPT huỷ run đó (`cancel_workflow`; với run `host` việc này cũng chốt nó), rồi chờ 120 giây. Không `resume` run `host` |
 | `the previous run ended as …; wait Ns` | Run trước không trọn vẹn: chờ 120 giây (dự phòng khi việc đóng terminal của bước quá hạn hỏng) |
 | Bản ghi bước không thấy banner, `transcript_truncated: true` | CAO đã cắt đầu bản ghi dài; banner nằm ở phần bị cắt, không phải dấu hiệu sai model |

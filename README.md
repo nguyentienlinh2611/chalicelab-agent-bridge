@@ -24,7 +24,7 @@ sequenceDiagram
     autonumber
     actor H as Human
     participant G as ChatGPT.com
-    participant GW as Gateway (MCP, 15 tools)
+    participant GW as Gateway (MCP, 17 tools)
     participant T as Telegram bot and approver
     participant C as CAO server (in the sandbox)
     participant X as Claude Code (executor)
@@ -151,7 +151,7 @@ ChatGPT.com
    │  Secure MCP Tunnel: tunnel-client dials OUT to api.openai.com:443, no inbound port
    ▼
 MCP gateway (outside the sandbox, same machine)
-   │  15 tools · workspace and permission checks · secret redaction · audit log
+   │  17 tools · workspace and permission checks · secret redaction · audit log
    │  unix socket, mode 600
    ▼
 ╔═ SANDBOX (bubblewrap: own HOME, loopback only, own PID namespace, no_new_privs) ═════════╗
@@ -166,7 +166,7 @@ MCP gateway (outside the sandbox, same machine)
 
 | Role | Agent | What it can do |
 |---|---|---|
-| Strategic controller, only chat interface | ChatGPT.com | Call the 15 gateway tools. Nothing else. None of them approves a plan. |
+| Strategic controller, only chat interface | ChatGPT.com | Call the 17 gateway tools. Nothing else. None of them approves a plan. |
 | Executor | Claude Code | Box mode: read and write one workspace, run commands there (host mode: see [Host mode](#host-mode-stage-2-the-executor-is-not-isolated)). Never runs with `--dangerously-skip-permissions`; the wrapper refuses that flag. |
 | Independent verifier | Codex | Read the workspace and run read-only commands. Cannot write the repository. |
 | Runtime | AWS CAO | Sessions, the workflow ledger, plan approval. Installed at a pinned commit, not forked. |
@@ -181,6 +181,8 @@ MCP gateway (outside the sandbox, same machine)
 | `get_workspace_status` | no | Whether a workspace can be used now: `ready`, `restart_required`, `disabled` or `unavailable` for a registered one |
 | `disable_workspace` | yes | Turn a registered workspace off at once, without an approval; deletes nothing ([details](#disabling-and-changing-a-registered-workspace)) |
 | `update_workspace` | yes | Ask you to turn a registered workspace on again, or to change its branch or profile; only the Telegram button approves it ([details](#disabling-and-changing-a-registered-workspace)) |
+| `list_reviewer_models` | no | The Codex models the reviewer's CLI lists in its own cache, next to the ones enabled in the bridge; neither proves your subscription can call them ([details](#choosing-the-reviewers-models)) |
+| `update_reviewer_options` | yes | Ask you to change which models and efforts can be chosen for the reviewer; only the Telegram button approves it, and nothing else in `gateway.json` can change ([details](#choosing-the-reviewers-models)) |
 | `start_workflow` | yes | Start the fixed implement-and-review loop; may return `approval_required`. Optional `executor_model`, `executor_effort`, `reviewer_model`, `reviewer_effort`, `step_timeout_seconds`; the reply says what was chosen and the longest the run can take. With `continue_run` and `answer` it continues a run that stopped to ask a question. On a host workspace also `deliver` (`branch`, `pr` or `merge`, never above the workspace's `max_deliver`), and the reply carries `plan_hint`: lines of the task that seem to ask for something the level does not allow |
 | `get_workflow_status`, `get_workflow_result` | no | State, verdicts, final result of a run; `needs_input` when it stopped to ask, and for a timed-out step `screen_tail` (the last lines of its screen, read live from the step's still-open terminal with `screen_captured_at`, else from its saved transcript) |
 | `get_agent_conversation` | no | What an agent wrote in a step (for a timed-out step with no transcript yet, its live screen), or in an `ask_agent` conversation (paginated) |
@@ -221,7 +223,8 @@ agent can be steered by what it reads. What stands between that agent and the re
   mode-600 file that neither sandbox can see. The plan's text (objective, criteria, question and answer) does pass
   through Telegram's servers. The limits of this are in `docs/threat-model.md`.
 - **ChatGPT can only pick models and efforts the machine lists.** Values are matched exactly against
-  `run_options` in `gateway.json` and refused otherwise, never mapped to something close. They are part of
+  `run_options` in `gateway.json` (for the reviewer, as exact model and effort pairs) and refused otherwise, never
+  mapped to something close. They are part of
   the run's inputs, so each combination is a new plan a human must approve, and the approval screen shows
   them in plain words with the longest the run can take.
 
@@ -755,7 +758,7 @@ Limits:
   that name is refused until you remove the directory by hand.
 - After installing this version, restart the tunnel and the sandbox, and refresh the ChatGPT connection (two new tools).
 
-The registry is `STATE/gateway/registry/workspaces.json`, separate from `gateway.json`, which the bridge never writes. If
+The registry is `STATE/gateway/registry/workspaces.json`, separate from `gateway.json`. If
 it is damaged, the registered workspaces disappear from the list, `list_workspaces` says so, and nothing overwrites it.
 
 ### Disabling and changing a registered workspace
@@ -840,8 +843,63 @@ start-up banner, without sending a prompt (so it does not prove your subscriptio
 ```json
 {"workspaces": {"<name>": {"write": true, "check_cmd": "…", "step_timeout": 900, "step_timeout_max": 1800}},
  "run_options": {"executor": {"models": ["sonnet", "opus"], "efforts": ["medium", "high"]},
-                 "reviewer": {"models": ["gpt-6-astra"], "efforts": ["medium", "high", "xhigh"]}}}
+                 "reviewer": {"model_efforts": {"gpt-6-astra": ["medium", "high", "xhigh"]}}}}
 ```
+
+### Choosing the reviewer's models
+
+`run_options.reviewer.model_efforts` lists the efforts of each model, so that `ultra` for one model does not offer it for
+another. This is every model this version knows, with the five efforts they share (an example, not a recommendation: a low
+effort makes a weaker reviewer):
+
+```json
+{"reviewer": {"model_efforts": {
+   "gpt-6-astra":  ["low", "medium", "high", "xhigh", "max"],
+   "gpt-6-sol":    ["low", "medium", "high", "xhigh", "max"],
+   "gpt-6-luna":   ["low", "medium", "high", "xhigh", "max"],
+   "gpt-5.6-luna": ["low", "medium", "high", "xhigh", "max"]}}}
+```
+
+`ultra` can be added to `gpt-6-astra` and `gpt-6-sol` only. A model with an empty list runs at the CLI's own default effort.
+
+- **Only these four models can be enabled.** They are the ones seen in the catalog of Codex CLI 0.155.1 in the sandbox on
+  31 December 2026, and the list is fixed in the code (`REVIEWER_MODELS` in `options.py`). Any other name in `gateway.json`
+  is not offered, also when you wrote it by hand. A new model needs a change to that table.
+- One mistake in `model_efforts`, or `model_efforts` next to the old keys, enables no reviewer model at all;
+  `list_workspaces` says why in `run_options_error`. The executor's options are not affected.
+- The old form `{"models": [...], "efforts": [...]}` still works: every model with every effort, minus the pairs a model
+  does not take and minus unknown names.
+- `list_reviewer_models` keeps three things apart: `in_catalog` (the CLI in the sandbox lists the model in its own cache,
+  as old as `fetched_at`; `"unknown"` when the cache is missing or damaged), `enabled_in_bridge`, and `invocation`, which is
+  always `not_verified`. **A model in the catalog is not proof that your subscription can call it**; only a real run is.
+- The catalog is never consulted when a run starts. If it changes after you approved a plan, the run still uses exactly the
+  approved model and effort.
+
+**Enabling more models after installing this version** (for example `gpt-6-sol`, `gpt-6-luna` and `gpt-5.6-luna`, with
+Astra already on):
+
+1. Restart the tunnel (`python3 deploy/tunnel.py down`, then `up gateway`), so that both the gateway and the approver run
+   the new code, and refresh the ChatGPT connection (two new tools). The sandbox does not need a restart.
+2. Ask ChatGPT to call `list_reviewer_models`, then `update_reviewer_options` with the **complete** new list (Astra
+   included) and the `config_revision` it just read.
+3. Check the pairs in the Telegram message and press Approve. ChatGPT calls again with the same arguments within 30
+   minutes. It takes effect at the next call.
+4. Start one small run with each new model: that is the first real proof that it can be called.
+
+The change is refused when a pair is not in the catalog now, when `gateway.json` changed after `config_revision` was read,
+while any run is active or the orchestrator cannot be asked, and when `gateway.json` is a symlink or has a key twice. The
+terminal cannot approve it. Only `run_options.reviewer` changes; the file is replaced atomically, with mode 600 and new
+line breaks and indentation. You can also edit the file yourself, and run `python3 deploy/check_options.py` before and after.
+
+**Going back.** Either ask for the `previous` list from the reply in the same way (a new approval), or, with no run active,
+restore the file as it was before the last change made by the tool:
+
+```bash
+cd ~/.local/share/chalicelab-agent-bridge && cp gateway.json.before gateway.json
+```
+
+That also undoes any edit you made by hand since then. Before going back to an older version of the bridge, write the
+reviewer block in the old form: an older version does not know `model_efforts` and offers no reviewer model.
 
 Installing the workflow script, running a workflow without ChatGPT, keeping the services alive with
 `systemd-run --user`, and a troubleshooting table are in [`README.vi.md`](README.vi.md). Connecting ChatGPT
@@ -851,7 +909,7 @@ Installing the workflow script, running a workflow without ChatGPT, keeping the 
 
 | Path | What it is |
 |---|---|
-| `src/agent_bridge/gateway.py` | The MCP gateway: 15 tools, audit log, the human commands (`pending`, `approve`, `telegram-enroll`, and for host runs `finish`, `clean`, `screen`) |
+| `src/agent_bridge/gateway.py` | The MCP gateway: 17 tools, audit log, the human commands (`pending`, `approve`, `telegram-enroll`, and for host runs `finish`, `clean`, `screen`) |
 | `src/agent_bridge/registry.py` | Workspaces registered through MCP: argument checks, profiles, the registry file, and creating a workspace with rollback |
 | `src/agent_bridge/telegram.py` | Sends a waiting plan to your Telegram bot with the Approve and Deny buttons; the one-time `telegram-enroll` |
 | `src/agent_bridge/approver.py` | Receives the button presses (long polling, enrolled account only): approves or denies through the same function as the terminal command, handles the Merge buttons, and watches the pull requests of level `merge` |
