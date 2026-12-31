@@ -9,7 +9,8 @@ from pathlib import Path
 
 from agent_bridge.hostexec import PUSH_BLOCK
 
-_REDIRECTS = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE")
+_REDIRECTS = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
+              "GIT_CONFIG")                  # chỉ `git config` đọc GIT_CONFIG, `git push` thì không: bước xác minh sẽ mù
 _KEYS = r"^(url\..*\.(insteadof|pushinsteadof)|remote\..*\.(url|pushurl))$"
 
 
