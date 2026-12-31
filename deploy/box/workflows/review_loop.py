@@ -578,8 +578,8 @@ def box_main(i: dict) -> None:
                 prompt = (task + "An independent reviewer inspected the repository and requests changes:\n---\n"
                           + findings + "\n---\nFor each finding either fix it or dispute it with evidence "
                           "(file, line, command output). Run the tests and commit your work with git.")
-            impl = run_step(*executor, prompt + tests_rule + ASK_RULE, recovery="manual", step_id=f"implement-{n}", timeout=t,
-                            **ex_kw)
+            impl = run_step(*executor, prompt + tests_rule + ASK_RULE, recovery="manual", step_id=f"implement-{n}",
+                            timeout=t, **ex_kw)
             asked(impl, f"implement-{n}")
             head = head_commit()
             prompt = task + f"Base commit: {base}\nCurrent HEAD: {head or 'could not be read'}\n"
@@ -844,7 +844,8 @@ def host_main(i: dict) -> None:
     cmds = {n: h["checks"].get(n, ["", 0]) for n in repos}
     with_cmd, without = [n for n in repos if cmds[n][0]], [n for n in repos if not cmds[n][0]]
     where = {"where": f" for {', '.join(with_cmd)}" if with_cmd else None,
-             "when": ", in each such repository that has new commits", "none": f" for {', '.join(without)}" if without else None}
+             "when": ", in each such repository that has new commits",
+             "none": f" for {', '.join(without)}" if without else None}
     review_check = check_note(REVIEW_CHECK, **where)
     tests_rule = EXECUTOR_TESTS + check_note(EXECUTOR_CHECK, **where)
     cont = ""
@@ -920,8 +921,8 @@ def host_main(i: dict) -> None:
             plan_review = run_step(*reviewer, task + copy + "The executor proposes the plan below. It is a claim, "
                                    "not a fact: check it against the review copy yourself.\n---\n" + plan.output +
                                    "\n---\nReview the PLAN only (nothing is implemented yet): would it meet every "
-                                   "criterion?" + PLAN_SCOPE + review_check + review_policy, recovery="idempotent", step_id="review-proposal",
-                                   timeout=t, **rv_kw)
+                                   "criterion?" + PLAN_SCOPE + review_check + review_policy, recovery="idempotent",
+                                   step_id="review-proposal", timeout=t, **rv_kw)
             reviewed(plan_review, "review-proposal", heads)
             log.append({"step": "review-proposal", "heads": heads, "verdict": verdict(plan_review.output)})
             feedback = "" if verdict(plan_review.output) == "APPROVE" else plan_review.output
