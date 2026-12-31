@@ -301,3 +301,28 @@ bot Telegram dùng để duyệt kế hoạch (từ 12/12/2026) và bấm gộp 
 gộp, không mang lệnh nào tới agent. Không khoá API trả tiền. Không tự động merge (không bấm thì không gộp), deploy. Ở `box`, hộp không có đường nào để push, merge hay deploy. Ở
 `host`, mức `pr` và `merge` cho người làm push nhánh của run và mở PR; không merge là lời dặn cộng phép kiểm lúc chốt, và cầu nối
 không xét từng lệnh của người làm (`docs/threat-model.md`).
+
+## Checkpoint của một chuỗi bước (`src/agent_bridge/checkpoint.py`, AB-2A)
+
+**Mới là thư viện, chưa có gì gọi nó.** Chưa có chạy tiếp (resume) trên run thật và chưa tự đổi agent hay model khi một
+bên hết hạn mức; gateway, `hostexec`, `review_loop` và CAO không đổi. Chặn tiến trình cũ thật sự thuộc PR sau.
+
+- **Sổ.** Người gọi đưa một thư mục riêng, ngoài mọi checkout. Mỗi chuỗi có `<root>/<chain>/ledger.json` (có `version`,
+  nguồn sự thật duy nhất) và `HANDOFF.md`. Ghi dưới `flock`: tệp tạm, fsync, `os.replace`, fsync thư mục. Sổ hỏng, lạ
+  phiên bản, quá cỡ, là symlink hay không khớp luật chuyển trạng thái thì bị từ chối và giữ nguyên.
+- **Bước.** `create` ghim băm kế hoạch đã duyệt, thứ tự bước (`read` hay `write`) và vân tay worktree ban đầu. `begin`
+  ghi trước khi làm; mỗi lúc một attempt; bước đã `complete` không chạy lại, dù run, provider hay model nào hỏi.
+  `interrupt` tăng `generation`, nên chủ cũ không ghi được kết quả nữa.
+- **Làm tiếp.** Bước đọc bị ngắt làm lại được khi worktree còn y nguyên. Bước ghi bị ngắt giữ cả `before` lẫn `partial`
+  và chỉ đi tiếp từ `partial`, với một chấp thuận dùng một lần gắn đúng attempt, kế hoạch và vân tay đó. Worktree khác
+  lần ghi sổ gần nhất thì chuỗi dừng; chưa có cách lấy lại mốc, phải mở chuỗi mới.
+- **Vân tay** chỉ đọc: HEAD, nhánh, index, và byte, đích symlink, bit quyền của mọi mục không bị ignore. Phần không đọc
+  hay không biểu diễn được (tệp không mở được, submodule, repo lồng, `index.lock`, merge dở, cây đang đổi) là UNKNOWN
+  và chặn làm tiếp.
+- **`HANDOFF.md`** dựng từ sổ, đã che bí mật, không chương trình nào đọc lại để quyết định. Ghi nó hỏng thì sổ vẫn đúng;
+  `regenerate` dựng lại.
+
+Không bảo đảm: tệp bị ignore và tác động ngoài worktree (push, API, cơ sở dữ liệu) không được theo dõi. Vân tay không
+phải bản sao: phần dở chỉ nằm trong worktree. Bằng chứng tiến trình đã dừng và chấp thuận là do người gọi đưa; thư viện
+chỉ kiểm hình dạng và việc chúng gắn đúng attempt. Phép che bí mật nhận dạng theo mẫu, nên phạm vi đưa vào không được
+chứa bí mật.
