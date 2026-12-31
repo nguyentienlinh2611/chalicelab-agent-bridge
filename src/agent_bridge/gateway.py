@@ -1,4 +1,4 @@
-"""Gateway MCP: mặt công cụ DUY NHẤT mà ChatGPT.com thấy. Mười lăm công cụ có kiểu quanh API của CAO.
+"""Gateway MCP: mặt công cụ DUY NHẤT mà ChatGPT.com thấy. Mười bảy công cụ có kiểu quanh API của CAO.
 
     python -m agent_bridge.gateway             nói MCP trên stdin/stdout
     python -m agent_bridge.gateway serve SOCK  nói MCP (streamable HTTP) trên một unix socket; không mở cổng TCP
@@ -13,7 +13,9 @@ Luật của lớp này (đầu vào từ ChatGPT là dữ liệu lạ; nội du
   - chỉ workspace có tên trong STATE/gateway.json, hay trong sổ đăng ký (agent_bridge.registry) mà người đã duyệt từng
     mục; thiếu cả hai thì mọi công cụ đều từ chối;
   - không có công cụ chạy lệnh, chọn thư mục, cài profile hay sửa kịch bản; không công cụ nào duyệt kế hoạch: người duyệt
-    bằng nút Telegram hoặc ở terminal (kế hoạch sửa một workspace đã đăng ký: chỉ bằng nút Telegram);
+    bằng nút Telegram hoặc ở terminal (kế hoạch sửa một workspace đã đăng ký, hay danh sách model của người soát: chỉ
+    bằng nút Telegram);
+  - gateway.json là tệp của Linh. Đúng một đường ghi vào nó: update_reviewer_options, chỉ khối run_options.reviewer;
   - chạy workflow viết mã chỉ khi workspace đặt "write": true; lệnh kiểm lấy từ cấu hình, không từ ChatGPT;
   - đọc repo (git diff, tệp) chạy trong một sandbox chỉ thấy /usr và đúng workspace đó (chỉ đọc), không mạng,
     không /proc. Repo do agent viết: cấu hình git của nó CHẠY ĐƯỢC chương trình (gpg.program, uploadpack...),
@@ -50,7 +52,8 @@ STATE = cao.STATE
 WS_ROOT = STATE / "workspaces"      # trong hộp là /workspace
 RESULTS = STATE / "home" / "results"  # review_loop.py tự lưu kết quả cấp run ở đây
 # {"workspaces": {"poc1": {"write": true, "check_cmd": "...", "step_timeout": 900, "step_timeout_max": 1800}},
-#  "run_options": {"executor": {"models": [...], "efforts": [...]}, "reviewer": {"models": [...], "efforts": [...]}}}
+#  "run_options": {"executor": {"models": [...], "efforts": [...]}, "reviewer": {"model_efforts": {"<model>": [...]}}}}
+# Người soát còn nhận dạng cũ {"models", "efforts"}; chỉ model trong options.REVIEWER_MODELS mới dùng được.
 # Thiếu run_options thì ChatGPT không chọn được model hay mức suy luận; thiếu step_timeout_max thì nó chỉ rút ngắn
 # được hạn bước. Trước khi thêm một giá trị vào run_options: python3 deploy/check_options.py
 CONFIG = STATE / "gateway.json"
@@ -96,6 +99,13 @@ UPDATE_SENT_ONCE = ("sent when this plan was made; not sent again. If the user n
                     "until the plan expires (30 minutes after it was made) and call again for a new one")
 UPDATE_CHANGED = ("the workspace registry, the branch or the profile changed since the earlier plan was made; this is a "
                   "new plan to approve")
+REVIEWER_MESSAGE = UPDATE_MESSAGE.replace("update_workspace", "update_reviewer_options")
+TELEGRAM_ONLY = ("update", "reviewer_options")     # loại kế hoạch mà terminal không duyệt được
+CONFIG_FIXED = "the configuration file on the server cannot be changed by this tool ({why}); the user edits it by hand"
+CATALOG_NOTE = ("in_catalog: the reviewer's Codex CLI listed the model when it last refreshed its own cache (fetched_at); "
+                "this tool did not ask the network. enabled_in_bridge: start_workflow accepts it. invocation is always "
+                "not_verified: neither of the two proves that the user's subscription can call the model; only a real run "
+                "does. in_catalog is \"unknown\" when the catalog cannot be read.")
 READY_NOTE = {
     "ready": "start_workflow can use this workspace",
     "restart_required": ("the sandbox has not loaded this workspace yet: the user restarts it on the server "
@@ -252,6 +262,8 @@ mcp = MCPServer("chalicelab-agent-bridge", instructions=(
     "register_workspace asks the user to add a GitHub repository as a workspace; it is usable only when its readiness "
     "is ready. disable_workspace turns a registered workspace off at once; update_workspace asks the user to turn it on "
     "again or to change its branch or profile, and only their Telegram button approves that. "
+    "list_reviewer_models shows which Codex models the reviewer's CLI knows and which are enabled; update_reviewer_options "
+    "asks the user to change the enabled ones, also only with their Telegram button. "
     "A run can stop with a question for the user: show it word for word and never answer it yourself."))
 
 
@@ -330,10 +342,15 @@ def _options(workspace: str, cfg: dict, *, executor_model: str, executor_effort:
         if effort and not model:
             for_model = allow[role]["models"]  # model sai được báo trước; ở đây model rỗng
             raise Refused(f"{role}_effort needs {role}_model" + (f" (one of {for_model})" if for_model else ""))
-        for what, value, listed in ((f"{role}_model", model, allow[role]["models"]),
-                                    (f"{role}_effort", effort, allow[role]["efforts"])):
+        # người soát: mức theo đúng model đã chọn, không theo phần chung của các model. Model được kiểm trước mức.
+        per_model = allow[role].get("model_efforts", {}).get(model)
+        for_model = "" if per_model is None else f" for {model}"
+        for what, value, listed, whose in ((f"{role}_model", model, allow[role]["models"], ""),
+                                           (f"{role}_effort", effort,
+                                            allow[role]["efforts"] if per_model is None else per_model, for_model)):
             if value and value not in listed:
-                raise Refused(f"{what} must be one of {listed}" if listed else f"{what} is not enabled on this server")
+                raise Refused(f"{what}{whose} must be one of {listed}" if listed else
+                              f"{what} is not enabled{whose} on this server")
             out[what] = value or ""
     limit, t = _timeout_range(cfg), step_timeout_seconds
     if isinstance(t, bool) or not isinstance(t, int) or (t != 0 and not limit["min"] <= t <= limit["max"]):
@@ -554,9 +571,11 @@ def _ws_runs(name: str) -> tuple[Path, dict]:
     return path, cfg
 
 
-def _recheck(name: str, cfg: dict) -> None:
-    """Gọi TRONG `_START` và `runs.lock(PENDING)`, trước khi nộp: disable_workspace và update_workspace ghi sổ dưới đúng
-    hai khoá đó, nên lượt tắt hay sửa xong giữa lời gọi này được thấy ở đây. `cfg` là cấu hình lời gọi đã đọc."""
+def _recheck(name: str, cfg: dict, opts: dict) -> None:
+    """Gọi TRONG `_START` và `runs.lock(PENDING)`, trước khi nộp: disable_workspace, update_workspace và
+    update_reviewer_options ghi dưới đúng hai khoá đó, nên lượt tắt hay sửa xong giữa lời gọi này được thấy ở đây. `cfg`
+    và `opts` là cấu hình và lựa chọn mà lời gọi đã kiểm; lựa chọn không còn được phép thì `_options` từ chối."""
+    _options(name, cfg, **{k: opts[k] for k in _PICKS}, step_timeout_seconds=opts["step_timeout"])
     if name not in _operator_config() and _ws_runs(name)[1] != cfg:
         raise Refused(f"the settings of workspace {name!r} changed during this call; call start_workflow again")
 
@@ -922,7 +941,7 @@ def tool(*, read_only: bool, destructive: bool = False, title: str):
     return wrap
 
 
-# ---------------------------------------------------------------- 15 công cụ
+# ---------------------------------------------------------------- 17 công cụ
 
 def _open_question(workspace: str) -> dict | None:
     """Câu hỏi đang mở của workspace, hoặc None. Sổ hỏng hay CAO lỗi không làm hỏng danh sách."""
@@ -958,7 +977,8 @@ def _question_entry(found: dict | None) -> dict | None:
 def list_workspaces() -> dict:
     """List the repositories this bridge may work on, with their current branch and commit. Also returns what
     start_workflow may choose: run_options (models and reasoning efforts allowed for the executor and for the
-    reviewer; empty lists mean that choice is not enabled) and, per workspace, step_timeout in seconds
+    reviewer; empty lists mean that choice is not enabled; for the reviewer use model_efforts, the efforts each model
+    accepts: its efforts list is only what all its models share) and, per workspace, step_timeout in seconds
     (default, min, max of one step). A workspace's open question, if its last run stopped to ask the user one, is
     open_question: show it to the user word for word and never answer it yourself.
 
@@ -1022,6 +1042,8 @@ def list_workspaces() -> dict:
                    for n, p in _profiles().items()}     # lệnh kiểm ở lại máy
     except Refused as e:
         offered, extra["register_profiles_error"] = {}, str(e)
+    if wrong := options.reviewer_error(_raw_config().get("run_options")):
+        extra["run_options_error"] = wrong
     return {"workspaces": out, "run_options": _run_options(), "register_profiles": offered, **extra}
 
 
@@ -1344,6 +1366,21 @@ def update_workspace(*, name: str, ref: str = "", profile: str = "", enable: boo
         return _update(name, entry, {"ref": ref, "profile": profile, "enable": enable})
 
 
+def _send_or_drop(ref: str, shown: dict, what: str) -> None:
+    """Gửi một kế hoạch chỉ duyệt được bằng nút Telegram. Không gửi được: không nút nào tới tay Linh và terminal không
+    duyệt được, nên bỏ kế hoạch và Refused, không để nó treo. Gọi NGOÀI các khoá."""
+    if _send_plan(ref, shown, what):
+        return
+    with runs.lock(PENDING):
+        d = runs.pending_load(PENDING, ref, _now())
+        if d is None or d["approved_at"] is None:   # đã duyệt: tin tới nơi, chỉ câu trả lời của Telegram là chậm
+            with contextlib.suppress(OSError):
+                runs.pending_drop(PENDING, ref)
+            raise Refused("the plan could not be sent to the user's Telegram, and this change can be approved only "
+                          "there, so nothing was changed and no plan is waiting. The user checks the Telegram "
+                          "enrolment on the server (python -m agent_bridge.gateway telegram-enroll); then call again")
+
+
 def _update_pin(name: str, entry: dict, asked: dict) -> dict:
     """Đích chính xác của một lượt sửa, đủ để áp mà không đọc lại tham số; hoặc Refused."""
     ref, profile, now = asked["ref"], asked["profile"], registry.settings_of(name, entry)
@@ -1406,16 +1443,146 @@ def _update(name: str, entry: dict, asked: dict) -> dict:
     if fresh:
         entry = registry.update(REGISTRY, WS_ROOT, name, pin, commit=lambda: _update_commit(name, pin, asked["profile"]))
         return {"status": "updated", "workspace": name, **_managed_state(name, entry)}
-    if not _send_plan(ref, shown, "update_workspace"):
-        with runs.lock(PENDING):    # không nút nào tới tay Linh và terminal không duyệt được: không để kế hoạch treo
-            d = runs.pending_load(PENDING, ref, _now())
-            if d is None or d["approved_at"] is None:   # đã duyệt: tin tới nơi, chỉ câu trả lời của Telegram là chậm
-                with contextlib.suppress(OSError):
-                    runs.pending_drop(PENDING, ref)
-                raise Refused("the plan could not be sent to the user's Telegram, and this change can be approved only "
-                              "there, so nothing was changed and no plan is waiting. The user checks the Telegram "
-                              "enrolment on the server (python -m agent_bridge.gateway telegram-enroll); then call again")
+    _send_or_drop(ref, shown, "update_workspace")
     return {"status": "approval_required", "plan_ref": ref, "plan": shown, "message": UPDATE_MESSAGE, **note}
+
+
+def _config_bytes() -> bytes:
+    """gateway.json nguyên byte; Refused khi không phải tệp thường (ghi thay sẽ biến một symlink thành tệp)."""
+    try:
+        fd = os.open(CONFIG, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as e:
+        raise Refused(CONFIG_FIXED.format(why="it is missing, a symlink or unreadable"), detail=type(e).__name__) from None
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Refused(CONFIG_FIXED.format(why="it is not a regular file"))
+        return f.read()
+
+
+def _once(pairs: list[tuple]) -> dict:
+    d = dict(pairs)
+    if len(d) < len(pairs):     # json giữ khoá sau cùng: ghi lại sẽ làm mất khoá trước mà Linh không biết
+        raise ValueError("a key appears twice")
+    return d
+
+
+def _config_parts(raw: bytes) -> dict:
+    """Nội dung của gateway.json, chắc chắn ghi lại được mà không mất gì; không thì Refused."""
+    try:
+        cfg = json.loads(raw, object_pairs_hook=_once)
+    except (ValueError, RecursionError) as e:
+        raise Refused(CONFIG_FIXED.format(why="it is not valid JSON, or has a key twice"), detail=type(e).__name__) from None
+    if not isinstance(cfg, dict) or not isinstance(cfg.get("run_options", {}), dict):
+        raise Refused(CONFIG_FIXED.format(why="its run_options is not an object"))
+    return cfg
+
+
+@tool(read_only=True, title="List reviewer models")
+def list_reviewer_models() -> dict:
+    """List the Codex models the reviewer could use, from two separate sources that are never mixed: the model catalog
+    that the Codex CLI in the reviewer's sandbox keeps in its own cache (in_catalog, catalog_efforts, default_effort,
+    visibility), and the pairs enabled in this bridge (enabled_in_bridge, enabled_efforts), which are the only ones
+    start_workflow accepts. Neither proves that the user's subscription can call a model: invocation is always
+    "not_verified". The catalog is as old as catalog.fetched_at; no network is asked. When its status is "unknown"
+    (missing or damaged) do not guess what it held.
+
+    can_be_enabled says whether update_reviewer_options would accept the model now. config_revision is the version of
+    the server configuration that update_reviewer_options needs. example_run_options is a complete example for the
+    operator, not what is enabled; the effort ultra may be added only to the models in example_optional_ultra. Hidden
+    models are left out unless they are enabled."""
+    catalog = options.codex_catalog(STATE)
+    enabled = _run_options()["reviewer"]["model_efforts"]
+    known, seen = catalog.pop("models"), catalog["status"] == "ok"
+    rows = []
+    for m in [*(m for m, e in known.items() if e["visibility"] == "list" or m in enabled), *(m for m in enabled if m not in known)]:
+        e = known.get(m, {})
+        rows.append({"model": m, "display_name": e.get("display_name"), "in_catalog": m in known if seen else "unknown",
+                     "visibility": e.get("visibility", "unknown"), "catalog_efforts": e.get("efforts", []),
+                     "default_effort": e.get("default_effort"), "enabled_in_bridge": m in enabled,
+                     "enabled_efforts": enabled.get(m, []),
+                     "can_be_enabled": m in options.REVIEWER_MODELS and e.get("visibility") == "list",
+                     "invocation": "not_verified"})
+    out = {"catalog": {**catalog, "source": "models_cache.json of the Codex CLI in the reviewer's sandbox"}, "models": rows,
+           "example_run_options": options.EXAMPLE,
+           "example_optional_ultra": [m for m, e in options.REVIEWER_MODELS.items() if "ultra" in e], "note": CATALOG_NOTE}
+    try:
+        raw = _config_bytes()
+        _config_parts(raw)
+        out["config_revision"] = hashlib.sha256(raw).hexdigest()
+    except Refused as e:
+        out |= {"config_revision": None, "config_error": str(e)}
+    if wrong := options.reviewer_error(_raw_config().get("run_options")):
+        out["run_options_error"] = wrong
+    return out
+
+
+@tool(read_only=False, title="Change the reviewer's models")
+def update_reviewer_options(*, model_efforts: dict[str, list[str]], config_revision: str) -> dict:
+    """Ask the user to change which Codex models and reasoning efforts start_workflow may choose for the reviewer.
+    model_efforts is the complete new list, not an addition: each model with exactly the efforts to enable for it, such as
+    {"gpt-6-sol": ["medium", "high"]}; a model with an empty list can only run at the CLI's own default effort, and {}
+    disables every choice. config_revision comes from list_reviewer_models. Nothing else in the server configuration can
+    be changed here: not the executor, the workspaces or any credential.
+
+    The first call changes nothing: it returns status "approval_required" with the plan (before and after). The user can
+    approve it only with the button in Telegram; then call this tool again with exactly the same arguments within 30
+    minutes. One approval makes one change. Status "updated" means it was done and gives the new config_revision and the
+    previous list (to go back, ask for that list the same way); "unchanged" that the list already is as asked.
+
+    Refused: a pair that the reviewer's model catalog does not list right now, or when that catalog is unknown; a
+    config_revision that is no longer current; and any change while a run is active or the orchestrator cannot be asked. A
+    plan for a run that was approved earlier keeps its model and effort, or is refused if that pair is no longer enabled."""
+    asked = {"reviewer": {"model_efforts": model_efforts}}
+    if wrong := options.reviewer_error(asked):
+        raise Refused(wrong)
+    pairs = options.allowed(asked)["reviewer"]["model_efforts"]
+    with _START, runs.lock(PENDING):    # hai khoá mà start_workflow giữ khi nộp: không run nào bắt đầu giữa chừng
+        raw = _config_bytes()
+        cfg = _config_parts(raw)
+        current, revision = cfg.get("run_options", {}), hashlib.sha256(raw).hexdigest()
+        before, wrong = options.allowed(current)["reviewer"]["model_efforts"], options.reviewer_error(current)
+        if before == pairs and not wrong:
+            return {"status": "unchanged", "model_efforts": pairs, "config_revision": revision}
+        if config_revision != revision:
+            raise Refused("the server configuration changed after that config_revision was read; call list_reviewer_models "
+                          "again and ask for a new plan")
+        catalog = options.codex_catalog(STATE)
+        if pairs and catalog["status"] != "ok":
+            raise Refused(f"the reviewer's model catalog is unknown ({catalog['reason']}), so no pair can be confirmed")
+        for m, efforts in pairs.items():
+            if missing := [e for e in ("", *efforts) if not options.codex_supports(catalog, m, e)]:
+                raise Refused(f"the reviewer's model catalog does not offer {m}" + (f" with effort {missing[0]}" if missing[0] else ""))
+        _busy_in_lock()
+        new = {**cfg, "run_options": {**current, "reviewer": {"model_efforts": pairs}}}
+        try:
+            data = (json.dumps(new, indent=2, ensure_ascii=False) + "\n").encode()
+        except ValueError:      # nửa cặp surrogate trong một chuỗi của Linh
+            raise Refused(CONFIG_FIXED.format(why="it has text that cannot be written back")) from None
+        request = {"workspace": "", "kind": "reviewer_options", "model_efforts": pairs, "config_revision": revision}
+        pend = runs.pending_find(PENDING, request, _now())
+        if pend and pend["approved_at"] is None:
+            return {"status": "approval_required", "plan_ref": pend["plan_ref"], "plan": pend["show"],
+                    "message": REVIEWER_MESSAGE, "telegram": UPDATE_SENT_ONCE.format(ref=pend["plan_ref"])}
+        if pend:
+            try:    # tiêu lượt duyệt TRƯỚC khi ghi
+                runs.pending_drop(PENDING, pend["plan_ref"])
+                runs._put(CONFIG.with_name("gateway.json.before"), raw)
+                if _config_bytes() != raw:      # Linh vừa lưu tệp bằng tay: bản của Linh thắng
+                    raise Refused("the server configuration changed during this call, so nothing was changed; call "
+                                  "list_reviewer_models again and ask for a new plan")
+                runs._put(CONFIG, data)
+            except OSError as e:
+                raise Refused("the configuration on the server could not be written, so nothing was changed; ask for a new "
+                              "plan", detail=type(e).__name__) from None
+            return {"status": "updated", "model_efforts": pairs, "previous": before,
+                    "config_revision": hashlib.sha256(data).hexdigest()}
+        inputs = {**request, "nonce": secrets.token_hex(16)}
+        plan_id = "plan-v2:" + hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+        shown = {"plan_ref": plan_id[8:24], "kind": "reviewer_options", "config_revision": revision, "before": before,
+                 "after": pairs, **({"before_error": wrong} if wrong else {})}
+        ref = runs.pending_write(PENDING, plan_id, request=request, inputs=inputs, show=shown, now=_now())
+    _send_or_drop(ref, shown, "update_reviewer_options")
+    return {"status": "approval_required", "plan_ref": ref, "plan": shown, "message": REVIEWER_MESSAGE}
 
 
 _START = threading.Lock()  # ponytail: gateway là một tiến trình; nhiều tiến trình thì khoá tệp
@@ -1602,7 +1769,7 @@ def start_workflow(*, workspace: str, objective: str = "", criteria: str = "", m
     # tìm tệp chờ duyệt, lấy tệp, nộp, ghi lại: hai lời gọi (hai luồng hay hai tiến trình, kể cả terminal đang đánh
     # dấu duyệt) không bao giờ chạy chung một lượt duyệt
     with _START, runs.lock(PENDING):
-        _recheck(workspace, cfg)
+        _recheck(workspace, cfg, opts)
         request = {"workspace": workspace, **fixed}
         pend, note = runs.pending_find(PENDING, request, _now()), {}
         while True:
@@ -2196,7 +2363,7 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
     # Mục 13: lượt nối tiếp giữ khoá chuỗi từ kiểm H29 tới khi ghi sổ xong; `finalize.clean` giữ cùng khoá khi gỡ.
     chain_hold = contextlib.ExitStack()
     with _START, runs.lock(PENDING), chain_hold:
-        _recheck(workspace, cfg)
+        _recheck(workspace, cfg, opts)
         pend, note = runs.pending_find(PENDING, request, _now()), {}
         if probe is not None and pend is None:
             raise Refused("the waiting plan was claimed by another call; call start_workflow again")
@@ -2320,7 +2487,7 @@ def _send_plan(ref: str, show: dict, what: str = "start_workflow") -> bool:
 
 def approve_ref(ref: str, *, via: str) -> str:
     """Duyệt một kế hoạch chờ (terminal hay Telegram): approved | already | gone | cao_down | cao_error, hay
-    telegram_only khi kế hoạch sửa workspace (`update`) không được duyệt bằng nút Telegram: nó vẫn chờ, chưa duyệt.
+    telegram_only khi kế hoạch loại TELEGRAM_ONLY không được duyệt bằng nút Telegram: nó vẫn chờ, chưa duyệt.
     Lấy khoá PENDING; người gõ/bấm ở ngoài khoá, kiểm lại ở trong. Kế hoạch đã duyệt thì không gọi lại CAO."""
     t0, ws = time.time(), ""
     with runs.lock(PENDING):
@@ -2329,11 +2496,11 @@ def approve_ref(ref: str, *, via: str) -> str:
             out, err = "gone", "gone"
         else:
             ws = d["request"]["workspace"]
-            if d["request"].get("kind") == "update" and via != "telegram":
+            if d["request"].get("kind") in TELEGRAM_ONLY and via != "telegram":
                 out = err = "telegram_only"
             elif d["approved_at"] is not None:
                 out, err = "already", None
-            elif d["request"].get("kind") in ("register", "update"):    # không có run nào: CAO không biết kế hoạch này
+            elif d["request"].get("kind") in ("register", *TELEGRAM_ONLY):    # không có run nào: CAO không biết kế hoạch này
                 out, err = ("approved", None) if runs.pending_mark(PENDING, ref, _now()) else ("gone", "gone")
             else:
                 try:
@@ -3479,7 +3646,7 @@ def _human(argv: list[str]) -> int:
             d = runs.pending_load(PENDING, ref, _now())  # tệp hết hạn hay hỏng: xoá, không liệt kê
             if d is not None:
                 at = time.strftime("%Y-%m-%d %H:%M:%S %z", time.localtime(d["requested_at"]))  # giờ máy
-                goal = str(d["request"].get("objective") or d["request"].get("repository") or "")[:70]
+                goal = str(d["request"].get("objective") or d["request"].get("repository") or d["request"].get("kind") or "")[:70]
                 print(_plain(f"{ref}  {at}  {d['request']['workspace']}  {goal!r}"
                              + ("  đã duyệt" if d["approved_at"] is not None else "")))
         return 0
@@ -3496,9 +3663,10 @@ def _human(argv: list[str]) -> int:
     i, show = d["inputs"], d["show"]
     if show.get("kind") == "register":
         return _approve_typed(ref, telegram.register_lines(show), show, "register_workspace")
-    if show.get("kind") == "update":    # in để đọc, không hỏi: approve_ref cũng từ chối
-        print(_plain("\n".join(telegram.update_lines(show))))
-        print("Kế hoạch sửa workspace chỉ duyệt được bằng nút Duyệt trong tin Telegram, không ở terminal.", file=sys.stderr)
+    if show.get("kind") in TELEGRAM_ONLY:    # in để đọc, không hỏi: approve_ref cũng từ chối
+        lines = telegram.update_lines if show["kind"] == "update" else telegram.reviewer_lines
+        print(_plain("\n".join(lines(show))))
+        print("Kế hoạch này chỉ duyệt được bằng nút Duyệt trong tin Telegram, không ở terminal.", file=sys.stderr)
         return 1
     t, n = i.get("step_timeout"), i.get("max_rounds")
     host = show.get("mode") == "host"

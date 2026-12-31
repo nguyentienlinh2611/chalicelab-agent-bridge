@@ -1,4 +1,4 @@
-"""Gateway: mặt công cụ đúng 15 cái, không có đường duyệt hay chạy lệnh, và đọc repo không chạm tới máy chủ."""
+"""Gateway: mặt công cụ đúng 17 cái, không có đường duyệt hay chạy lệnh, và đọc repo không chạm tới máy chủ."""
 import asyncio
 import contextlib
 import fcntl
@@ -28,7 +28,8 @@ TOOLS = {"list_workspaces": True, "ask_agent": False, "start_workflow": False, "
          "get_workflow_result": True, "get_agent_conversation": True, "send_agent_message": False,
          "cancel_workflow": False, "get_git_diff": True, "read_workspace_file": True,
          "get_execution_evidence": True, "register_workspace": False, "get_workspace_status": True,
-         "disable_workspace": False, "update_workspace": False}  # tên → chỉ đọc?
+         "disable_workspace": False, "update_workspace": False, "list_reviewer_models": True,
+         "update_reviewer_options": False}  # tên → chỉ đọc?
 PLAN_ID = "plan-v2:" + "ab" * 32
 
 
@@ -124,7 +125,7 @@ def waiting(ref):
 
 
 def test_tool_surface_over_stdio(tmp_path):
-    """Qua MCP thật: đúng 15 công cụ, nhãn chỉ-đọc đúng, và không có STATE thì không lộ workspace nào."""
+    """Qua MCP thật: đúng 17 công cụ, nhãn chỉ-đọc đúng, và không có STATE thì không lộ workspace nào."""
     server = StdioServerParameters(command=sys.executable, args=["-m", "agent_bridge.gateway"],
                                    env={"PYTHONPATH": SRC, "BRIDGE_STATE": str(tmp_path)})
 
@@ -138,7 +139,7 @@ def test_tool_surface_over_stdio(tmp_path):
     assert {t.name for t in tools if t.annotations.destructive_hint} == {"cancel_workflow"}
     forbidden = ("shell", "command", "profile", "install", "terminal", "push", "merge")
     assert not [t.name for t in tools if any(w in t.name for w in forbidden)]
-    assert len(tools) == 15 and not [t.name for t in tools if "approve" in t.name]
+    assert len(tools) == 17 and not [t.name for t in tools if "approve" in t.name]
     assert not listed.is_error and "poc1" not in str(listed.content)
     assert denied.is_error and "unknown workspace" in denied.content[0].text
     line = json.loads((tmp_path / "gateway" / "audit.log").read_text().splitlines()[-1])
@@ -533,13 +534,16 @@ def test_no_new_run_right_after_an_unfinished_one(state):
 
 def test_list_workspaces_shows_the_choices_and_nothing_else(state):
     out = gateway.list_workspaces()
-    assert out["run_options"] == {"executor": {"models": [], "efforts": []}, "reviewer": {"models": [], "efforts": []}}
+    assert out["run_options"] == {"executor": {"models": [], "efforts": []},
+                                  "reviewer": {"models": [], "efforts": [], "model_efforts": {}}}
     by_name = {w["name"]: w for w in out["workspaces"]}
     assert by_name["demo"]["step_timeout"] == {"default": 600, "min": 120, "max": 600}
     assert by_name["ro"]["step_timeout"] == {"default": 900, "min": 120, "max": 900}
     configure(state, demo={"step_timeout_max": 1800}, run_options={**RUN_OPTIONS, "note": "sk-ant-" + "a" * 30})
     out = gateway.list_workspaces()
-    assert out["run_options"] == RUN_OPTIONS and "pytest -q" not in json.dumps(out) and "sk-ant" not in json.dumps(out)
+    old = RUN_OPTIONS["reviewer"]       # khối dạng cũ: thêm danh sách theo từng model, hai khoá cũ như trước
+    shown = {**RUN_OPTIONS, "reviewer": {**old, "model_efforts": {"gpt-6-astra": old["efforts"]}}}
+    assert out["run_options"] == shown and "pytest -q" not in json.dumps(out) and "sk-ant" not in json.dumps(out)
     assert {w["name"]: w for w in out["workspaces"]}["demo"]["step_timeout"]["max"] == 1800
     configure(state, run_options="everything")                          # cấu hình sai dạng: không cho phép gì, không sập
     out = gateway.list_workspaces()
@@ -935,9 +939,9 @@ def audit():
     return [json.loads(row) for row in gateway.AUDIT.read_text().splitlines()]
 
 
-def test_tools_are_fifteen_without_approve_plan():
+def test_tools_are_seventeen_without_approve_plan():
     names = [t.name for t in asyncio.run(gateway.mcp.list_tools())]
-    assert len(names) == 15 and "approve_plan" not in names
+    assert len(names) == 17 and "approve_plan" not in names
 
 
 def test_approval_required_reply_has_plan_key(state, clock):
@@ -5921,7 +5925,7 @@ def test_finish_prints_the_merge_line(merge_run, capsys):
 def test_tool_surface_unchanged():
     """Không công cụ nào thêm vì nút Gộp, và ChatGPT được dặn rằng mức `merge` không cho run gộp."""
     names = re.findall(r"^@tool\(.*\)\ndef (\w+)", Path(gateway.__file__).read_text(), re.M)
-    assert sorted(names) == sorted(TOOLS) and len(names) == 15
+    assert sorted(names) == sorted(TOOLS) and len(names) == 17
     doc = " ".join(gateway.start_workflow.__doc__.split())
     assert "merge each pull request with a button in Telegram" in doc
     assert "Merging is never part of a run, at any level: the user merges." in doc

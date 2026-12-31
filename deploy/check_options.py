@@ -65,18 +65,19 @@ def main() -> int:
     ap.add_argument("--config", type=Path, default=STATE / "gateway.json")
     config = ap.parse_args().config
     try:
-        allow = options.allowed(json.loads(config.read_text()).get("run_options"))
+        raw = json.loads(config.read_text()).get("run_options")
+        allow, wrong = options.allowed(raw), options.reviewer_error(raw)
     except (OSError, ValueError, AttributeError) as e:
         sys.exit(f"không đọc được {config}: {e}")
+    if wrong:   # thứ bị bỏ không thành ca kiểm nào ở dưới: phải nói ra, và lệnh trượt
+        print(f"TRƯỢT: {wrong}.\nNgười soát chỉ nhận: "
+              + "; ".join(f"{m} ({', '.join(e)})" for m, e in options.REVIEWER_MODELS.items()) + "\n")
     todo = options.cases(allow)
     if not todo:
         print("run_options rỗng: ChatGPT không chọn được model hay mức suy luận nào.")
-        return 0
+        return 1 if wrong else 0
 
-    try:
-        cache = json.loads((STATE / "home/.codex/models_cache.json").read_text())
-    except (OSError, ValueError):
-        cache = None
+    catalog = options.codex_catalog(STATE)
     claude = [(m, e) for role, m, e in todo if role == "executor"]
     try:  # workspace luôn lấy từ cấu hình thật: đó là nơi người làm chạy và nơi Claude đã được tin cậy
         workspace = probe_workspace(json.loads((STATE / "gateway.json").read_text())["workspaces"])
@@ -90,9 +91,9 @@ def main() -> int:
     rows = []
     for role, model, effort in todo:
         if role == "reviewer":
-            ok = options.codex_supports(cache, model, effort)
-            note = "" if ok else ("không đọc được danh mục model của Codex trong hộp" if cache is None
-                                  else "danh mục Codex không có model này" if not options.codex_supports(cache, model)
+            ok = options.codex_supports(catalog, model, effort)
+            note = "" if ok else ("không đọc được danh mục model của Codex trong hộp" if catalog["status"] != "ok"
+                                  else "danh mục Codex không có model này" if not options.codex_supports(catalog, model)
                                   else "model này không hỗ trợ mức đó")
         else:
             seen = options.claude_banner(screens.get((model, effort), ""))
@@ -107,7 +108,7 @@ def main() -> int:
         print(" | ".join([*(c.ljust(w) for c, w in zip(r, widths)), r[4]]).rstrip())
     print("\nLệnh này không chứng minh gói thuê bao gọi được model: nó không gửi câu nào. Model mới của người làm "
           "cần thêm một câu hỏi thật trước khi vào gateway.json.")
-    return 1 if any(r[3] == "TRƯỢT" for r in rows) else 0
+    return 1 if wrong or any(r[3] == "TRƯỢT" for r in rows) else 0
 
 
 if __name__ == "__main__":
