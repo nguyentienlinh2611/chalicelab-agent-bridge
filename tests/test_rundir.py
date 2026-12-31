@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from local_push import local_push
 
 from agent_bridge import rundir
 
@@ -49,7 +50,7 @@ def origin_and_source(tmp_path, monkeypatch):
     seed = tmp_path / "seed"
     subprocess.run(["git", "clone", "-q", str(origin), str(seed)], check=True, capture_output=True)
     base = commit(seed, {"README.md": "hello\n", "src/app.py": "print(1)\n", ".gitignore": ".env\n*.log\n"}, "base")
-    git(seed, "push", "-q", "origin", "main")
+    local_push(seed, tmp_path, "main")
     source = tmp_path / "source"
     subprocess.run(["git", "clone", "-q", str(origin), str(source)], check=True, capture_output=True)
     git(source, "checkout", "-q", "-b", "feat/x")
@@ -68,7 +69,7 @@ def test_fetch_moves_only_origin_main(origin_and_source):
     o = origin_and_source
     new = commit(o.seed, {"NEW.md": "x\n"}, "new on main")
     git(o.seed, "tag", "v-new")
-    git(o.seed, "push", "-q", "origin", "main", "v-new")
+    local_push(o.seed, o.tmp, "main", "v-new")
     before = snapshot(o.source)
     assert rundir.fetch(o.source) == new
     assert snapshot(o.source) == before                                   # nhánh mở, chữ status, nhánh, tag: y nguyên
@@ -88,7 +89,7 @@ def test_fetch_with_a_mirror_refspec_moves_no_local_branch(origin_and_source):
     git(o.source, "branch", "-q", "-f", "main", unpushed)
     git(o.source, "checkout", "-q", "feat/x")
     new = commit(o.seed, {"NEW.md": "x\n"}, "new on main")
-    git(o.seed, "push", "-q", "origin", "main")
+    local_push(o.seed, o.tmp, "main")
 
     def refs():   # symref (origin/HEAD) so theo đích, không theo commit nó trỏ tới
         return dict(line.split(" ", 1) for line in git(
@@ -333,7 +334,7 @@ def test_remote_view_digest_changes_when_origin_moves_and_is_stable_otherwise(or
     r0 = rundir.remote_view(o.source)["digest"]
     assert len(r0) == 64 and int(r0, 16) >= 0 and r0 == r0.lower()
     assert rundir.remote_view(o.source)["digest"] == r0
-    git(o.seed, "push", "-q", "origin", "main:refs/heads/agent/pushed")
+    local_push(o.seed, o.tmp, "main:refs/heads/agent/pushed")
     assert rundir.remote_view(o.source)["digest"] != r0
 
 
@@ -348,7 +349,7 @@ def test_remote_view_answers_both_questions_with_one_call(origin_and_source, mon
     khác, và băm đúng như cách tính cũ (sổ run mở trước bản này đem so với nó lúc chốt)."""
     o = origin_and_source
     git(o.seed, "tag", "-a", "v1", "-m", "v1")
-    git(o.seed, "push", "-q", "origin", "v1", "main:refs/pull/1/head", "main:refs/heads/x/agent/wf-1")   # đuôi trùng
+    local_push(o.seed, o.tmp, "v1", "main:refs/pull/1/head", "main:refs/heads/x/agent/wf-1")   # đuôi trùng
     lines = git(o.source, "ls-remote", "origin").splitlines()
     assert {x.split("\t")[1] for x in lines} == {"HEAD", "refs/heads/main", "refs/heads/x/agent/wf-1",
                                                  "refs/pull/1/head", "refs/tags/v1", "refs/tags/v1^{}"}
@@ -513,7 +514,7 @@ def test_hooks_and_fsmonitor_of_the_real_repo_never_run(origin_and_source):
     fsmon.chmod(0o755)
     git(o.source, "config", "core.fsmonitor", str(fsmon))
     new = commit(o.seed, {"NEW.md": "x\n"}, "new on main")
-    git(o.seed, "push", "-q", "origin", "main")
+    local_push(o.seed, o.tmp, "main")
     assert rundir.fetch(o.source) == new
     run_dir = o.tmp / "runs" / "wf-1"
     repos = {"source": {"source": str(o.source), "base": new}}
@@ -577,7 +578,7 @@ def test_source_state_pins_refs_and_the_shared_git_dir(origin_and_source):
     assert s0["refs"].startswith("sha256:") and s0["gitdir"].startswith("sha256:")
     assert rundir.source_state(o.source) == s0 and mtime(index) == m0
     commit(wt, {"agent.txt": "x\n"}, "on the agent branch")                 # nhánh agent/: không tính
-    git(o.seed, "push", "-q", "origin", "main:refs/heads/other")
+    local_push(o.seed, o.tmp, "main:refs/heads/other")
     git(o.source, "fetch", "-q", "origin")                                   # origin/*: không tính
     assert rundir.source_state(o.source)["refs"] == s0["refs"]
     git(wt, "branch", "-f", "main", "HEAD")                                  # main của Linh dời từ worktree
@@ -610,7 +611,7 @@ def test_a_push_of_the_run_branch_changes_only_its_own_config_keys(origin_and_so
     wt = run_dir / "source"
     commit(wt, {"agent.txt": "x\n"}, "work")
     s0 = rundir.source_state(o.source)
-    git(wt, "push", "-q", "-u", "origin", "agent/wf-1")
+    local_push(wt, o.tmp, "agent/wf-1", set_upstream=True)
     assert git(o.source, "rev-parse", "--verify", "-q", "refs/remotes/origin/agent/wf-1")
     s1 = rundir.source_state(o.source)
     assert {k for k in s0 if s0[k] != s1[k]} == {"config"}
@@ -634,7 +635,7 @@ def test_branch_has_follows_first_parents_from_the_base(origin_and_source):
     wt = run_dir / "source"
     mine = commit(wt, {"agent.txt": "x\n"}, "work")
     other = commit(o.seed, {"other.txt": "y\n"}, "someone else on main")
-    git(o.seed, "push", "-q", "origin", "main")
+    local_push(o.seed, o.tmp, "main")
     git(wt, "fetch", "-q", "origin", "main")
     git(wt, "merge", "-q", "--no-edit", "FETCH_HEAD")
     merge = git(wt, "rev-parse", "HEAD")

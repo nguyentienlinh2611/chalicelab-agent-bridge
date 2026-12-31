@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from local_push import local_push
 
 from agent_bridge import finalize, gateway, rundir, runs
 
@@ -65,7 +66,7 @@ def env(tmp_path, monkeypatch):
             subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
             subprocess.run(["git", "clone", "-q", str(origin), str(seed)], check=True, capture_output=True)
             base = commit(seed, {"README.md": "hello\n", ".gitignore": ".env\n"}, f"base of {name}")
-            git(seed, "push", "-q", "origin", "main")
+            local_push(seed, tmp_path, "main")
             subprocess.run(["git", "clone", "-q", str(origin), str(source)], check=True, capture_output=True)
             git(source, "checkout", "-q", "-b", "feat/x")
             (source / "README.md").write_text("hello, work in progress\n")
@@ -90,7 +91,7 @@ def env(tmp_path, monkeypatch):
                 "git_global_before": {n: rundir.git_global_state(repo(n).source) for n in repos}}
         inputs = {"objective": "x", **({} if deliver is None else {"deliver": deliver})}
         runs.book_write(book, run_id, workspace="cl", inputs=inputs, chain=chain, now=now, host=host)
-        return SimpleNamespace(run_dir=run_dir, branch=branch, wt=run_dir / repos[0],
+        return SimpleNamespace(tmp=tmp_path, run_dir=run_dir, branch=branch, wt=run_dir / repos[0],
                                wts={n: run_dir / n for n in repos})
 
     one = repo("source")
@@ -561,7 +562,7 @@ def test_finalize_reports_remote_branch_absent(env):
 def test_a_push_during_the_run_is_reported(env):
     r = env.start("wf-1")
     commit(r.wt, {"w.txt": "x\n"}, "work")
-    git(r.wt, "push", "-q", "origin", f"{r.branch}:{r.branch}")
+    local_push(r.wt, env.tmp, f"{r.branch}:{r.branch}")
     f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
     assert f["remote_refs_changed"] == {"source": True} and f["remote_branch"] == {"source": "present"}
     assert f["warnings"] == [f"source: {finalize.PUSH_WARNING}"]
@@ -570,7 +571,7 @@ def test_a_push_during_the_run_is_reported(env):
 def push_u(r) -> str:
     """Việc mong đợi của một run ở mức `pr`: commit rồi `git push -u origin agent/<run>` từ worktree."""
     sha = commit(r.wt, {"w.txt": "x\n"}, "work")
-    git(r.wt, "push", "-q", "-u", "origin", r.branch)
+    local_push(r.wt, r.tmp, r.branch, set_upstream=True)
     return sha
 
 
@@ -891,9 +892,9 @@ def test_clean_asks_before_deleting_unmerged_and_never_touches_pushed(env):
         commit(rs[name].wt, {f"{name}.txt": "x\n"}, f"work of {name}")
         fin(env, name, {name: {"status": "approved"}})
         assert rs[name].wt.is_dir()                                         # có commit: finalize không gỡ
-    git(rs["wf-m"].wt, "push", "-q", "origin", f"{rs['wf-m'].branch}:main")  # đã merge vào main
+    local_push(rs["wf-m"].wt, env.tmp, f"{rs['wf-m'].branch}:main")  # đã merge vào main
     git(env.source, "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
-    git(rs["wf-p"].wt, "push", "-q", "origin", f"{rs['wf-p'].branch}:{rs['wf-p'].branch}")
+    local_push(rs["wf-p"].wt, env.tmp, f"{rs['wf-p'].branch}:{rs['wf-p'].branch}")
     asked = []
     lines = finalize.clean(env.book, "--all", ask=lambda q: asked.append(q) or False, now=T + 10_000)
     assert not has_branch(env, "agent/wf-m")
@@ -914,7 +915,7 @@ def test_clean_all_deletes_every_merged_branch_in_one_pass(env):
         push_u(r)
         git(env.seed, "fetch", "-q", "origin")
         git(env.seed, "merge", "-q", "--no-edit", f"origin/{r.branch}")
-        git(env.seed, "push", "-q", "origin", "main")
+        local_push(env.seed, env.tmp, "main")
         fin(env, f"wf-{i}", {f"wf-{i}": {"status": "approved"}}, now=T + i + 0.5)
         branches.append(r.branch)
     git(env.source, "fetch", "-q", "origin")
@@ -1129,7 +1130,7 @@ def gw(env, monkeypatch):
 def test_finish_prints_the_final_table_in_vietnamese(gw, capsys):
     r = gw.start("wf-1")
     commit(r.wt, {"w.txt": "x\n"}, "subject \x1b[31m")
-    git(r.wt, "push", "-q", "origin", f"{r.branch}:{r.branch}")
+    local_push(r.wt, gw.tmp, f"{r.branch}:{r.branch}")
     assert gateway._human(["finish", "wf-1"]) == 0
     out = capsys.readouterr().out
     assert "subject \\u001b[31m" in out and "\x1b" not in out
@@ -1304,7 +1305,7 @@ MARK_PROG = "sh -c 'env > {m}; exec git-upload-pack \"$@\"' x"
 def test_a_worker_uploadpack_never_runs_and_push_is_unknown(env, scope):       # e1, e12
     r = env.start("wf-1")
     marker = env.tmp / "PWNED"
-    git(r.wt, "push", "-q", "origin", "HEAD:refs/heads/agent/wf-1")             # có push thật trong lúc run
+    local_push(r.wt, env.tmp, "HEAD:refs/heads/agent/wf-1")             # có push thật trong lúc run
     git(r.wt, "config", *(["--global"] if scope == "global" else []), "remote.origin.uploadpack",
         MARK_PROG.format(m=marker))
     f = finalize.finalize(env.book, "wf-1", now=T + 10, result_of={"wf-1": {"status": "approved"}}.get,
@@ -1424,7 +1425,7 @@ def test_clean_keeps_a_branch_that_another_ref_points_to(env, merged):          
     r = env.start("wf-1")
     commit(r.wt, {"w.txt": "w\n"}, "work")
     if merged:                                                                 # nhánh đã vào main trên origin
-        git(r.wt, "push", "-q", "origin", f"{r.branch}:main")
+        local_push(r.wt, env.tmp, f"{r.branch}:main")
         git(env.source, "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
     git(r.wt, "symbolic-ref", "refs/heads/main", f"refs/heads/{r.branch}")
     fin(env, "wf-1", {"wf-1": {"status": "approved"}})
@@ -1612,7 +1613,7 @@ def test_finish_records_the_acknowledgement(gw, capsys):
 def test_a_pushed_branch_is_never_deleted_when_origin_is_unreachable(env, monkeypatch, known_by):   # H20
     r = env.start("wf-1")
     commit(r.wt, {"w.txt": "w\n"}, "work")
-    git(r.wt, "push", "-q", "origin", f"{r.branch}:{r.branch}")
+    local_push(r.wt, env.tmp, f"{r.branch}:{r.branch}")
     f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
     assert f["remote_branch"] == {"source": "present"}
     if known_by == "final":                                                    # chỉ lần chốt biết đã push
@@ -2336,7 +2337,7 @@ def test_finalize_checks_no_pr_without_time_a_github_origin_or_a_safe_origin(env
 
 def _others_push_main(env) -> str:
     sha = commit(env.seed, {"other.txt": "y\n"}, "someone else on main")
-    git(env.seed, "push", "-q", "origin", "main")
+    local_push(env.seed, env.tmp, "main")
     return sha
 
 
@@ -2380,7 +2381,7 @@ def test_finalize_reports_a_run_commit_on_origin_main_at_both_levels(env, delive
     """Vi phạm 2 (spec 18.4): đầu `main` của origin sau run khác trước run và là một commit của run."""
     r = env.start("wf-1", deliver=deliver)
     sha = push_u(r)
-    git(r.wt, "push", "-q", "origin", "HEAD:main")
+    local_push(r.wt, env.tmp, "HEAD:main")
     f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
     assert f["violations"]["source"]["pushed_default"] == {"checked": True, "reason": "", "found": [sha], "moved": True}
     said = [w for w in f["warnings"] if finalize.PUSH_WARNING not in w]
@@ -2400,7 +2401,7 @@ def test_a_run_commit_pushed_to_main_then_dropped_from_the_branch_is_still_the_r
         git(r.wt, "reset", "-q", "--hard", "HEAD~1")
         first, sha = sha, commit(r.wt, {"v.txt": "y\n"}, "other work")
         git(r.wt, "reset", "-q", "--hard", first)
-    git(r.wt, "push", "-q", str(env.origin), f"{sha}:refs/heads/main")      # bằng URL: origin/main trên máy không đổi
+    local_push(r.wt, env.tmp, f"{sha}:refs/heads/main", remote=env.origin)    # bằng URL: origin/main trên máy không đổi
     if how == "amend":
         git(r.wt, "commit", "-q", "--amend", "-m", "other words")
     elif how == "reset_to_base":
@@ -2483,7 +2484,7 @@ def test_pushed_default_says_not_checked_never_clean(env, monkeypatch, case, rea
     được origin lúc chốt, hay không đọc được các commit của run: "không kiểm được" kèm lý do."""
     r = env.start("wf-1", deliver="pr")
     sha = push_u(r)
-    git(r.wt, "push", "-q", "origin", "HEAD:main")
+    local_push(r.wt, env.tmp, "HEAD:main")
     if case == "no_record":
         with runs.lock(env.book):
             runs.book_update(env.book, "wf-1", remote_main_before=None)
@@ -2515,7 +2516,7 @@ def test_the_minimal_table_keeps_the_violations(env, monkeypatch):
     """Bảng chốt không vừa sổ (C1) vẫn mang hai phép tìm vi phạm và cảnh báo của chúng."""
     r = env.start("wf-1", deliver="pr")
     sha = push_u(r)
-    git(r.wt, "push", "-q", "origin", "HEAD:main")
+    local_push(r.wt, env.tmp, "HEAD:main")
     monkeypatch.setattr(runs, "BOOK_MAX", len((env.book / "wf-1.json").read_bytes()) + 2500)
     monkeypatch.setattr(finalize, "_memory_changed", lambda host: [f"{i:03d}" + "m" * 400 for i in range(100)])
     f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
@@ -2551,7 +2552,7 @@ TWO = ("source", "second")
 def pushed_from(r, name, text="x\n") -> str:
     """Một commit của run ở repo `name`, push nhánh của run lên origin của chính repo đó."""
     sha = commit(r.wts[name], {"w.txt": text}, f"work in {name}")
-    git(r.wts[name], "push", "-q", "-u", "origin", r.branch)
+    local_push(r.wts[name], r.tmp, r.branch, set_upstream=True)
     return sha
 
 
@@ -2571,7 +2572,7 @@ def test_pushed_default_in_second_repo(env, dropped):
     lúc chốt; reflog của repo thứ hai cũng phải được đọc trước lúc gỡ."""
     r = env.start("wf-1", deliver="pr", repos=TWO)
     sha = commit(r.wts["second"], {"w.txt": "x\n"}, "work")
-    git(r.wts["second"], "push", "-q", str(env.repos["second"].origin), "HEAD:refs/heads/main")
+    local_push(r.wts["second"], env.tmp, "HEAD:refs/heads/main", remote=str(env.repos["second"].origin))
     if dropped:
         git(r.wts["second"], "reset", "-q", "--hard", "HEAD~1")
     f = fin(env, "wf-1", {"wf-1": {"status": "approved"}})
