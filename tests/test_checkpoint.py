@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import socket
+import stat
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -657,6 +658,69 @@ def test_caps_and_a_tree_that_keeps_changing_are_unknown(env, monkeypatch):
         return real(path)
     monkeypatch.setattr(cp, "_capture", busy)
     assert cp.fingerprint(env.repo)["reason"] == "changed_while_reading"
+
+
+# Quyền của chính thư mục gốc worktree cũng là một phần vân tay. chmod chỉ đụng repo dưới tmp_path.
+
+def test_the_mode_of_the_worktree_root_is_part_of_the_fingerprint(env):
+    env.repo.chmod(0o755)
+    before = cp.fingerprint(env.repo)
+    env.repo.chmod(0o555)
+    try:
+        after = cp.fingerprint(env.repo)
+        assert after != before and cp.fingerprint(env.repo) == after
+    finally:
+        env.repo.chmod(0o755)
+    assert cp.fingerprint(env.repo) == before
+
+
+def test_a_changed_root_mode_blocks_the_first_step_until_it_is_restored(env):
+    env.repo.chmod(0o755)
+    create(env)
+    ledger = env.ledger.read_bytes()
+    env.repo.chmod(0o555)
+    try:
+        refused("tree_changed", begin, env, "look", "a1")
+        assert env.ledger.read_bytes() == ledger
+    finally:
+        env.repo.chmod(0o755)
+    begin(env, "look", "a1")
+
+
+def test_a_changed_root_mode_blocks_resume_until_it_is_restored(env):
+    env.repo.chmod(0o755)
+    to_build(env)
+    (env.repo / "README.md").write_text("half\n")
+    interrupt(env, "a2")
+    used = approval(env, "a2")
+    ledger = env.ledger.read_bytes()
+    env.repo.chmod(0o555)
+    try:
+        refused("tree_changed", begin, env, "build", "a3", approval=used)
+        assert env.ledger.read_bytes() == ledger
+    finally:
+        env.repo.chmod(0o755)
+    begin(env, "build", "a3", approval=used)
+
+
+def test_a_root_whose_mode_cannot_be_read_or_keeps_changing_is_unknown(env, monkeypatch):
+    fstat = os.fstat
+
+    def no_directory(fd):                          # chỉ thư mục gốc được fstat; các fstat khác là trên tệp
+        st = fstat(fd)
+        if stat.S_ISDIR(st.st_mode):
+            raise PermissionError(13, "denied")
+        return st
+    with monkeypatch.context() as m:
+        m.setattr(cp.os, "fstat", no_directory)
+        assert cp.fingerprint(env.repo) == {"state": "unknown", "reason": "unreadable"}
+    real, modes = cp._capture, iter((0o755, 0o750))
+
+    def flipping(path):
+        env.repo.chmod(next(modes))
+        return real(path)
+    monkeypatch.setattr(cp, "_capture", flipping)
+    assert cp.fingerprint(env.repo) == {"state": "unknown", "reason": "changed_while_reading"}
 
 
 def test_a_linked_worktree_is_covered_and_its_pointer_is_part_of_the_state(env):

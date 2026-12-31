@@ -184,6 +184,7 @@ def _capture(path: Path | str) -> dict:
     parents = {name[:i] for name in t.tracked for i in range(len(name)) if name[i:i + 1] == b"/"}
     root = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
+        t.add(b"root", b"%o" % stat.S_IMODE(os.fstat(root).st_mode))   # _walk chỉ thấy mục con
         _walk(t, root, b"", 0, False, parents)
     finally:
         os.close(root)
