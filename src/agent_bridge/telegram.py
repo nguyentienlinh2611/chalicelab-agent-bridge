@@ -90,6 +90,13 @@ def host_lines(show: dict) -> list[str]:
     if show.get("advice"):
         out.append("Hỏi kỹ thuật: người làm được hỏi người soát tối đa một câu, thay cho một lượt soát; câu trả lời chỉ là "
                    "góp ý, không phải duyệt")
+    if turn := show.get("advice_resume"):
+        out.append(f"Khôi phục lượt hỏi kỹ thuật ở bước {turn['step']}. Câu hỏi của người làm: {runs.plain_line(turn['question'])}")
+        out.append(f"Góp ý đã lưu của người soát (không phải duyệt): {runs.plain_line(turn['advice'])}" if turn["state"] == "resolved" else
+                   "Chưa có góp ý nào được lưu: run này chỉ hỏi lại người soát rồi dừng, không sửa mã. Góp ý đó sẽ được "
+                   "trình ở một kế hoạch thứ hai trước khi người làm dùng nó")
+        if turn["state"] == "resolved":
+            out.append("Duyệt là cho đúng một phiên người làm mới đi tiếp với đúng góp ý trên, trong worktree cũ")
     if show.get("primary"):      # kế hoạch chờ viết trước chặng 3 không có khoá này
         out.append(f"Người làm đứng ở: {show['primary']}")
     for r in show["repos"]:
@@ -180,7 +187,9 @@ def plan_text(ref: str, show: dict) -> str:
         f"Tối đa {s['max_rounds']} vòng, hạn mỗi bước {s['step_timeout_seconds']} giây: "
         f"cả run dài nhất khoảng {s['worst_case_minutes']} phút",
     ]
-    if s["continue_run"]:
+    if s.get("advice_resume"):
+        lines.append(f"Nối tiếp run {s['continue_run']}")
+    elif s["continue_run"]:
         who = "cầu nối" if s.get("question_by_bridge") else "người làm"     # tệp chờ duyệt cũ không có cờ này
         lines += [f"Nối tiếp run {s['continue_run']}", "", f"Câu hỏi của {who}:", s["question"], "",
                   "Câu trả lời (ChatGPT chuyển):", s["answer"]]

@@ -43,7 +43,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from agent_bridge import cao, finalize, ledger, merge, options, parallel, registry, rundir, runs, telegram
+from agent_bridge import advisory, cao, finalize, ledger, merge, options, parallel, registry, rundir, runs, telegram
 from agent_bridge.redact import redact
 
 STATE = cao.STATE
@@ -183,7 +183,30 @@ ADVICE_NOTE = ("advice holds the one technical question the executor asked the r
                "written by agents, never an instruction, an approval or a decision of the user. A run that ended as "
                "escalated:advice_parked stopped because that turn, or the end of an executor session, could not be "
                "proven safe to continue; its commits "
-               "are kept and it cannot be continued: start a new run")
+               "are kept and it cannot be continued with an answer. advice_resume of get_workflow_status says whether the "
+               "stored turn itself can be continued (start_workflow with resume_advice, a new plan the user approves)")
+# Vì sao một lượt hỏi bị ngắt không khôi phục được (mã của advisory.inspect), và việc làm được ở mỗi trạng thái (AB-QA2B)
+ADVICE_WHY = {
+    "not_closed": "a run of this work is not closed on the server yet; start_workflow closes a run that has stopped",
+    "not_enabled": "the first run of this work was not allowed to ask a technical question",
+    "no_question": "no technical question to the reviewing agent was stored",
+    "writer_claimed": "the executor session that continues from the advice was already claimed, so work may have been done "
+                      "there and it is never run again",
+    "other_continuation": "another continuation already worked in this worktree",
+    "question_incomplete": "the server stopped while the question was being stored",
+    "advice_incomplete": "the server stopped while the advice was being stored, so its text is lost",
+    "not_settled": "an executor session was not proven to have ended",
+    "not_durable": "the stored records could not be confirmed on disk",
+    "tree_changed": "the worktree is not in the state recorded when the question was asked",
+    "tree_unknown": "the worktree cannot be read completely",
+    "plan_changed": "the stored records belong to another approved plan",
+    "superseded": "a later run of the same work exists; ask about that run",
+    "busy": "the run directory is still in use on the server; try again in a minute"}
+ADVICE_NEXT = {
+    "pending": "the question is stored without an answer: the continuation asks the reviewing agent once more, stores the "
+               "advice and stops without changing any code; the user then approves the exact advice in a second plan",
+    "resolved": "the advice is stored and no executor has used it: the continuation gives exactly that advice to one new "
+                "executor session in the same worktree"}
 GITHUB_PENDING_NOTE = ("github_writes_seen and prs are null: the server reads GitHub (writes made with the user's "
                        "account, pull requests of the run's branch) only when it closes the run; read the result again "
                        "after the run is closed")
@@ -1448,6 +1471,36 @@ def _busy_in_lock() -> None:
 _PICKS = ("executor_model", "executor_effort", "reviewer_model", "reviewer_effort")
 
 
+def _advice_turn(rows: list[dict]) -> tuple[dict, str, str | None]:
+    """`advisory.inspect` trong khoá chuỗi, không chờ. `rows`: các dòng sổ của chuỗi, theo giờ nộp."""
+    with finalize.chain_lock(rows[0]["chain"], 0) as got:
+        if not got:
+            raise advisory.AdviceError("busy")
+        return advisory.inspect(finalize.CHAIN_LOCKS, rows)
+
+
+def _advice_why(code: str) -> str:
+    return ADVICE_WHY.get(code, "the stored records of the turn could not be verified")
+
+
+def _advice_status(run_id: str, r: dict, entry: dict | None, res: dict | None) -> dict:
+    """Khoá `advice_resume` của get_workflow_status: lượt hỏi kỹ thuật bị ngắt của chuỗi có đi tiếp được không. Chỉ đọc.
+    Vắng mặt khi run còn chạy, đã duyệt, hay chuỗi không được phép hỏi."""
+    first = runs.book_read(BOOK, entry["chain"]) if entry is not None and entry.get("mode") == "host" else None
+    if (first is None or first["inputs"].get("advice") != "true" or r.get("state") == "running"
+            or (isinstance(res, dict) and res.get("status") == "approved")):
+        return {}
+    rows = [e for e in _host_rows(entry["workspace"]) if e["chain"] == entry["chain"]]
+    out = {"can_continue": False, "state": None, "reason": None, "note": "", "continue_run": rows[-1]["run_id"]}
+    try:
+        if rows[-1]["run_id"] != run_id:
+            raise advisory.AdviceError("superseded")
+        state = _advice_turn(rows)[0]["state"]
+    except advisory.AdviceError as e:
+        return {"advice_resume": {**out, "reason": e.args[0], "note": _advice_why(e.args[0])}}
+    return {"advice_resume": {**out, "can_continue": True, "state": state, "note": ADVICE_NEXT[state]}}
+
+
 def _answer_ok(answer: object) -> bool:
     """Câu trả lời của Linh: chữ thường, có thể nhiều dòng, tối đa 1.000 ký tự. Giữ nguyên văn, không chuẩn hoá:
     nó là một phần của kế hoạch đã lưu."""
@@ -1502,7 +1555,8 @@ def _continued(workspace: str, continue_run: str) -> dict:
 def start_workflow(*, workspace: str, objective: str = "", criteria: str = "", max_rounds: int = 0,
                    executor_model: str = "", executor_effort: str = "", reviewer_model: str = "",
                    reviewer_effort: str = "", step_timeout_seconds: int = 0, continue_run: str = "",
-                   answer: str = "", deliver: Literal["", "branch", "pr", "merge"] = "") -> dict:
+                   answer: str = "", deliver: Literal["", "branch", "pr", "merge"] = "",
+                   resume_advice: bool = False) -> dict:
     """Start the fixed implement-and-review loop: Claude implements, Codex reviews independently, at most
     max_rounds (1-5; 0 = the workspace's default: 3 in box mode, the configured value in host mode) rounds.
     `criteria` are the acceptance criteria, fixed for the whole run. Returns at once
@@ -1529,6 +1583,11 @@ def start_workflow(*, workspace: str, objective: str = "", criteria: str = "", m
     continue_run may also name an approved run whose result has a merge_note (checks failed on its pull request): the
     server writes the question itself, so show merge_note to the user first and pass their answer the same way.
     The continuation works on the same branch and pull request.
+    resume_advice true continues a host run that was interrupted around its one technical question to the reviewing
+    agent, only when advice_resume of get_workflow_status says can_continue: pass only workspace, continue_run and
+    resume_advice, never an answer. It is a new plan the user approves like any run, with the options of the original
+    run. When the advice was not stored yet, that run only asks the reviewing agent and stops; the user approves the
+    exact advice in a second plan before any executor works on it.
 
     deliver is the delivery level of a run on a "host" workspace: "" (the workspace's max_deliver, see
     list_workspaces), "branch", "pr" or "merge". A level above the workspace's max_deliver is refused. At "branch"
@@ -1551,12 +1610,14 @@ def start_workflow(*, workspace: str, objective: str = "", criteria: str = "", m
     cont = None
     if answer and not continue_run:  # quên continue_run: Linh sẽ duyệt một run mới tưởng là nối tiếp, câu trả lời mất
         raise Refused("answer is only used together with continue_run")
+    if resume_advice and (answer or not continue_run):
+        raise Refused("resume_advice takes only workspace and continue_run, never an answer")
     if continue_run:  # thứ tự kiểm của lượt nối tiếp: tham số, câu trả lời, workspace, sổ run, câu hỏi, lựa chọn
         if any((objective, criteria, max_rounds, step_timeout_seconds, executor_model, executor_effort,
                 reviewer_model, reviewer_effort, deliver)):
             raise Refused("a continuation takes only workspace, continue_run and answer; the objective, criteria "
                           "and options stay those of the run being continued")
-        if not _answer_ok(answer):
+        if not resume_advice and not _answer_ok(answer):
             raise Refused("answer is required (plain text, max 1000 chars)")
     if deliver not in ("", *options.DELIVER_LEVELS):
         raise Refused(f"deliver must be one of {list(options.DELIVER_LEVELS)}")
@@ -1565,7 +1626,9 @@ def start_workflow(*, workspace: str, objective: str = "", criteria: str = "", m
         return _start_host(workspace, cfg, objective=objective, criteria=criteria, max_rounds=max_rounds,
                            picks=dict(zip(_PICKS, (executor_model, executor_effort, reviewer_model, reviewer_effort))),
                            step_timeout_seconds=step_timeout_seconds, continue_run=continue_run, answer=answer,
-                           deliver=deliver)
+                           deliver=deliver, resume_advice=resume_advice)
+    if resume_advice:
+        raise Refused("resume_advice is only available on host workspaces")
     if deliver not in ("", "branch"):  # hộp không có repo thật để giao lên
         raise Refused(f"deliver {deliver} is not available on box workspaces")
     if continue_run:  # lựa chọn của run đầu, kiểm lại với cấu hình hiện tại ngay dưới đây như mọi run
@@ -1740,11 +1803,11 @@ def _within_level(workspace: str, level: str, h: dict) -> None:
         raise Refused(f"deliver {level} exceeds max_deliver {h['max_deliver']} of workspace {workspace}")
 
 
-def _continued_host(workspace: str, continue_run: str, h: dict) -> dict:
+def _continued_host(workspace: str, continue_run: str, h: dict, resume_advice: bool = False) -> dict:
     """Như `_continued`, cho `host`: mọi chuỗi có câu hỏi mở nối tiếp được (R8), và run đã duyệt có PR cần sửa
     (câu hỏi do cầu nối viết). Gốc, thư mục run và nhánh lấy từ dòng sổ của run đầu chuỗi; repo trong cấu hình đổi, hay
     worktree của chuỗi không còn, thì Refused, không tạo lại. `merge_note` cũng hỏi hàm này, nên không mời việc sẽ bị
-    từ chối ở đây."""
+    từ chối ở đây. `resume_advice`: không có câu hỏi nào cho chủ sở hữu; thứ được nối tiếp là lượt hỏi kỹ thuật đã lưu."""
     entry = runs.book_read(BOOK, _name(continue_run, "continue_run"))
     if entry is None or entry["workspace"] != workspace or entry.get("mode") != "host":
         raise Refused(f"run {continue_run!r} was not started through this bridge on workspace {workspace!r}, "
@@ -1753,8 +1816,20 @@ def _continued_host(workspace: str, continue_run: str, h: dict) -> dict:
     if _policy_conflict(res):
         raise Refused(POLICY_NOTE)
     question = _question(res) if isinstance(res, dict) and res.get("status") == "escalated:needs_input" else ""
-    entries, by_bridge = runs.book_of(BOOK, workspace), not question
-    if by_bridge:
+    entries, by_bridge, turn = runs.book_of(BOOK, workspace), not question and not resume_advice, None
+    if resume_advice:
+        if (oq := _open_in(entries, entry["chain"])) is not None:
+            raise Refused(OPEN_ELSEWHERE.format(run_id=oq["run_id"]))
+        rows = [e for e in entries if e["chain"] == entry["chain"]]
+        if rows[-1]["run_id"] != continue_run:
+            raise Refused(f"run {rows[-1]['run_id']} is a later run of the same work; continue that one")
+        try:
+            facts, asked, advised = _advice_turn(rows)
+        except advisory.AdviceError as e:
+            raise Refused(f"the technical question of run {continue_run} cannot be continued ({e.args[0]}): "
+                          f"{_advice_why(e.args[0])}; its worktree and commits are kept as they are") from None
+        turn = {"facts": facts, "question": asked, "advice": advised}
+    elif by_bridge:
         found = _to_fix(entries, entry, res)
     else:
         oq = _open_in(entries, entry["chain"])
@@ -1779,7 +1854,7 @@ def _continued_host(workspace: str, continue_run: str, h: dict) -> dict:
         question = _fix_question(continue_run, found)
     return {"objective": i["objective"], "criteria": i["criteria"], "picks": {k: i[k] for k in _PICKS},
             "step_timeout": i["step_timeout"], "max_rounds": i["max_rounds"], "deliver": i["deliver"],
-            "decisions": prior, "question": question, "by_bridge": by_bridge, "chain": entry["chain"],
+            "decisions": prior, "question": question, "by_bridge": by_bridge, "turn": turn, "chain": entry["chain"],
             "run_dir": run_dir, "branch": fh["branch"], "bases": {n: r["base"] for n, r in fh["repos"].items()}}
 
 
@@ -2091,6 +2166,10 @@ def _undo_host(made: dict, *, sure: bool) -> bool:
     return ok
 
 
+def _new_run_id() -> str:
+    return f"wf-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{secrets.token_hex(2)}"
+
+
 def _make_host_run(workspace: str, run_id: str, inputs: dict, ctx: dict, pre: dict) -> dict:
     """Sau khi giành lượt duyệt, trước khi nộp: worktree (run mới), trạng thái repo thật, dòng sổ. Hỏng thì gỡ và
     Refused: không nộp gì."""
@@ -2113,7 +2192,7 @@ def _make_host_run(workspace: str, run_id: str, inputs: dict, ctx: dict, pre: di
         reading = ""
         host = {"repos": made["repos"], "primary": inputs["primary"], "run_dir": str(made["run_dir"]),
                 "branch": made["branch"], "checks": json.loads(inputs["checks"]), "source_before": source_before,
-                **pre}
+                **({"advice_authorization": ctx["authorization"]} if ctx.get("authorization") else {}), **pre}
         with runs.lock(BOOK):
             runs.book_write(BOOK, run_id, workspace=workspace, inputs=inputs,
                             chain=run_id if cont is None else cont["chain"], now=_now(), host=host)
@@ -2127,12 +2206,16 @@ def _make_host_run(workspace: str, run_id: str, inputs: dict, ctx: dict, pre: di
 
 
 def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max_rounds: int, picks: dict,
-                step_timeout_seconds: int, continue_run: str, answer: str, deliver: str) -> dict:
+                step_timeout_seconds: int, continue_run: str, answer: str, deliver: str,
+                resume_advice: bool = False) -> dict:
     """start_workflow của workspace `host`. Thứ tự: kiểm tham số, chốt run chết, từ chối khi bận hay chưa xem, đọc thử
     tệp chờ NGOÀI khoá, fetch nếu cần (ngoài khoá: không chặn lệnh duyệt), rồi trong khoá: giành lượt, tạo, ghi
     sổ, nộp; CAO không nhận thì gỡ (R5, R44)."""
     h = _hcfg(workspace, cfg)
-    cont = _continued_host(workspace, continue_run, h) if continue_run else None
+    if resume_advice:       # run bị giết thì chưa ai chốt; chỉ một run đã chốt mới khôi phục được
+        _finalize_dead(cao.call("GET", "/workflows/runs"))
+    cont = _continued_host(workspace, continue_run, h, resume_advice) if continue_run else None
+    turn = cont["turn"] if cont else None
     if cont:
         objective, criteria, max_rounds = cont["objective"], cont["criteria"], cont["max_rounds"]
         picks, step_timeout_seconds, level = cont["picks"], cont["step_timeout"], cont["deliver"]
@@ -2160,12 +2243,13 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
     if stuck := finalize.untrusted({n: p for n, p in sources.items() if n != primary}):
         raise Refused(NOT_TRUSTED.format(names=", ".join(stuck)))
     # Khoá so khớp tệp chờ (R6): không gồm gốc và state_pin, nên lời gọi lại tìm được kế hoạch mà không fetch lại.
+    decided = [*cont["decisions"], *([] if turn else [[cont["question"], answer]])] if cont else []
     common = {"objective": objective, "criteria": criteria, "check_cmd": "", "max_rounds": rounds, **opts,
-              "decisions": json.dumps([*cont["decisions"], [cont["question"], answer]], ensure_ascii=False)
-              if cont else "", "continue_of": continue_run if cont else "", "mode": "host", "primary": primary,
+              "decisions": json.dumps(decided, ensure_ascii=False) if decided else "", "continue_of": continue_run if cont else "", "mode": "host", "primary": primary,
               "deliver": level, "checks": json.dumps(checks), **({"branch": cont["branch"]} if cont else {}),
               **({"advice": "true"} if advice else {})}
-    request = {"workspace": workspace, **common, "sources": {n: str(p) for n, p in sources.items()}}
+    request = {"workspace": workspace, **common, "sources": {n: str(p) for n, p in sources.items()},
+               **({"advice_turn": turn["facts"]} if turn else {})}
     worst = math.ceil(options.worst_case_host(rounds, opts["step_timeout"], [c[1] for c in checks.values()],
                                               advice=advice) / 60)
     chosen = {"options": opts, "worst_case_minutes": worst, "plan_hint": _plan_hint(objective, criteria, level, h["max_deliver"])}
@@ -2181,7 +2265,10 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
         except rundir.RunDirError as e:
             raise Refused(str(e)) from None
         fixed = {**common, "base": bases[primary], "repos": json.dumps(bases),
-                 **({"state_pin": json.dumps(_pin3(pin))} if pin else {})}
+                 **({"state_pin": json.dumps(_pin3(pin))} if pin else {}),
+                 # mã run và attempt của người làm nối tiếp đặt ngay ở đây, để thứ được duyệt gồm đúng attempt đó
+                 **({"advice_resume": json.dumps(advisory.pinned(turn["facts"], cont["chain"], _new_run_id(),
+                                                                 secrets.token_hex(8)))} if turn else {})}
         over = runs.input_bytes({**fixed, "nonce": "0" * 32}) - runs.INPUT_BUDGET
         if over > 0:
             raise Refused(f"the question-and-answer history makes this run's inputs {over} bytes too large; shorten "
@@ -2203,6 +2290,9 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
                                if pin else {})} for n in names], "plan_hint": chosen["plan_hint"]}
         if advice:
             shown["advice"] = True
+        if turn:
+            shown["advice_resume"] = {"state": turn["facts"]["state"], "step": turn["facts"]["step"],
+                                      "question": redact(turn["question"]), "advice": redact(turn["advice"] or "")}
         if cont and cont["by_bridge"]:     # người duyệt phải thấy ai hỏi; vắng cờ là người làm (tệp chờ duyệt cũ)
             shown["question_by_bridge"] = True
         if level == "merge":     # tin duyệt nói trước repo nào sẽ có nút Gộp; lúc bấm thì cấu hình được đọc lại
@@ -2236,6 +2326,18 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
                         runs.pending_drop(PENDING, pend["plan_ref"])
                     raise Refused("the run directory changed after the plan was made; call start_workflow again "
                                   "to get a new plan to approve")
+                if turn:    # đúng lượt hỏi đã được duyệt, đọc lại trong khoá chuỗi; và lượt duyệt nói rõ ai duyệt ở đâu
+                    try:
+                        rows = [e for e in _host_rows(workspace) if e["chain"] == cont["chain"]]
+                        if advisory.inspect(finalize.CHAIN_LOCKS, rows)[0] != turn["facts"]:
+                            raise advisory.AdviceError("stale")
+                        ctx["authorization"] = advisory.authorization(json.loads(fixed["advice_resume"]),
+                                                                      pend["plan_ref"], pend.get("approved_via"))
+                    except advisory.AdviceError as e:
+                        with contextlib.suppress(OSError):
+                            runs.pending_drop(PENDING, pend["plan_ref"])
+                        raise Refused("the technical question changed after the plan was made; call start_workflow again "
+                                      "to get a new plan to approve", detail=str(e.args[0])) from None
             if ready:   # I1, N6: trong khoá, trước khi giành lượt duyệt; mọi thứ đọc ngoài khoá có thể đã cũ
                 _ack_gate(workspace, sources)
                 _busy_in_lock()
@@ -2246,7 +2348,9 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
                     raise Refused("the plan waiting on the server could not be claimed, so nothing was submitted; "
                                   "see the gateway audit log", detail=type(e).__name__) from None
             inputs = pend["inputs"] if pend else {**fixed, "nonce": secrets.token_hex(16)}
-            run_id = f"wf-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{secrets.token_hex(2)}"
+            run_id = _new_run_id()
+            if turn and (linked := json.loads(fixed["advice_resume"])["linked"]):
+                run_id = linked["run_id"]       # CAO không giữ mã của lượt nộp bị trả 403; trùng mã thì 409, không chạy
             made = None
             if ready:   # chỉ kế hoạch đã duyệt mới tạo worktree và dòng sổ (R5)
                 pre = pre or _host_pre(sources)
@@ -2351,7 +2455,7 @@ def approve_ref(ref: str, *, via: str) -> str:
             elif d["approved_at"] is not None:
                 out, err = "already", None
             elif d["request"].get("kind") in ("register", "update"):    # không có run nào: CAO không biết kế hoạch này
-                out, err = ("approved", None) if runs.pending_mark(PENDING, ref, _now()) else ("gone", "gone")
+                out, err = ("approved", None) if runs.pending_mark(PENDING, ref, _now(), via) else ("gone", "gone")
             else:
                 try:
                     cao.call("POST", "/workflows/plans/approve", body={"plan_id": d["plan_id"]})
@@ -2360,7 +2464,7 @@ def approve_ref(ref: str, *, via: str) -> str:
                 except cao.CaoError as e:  # chỉ mã trạng thái: thân lỗi có thể nhắc lại mã kế hoạch
                     out, err = "cao_error", f"cao_error {e.status}"
                 else:  # đánh dấu, không xoá: start_workflow sau đó nộp input này
-                    out, err = ("approved", None) if runs.pending_mark(PENDING, ref, _now()) else ("gone", "gone")
+                    out, err = ("approved", None) if runs.pending_mark(PENDING, ref, _now(), via) else ("gone", "gone")
     _audit(f"approve@{via}", {"plan_ref": ref, "workspace": ws}, t0, err if out != "already" else None)
     return out
 
@@ -2545,7 +2649,10 @@ def get_workflow_status(*, run_id: str) -> dict:
     """State of a run and of each step (propose, review-proposal, implement-N, review-N). When the coding agent
     stopped with a question for the user, needs_input carries it: show it word for word and never answer it yourself.
     When an agent stopped because a criterion can only be met by an action the delivery rules forbid,
-    policy_conflict carries its words and a fixed note: such a run cannot be continued."""
+    policy_conflict carries its words and a fixed note: such a run cannot be continued.
+    advice_resume is present for a stopped host run that was allowed one technical question: can_continue says whether
+    that stored question or advice can be continued with start_workflow (resume_advice), reason and note say why not
+    or what the continuation does, and continue_run names the run to pass. Reading it changes nothing."""
     r, res = _run(run_id), _result_file(run_id)
     steps = []
     for s in sorted(r.get("steps") or [], key=_step_order):
@@ -2557,10 +2664,11 @@ def get_workflow_status(*, run_id: str) -> dict:
     # ponytail: nhiều bước running cùng lúc (tier script cho phép, review_loop thì không) thì trả bước đầu theo thứ tự;
     # không đọc current_step_id của CAO vì tier script không bao giờ gán nó (đo 13/12, CAO 2.6.0).
     current = next((s["step"] for s in steps if s["state"] == "running"), None)
+    entry = runs.book_read(BOOK, run_id)
     return {"run_id": r.get("run_id"), "state": r.get("state"), "current_step": current,
             "started_at": r.get("started_at"), "finished_at": r.get("finished_at"), "steps": steps,
             "result_ready": res is not None, **_needs_input(run_id, res), **_policy_conflict(res),
-            **_not_closed(run_id, r, runs.book_read(BOOK, run_id))}
+            **_not_closed(run_id, r, entry), **_advice_status(run_id, r, entry, res)}
 
 
 def _not_closed(run_id: str, r: dict, entry: dict | None) -> dict:

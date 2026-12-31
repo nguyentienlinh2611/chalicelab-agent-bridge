@@ -116,7 +116,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 
-from agent_bridge import cao, ledger, parallel, rundir, runs
+from agent_bridge import advisory, cao, ledger, parallel, rundir, runs
 
 CHAIN_LOCKS = cao.STATE / "run" / "hostexec"    # khoá theo chuỗi; cổng (Task 6) dùng đúng thư mục này
 GATE_LOG = cao.STATE / "run" / "hostexec.log"    # sổ của cổng: một dòng JSON mỗi việc (Task 6 `log_job`)
@@ -155,6 +155,7 @@ KEPT_ASKED = "the caller asked to keep the worktrees"
 KEPT_QUESTION = "the run stopped with a question for the user"
 KEPT_CONTINUATION = "a continuation of the chain ended without approval"
 KEPT_FIXABLE = "the pull requests of the run may still need a fix"
+KEPT_ADVICE = "a technical question of the run was not continued yet"
 # Trần chữ do người làm điều khiển trong `final` (Task 10, C1): một tiêu đề commit hay tên tệp khổng lồ làm dòng sổ
 # quá runs._MAX_FILE, book_read bỏ dòng đó, và mọi lớp bảo vệ `host` dựa vào dòng sổ thành mở. Trần tính theo byte mà sổ ghi
 # (JSON ensure_ascii: một emoji là 12 byte), không theo ký tự. Mỗi danh sách tối đa _LIST_MAX phần tử; các danh sách
@@ -1022,6 +1023,9 @@ def finalize(book: Path, run_id: str, *, keep_worktrees: bool | None = None, now
         if (not reason and entry["inputs"].get("deliver") == "merge"
                 and any(r["head"] != host["repos"][n]["base"] for n, r in table.items())):
             reason = KEPT_FIXABLE
+        # kịch bản bị giết giữa lượt hỏi thì không ai đưa `keep`: worktree chưa có commit vẫn là thứ để khôi phục (AB-QA2B)
+        if not reason and advisory.open_turn(CHAIN_LOCKS, entry):
+            reason = KEPT_ADVICE
         removed = _remove_empty(host, table) if table is not None and not reason else {}
         repos = None if table is None else {
             n: {**_clean_row(r, len(host["repos"])), "removed": removed.get(n, False)} for n, r in table.items()}

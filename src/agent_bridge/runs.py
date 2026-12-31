@@ -3,7 +3,7 @@
 Mỗi lần duyệt mua đúng một run: input nộp cho CAO mang một `nonce` ngẫu nhiên, nên mã kế hoạch đổi sau mỗi run.
 Tệp chờ duyệt giữ nonce đó (và mã kế hoạch của CAO) trên máy chủ, dưới STATE/gateway/, nơi hộp không gắn vào:
 
-    PENDING/<plan_ref>.json  {"plan_id", "plan_ref", "requested_at", "approved_at",
+    PENDING/<plan_ref>.json  {"plan_id", "plan_ref", "requested_at", "approved_at", "approved_via" (khi đã duyệt),
                               "request": mọi input trừ nonce, kèm workspace,
                               "inputs": đúng thứ nộp cho CAO, có nonce,
                               "show": đúng khoá `plan` đã trả cho ChatGPT}
@@ -145,14 +145,14 @@ def pending_find(root: Path, request: dict, now: float) -> dict | None:
     return found
 
 
-def pending_mark(root: Path, ref: str, at: float | None) -> bool:
-    """Đặt (lúc CAO nhận lượt duyệt) hoặc xoá "approved_at". Tệp không còn thì False, không tạo lại.
+def pending_mark(root: Path, ref: str, at: float | None, via: str = "") -> bool:
+    """Đặt (lúc CAO nhận lượt duyệt) hoặc xoá "approved_at", cùng đường duyệt `via` (telegram, terminal). Tệp không còn thì False, không tạo lại.
     Đọc rồi ghi: người gọi giữ lock(root), nếu không tệp đã dùng có thể sống lại."""
     path = _file(root, ref)
     d = None if path is None else _read(path)
     if d is None:
         return False
-    _write(path, {**d, "approved_at": at})
+    _write(path, {**d, "approved_at": at, **({"approved_via": via} if via else {})})
     return True
 
 
