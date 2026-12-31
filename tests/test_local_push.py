@@ -146,3 +146,57 @@ def test_refuses_git_config_variable_that_hides_a_rewrite(repos, pushes, monkeyp
     with pytest.raises(Unsafe):
         local_push(repos.source, repos.root, "main", remote=repos.origin)
     assert not pushes and not git(repos.outside, "for-each-ref")
+
+
+def linked(repos):
+    """Linked worktree `root/wt` trên nhánh `side` và thư mục git riêng của nó."""
+    git(repos.source, "worktree", "add", "-q", "-b", "side", str(repos.root / "wt"))
+    return repos.root / "wt", repos.source / ".git" / "worktrees" / "wt"
+
+
+def test_pushes_from_a_linked_worktree_in_scope(repos):
+    wt, _ = linked(repos)
+    before = dict(os.environ)
+    local_push(wt, repos.root, "side", set_upstream=True)
+    assert git(repos.origin, "rev-parse", "side") == git(wt, "rev-parse", "HEAD")
+    assert git(wt, "rev-parse", "--abbrev-ref", "side@{upstream}") == "origin/side"
+    assert git(wt, "rev-parse", "side@{upstream}") == git(wt, "rev-parse", "HEAD")
+    assert dict(os.environ) == before
+
+
+@pytest.mark.parametrize("case", ["outside", "outside relative", "dot git symlink", "gitdir symlink",
+                                  "commondir symlink"])
+def test_refuses_linked_worktree_metadata_out_of_scope_or_behind_a_symlink(repos, pushes, case):
+    """Common dir luôn nằm trong `root`; chỉ metadata riêng của worktree hay đường dẫn tới nó là sai."""
+    wt, meta = linked(repos)
+    link = repos.root / "link"
+    if case.startswith("outside"):
+        moved = repos.root.parent / "meta"
+        meta.rename(moved)
+        (moved / "commondir").write_text(f"{repos.source / '.git'}\n")
+        (wt / ".git").write_text(f"gitdir: {'../../meta' if case.endswith('relative') else moved}\n")
+    elif case == "dot git symlink":
+        (wt / ".git").rename(repos.root.parent / "dotgit")
+        (wt / ".git").symlink_to(repos.root.parent / "dotgit")
+    elif case == "gitdir symlink":
+        link.symlink_to(meta)
+        (wt / ".git").write_text(f"gitdir: {link}\n")
+    else:
+        link.symlink_to(repos.source / ".git")
+        (meta / "commondir").write_text(f"{link}\n")
+    assert git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir") == str(repos.source / ".git")
+    before = dict(os.environ)
+    with pytest.raises(Unsafe):
+        local_push(wt, repos.root, "side")
+    assert not pushes and not git(repos.origin, "for-each-ref")
+    assert dict(os.environ) == before
+
+
+def test_refuses_a_bare_destination_with_its_own_dot_git(repos, pushes):
+    """receive-pack thử `<đích>/.git` trước chính `<đích>`: gitfile ở đó chuyển push ra ngoài `root`."""
+    (repos.origin / ".git").write_text(f"gitdir: {repos.outside}\n")
+    before = dict(os.environ)
+    with pytest.raises(Unsafe):
+        local_push(repos.source, repos.root, "main")
+    assert not pushes and not git(repos.outside, "for-each-ref")
+    assert dict(os.environ) == before

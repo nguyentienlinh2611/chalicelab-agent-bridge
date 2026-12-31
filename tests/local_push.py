@@ -36,6 +36,38 @@ def _plain_repo(git_dir: Path) -> None:
         raise Unsafe(f"symlink or alternates in {git_dir}")
 
 
+def _follow(base: Path, value: str, root: Path) -> Path:
+    """Đường dẫn ghi trong metadata git (tương đối thì từ `base`): không đi qua symlink, phải dừng trong `root`."""
+    path = base
+    for part in Path(value).parts:                # phần "/" đầu của đường tuyệt đối thay cả `base`
+        path = path.parent if part == ".." else path / part
+        if path.is_symlink():
+            raise Unsafe(f"symlink on a git metadata path: {path}")
+    return _inside(str(path), root)
+
+
+def _source(repo: Path, root: Path) -> None:
+    """Thư mục git riêng và common dir của `repo`. Đọc tệp trên đĩa trước, vì git trả đường dẫn đã giải symlink."""
+    try:
+        git_dir = _follow(repo, ".git", root)
+        if not git_dir.is_dir():                                  # linked worktree: tệp "gitdir: <đường dẫn>"
+            key, _, value = git_dir.read_text().partition(" ")
+            if key != "gitdir:":
+                raise Unsafe(f"not a gitfile: {git_dir}")
+            git_dir = _follow(repo, value.rstrip("\r\n"), root)
+        common = git_dir
+        if os.path.lexists(git_dir / "commondir"):
+            pointer = _follow(git_dir, "commondir", root).read_text()
+            common = _follow(git_dir, pointer.rstrip("\r\n"), root)
+    except (OSError, UnicodeError) as e:
+        raise Unsafe(f"cannot read the git metadata of {repo}: {e}") from e
+    seen = _git("-C", str(repo), "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir")
+    if seen.split("\n")[:2] != [str(git_dir), str(common)]:
+        raise Unsafe(f"git uses another git directory than {git_dir} with {common}: {seen!r}")
+    for d in {git_dir, common}:
+        _plain_repo(d)
+
+
 def _destination(repo: Path, remote: str, guarded: bool) -> str:
     """Đích mà `git push <remote>` sẽ dùng khi không còn lớp chặn. `remote` là `origin` hay đường dẫn tuyệt đối."""
     out = subprocess.run(["git", "-C", str(repo), "config", "--show-scope", "--null", "--get-regexp", _KEYS],
@@ -71,13 +103,14 @@ def local_push(repo, root, *refspecs: str, remote="origin", set_upstream: bool =
         raise Unsafe(f"bad refspecs: {refspecs}")
     if any(k in os.environ for k in _REDIRECTS):
         raise Unsafe("git is redirected by the environment")
-    _inside(repo, root)
-    _plain_repo(_inside(_git("-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip(), root))
+    _source(_inside(repo, root), root)
     env = dict(os.environ)
     guarded = all(env.get(k) == v for k, v in PUSH_BLOCK.items())
     target = _inside(_destination(Path(repo), remote, guarded), root)
+    if os.path.lexists(target / ".git"):                   # receive-pack thử `<đích>/.git` trước chính `<đích>`
+        raise Unsafe(f"the destination has its own .git: {target}")
     if _git(f"--git-dir={target}", "rev-parse", "--is-bare-repository", "--path-format=absolute",
-            "--git-common-dir").split("\n")[:2] != ["true", str(target)]:
+            "--absolute-git-dir", "--git-common-dir").split("\n")[:3] != ["true", str(target), str(target)]:
         raise Unsafe(f"not a bare repository: {target}")
     _plain_repo(target)
     if guarded:
