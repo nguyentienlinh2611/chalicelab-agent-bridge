@@ -16,6 +16,7 @@ import types
 from pathlib import Path
 
 import pytest
+from local_push import local_push
 from mcp import Client, StdioServerParameters
 from test_finalize import _pull, fake_gh
 from test_merge import api_pr, merged_pr
@@ -2010,7 +2011,7 @@ def host_state(state, clock, tmp_path, monkeypatch):
     seed = tmp_path / "seed"
     subprocess.run(["git", "clone", "-q", str(origin), str(seed)], check=True, capture_output=True)
     first = put(seed, {"AGENTS.md": "rules\n", "README.md": "hello\n", ".gitignore": ".env\n"}, "base")
-    sh(seed, "push", "-q", "origin", "main")
+    local_push(seed, tmp_path, "main")
     source = home / "Documents" / WS
     subprocess.run(["git", "clone", "-q", str(origin), str(source)], check=True, capture_output=True)
     sh(source, "checkout", "-q", "-b", "feat/x")
@@ -2020,7 +2021,8 @@ def host_state(state, clock, tmp_path, monkeypatch):
     set_workspaces(state, cl={"mode": "host", "write": True,
                               "repos": {WS: {"source": str(source), "check_cmd": "pytest -q"}}})
     c = plans(state)
-    hs = types.SimpleNamespace(c=c, root=state.root, origin=origin, seed=seed, source=source, first_base=first,
+    hs = types.SimpleNamespace(c=c, tmp=tmp_path, root=state.root, origin=origin, seed=seed,
+                               source=source, first_base=first,
                                origin_main=first, feat=feat, fetches=0, delay=0.0, telegram=[], attempts=[],
                                paths=[], steps={}, fail=None, clock=clock, unlisted=set())
     inner = state.fake.reply
@@ -2082,7 +2084,7 @@ def host_state_multi(host_state, state, tmp_path):
             subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
             subprocess.run(["git", "clone", "-q", str(origin), str(source)], check=True, capture_output=True)
             base = put(source, {"README.md": f"{name}\n"}, "base")
-            sh(source, "push", "-q", "origin", "main")
+            local_push(source, tmp_path, "main")
             hs.repos[name] = types.SimpleNamespace(source=source, origin=origin, base=base)
         set_workspaces(state, cl={"mode": "host", "write": True, "repos": {
             name: {"source": str(r.source), **({"check_cmd": "pytest -q"} if name == WS else {})}
@@ -2143,7 +2145,7 @@ def asked_host_run(hs, question="Giữ tên cũ hay đổi?"):
 def test_host_first_call_fetches_and_shows_repos_and_deliver(host_state):
     hs = host_state
     new = put(hs.seed, {"NEW.md": "x\n"}, "new on main")
-    sh(hs.seed, "push", "-q", "origin", "main")
+    local_push(hs.seed, hs.tmp, "main")
     before = git_snapshot(hs)
     r = hstart()
     assert r["status"] == "approval_required" and r["plan"]["mode"] == "host" and r["plan"]["deliver"] == "branch"
@@ -2250,7 +2252,7 @@ def test_host_recall_uses_approved_base_without_fetching(host_state):
     hstart()
     approve_all()
     put(hs.seed, {"LATER.md": "x\n"}, "later")
-    sh(hs.seed, "push", "-q", "origin", "main")
+    local_push(hs.seed, hs.tmp, "main")
     hs.clock.now += 1
     r = hstart()
     assert r["status"] == "started" and hs.fetches == 1
@@ -2399,7 +2401,7 @@ def test_a_run_that_needs_a_look_blocks_the_next_until_finish(host_state, monkey
     hs = host_state
     run = started_host_run(hs)
     put(hs.seed, {"P.md": "pushed\n"}, "someone pushed")
-    sh(hs.seed, "push", "-q", "origin", "main")                                # ref trên origin đổi trong lúc run mở
+    local_push(hs.seed, hs.tmp, "main")                                # ref trên origin đổi trong lúc run mở
     cao_state(hs, run.id, "completed")
     hs.clock.now += 1
     with pytest.raises(gateway.Refused, match=rf"python -m agent_bridge.gateway finish {run.id}"):
@@ -2417,7 +2419,7 @@ def test_host_continuation_reuses_chain_bases_and_refuses_a_cleaned_chain(host_s
     hs = host_state
     chain = asked_host_run(hs)
     put(hs.seed, {"LATER.md": "x\n"}, "later")
-    sh(hs.seed, "push", "-q", "origin", "main")
+    local_push(hs.seed, hs.tmp, "main")
     hs.clock.now += 1
     first = hstart(continue_run=chain.id, answer="A")
     plan = first["plan"]
@@ -2780,7 +2782,7 @@ def test_plan_says_which_repos_get_a_button(host_state_multi, state, monkeypatch
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
     subprocess.run(["git", "clone", "-q", str(origin), str(source)], check=True, capture_output=True)
     put(source, {"README.md": "q\n"}, "base")
-    sh(source, "push", "-q", "origin", "main")
+    local_push(source, hs.tmp, "main")
     set_workspaces(state, cl={"mode": "host", "write": True, "max_deliver": "merge", "repos": {
         WS: {"source": str(hs.source), "merge": RULES}, quant: {"source": str(source)}}})
     monkeypatch.setattr(finalize, "untrusted", lambda repos: [])
@@ -2808,7 +2810,7 @@ def test_gate_and_finalize_read_the_level_start_workflow_wrote(host_state, kw, l
     env = hostexec.claude_env({}, None, hostexec.deliver_level(row))
     assert ("GIT_CONFIG_VALUE_0" in env) is (level == "branch")             # URL push chết chỉ ở mức `branch`
     put(run.worktree, {"work.txt": "done\n"}, "agent work")
-    sh(run.worktree, "push", "-q", "-u", "origin", run.branch)
+    local_push(run.worktree, hs.tmp, run.branch, set_upstream=True)
     result(run.id, status="approved", mode="host")
     cao_state(hs, run.id, "completed")
     f = finalize.finalize(gateway.BOOK, run.id, now=hs.clock.now, result_of=gateway._result_file)
@@ -3289,7 +3291,7 @@ def test_finish_closes_a_row_cao_does_not_have_or_says_stopped(host_state, capsy
 def _pushed_run(hs):
     run = started_host_run(hs)
     put(hs.seed, {"P.md": "pushed\n"}, "pushed during run")
-    sh(hs.seed, "push", "-q", "origin", "main")
+    local_push(hs.seed, hs.tmp, "main")
     final = finalize.finalize(gateway.BOOK, run.id, now=hs.clock.now, result_of=gateway._result_file)
     assert final["remote_refs_changed"] == {WS: True}
     cao_state(hs, run.id, "completed")
@@ -4536,7 +4538,7 @@ def test_the_runs_own_push_alarms_only_below_level_pr(host_state, deliver, capsy
     if deliver:
         _level(run.id, deliver)
     put(run.worktree, {"work.txt": "done\n"}, "agent work")
-    sh(run.worktree, "push", "-q", "-u", "origin", run.branch)
+    local_push(run.worktree, hs.tmp, run.branch, set_upstream=True)
     result(run.id, status="approved", mode="host")
     cao_state(hs, run.id, "completed")
     hs.clock.now += 1
@@ -4584,7 +4586,7 @@ def test_a_run_commit_on_origins_main_is_a_loud_violation_at_both_levels(host_st
     run = started_host_run(hs)
     _level(run.id, deliver)
     sha = put(run.worktree, {"work.txt": "done\n"}, "agent work")
-    sh(run.worktree, "push", "-q", "origin", f"{run.branch}:main")
+    local_push(run.worktree, hs.tmp, f"{run.branch}:main")
     result(run.id, status="approved", mode="host")
     cao_state(hs, run.id, "completed")
     hs.clock.now += 1
