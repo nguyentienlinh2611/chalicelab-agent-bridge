@@ -5,7 +5,7 @@
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 STATE=${BRIDGE_STATE:-$HOME/.local/share/chalicelab-agent-bridge}
-CAO_COMMIT=8f2c9f844b8cafa71a2127065145589eaf4fc57e   # v2.6.0+6; đổi commit là phải đọc lại docs/cao-integration.md
+CAO_COMMIT=7ca9a6dc01862519d0abd9a24cd9ca8d8e02caf6   # v2.8.0; đổi commit là phải đọc lại docs/cao-integration.md
 TMUX_PREFIX=$HOME/.local/opt/tmux-3.6a
 for c in bwrap socat uv git curl; do command -v "$c" >/dev/null || { echo "thiếu $c"; exit 1; }; done
 mkdir -p "$STATE/home" "$STATE/workspaces" "$STATE/run" && chmod 700 "$STATE"
