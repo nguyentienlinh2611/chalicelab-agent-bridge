@@ -1,5 +1,5 @@
 """Checkpoint bền vững của một chuỗi bước (AB-2A): bước nào đã xong, bước nào đang dở, worktree lúc đó ra sao. Chỉ là
-thư viện, chạy hoàn toàn trên máy: chưa có gì ở gateway, hostexec hay review_loop gọi nó, và nó không gọi CAO.
+thư viện, chạy hoàn toàn trên máy, không gọi CAO. Người gọi duy nhất là `advisory.py` (AB-QA2A, cổng của run `host`).
 
 Dưới thư mục `root` riêng do người gọi đưa (ngoài mọi checkout), mỗi chuỗi một thư mục:
 

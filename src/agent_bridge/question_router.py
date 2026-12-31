@@ -1,6 +1,6 @@
 """Sổ hỏi đáp bền vững của một chuỗi (AB-QA1): ai được hỏi, ai đã trả lời, ai đã duyệt, và ai được đi tiếp. Chỉ là thư
-viện, chạy hoàn toàn trên máy: chưa có gì ở gateway, hostexec hay review_loop gọi nó, và nó không gọi CAO, không chạy
-công cụ nào, không đọc hay ghi repo nào.
+viện, chạy hoàn toàn trên máy: nó không gọi CAO, không chạy công cụ nào, không đọc hay ghi repo nào. Người gọi duy nhất
+là `advisory.py` (AB-QA2A, cổng của run `host`), và chỉ cho AGENT_ADVICE.
 
 <root>/<chain>/questions.json là nguồn sự thật duy nhất, ngoài mọi checkout; cùng cách để tệp và khoá như checkpoint.py
 (hai sổ dùng chung được một `root`). Mỗi lần đọc và trước mỗi lần ghi, `_consistent` áp lại mọi luật lên cả sổ.
@@ -14,6 +14,10 @@ một câu hỏi về phía chủ sở hữu, không bao giờ kéo đi.
 
 Một câu hỏi: waiting → resolved | rejected | expired. `settle` ghi bằng chứng tiến trình đã hỏi đã dừng; chỉ từ đó mới
 trả lại compute được, còn worktree và mọi rào chắn vẫn giữ. `consume` mở đúng một attempt nối tiếp cho một câu trả lời.
+
+Lượt hỏi đã tự kết thúc (không bị ngắt) thì checkpoint không tăng generation. Chỉ với AGENT_ADVICE: `settle` nhận đúng
+generation đã hỏi khi worktree vẫn đúng như lúc hỏi, và `consume` không cần chấp thuận khi attempt nối tiếp thuộc cùng
+run (kế hoạch của run đó đã được duyệt). OWNER_INPUT và PLAN_APPROVAL luôn cần generation mới và chấp thuận.
 
 Không bảo đảm: thư viện không xác thực ai. Vai, nguồn, bản ghi chấp thuận và bằng chứng dừng là do người gọi tin cậy
 đưa; ở đây chỉ kiểm hình dạng và việc chúng gắn đúng câu hỏi, nội dung và attempt. `consume` không tự khởi chạy gì và
@@ -235,10 +239,10 @@ _REVISION = {"revision": cp._count(1), "author": _rec(_AGENT), "text": lambda v:
 _ANSWER = {"action": _one_of("advice", "answer", "approve", "reject"), "author": _author, "text": _maybe(_bounded),
            "digest": _hash, "evidence": _maybe(_hash), "authorization": _maybe(_rec(_AUTHORIZATION)), "at": _time}
 _EVIDENCE = cp._EVIDENCE
-_SETTLED = _EVIDENCE | {"generation": cp._count(2), "snapshot_digest": _hash, "at": _time}
+_SETTLED = _EVIDENCE | {"generation": cp._count(1), "snapshot_digest": _hash, "at": _time}
 _LINKED = {"chain": _name, "run_id": _name, "attempt_id": _name, "parent_attempt_id": _name, "generation": cp._count(1),
            "plan_digest": _hash, "snapshot_digest": _hash, "answer_digest": _hash}
-_CONSUMED = {"linked": _rec(_LINKED), "authorization": _rec(_AUTHORIZATION), "at": _time}
+_CONSUMED = {"linked": _rec(_LINKED), "authorization": _maybe(_rec(_AUTHORIZATION)), "at": _time}
 _REQUEST = {
     "id": _name, "kind": _one_of(*_REASONS), "reason": _name, "origin": _rec(_ORIGIN),
     "recipient": _rec({"type": _one_of("agent", "owner"), "role": _maybe(_role)}), "question": _is_question,
@@ -305,8 +309,22 @@ def _authorizations(doc: dict) -> Iterator[tuple[dict, dict, str, str]]:
                     yield r, f["authorization"], "feedback", f["digest"]
         if r["answer"] and r["answer"]["authorization"]:
             yield r, r["answer"]["authorization"], r["answer"]["action"], r["answer"]["digest"]
-        if r["consumed"]:
+        if r["consumed"] and r["consumed"]["authorization"]:
             yield r, r["consumed"]["authorization"], "continue", linked_digest(r["consumed"]["linked"])
+
+
+def _ended(r: dict, generation: int, snapshot_digest: str) -> str | None:
+    """Mã lỗi khi generation và worktree lúc dừng không hợp với câu hỏi, hay None."""
+    o = r["origin"]
+    if generation > o["generation"]:
+        return None
+    if r["kind"] != "AGENT_ADVICE" or generation < o["generation"]:
+        return "stale"
+    return None if snapshot_digest == o["snapshot_digest"] else "snapshot_changed"
+
+
+def _same_run_advice(r: dict, linked: dict) -> bool:
+    return r["kind"] == "AGENT_ADVICE" and linked["run_id"] == r["origin"]["run_id"]
 
 
 def _attempts(doc: dict) -> set[str]:
@@ -374,8 +392,9 @@ def _request_fits(doc: dict, r: dict) -> bool:
             and (r["expired_at"] is None or _due(r, r["expired_at"]))
             and _revisions_fit(doc, r) and (r["answer"] is None or _answer_fits(r))
             and (s is None or ((s["attempt_id"], s["run_id"]) == (o["attempt_id"], o["run_id"])
-                               and s["generation"] > o["generation"]))
-            and (c is None or (r["status"] == "resolved" and s is not None and _mismatch(doc, r, c["linked"]) is None)))
+                               and _ended(r, s["generation"], s["snapshot_digest"]) is None))
+            and (c is None or (r["status"] == "resolved" and s is not None and _mismatch(doc, r, c["linked"]) is None
+                               and (c["authorization"] is not None or _same_run_advice(r, c["linked"])))))
 
 
 def _consistent(doc: dict) -> bool:
@@ -753,8 +772,8 @@ def settle(root: Path | str, chain: str, question_id: str, *, evidence: dict, ge
             raise QuestionError("bad_evidence")
         if not cp._count(1)(generation) or not _hash(snapshot_digest):
             raise QuestionError("invalid")
-        if generation <= o["generation"]:
-            raise QuestionError("stale")
+        if code := _ended(r, generation, snapshot_digest):
+            raise QuestionError(code)
         new = {**evidence, "generation": generation, "snapshot_digest": snapshot_digest, "at": now}
         if r["settled"]:
             if not _same(new, r["settled"]):
@@ -765,11 +784,11 @@ def settle(root: Path | str, chain: str, question_id: str, *, evidence: dict, ge
     return _change(root, chain, edit)
 
 
-def consume(root: Path | str, chain: str, question_id: str, *, linked: dict, authorization: dict,
+def consume(root: Path | str, chain: str, question_id: str, *, linked: dict, authorization: dict | None,
             now: int | None = None) -> Ledger:
     """Trao câu trả lời cho đúng một attempt nối tiếp: {"chain", "run_id", "attempt_id", "parent_attempt_id",
     "generation", "plan_digest", "snapshot_digest", "answer_digest"}, với chấp thuận "continue" gắn `linked_digest` của
-    nó. Gọi lại y hệt trả `changed=False`; `checkpoint.begin` là nơi chặn việc khởi chạy attempt đó hai lần. Duyệt một
+    nó; `None` chỉ được nhận cho lời khuyên kỹ thuật đi tiếp trong cùng run. Gọi lại y hệt trả `changed=False`; `checkpoint.begin` là nơi chặn việc khởi chạy attempt đó hai lần. Duyệt một
     kế hoạch không đổi `plan_digest` của chuỗi: `answer_digest` cho biết bản nào đã được duyệt."""
     now = _clock(now)
     if not _shape(linked, _LINKED):
@@ -791,7 +810,8 @@ def consume(root: Path | str, chain: str, question_id: str, *, linked: dict, aut
             raise QuestionError(code)
         if linked["attempt_id"] in _attempts(doc):
             raise QuestionError("attempt_reused")
-        _unused(doc, r, _authorized(authorization, r, "continue", linked_digest(linked)))
+        if authorization is not None or not _same_run_advice(r, linked):
+            _unused(doc, r, _authorized(authorization, r, "continue", linked_digest(linked)))
         r["consumed"] = new
         return True
     return _change(root, chain, edit)

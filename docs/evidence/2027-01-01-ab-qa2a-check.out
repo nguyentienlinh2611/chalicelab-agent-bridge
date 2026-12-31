@@ -1,0 +1,132 @@
+exit=0 0.0s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-171026-c817/chalicelab-agent-bridge/src timeout 20 git rev-parse HEAD
+939e7856c334c97d41f407c516bbcf68f1cfc01d
+exit=0 0.0s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-171026-c817/chalicelab-agent-bridge/src timeout 20 git status --porcelain
+exit=0 0.0s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-171026-c817/chalicelab-agent-bridge/src timeout 20 git diff --check 4b2aaf13279c9407efa34116d683bfa2b6abd88a HEAD
+
+## related: collected 1109
+exit=0 1.3s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-171026-c817/chalicelab-agent-bridge/src timeout -k 5 30 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q --collect-only tests/test_advisory.py tests/test_question_router.py tests/test_checkpoint.py tests/test_review_loop.py tests/test_hostexec.py tests/test_options.py tests/test_telegram.py
+exit=0 12.4s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-171026-c817/chalicelab-agent-bridge/src timeout -k 5 100 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/related.0.d @/tmp/ab-qa2a-wowhmazm/related.0
+exit=0 7.5s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-171026-c817/chalicelab-agent-bridge/src timeout -k 5 100 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/related.1.d @/tmp/ab-qa2a-wowhmazm/related.1
+exit=0 20.9s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-171026-c817/chalicelab-agent-bridge/src timeout -k 5 100 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/related.2.d @/tmp/ab-qa2a-wowhmazm/related.2
+exit=0 9.0s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-171026-c817/chalicelab-agent-bridge/src timeout -k 5 100 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/related.3.d @/tmp/ab-qa2a-wowhmazm/related.3
+exit=0 8.0s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-171026-c817/chalicelab-agent-bridge/src timeout -k 5 100 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/related.4.d @/tmp/ab-qa2a-wowhmazm/related.4
+exit=0 9.1s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-171026-c817/chalicelab-agent-bridge/src timeout -k 5 100 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/related.5.d @/tmp/ab-qa2a-wowhmazm/related.5
+exit=0 7.7s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-171026-c817/chalicelab-agent-bridge/src timeout -k 5 100 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/related.6.d @/tmp/ab-qa2a-wowhmazm/related.6
+exit=0 10.3s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-171026-c817/chalicelab-agent-bridge/src timeout -k 5 100 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/related.7.d @/tmp/ab-qa2a-wowhmazm/related.7
+exit=0 11.2s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-171026-c817/chalicelab-agent-bridge/src timeout -k 5 100 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/related.8.d @/tmp/ab-qa2a-wowhmazm/related.8
+exit=0 13.1s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-171026-c817/chalicelab-agent-bridge/src timeout -k 5 100 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/related.9.d @/tmp/ab-qa2a-wowhmazm/related.9
+=> 1109 passed of 1109
+
+## gateway: collected 168
+exit=0 1.9s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-171026-c817/chalicelab-agent-bridge/src timeout -k 5 30 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q --collect-only tests/test_gateway.py -k 'host or advice or continu or approv or status or evidence'
+exit=0 5.4s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-171026-c817/chalicelab-agent-bridge/src timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/gateway.0.d @/tmp/ab-qa2a-wowhmazm/gateway.0
+exit=0 6.3s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-171026-c817/chalicelab-agent-bridge/src timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/gateway.1.d @/tmp/ab-qa2a-wowhmazm/gateway.1
+exit=0 5.3s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-171026-c817/chalicelab-agent-bridge/src timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/gateway.2.d @/tmp/ab-qa2a-wowhmazm/gateway.2
+exit=0 6.6s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-171026-c817/chalicelab-agent-bridge/src timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/gateway.3.d @/tmp/ab-qa2a-wowhmazm/gateway.3
+exit=0 5.1s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-171026-c817/chalicelab-agent-bridge/src timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/gateway.4.d @/tmp/ab-qa2a-wowhmazm/gateway.4
+exit=0 5.9s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-171026-c817/chalicelab-agent-bridge/src timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/gateway.5.d @/tmp/ab-qa2a-wowhmazm/gateway.5
+exit=0 4.9s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-171026-c817/chalicelab-agent-bridge/src timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/gateway.6.d @/tmp/ab-qa2a-wowhmazm/gateway.6
+exit=0 6.2s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-171026-c817/chalicelab-agent-bridge/src timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/gateway.7.d @/tmp/ab-qa2a-wowhmazm/gateway.7
+exit=0 6.0s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-171026-c817/chalicelab-agent-bridge/src timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/gateway.8.d @/tmp/ab-qa2a-wowhmazm/gateway.8
+exit=0 9.7s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-171026-c817/chalicelab-agent-bridge/src timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/gateway.9.d @/tmp/ab-qa2a-wowhmazm/gateway.9
+=> 168 passed of 168
+
+## guards removed one at a time (every run must fail)
+
+### sweep-skipped-is-proof
+src/agent_bridge/hostexec.py: '    if cg is None:\n        return False\n' -> '    if cg is None:\n        return True\n'
+exit=1 2.6s $ cd /tmp/ab-qa2a-wowhmazm/m-sweep-skipped-is-proof && PYTHONPATH=/tmp/ab-qa2a-wowhmazm/m-sweep-skipped-is-proof/src timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/b-sweep-skipped-is-proof tests/test_advisory.py -k skipped_or_unproven
+3 failed, 1 passed, 42 deselected in 1.62s
+  FAILED test_a_skipped_or_unproven_sweep_is_never_a_settled_turn[not-the-gate]
+  FAILED test_a_skipped_or_unproven_sweep_is_never_a_settled_turn[self-cgroup-unreadable]
+  FAILED test_a_skipped_or_unproven_sweep_is_never_a_settled_turn[foreign-cgroup]
+
+### group-not-checked
+src/agent_bridge/hostexec.py: 'if swept and _group_gone(session.get("pid")):' -> 'if swept:'
+exit=1 2.2s $ cd /tmp/ab-qa2a-wowhmazm/m-group-not-checked && PYTHONPATH=/tmp/ab-qa2a-wowhmazm/m-group-not-checked/src timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/b-group-not-checked tests/test_advisory.py -k skipped_or_unproven
+1 failed, 3 passed, 42 deselected in 1.34s
+  FAILED test_a_skipped_or_unproven_sweep_is_never_a_settled_turn[group-alive]
+
+### gate-serves-unproven
+src/agent_bridge/hostexec.py: 'if job in ("snapshot", "check"):' -> 'if False:'
+exit=1 5.6s $ cd /tmp/ab-qa2a-wowhmazm/m-gate-serves-unproven && PYTHONPATH=/tmp/ab-qa2a-wowhmazm/m-gate-serves-unproven/src timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/b-gate-serves-unproven tests/test_advisory.py -k 'never_reviewed or checks_again or blocks_every_later'
+6 failed, 1 passed, 39 deselected in 4.28s
+  FAILED test_an_unproven_continuation_is_never_reviewed_checked_or_approved[sweep-skipped-not_settled]
+  FAILED test_an_unproven_continuation_is_never_reviewed_checked_or_approved[group-alive-not_settled]
+  FAILED test_an_unproven_continuation_is_never_reviewed_checked_or_approved[receipt-write-not_settled]
+  FAILED test_an_unproven_continuation_is_never_reviewed_checked_or_approved[checkpoint-write-advice_open]
+  FAILED test_the_gate_checks_again_after_the_final_review[check]
+  FAILED test_an_unproven_continuation_blocks_every_later_session
+
+### check-serves-unproven
+src/agent_bridge/hostexec.py: 'if job in ("snapshot", "check"):' -> 'if job in ("snapshot",):'
+exit=1 3.0s $ cd /tmp/ab-qa2a-wowhmazm/m-check-serves-unproven && PYTHONPATH=/tmp/ab-qa2a-wowhmazm/m-check-serves-unproven/src timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/b-check-serves-unproven tests/test_advisory.py -k checks_again
+1 failed, 1 passed, 44 deselected in 1.72s
+  FAILED test_the_gate_checks_again_after_the_final_review[check]
+
+### receipts-not-required
+src/agent_bridge/advisory.py: '    _all_settled(priv, entry)\n' -> ''
+exit=1 5.6s $ cd /tmp/ab-qa2a-wowhmazm/m-receipts-not-required && PYTHONPATH=/tmp/ab-qa2a-wowhmazm/m-receipts-not-required/src timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/b-receipts-not-required tests/test_advisory.py -k 'never_reviewed or checks_again or skipped_or_unproven'
+9 failed, 1 passed, 36 deselected in 4.80s
+  FAILED test_a_skipped_or_unproven_sweep_is_never_a_settled_turn[not-the-gate]
+  FAILED test_a_skipped_or_unproven_sweep_is_never_a_settled_turn[self-cgroup-unreadable]
+  FAILED test_a_skipped_or_unproven_sweep_is_never_a_settled_turn[foreign-cgroup]
+  FAILED test_a_skipped_or_unproven_sweep_is_never_a_settled_turn[group-alive]
+  FAILED test_an_unproven_continuation_is_never_reviewed_checked_or_approved[sweep-skipped-not_settled]
+  FAILED test_an_unproven_continuation_is_never_reviewed_checked_or_approved[group-alive-not_settled]
+  FAILED test_an_unproven_continuation_is_never_reviewed_checked_or_approved[receipt-write-not_settled]
+  FAILED test_the_gate_checks_again_after_the_final_review[check]
+  FAILED test_the_gate_checks_again_after_the_final_review[finish]
+
+### open-turn-ignored
+src/agent_bridge/advisory.py: '    if left != [step] or r["origin"]["run_id"] != entry["run_id"] or r["status"] != "resolved" or r["consumed"]:' -> '    if False:'
+exit=1 3.9s $ cd /tmp/ab-qa2a-wowhmazm/m-open-turn-ignored && PYTHONPATH=/tmp/ab-qa2a-wowhmazm/m-open-turn-ignored/src timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/b-open-turn-ignored tests/test_advisory.py -k 'never_reviewed or next_session or another_plan'
+3 failed, 3 passed, 40 deselected in 3.03s
+  FAILED test_an_unproven_continuation_is_never_reviewed_checked_or_approved[checkpoint-write-advice_open]
+  FAILED test_another_plan_or_a_continuation_is_refused
+  FAILED test_the_next_session_needs_the_stored_answer_and_the_same_tree
+
+### finish-does-not-keep
+src/agent_bridge/hostexec.py: 'settled, keep = False, True' -> 'settled, keep = False, keep'
+exit=1 2.6s $ cd /tmp/ab-qa2a-wowhmazm/m-finish-does-not-keep && PYTHONPATH=/tmp/ab-qa2a-wowhmazm/m-finish-does-not-keep/src timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/b-finish-does-not-keep tests/test_advisory.py -k checks_again
+1 failed, 1 passed, 44 deselected in 1.63s
+  FAILED test_the_gate_checks_again_after_the_final_review[finish]
+
+### finish-flag-ignored
+deploy/box/workflows/review_loop.py: 'final.get("writer_settled") is True' -> 'True'
+exit=1 2.6s $ cd /tmp/ab-qa2a-wowhmazm/m-finish-flag-ignored && PYTHONPATH=/tmp/ab-qa2a-wowhmazm/m-finish-flag-ignored/src timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/b-finish-flag-ignored tests/test_advisory.py -k checks_again
+1 failed, 1 passed, 44 deselected in 1.59s
+  FAILED test_the_gate_checks_again_after_the_final_review[finish]
+
+### dirty-tree-accepted
+src/agent_bridge/advisory.py: 'if any(r["dirty"] for r in tree["repos"].values()):' -> 'if False:'
+exit=1 2.3s $ cd /tmp/ab-qa2a-wowhmazm/m-dirty-tree-accepted && PYTHONPATH=/tmp/ab-qa2a-wowhmazm/m-dirty-tree-accepted/src timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/b-dirty-tree-accepted tests/test_advisory.py -k dirty_worktree
+1 failed, 45 deselected in 0.91s
+  FAILED test_a_dirty_worktree_is_parked_before_anyone_is_asked
+
+### foreign-header-keys
+src/agent_bridge/hostexec.py: 'if header.keys() != {"v", "job", "run_id", "step", key} or not' -> 'if not'
+exit=1 2.5s $ cd /tmp/ab-qa2a-wowhmazm/m-foreign-header-keys && PYTHONPATH=/tmp/ab-qa2a-wowhmazm/m-foreign-header-keys/src timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/b-foreign-header-keys tests/test_advisory.py -k identity_comes_from
+1 failed, 45 deselected in 1.08s
+  FAILED test_identity_comes_from_the_gate_only
+
+### consume-any-run
+src/agent_bridge/question_router.py: 'return r["kind"] == "AGENT_ADVICE" and linked["run_id"] == r["origin"]["run_id"]' -> 'return r["kind"] == "AGENT_ADVICE"'
+exit=1 1.4s $ cd /tmp/ab-qa2a-wowhmazm/m-consume-any-run && PYTHONPATH=/tmp/ab-qa2a-wowhmazm/m-consume-any-run/src timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/b-consume-any-run tests/test_advisory.py -k only_same_run
+1 failed, 45 deselected in 0.53s
+  FAILED test_only_same_run_advice_continues_without_an_approval
+
+### raw-question-in-result
+deploy/box/workflows/review_loop.py: 'state="parked", question=None, answer=None' -> 'state="parked", question=q, answer=None'
+exit=1 1.7s $ cd /tmp/ab-qa2a-wowhmazm/m-raw-question-in-result && PYTHONPATH=/tmp/ab-qa2a-wowhmazm/m-raw-question-in-result/src timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/b-raw-question-in-result tests/test_advisory.py -k dirty_worktree
+1 failed, 45 deselected in 0.76s
+  FAILED test_a_dirty_worktree_is_parked_before_anyone_is_asked
+
+### advice-ends-the-run
+deploy/box/workflows/review_loop.py: 'consult(n, q)\n                    continue' -> 'consult(n, q)\n                    status = "approved"\n                    break'
+exit=1 2.0s $ cd /tmp/ab-qa2a-wowhmazm/m-advice-ends-the-run && PYTHONPATH=/tmp/ab-qa2a-wowhmazm/m-advice-ends-the-run/src timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q -o tmp_path_retention_policy=failed --basetemp=/tmp/ab-qa2a-wowhmazm/b-advice-ends-the-run tests/test_advisory.py -k 'technical_question or never_replaces'
+2 failed, 44 deselected in 1.19s
+  FAILED test_a_technical_question_is_answered_and_the_same_worktree_continues
+  FAILED test_advice_never_replaces_the_final_review
+
+total 39.6s, OK

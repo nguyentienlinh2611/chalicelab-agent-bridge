@@ -1,0 +1,224 @@
+Trích máy từ transcript của phiên thực thi đầu của run wf-20261231-185022-6751 (phiên 04b4846a), không chạy lại gì.
+Mỗi mục: giờ gọi và giờ trả (UTC), phần lệnh chạy test nguyên văn (bỏ phần sửa tệp/commit đứng trước), rồi
+đầu ra nguyên văn mà phiên đó nhận. Lệnh có `| grep`/`| tail` thì đầu ra chỉ gồm phần đã lọc.
+
+==== lần 1: node mới trên mã cũ (e3d5507)
+# gọi 2026-12-31T18:53:16.017Z, trả 2026-12-31T18:53:22.280Z, cả lời gọi 6.3 s
+---- lệnh
+T=$(mktemp -d /var/tmp/ab-qa2a-r2-XXXXXX); echo $T; s=$(date +%s.%N); PYTHONDONTWRITEBYTECODE=1 TMPDIR=$T timeout -k 5 60 ~/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q --basetemp=$T/b tests/test_hostexec.py tests/test_advisory.py -k "claim_that_is_not_durable or synced_before_the_writer or finalized_while_the_claim or crash_right_after_the_claim or lost_receipt_or_ledger" 2>&1 | grep -E "^FAILED|passed|failed" ; echo "exit=${PIPESTATUS[0]}"; echo "$(date +%s.%N) - $s" | bc; rm -rf "$T"
+---- đầu ra
+/var/tmp/ab-qa2a-r2-vaoDZq
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[file]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[run-dir]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[hostexec]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[run]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[state]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[renamed]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[mode]
+FAILED tests/test_hostexec.py::test_the_claim_and_every_directory_to_the_state_are_synced_before_the_writer
+FAILED tests/test_hostexec.py::test_a_run_finalized_while_the_claim_syncs_opens_no_writer
+FAILED tests/test_advisory.py::test_a_crash_right_after_the_claim_parks_the_step[true]
+FAILED tests/test_advisory.py::test_a_lost_receipt_or_ledger_never_reopens_a_claimed_step[settled-implement-1.json-true]
+FAILED tests/test_advisory.py::test_a_lost_receipt_or_ledger_never_reopens_a_claimed_step[settled-implement-1.json-false]
+FAILED tests/test_advisory.py::test_a_lost_receipt_or_ledger_never_reopens_a_claimed_step[wf-1/ledger.json-true]
+FAILED tests/test_advisory.py::test_a_lost_receipt_or_ledger_never_reopens_a_claimed_step[wf-1/ledger.json-false]
+FAILED tests/test_advisory.py::test_a_lost_receipt_or_ledger_never_reopens_a_claimed_step[all-true]
+FAILED tests/test_advisory.py::test_a_lost_receipt_or_ledger_never_reopens_a_claimed_step[all-false]
+16 failed, 1 passed, 311 deselected in 4.24s
+exit=1
+4.905135596
+
+==== lần 2: một node trên mã cũ, tìm lỗi của test
+# gọi 2026-12-31T18:53:24.631Z, trả 2026-12-31T18:53:25.918Z, cả lời gọi 1.3 s
+---- lệnh
+T=$(mktemp -d /var/tmp/ab-qa2a-r2-XXXXXX); PYTHONDONTWRITEBYTECODE=1 TMPDIR=$T timeout -k 5 30 ~/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q --basetemp=$T/b tests/test_advisory.py -k "lost_receipt_or_ledger and settled and true" 2>&1 | tail -30; rm -rf "$T"
+---- đầu ra
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_ test_a_lost_receipt_or_ledger_never_reopens_a_claimed_step[settled-implement-1.json-true] _
+
+asked = namespace(gate=namespace(tmp=PosixPath('/var/tmp/ab-qa2a-r2-Jbg9pA/b/test_a_lost_receipt_or_ledger_0'), home=PosixPath...estions=<function host.<locals>.<lambda> at 0x742f9180d620>, steps=<function host.<locals>.<lambda> at 0x742f9180c7c0>)
+lost = 'settled-implement-1.json', advice = 'true'
+
+    @pytest.mark.parametrize("advice", ["true", "false"])
+    @pytest.mark.parametrize("lost", ["settled-implement-1.json", f"{RUN}/ledger.json", "all"])
+    def test_a_lost_receipt_or_ledger_never_reopens_a_claimed_step(asked, lost, advice):
+        """Sau sập, tệp ghi muộn hơn dấu có thể không còn; dấu còn, nên bước đã commit không chạy lần hai."""
+>       assert asked.job("advise", text=TIP)["ok"] and asked.session("implement-2", work("rest"))["ok"]
+E       assert (False)
+
+tests/test_advisory.py:464: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_advisory.py::test_a_lost_receipt_or_ledger_never_reopens_a_claimed_step[settled-implement-1.json-true]
+1 failed, 82 deselected in 0.62s
+
+==== lần 3: node mới trên mã cũ, test đã sửa
+# gọi 2026-12-31T18:53:30.098Z, trả 2026-12-31T18:53:40.133Z, cả lời gọi 10.0 s
+---- lệnh
+T=$(mktemp -d /var/tmp/ab-qa2a-r2-XXXXXX); echo $T; s=$(date +%s.%N); PYTHONDONTWRITEBYTECODE=1 TMPDIR=$T timeout -k 5 60 ~/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q --basetemp=$T/b tests/test_hostexec.py tests/test_advisory.py -k "claim_that_is_not_durable or synced_before_the_writer or finalized_while_the_claim or crash_right_after_the_claim or lost_receipt_or_ledger" 2>&1 | grep -E "^FAILED|passed|failed" ; echo "exit=${PIPESTATUS[0]}"; echo "$(date +%s.%N) - $s" | bc; rm -rf "$T"
+---- đầu ra
+/var/tmp/ab-qa2a-r2-xFIPgd
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[file]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[run-dir]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[hostexec]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[run]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[state]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[renamed]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[mode]
+FAILED tests/test_hostexec.py::test_the_claim_and_every_directory_to_the_state_are_synced_before_the_writer
+FAILED tests/test_hostexec.py::test_a_run_finalized_while_the_claim_syncs_opens_no_writer
+FAILED tests/test_advisory.py::test_a_crash_right_after_the_claim_parks_the_step[true]
+10 failed, 7 passed, 311 deselected in 8.04s
+exit=1
+8.693908164
+
+==== lần 4: node mới sau khi sửa mã
+# gọi 2026-12-31T18:53:50.538Z, trả 2026-12-31T18:53:59.298Z, cả lời gọi 8.8 s
+---- lệnh
+T=$(mktemp -d /var/tmp/ab-qa2a-r2-XXXXXX); echo $T; s=$(date +%s.%N); PYTHONDONTWRITEBYTECODE=1 TMPDIR=$T timeout -k 5 60 ~/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q --basetemp=$T/b tests/test_hostexec.py tests/test_advisory.py -k "claim_that_is_not_durable or synced_before_the_writer or finalized_while_the_claim or crash_right_after_the_claim or lost_receipt_or_ledger" 2>&1 | grep -E "^E |^FAILED|passed|failed" | head -30; echo "exit=${PIPESTATUS[0]}"; echo "$(date +%s.%N) - $s" | bc; rm -rf "$T"
+---- đầu ra
+src/agent_bridge/hostexec.py | 35 +++++++++++++++++++-----
+ tests/test_advisory.py       | 35 ++++++++++++++++++++++++
+ tests/test_hostexec.py       | 64 ++++++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 128 insertions(+), 6 deletions(-)
+/var/tmp/ab-qa2a-r2-EsCsyS
+E       AssertionError: assert 'the advice t...(not_settled)' == 'this step al...cutor session'
+E
+E         - this step already had an executor session
+E         + the advice turn was refused (not_settled)
+FAILED tests/test_advisory.py::test_a_crash_right_after_the_claim_parks_the_step[true]
+1 failed, 16 passed, 311 deselected in 8.00s
+exit=1
+8.663539611
+
+==== lần 5: kịch bản đo ở cf86f39
+# gọi 2026-12-31T18:54:15.884Z, trả 2026-12-31T18:55:00.114Z, cả lời gọi 44.2 s
+---- lệnh
+s=$(date +%s.%N); TMPDIR=/var/tmp timeout -k 5 100 ~/Documents/chalicelab-agent-bridge/.venv/bin/python docs/evidence/2027-01-01-ab-qa2a-r2-check.py > /tmp/claude-1000/s/094266294167/scratchpad/r2.out 2>&1; echo "exit=$?"; echo "$(date +%s.%N) - $s" | bc; cat /tmp/claude-1000/s/094266294167/scratchpad/r2.out; git status --short
+---- đầu ra
+cf86f39db2fd062f43f43bb7a3164708d025a462
+exit=0
+42.952130090
+exit=0 0.0s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-185022-6751/chalicelab-agent-bridge/src TMPDIR=/var/tmp/ab-qa2a-r2-ww2ksaww timeout -k 5 20 git rev-parse HEAD
+cf86f39db2fd062f43f43bb7a3164708d025a462
+exit=0 0.0s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-185022-6751/chalicelab-agent-bridge/src TMPDIR=/var/tmp/ab-qa2a-r2-ww2ksaww timeout -k 5 20 git status --porcelain
+exit=0 0.0s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-185022-6751/chalicelab-agent-bridge/src TMPDIR=/var/tmp/ab-qa2a-r2-ww2ksaww timeout -k 5 20 git diff --check 4b2aaf13279c9407efa34116d683bfa2b6abd88a HEAD
+exit=0 0.0s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-185022-6751/chalicelab-agent-bridge/src TMPDIR=/var/tmp/ab-qa2a-r2-ww2ksaww timeout -k 5 20 git merge-base --is-ancestor e3d5507f9eb730b2a63b4e9bb33866c2dddd6b2f HEAD
+exit=0 0.0s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-185022-6751/chalicelab-agent-bridge/src TMPDIR=/var/tmp/ab-qa2a-r2-ww2ksaww timeout -k 5 20 git rev-list --reverse 4b2aaf13279c9407efa34116d683bfa2b6abd88a..e3d5507f9eb730b2a63b4e9bb33866c2dddd6b2f
+c9b75f3e764f288fefaab512a99c6a367b19f515
+3463d689719a5d915461526c5bf1266061c67746
+cb3419dca906b80051935884833621a000954d7b
+939e7856c334c97d41f407c516bbcf68f1cfc01d
+fe42f1985b051b0802132740a1beaad3a2d65f8c
+be1e55f7712f7c321a92ae1bb77e008501eb4616
+e3d5507f9eb730b2a63b4e9bb33866c2dddd6b2f
+exit=0 0.0s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-185022-6751/chalicelab-agent-bridge/src TMPDIR=/var/tmp/ab-qa2a-r2-ww2ksaww timeout -k 5 20 git rev-parse 'e3d5507f9eb730b2a63b4e9bb33866c2dddd6b2f^{tree}'
+dbcbb47d193c6c26a3d24cbd04c4c6173f2c1536
+exit=0 8.3s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-185022-6751/chalicelab-agent-bridge/src TMPDIR=/var/tmp/ab-qa2a-r2-ww2ksaww timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q --basetemp=/var/tmp/ab-qa2a-r2-ww2ksaww/b0 tests/test_hostexec.py tests/test_advisory.py -k 'claim_that_is_not_durable or synced_before_the_writer or finalized_while_the_claim or crash_right_after_the_claim or lost_receipt_or_ledger'
+## new: 17 passed, 311 deselected in 7.67s
+exit=0 26.5s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-185022-6751/chalicelab-agent-bridge/src TMPDIR=/var/tmp/ab-qa2a-r2-ww2ksaww timeout -k 5 60 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q --basetemp=/var/tmp/ab-qa2a-r2-ww2ksaww/b1 tests/test_hostexec.py tests/test_advisory.py -k 'capped_at_propose or prompt_cannot_be_read or holds_the_chain or rereads_the_book or builds_the_session or technical_question_is_answered or without_advice or never_became_durable or failure_that_passes or continuation_whose_receipt or durability_is_confirmed or replay_after_a_failure or every_file_and_every or no_writer_can_start or finish_proves_nothing'
+## kept: 30 passed, 298 deselected in 25.84s
+
+## guards removed one at a time (every run must fail)
+### no-sync: '            os.fsync(fd)\n        for parent' -> '            pass\n        for parent'
+exit=1 2.3s $ cd /var/tmp/ab-qa2a-r2-ww2ksaww/m-no-sync && PYTHONPATH=/var/tmp/ab-qa2a-r2-ww2ksaww/m-no-sync/src TMPDIR=/var/tmp/ab-qa2a-r2-ww2ksaww timeout -k 5 30 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q --basetemp=/var/tmp/ab-qa2a-r2-ww2ksaww/g-no-sync tests/test_hostexec.py -k 'claim_that_is_not_durable or synced_before_the_writer'
+8 failed, 237 deselected in 1.69s
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[file]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[run-dir]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[hostexec]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[run]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[state]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[renamed]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[mode]
+FAILED tests/test_hostexec.py::test_the_claim_and_every_directory_to_the_state_are_synced_before_the_writer
+### file-only: '        for fd in reversed(fds):\n' -> '        for fd in fds[-1:]:\n'
+exit=1 2.3s $ cd /var/tmp/ab-qa2a-r2-ww2ksaww/m-file-only && PYTHONPATH=/var/tmp/ab-qa2a-r2-ww2ksaww/m-file-only/src TMPDIR=/var/tmp/ab-qa2a-r2-ww2ksaww timeout -k 5 30 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q --basetemp=/var/tmp/ab-qa2a-r2-ww2ksaww/g-file-only tests/test_hostexec.py -k 'claim_that_is_not_durable or synced_before_the_writer'
+5 failed, 3 passed, 237 deselected in 1.63s
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[run-dir]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[hostexec]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[run]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[state]
+FAILED tests/test_hostexec.py::test_the_claim_and_every_directory_to_the_state_are_synced_before_the_writer
+### no-identity: '                raise OSError("claim path changed")' -> '                pass'
+exit=1 1.0s $ cd /var/tmp/ab-qa2a-r2-ww2ksaww/m-no-identity && PYTHONPATH=/var/tmp/ab-qa2a-r2-ww2ksaww/m-no-identity/src TMPDIR=/var/tmp/ab-qa2a-r2-ww2ksaww timeout -k 5 30 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q --basetemp=/var/tmp/ab-qa2a-r2-ww2ksaww/g-no-identity tests/test_hostexec.py -k renamed
+1 failed, 244 deselected in 0.33s
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[renamed]
+### no-privacy: '            raise OSError("claim is not a private regular file")' -> '            pass'
+exit=1 1.3s $ cd /var/tmp/ab-qa2a-r2-ww2ksaww/m-no-privacy && PYTHONPATH=/var/tmp/ab-qa2a-r2-ww2ksaww/m-no-privacy/src TMPDIR=/var/tmp/ab-qa2a-r2-ww2ksaww timeout -k 5 30 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q --basetemp=/var/tmp/ab-qa2a-r2-ww2ksaww/g-no-privacy tests/test_hostexec.py -k mode
+2 failed, 8 passed, 235 deselected in 0.68s
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[mode]
+FAILED tests/test_hostexec.py::test_docs_say_the_box_is_trusted_and_the_gate_caps_sessions[docs/threat-model.md-phrases0]
+### no-reread: '        entry = authorise(run_id, "claude", now())      # fsync' -> '        pass      # fsync'
+exit=1 1.0s $ cd /var/tmp/ab-qa2a-r2-ww2ksaww/m-no-reread && PYTHONPATH=/var/tmp/ab-qa2a-r2-ww2ksaww/m-no-reread/src TMPDIR=/var/tmp/ab-qa2a-r2-ww2ksaww timeout -k 5 30 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q --basetemp=/var/tmp/ab-qa2a-r2-ww2ksaww/g-no-reread tests/test_hostexec.py -k finalized_while_the_claim
+1 failed, 244 deselected in 0.39s
+FAILED tests/test_hostexec.py::test_a_run_finalized_while_the_claim_syncs_opens_no_writer
+
+total 42.9s, OK
+
+==== lần 6: kịch bản đo ở 5026d97, đầu ra ghi vào worktree
+# gọi 2026-12-31T18:55:07.739Z, trả 2026-12-31T18:55:50.913Z, cả lời gọi 43.2 s
+---- lệnh
+s=$(date +%s.%N); TMPDIR=/var/tmp timeout -k 5 100 ~/Documents/chalicelab-agent-bridge/.venv/bin/python docs/evidence/2027-01-01-ab-qa2a-r2-check.py > docs/evidence/2027-01-01-ab-qa2a-r2.out 2>&1; echo "exit=$?"; echo "$(date +%s.%N) - $s" | bc; grep -E "^## |passed|failed|^exit=[^0]|^total|^FAILED" docs/evidence/2027-01-01-ab-qa2a-r2.out; git rev-parse HEAD:src/agent_bridge/hostexec.py HEAD:tests/test_hostexec.py HEAD:tests/test_advisory.py HEAD:docs/evidence/2027-01-01-ab-qa2a-r2-check.py; ls -d /var/tmp/ab-qa2a-r2-* 2>/dev/null; grep -c . docs/evidence/2027-01-01-ab-qa2a-r2.out; grep -n " $" docs/evidence/2027-01-01-ab-qa2a-r2.out | head -3
+---- đầu ra
+5026d9760e13119df5f06a8779ccf6cc2f1596e7
+exit=1
+43.007548516
+## new: 17 passed, 311 deselected in 8.16s
+## kept: 30 passed, 298 deselected in 25.93s
+## guards removed one at a time (every run must fail)
+exit=1 2.1s $ cd /var/tmp/ab-qa2a-r2-r72p1fmm/m-no-sync && PYTHONPATH=/var/tmp/ab-qa2a-r2-r72p1fmm/m-no-sync/src TMPDIR=/var/tmp/ab-qa2a-r2-r72p1fmm timeout -k 5 30 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q --basetemp=/var/tmp/ab-qa2a-r2-r72p1fmm/g-no-sync tests/test_hostexec.py -k 'claim_that_is_not_durable or synced_before_the_writer'
+8 failed, 237 deselected in 1.48s
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[file]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[run-dir]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[hostexec]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[run]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[state]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[renamed]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[mode]
+FAILED tests/test_hostexec.py::test_the_claim_and_every_directory_to_the_state_are_synced_before_the_writer
+exit=1 2.2s $ cd /var/tmp/ab-qa2a-r2-r72p1fmm/m-file-only && PYTHONPATH=/var/tmp/ab-qa2a-r2-r72p1fmm/m-file-only/src TMPDIR=/var/tmp/ab-qa2a-r2-r72p1fmm timeout -k 5 30 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q --basetemp=/var/tmp/ab-qa2a-r2-r72p1fmm/g-file-only tests/test_hostexec.py -k 'claim_that_is_not_durable or synced_before_the_writer'
+5 failed, 3 passed, 237 deselected in 1.61s
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[run-dir]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[hostexec]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[run]
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[state]
+FAILED tests/test_hostexec.py::test_the_claim_and_every_directory_to_the_state_are_synced_before_the_writer
+exit=1 1.0s $ cd /var/tmp/ab-qa2a-r2-r72p1fmm/m-no-identity && PYTHONPATH=/var/tmp/ab-qa2a-r2-r72p1fmm/m-no-identity/src TMPDIR=/var/tmp/ab-qa2a-r2-r72p1fmm timeout -k 5 30 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q --basetemp=/var/tmp/ab-qa2a-r2-r72p1fmm/g-no-identity tests/test_hostexec.py -k renamed
+1 failed, 244 deselected in 0.37s
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[renamed]
+exit=1 1.0s $ cd /var/tmp/ab-qa2a-r2-r72p1fmm/m-no-privacy && PYTHONPATH=/var/tmp/ab-qa2a-r2-r72p1fmm/m-no-privacy/src TMPDIR=/var/tmp/ab-qa2a-r2-r72p1fmm timeout -k 5 30 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q --basetemp=/var/tmp/ab-qa2a-r2-r72p1fmm/g-no-privacy tests/test_hostexec.py -k 'claim_that_is_not_durable and mode'
+1 failed, 244 deselected in 0.37s
+FAILED tests/test_hostexec.py::test_a_claim_that_is_not_durable_opens_no_writer_and_is_never_replayed[mode]
+exit=1 1.0s $ cd /var/tmp/ab-qa2a-r2-r72p1fmm/m-no-reread && PYTHONPATH=/var/tmp/ab-qa2a-r2-r72p1fmm/m-no-reread/src TMPDIR=/var/tmp/ab-qa2a-r2-r72p1fmm timeout -k 5 30 /home/linhnt2611/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q --basetemp=/var/tmp/ab-qa2a-r2-r72p1fmm/g-no-reread tests/test_hostexec.py -k finalized_while_the_claim
+1 failed, 244 deselected in 0.38s
+FAILED tests/test_hostexec.py::test_a_run_finalized_while_the_claim_syncs_opens_no_writer
+total 43.0s, NOT OK
+e2110cf72a3c62be82a898424252982715f3f4e2
+f401724376fa898dcac9f912fca8f0b60c2be9df
+90ead33a9af31ca65ff8131184a54624d29c9997
+f5395dd49f84c3070c279dd23d023141c01f70e3
+53
+
+==== lần 7: kịch bản đo ở 5026d97, lượt cuối
+# gọi 2026-12-31T18:55:58.113Z, trả 2026-12-31T18:56:41.975Z, cả lời gọi 43.9 s
+---- lệnh
+O=/tmp/claude-1000/s/094266294167/scratchpad/r2.out; s=$(date +%s.%N); TMPDIR=/var/tmp timeout -k 5 100 ~/Documents/chalicelab-agent-bridge/.venv/bin/python docs/evidence/2027-01-01-ab-qa2a-r2-check.py > $O 2>&1; echo "exit=$?"; echo "$(date +%s.%N) - $s" | bc; cp $O docs/evidence/2027-01-01-ab-qa2a-r2.out; grep -E "^## |passed in|failed|^total" $O; ls -d /var/tmp/ab-qa2a-r2-* 2>/dev/null; git rev-parse HEAD
+---- đầu ra
+exit=0 0.0s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-185022-6751/chalicelab-agent-bridge/src TMPDIR=/var/tmp/ab-qa2a-r2-r72p1fmm timeout -k 5 20 git rev-parse HEAD
+5026d9760e13119df5f06a8779ccf6cc2f1596e7
+exit=0 0.0s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-185022-6751/chalicelab-agent-bridge/src TMPDIR=/var/tmp/ab-qa2a-r2-r72p1fmm timeout -k 5 20 git status --porcelain
+?? docs/evidence/2027-01-01-ab-qa2a-r2.out
+exit=0 0.0s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-185022-6751/chalicelab-agent-bridge/src TMPDIR=/var/tmp/ab-qa2a-r2-r72p1fmm timeout -k 5 20 git diff --check 4b2aaf13279c9407efa34116d683bfa2b6abd88a HEAD
+exit=0 0.0s $ PYTHONPATH=/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-185022-6751/chalicelab-agent-bridge/src TMPDIR=/var/tmp/ab-qa2a-r2-r72p1fmm timeout -k 5 20 git merge-base --is-ancestor e3d5507f9eb730b2a63b4e9bb33866c2dddd6b2f HEAD
+exit=0
+43.651495124
+## new: 17 passed, 311 deselected in 8.09s
+## kept: 30 passed, 298 deselected in 26.21s
+## guards removed one at a time (every run must fail)
+8 failed, 237 deselected in 1.79s
+5 failed, 3 passed, 237 deselected in 1.69s
+1 failed, 244 deselected in 0.38s
+1 failed, 244 deselected in 0.39s
+1 failed, 244 deselected in 0.39s
+total 43.6s, OK
+5026d9760e13119df5f06a8779ccf6cc2f1596e7

@@ -115,7 +115,9 @@ new commit), `escalated:no_verdict`, `escalated:check_failed`, `escalated:head_m
 `escalated:step_timeout` (one step ran out of time; CAO does not close its terminal on a 504, so the script closes it at once and records `terminal_closed`), `escalated:needs_input` (the executor stopped to ask you
 a question), `escalated:unverified` (the reviewer approved, but the final state of the branch could not be confirmed). A
 `host` run has one more: `escalated:policy_conflict` (a criterion can only be met by something the run's delivery level
-forbids, such as a merge; the run cannot be continued, so rewrite the task and start a new one).
+forbids, such as a merge; the run cannot be continued, so rewrite the task and start a new one). A `host` workspace with
+`advice` on can also end in `escalated:advice_parked` (the one technical question could not be answered or continued
+safely, or an executor session could not be proven to have ended; the commits are kept, start a new run).
 
 **Longest run:** a run whose worst case (rounds times step timeout, with the check command and overheads) could
 exceed 8,400 seconds is refused, and the refusal names the most rounds that fit. CAO kills a script at 8,700
@@ -424,6 +426,12 @@ The sample has two repositories; up to 8 are allowed. `primary` is the directory
 whose `CLAUDE.md` and `.claude/` settings load by themselves (without the key, the first repository listed). Nothing is
 special about the primary at check or close time: each repository may have its own `check_cmd` (run only if that
 repository got new commits), and every repository is looked at when the run closes.
+
+Optional, off by default: `"advice": true` next to `mode` lets the executor end one step of a run with one technical
+question. The reviewing agent answers it read-only from the committed code, in place of one review, and a new executor
+session continues in the same worktree with the stored answer. The advice is never a verdict or an approval; the final
+review and the checks still decide. It adds 60 seconds to the longest run and needs at least 2 rounds. Tested with fakes
+only, not yet on a live CAO. Details: `docs/architecture.md`, AB-QA2A.
 
 `max_rounds` here is the default when ChatGPT does not choose, not a ceiling (the limits stay 1–5 rounds and 8,400
 seconds). An empty `check_cmd` runs no check. A check runs outside the sandbox with your rights, so the plan you

@@ -6363,3 +6363,37 @@ def test_docstrings_explain_continuing_an_approved_run():
     assert "absent while a continuation is running and when GitHub could not be read" in result_doc
     assert "merge_note" in start_doc and "approved run" in start_doc
     assert "pass only workspace, continue_run (that run's id) and answer" in start_doc
+
+
+# ---------------------------------------------------------------- lượt hỏi kỹ thuật (AB-QA2A)
+
+def test_the_advice_switch_is_in_the_plan_the_user_approves(host_state, state):
+    """`advice: true` của workspace vào input được duyệt, tin duyệt và thời lượng; lượt nối tiếp và run một vòng thì không."""
+    hs = host_state
+    cfg = json.loads((state.root / "gateway.json").read_text())["workspaces"]["cl"]
+    assert "advice" not in waiting(hstart(objective="off")["plan_ref"])["inputs"]
+    set_workspaces(state, cl={**cfg, "advice": True})
+    one = waiting(hstart(objective="one round", max_rounds=1)["plan_ref"])
+    assert "advice" not in one["inputs"] and "advice" not in one["show"]
+    r = hstart()
+    d = waiting(r["plan_ref"])
+    assert d["inputs"]["advice"] == "true" and d["show"]["advice"] is True
+    assert r["worst_case_minutes"] == math.ceil(options.worst_case_host(2, 900, [300], advice=True) / 60)
+    assert "Hỏi kỹ thuật:" in gateway.telegram.plan_text(r["plan_ref"], d["show"])
+    chain = asked_host_run(hs)
+    assert runs.book_read(gateway.BOOK, chain.id)["inputs"]["advice"] == "true"
+    hs.clock.now += 1
+    cont = waiting(hstart(continue_run=chain.id, answer="A")["plan_ref"])
+    assert "advice" not in cont["inputs"] and "advice" not in cont["show"]
+
+
+def test_a_result_with_advice_says_what_it_is(host_state):
+    hs = host_state
+    chain = asked_host_run(hs)
+    assert "advice_note" not in gateway.get_workflow_result(run_id=chain.id)
+    result(chain.id, status="escalated:advice_parked", advice={"question": "Q?", "answer": None, "state": "parked"})
+    r = gateway.get_workflow_result(run_id=chain.id)
+    assert r["advice_note"] == gateway.ADVICE_NOTE and r["result"]["advice"]["question"] == "Q?"
+    assert "needs_input" not in r
+    with pytest.raises(gateway.Refused):                             # dừng ở đó thì không nối tiếp được
+        hstart(continue_run=chain.id, answer="A")

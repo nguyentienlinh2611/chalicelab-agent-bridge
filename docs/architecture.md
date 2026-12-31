@@ -86,7 +86,7 @@ ChatGPT ── tunnel ── Gateway (ngoài hộp, uid của Linh)
   vẫn tự kiểm `mode` trong sổ. Thêm workspace `host` là phải khởi động lại hộp; có workspace `host` mà cổng chưa cài
   thì `box.py` dừng và chỉ cách cài.
 
-Bốn việc của cổng (`src/agent_bridge/hostexec.py`). Mọi thứ đến từ hộp là dữ liệu lạ: header chỉ đọc qua các khoá đã
+Sáu việc của cổng (`src/agent_bridge/hostexec.py`). Mọi thứ đến từ hộp là dữ liệu lạ: header chỉ đọc qua các khoá đã
 kiểm, không bao giờ thành cờ, đường dẫn hay lệnh. Chữ trả về hộp là câu tiếng Anh cố định.
 
 | Việc | Ai gọi | Làm gì |
@@ -95,6 +95,7 @@ kiểm, không bao giờ thành cờ, đường dẫn hay lệnh. Chữ trả v�
 | `snapshot` | kịch bản, trước `review-proposal` và trước mỗi `review-N` | Ghi đầu nhánh của từng repo, xuất bản để soát của mọi repo (bản của repo ngoài run bị dời khỏi `review/`), trả bảng: repo, gốc, đầu nhánh, số tệp đổi, tên tệp chưa commit. `.diff` và `.commits` bị cắt thì kết bằng dòng `[cut]` |
 | `check` | kịch bản, sau vòng làm–soát | Chạy lệnh kiểm của một repo trong worktree của run, lấy lệnh và hạn từ sổ run (input đã duyệt), không bao giờ từ hộp; trả mã thoát, phần cuối kết quả, quá hạn hay bị dừng, và đầu nhánh ngay trước, ngay sau lệnh (`head_before`, `head_after`; `null` khi worktree không đứng ở đầu nhánh hay git không trả lời) |
 | `finish` | kịch bản, việc cuối trước khi viết tệp kết quả | Gọi `finalize.finalize`: bảng đầu nhánh, gỡ worktree rỗng (mức `merge` có commit thì giữ hết), báo những gì run đổi ngoài nhánh (repo thật, ref trên origin, cấu hình git, ghi nhớ, container), tìm hai vi phạm (PR của run đã gộp hay bật tự gộp, commit của run trên `main`), đọc PR (kèm CI) và hoạt động GitHub của từng repo, ghi sổ lệnh. Trả về hộp bảng rút gọn (như bảng gateway trả ChatGPT). Run dừng vì câu hỏi giữ worktree với lý do câu hỏi. Vẫn phục vụ sau khi dấu "đang chạy" quá hạn |
+| `ask`, `advise` | kịch bản, chỉ khi run được duyệt với `advice` | Ghi câu hỏi kỹ thuật của phiên người làm vừa kết thúc và xuất bản để soát; lưu lời khuyên và trả lại bản đã lưu. Xem "Một lượt hỏi kỹ thuật" (AB-QA2A) |
 
 Ai gọi được cổng: CAO, kịch bản và lớp bọc `claude` trong hộp. Các thành phần này không chạy dưới Landlock và được tin
 cho một run `host`: cổng giới hạn số phiên, bước, model và mức suy luận, nhưng không phân biệt được lời gọi hợp lệ với
@@ -112,7 +113,7 @@ soát), cộng: `snapshot` trước mỗi lượt soát, `check` qua cổng, `fi
 hay `finish` hỏng trên một run được duyệt, thì kết quả không phải `approved` (`escalated:head_moved`,
 `escalated:unverified`). Người làm hay người soát báo một tiêu chí chỉ đạt được bằng việc mức giao cấm thì run dừng với
 `escalated:policy_conflict` và khối `policy_conflict` (chữ, bước, ai báo); run đó không nối tiếp được. Thời lượng dài nhất: `(2 + 2r)(t + o) + 60·(r + 2) + Σ(hạn lệnh kiểm + 45) + 120`, với
-`o = HOST_STEP_OVERHEAD` (30 giây), Σ chỉ gồm repo có lệnh kiểm; vẫn trần 8.400 giây.
+`o = HOST_STEP_OVERHEAD` (30 giây), Σ chỉ gồm repo có lệnh kiểm; vẫn trần 8.400 giây. Run có `advice` cộng thêm 60.
 
 ### Nút Gộp (mức `merge`, chặng 4)
 
@@ -157,7 +158,8 @@ approver (ngoài hộp, cạnh gateway)
 | `src/agent_bridge/telegram.py` | Bot Telegram của Linh: gửi kế hoạch chờ duyệt (dựng từ tệp chờ duyệt, chia phần, nút Duyệt/Từ chối ở tin cuối) và lệnh ghi danh `telegram-enroll` | có kiểm thử với Telegram giả; chạy với Telegram thật từ 13/12 |
 | `src/agent_bridge/approver.py` | Nhận nút bấm bằng long polling, chỉ từ tài khoản và cuộc trò chuyện đã ghi danh; duyệt hay từ chối qua cùng hàm với lệnh ở terminal; nhận nút Gộp / Không gộp và chạy luồng xem lại PR mức `merge` | có kiểm thử với Telegram giả; chạy cạnh gateway khi `tunnel.py up gateway` và đã ghi danh |
 | `src/agent_bridge/merge.py` | Luật của nút Gộp, đọc PR, lần ghi GitHub duy nhất, bản ghi từng PR, lượt xem lại và lần bấm | có kiểm thử với GitHub giả; đã gộp một PR thật bằng nút (25/12/2026) |
-| `src/agent_bridge/hostexec.py` | Cổng chạy lệnh của workspace `host`: bốn việc `claude`, `snapshot`, `check`, `finish` | có kiểm thử; run thật ở mức `branch` từ 15/12 và một run mức `pr` ngày 19/12; run thật trên hai và tám repo từ 23/12 |
+| `src/agent_bridge/hostexec.py` | Cổng chạy lệnh của workspace `host`: sáu việc `claude`, `snapshot`, `check`, `finish`, `ask`, `advise` | có kiểm thử; run thật ở mức `branch` từ 15/12 và một run mức `pr` ngày 19/12; run thật trên hai và tám repo từ 23/12 |
+| `src/agent_bridge/advisory.py` | Một lượt hỏi kỹ thuật của run `host` (AB-QA2A): biên nhận phiên đã dừng, thứ tự ghi hai sổ `question_router` và `checkpoint`; cổng gọi, trong khoá chuỗi | có kiểm thử với CAO, chương trình `claude` và cây cgroup giả; **chưa chạy trên CAO, Codex hay hộp thật** |
 | `src/agent_bridge/rundir.py` | Lớp git của thư mục run, làm trên từng repo của run: fetch `origin/main`, tạo và gỡ worktree, ghim trạng thái cho lượt nối tiếp, bảng đầu nhánh, xuất một commit cho người soát | có kiểm thử |
 | `src/agent_bridge/finalize.py` | Chốt một run `host` đúng một lần (`host.final` trong sổ run) và lệnh `clean` ở máy. Ghi theo từng repo: ref trên origin đổi, nhánh run trên origin, hai phép tìm vi phạm, `prs` (PR của nhánh run kèm CI của commit đầu) và `github_writes_seen` (GitHub chỉ lời gọi GET); `truncated` nêu danh sách bị cắt | có kiểm thử với GitHub giả; 23/12/2026 đã đọc câu trả lời thật cho PR và check run (`docs/evidence/2026-12-22-stage3-measurements.md`); run thật trên hai và tám repo từ 23/12 |
 | `src/agent_bridge/parallel.py` | Chạy cùng một việc cho mọi repo của run, cùng lúc, dưới một hạn chung; repo hỏng hay quá hạn không làm hỏng repo khác | có kiểm thử |
@@ -216,6 +218,69 @@ Kết quả có hai trường do kịch bản đặt, không lấy từ chữ c�
 `pending` chỉ có trong lời giao, không bao giờ nằm trong tệp kết quả. `box` khác `host` ở một chỗ: `box` vẫn chạy lệnh khi
 không có commit mới; lệnh hỏng thì chặn duyệt, lệnh đạt thì ghi `not_applicable`. Kịch bản mới cần `hostexec` mới: cổng bản
 cũ không trả `ended`, `head_before`, `head_after`, nên lệnh kiểm nào cũng thành `unknown` và run không được duyệt.
+
+### Một lượt hỏi kỹ thuật (AB-QA2A)
+
+Tắt theo mặc định. Workspace `host` có `"advice": true` trong `gateway.json` thì run đầu của chuỗi, từ hai vòng trở lên,
+mang input `advice` = `"true"` (hiện trong kế hoạch chờ duyệt). Không có khoá đó thì input, lời giao và kết quả y như cũ;
+`box` không có đường này. Khi bật, người làm được kết thúc **một** `implement-N` còn vòng sau bằng đoạn `TECH_QUESTION:`.
+
+```
+implement-N ─ kết thúc bằng TECH_QUESTION ─▶ cổng `ask` ─▶ bước advice-N (người soát, chỉ đọc) ─▶ cổng `advise`
+   ─▶ implement-(N+1): phiên mới, cùng worktree, nhận bản đã lưu ─▶ review-(N+1) ─▶ check ─▶ finish
+```
+
+Không có gì được gõ vào một phiên đang chạy và không có streaming: mỗi mũi tên là một bước `step` của CAO hay một việc
+của cổng, sau khi lượt trước đã kết thúc. `advice-N` thay chỗ `review-N`, cùng hồ sơ, model và mức suy luận đã duyệt, nên
+số phiên và số bước không tăng; hạn tăng 60 giây. Chữ của nó chỉ được đọc qua dấu `ADVICE:`; một dòng VERDICT ở đó bị bỏ
+qua, và bước không vào `log`. Lượt soát cuối trên đúng đầu nhánh, `check` và `finish` vẫn bắt buộc.
+
+| Lúc | Ghi gì (dưới `PRIVATE/<chuỗi>.d`, trong khoá chuỗi) | Sập ngay sau đó |
+| --- | --- | --- |
+| `implement-N` hết | `settled-implement-N.json`, chỉ khi nhóm tiến trình đã hết và cgroup của unit **đọc được** và chỉ còn cổng | không có biên nhận thì `ask` từ chối |
+| `ask` | sổ hỏi đáp `create`, `ask`; checkpoint `create` với hai bước `advice-N` (đọc), `implement-(N+1)` (ghi), `generation` 1; `settle`; `begin(advice-N)` | gọi lại y hệt đi tiếp và trả cùng biên nhận |
+| `advise` | `complete(advice-N)` (worktree phải y nguyên), rồi `advise` | như trên; chữ khác thì từ chối |
+| `implement-(N+1)` bắt đầu | dấu bước; `consume`; `begin(implement-(N+1))` | bước không chạy lần hai; chuỗi dừng ở đó |
+| `implement-(N+1)` hết | biên nhận, rồi `complete` | thiếu biên nhận hay bước còn `started`: mọi phiên người làm sau, `snapshot` và `check` bị từ chối |
+| `finish` | `finalized_at` trong sổ run, trước; rồi mới giành khoá chuỗi và xác nhận bằng chứng | run đã chốt dở: không phiên nào bắt đầu được nữa |
+
+`implement-N` không phải một bước của checkpoint: nó xong trước khi checkpoint mở, và biên nhận là bằng chứng của nó. Vì
+vậy không cần `interrupt`, `generation` không tăng, và không có chấp thuận nào phải dựng lên. Hai chỗ của AB-QA1 được nới,
+chỉ cho `AGENT_ADVICE`: `settle` nhận `generation` bằng lúc hỏi khi vân tay worktree vẫn đúng như lúc hỏi; `consume` nhận
+`authorization=None` khi attempt nối tiếp thuộc cùng run. `OWNER_INPUT` và `PLAN_APPROVAL` giữ nguyên luật.
+
+- **Danh tính.** Header của hai việc chỉ có mã run, bước và chữ; khoá lạ (vai, attempt, chấp thuận) làm cả lời gọi bị từ
+  chối. Vai, attempt, chuỗi, `generation` và các digest do cổng đặt từ sổ run, biên nhận và worktree. Câu trả lời mang mã
+  yêu cầu, mã thông điệp, `reply_to`, các digest và `cursor` (`seq` của sổ), và giống hệt khi gọi lại.
+- **Chủ sở hữu.** `NEEDS_INPUT` hay đoạn báo xung đột chính sách trong cùng câu trả lời luôn thắng. Câu hỏi có từ thuộc
+  chủ sở hữu (gộp, deploy, chi phí, quyền…) thì không agent nào được hỏi: run dừng ở `escalated:needs_input` như thường.
+  Phép dò từ rộng có chủ ý, nên một câu kỹ thuật có chữ `production` cũng dừng run.
+- **Dừng khi không chứng minh được.** Không có biên nhận, worktree còn tệp chưa commit, worktree đổi lúc đang hỏi, HEAD
+  không phải đầu nhánh, câu trả lời không có đoạn `ADVICE:`, có bí mật hay sổ hỏng: run dừng ở `escalated:advice_parked`,
+  không chạy lệnh kiểm, giữ worktree và commit. Chưa nối tiếp được run đó (thuộc QA2B); tạo run mới. Bước người soát hết
+  hạn vẫn là `escalated:step_timeout`: câu hỏi nằm trong sổ, không gửi thẳng cho phiên nào.
+- **Không soát, không kiểm, không duyệt trên một phiên chưa chắc đã dừng.** Áp cho mọi phiên của run `advice`, có hỏi hay
+  không. Phiên đã có dấu bước mà không có biên nhận (việc quét bị bỏ qua, nhóm còn sống, ghi hỏng, cổng chết giữa phiên),
+  hay checkpoint còn dở, thì `advisory.pending` làm cổng từ chối `claude`, `snapshot` và `check`. Kịch bản dừng ở
+  `escalated:advice_parked` mà không gọi người soát. Bằng chứng mất sau lượt soát cuối: `check` bị từ chối thì ra
+  `escalated:check_failed`; `finish` vẫn chốt, luôn giữ worktree và trả `writer_settled: false`, thì ra
+  `escalated:unverified`. `NEEDS_INPUT` của người làm không đổi, vì nó dừng run trước mọi việc này. Run không có
+  `advice` không có phép kiểm này.
+- **Nhìn thấy tệp chưa phải bằng chứng.** Fsync thư mục có thể hỏng ngay sau `os.replace`: biên nhận hay sổ `completed`
+  mới đã đọc được, nhưng mất điện thì vẫn mất. Nên mỗi lần dựa vào biên nhận hay hai sổ, cổng fsync lại, trong khoá chuỗi,
+  đúng các byte vừa kiểm (so digest) và mọi thư mục từ đó lên tới STATE. Có một lần hỏng thì từ chối với mã `not_durable`,
+  đi đúng các đường dừng ở trên. Lỗi đã qua thì lần xác nhận sau thành công và run đi tiếp trên đúng các byte đó, không ghi
+  lại gì. Riêng biên nhận của phiên nối tiếp hỏng thì checkpoint còn `started`, và run vẫn dừng dù đĩa đã khoẻ lại. Cổng
+  cũng đòi hai sổ khớp attempt và digest của biên nhận.
+- **Không ai chen được vào giữa lần xác nhận cuối và lúc chốt.** `finish` ghi `finalized_at` trước khi giành khoá chuỗi
+  (tối đa 5 giây) và xác nhận. Phiên đang chờ khoá đọc lại sổ run sau khi giành được, nên bị từ chối. Không giành được khoá
+  thì `writer_settled: false`.
+- **Người soát chỉ thấy commit.** Phần chưa commit không tới được bản để soát, nên worktree dở thì không hỏi.
+
+Giới hạn: fsync lại thành công là mức chứng minh mà kernel và hệ tệp cho; đĩa nói dối về việc đã ghi thì không thấy được.
+Cổng không biết lời khuyên có thật do Codex viết không, phần đó tin kịch bản trong hộp như mọi việc khác.
+Người làm `host` cùng UID nên sửa được sổ và biên nhận, và rời được cgroup (`threat-model.md`). Triển khai phải cài kịch
+bản, `hostexec` và gateway cùng lúc.
 
 - Chuyển bước là code: biểu thức chính quy trên dòng `VERDICT` cuối cùng và một bộ đếm. Không có mô hình
   thứ ba làm trọng tài.
@@ -327,8 +392,8 @@ không xét từng lệnh của người làm (`docs/threat-model.md`).
 
 ## Checkpoint của một chuỗi bước (`src/agent_bridge/checkpoint.py`, AB-2A)
 
-**Mới là thư viện, chưa có gì gọi nó.** Chưa có chạy tiếp (resume) trên run thật và chưa tự đổi agent hay model khi một
-bên hết hạn mức; gateway, `hostexec`, `review_loop` và CAO không đổi. Chặn tiến trình cũ thật sự thuộc PR sau.
+Người gọi duy nhất là lượt hỏi kỹ thuật (`advisory.py`, AB-QA2A). Chưa có chạy tiếp (resume) một bước bị ngắt trên run
+thật và chưa tự đổi agent hay model khi một bên hết hạn mức. Chặn tiến trình cũ thật sự thuộc PR sau.
 
 - **Sổ.** Người gọi đưa một thư mục riêng, ngoài mọi checkout. Mỗi chuỗi có `<root>/<chain>/ledger.json` (có `version`,
   nguồn sự thật duy nhất) và `HANDOFF.md`. Ghi dưới `flock`: tệp tạm, fsync, `os.replace`, fsync thư mục. Sổ hỏng, lạ
@@ -352,8 +417,8 @@ chứa bí mật.
 
 ## Sổ hỏi đáp của một chuỗi (`src/agent_bridge/question_router.py`, AB-QA1)
 
-**Mới là thư viện, chưa có gì gọi nó.** Đường `needs_input`, nút Duyệt trên Telegram, gateway và CAO không đổi; nối vào
-luồng thực thi là AB-QA2. Sổ là `<root>/<chain>/questions.json`, có `version`, để và khoá như sổ checkpoint, và là nguồn
+Người gọi duy nhất là lượt hỏi kỹ thuật (`advisory.py`, AB-QA2A), và chỉ cho `AGENT_ADVICE`. Đường `needs_input` và nút
+Duyệt trên Telegram không đi qua sổ này; nối chúng là AB-QA2B. Sổ là `<root>/<chain>/questions.json`, có `version`, để và khoá như sổ checkpoint, và là nguồn
 sự thật duy nhất: metadata của CAO (terminal còn hay mất, có báo "needs you" hay không) không quyết định gì.
 
 | Loại | Khi nào | Ai trả lời |
@@ -369,7 +434,7 @@ sự thật duy nhất: metadata của CAO (terminal còn hay mất, có báo "n
   không cấp quyền. Duyệt xong thì không thêm bản nào nữa.
 - **Đi tiếp một lần.** `waiting` thành `resolved`, `rejected` hay `expired`. `consume` chỉ nhận một attempt nối tiếp, khớp
   chuỗi, attempt đã hỏi, generation, digest kế hoạch, vân tay checkpoint và câu trả lời, kèm chấp thuận "continue" cho
-  đúng attempt đó. Nó không khởi chạy gì: `checkpoint.begin` vẫn tự chụp worktree và tự đòi chấp thuận.
+  đúng attempt đó (lời khuyên kỹ thuật đi tiếp trong cùng run thì không cần). Nó không khởi chạy gì: `checkpoint.begin` vẫn tự chụp worktree và tự đòi chấp thuận.
 - **Trả lại compute.** Chỉ sau `settle`, tức là khi đã có bằng chứng tiến trình dừng. Lúc đó chỉ CPU và bộ nhớ được trả:
   worktree, checkpoint và rào chắn tác động ngoài vẫn thuộc chuỗi đang đỗ.
 - **`host` và `box`.** Mỗi chuỗi `host` có sổ riêng, nên câu hỏi của A còn nguyên khi terminal đóng hay B chạy. Trên `box`
