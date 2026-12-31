@@ -152,10 +152,32 @@ def update_lines(show: dict) -> list[str]:
                   "Chỉ duyệt được bằng nút dưới tin này. Duyệt xong: bảo ChatGPT gọi lại update_workspace."]
 
 
+def reviewer_lines(show: dict) -> list[str]:
+    """Kế hoạch đổi danh sách model của người soát: mọi cặp sau khi duyệt, và giá trị cũ ở chỗ đổi."""
+    old, new = show["before"], show["after"]
+
+    def say(efforts: list[str]) -> str:
+        return ", ".join(efforts) or "chỉ mức mặc định của CLI"
+    out = ["Đổi danh sách model mà ChatGPT được chọn cho người soát (Codex)"]
+    if show.get("before_error"):
+        out.append("Khối hiện tại trong gateway.json có chỗ sai dạng; duyệt là thay cả khối đó.")
+    for m in [*new, *(m for m in old if m not in new)]:
+        out.append(f"BỎ — {m}: {say(old[m])}" if m not in new else f"THÊM — {m}: {say(new[m])}" if m not in old else
+                   f"{m}: {say(new[m])}" if old[m] == new[m] else f"ĐỔI — {m}: {say(old[m])} → {say(new[m])}")
+    if not new:
+        out.append("Sau khi duyệt, ChatGPT không chọn được model nào cho người soát.")
+    return out + ["Chỉ khối run_options.reviewer của gateway.json đổi; bản trước được giữ ở gateway.json.before.",
+                  "Các cặp này có trong danh mục của Codex CLI trong hộp. Điều đó chưa chứng minh gói thuê bao gọi được model.",
+                  f"Bản cấu hình: {show['config_revision'][:12]} (tệp đổi thì kế hoạch này hết hiệu lực)",
+                  "Chỉ duyệt được bằng nút dưới tin này. Duyệt xong: bảo ChatGPT gọi lại update_reviewer_options."]
+
+
 def plan_text(ref: str, show: dict) -> str:
     """Chữ của tin, chỉ từ `show` của tệp chờ duyệt. Câu về model và hạn giờ như lệnh duyệt ở terminal."""
     if show.get("kind") == "update":
         return runs.plain("\n".join([f"Kế hoạch chờ duyệt: {ref}", *update_lines(show)]))
+    if show.get("kind") == "reviewer_options":
+        return runs.plain("\n".join([f"Kế hoạch chờ duyệt: {ref}", *reviewer_lines(show)]))
     if show.get("kind") == "register":
         return runs.plain("\n".join([f"Kế hoạch chờ duyệt: {ref}", *register_lines(show)]))
 

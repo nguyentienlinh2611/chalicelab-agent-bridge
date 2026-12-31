@@ -11,7 +11,7 @@ ChatGPT.com (Linh; gói Business)                                   [Phase 3]
    │  Secure MCP Tunnel: tunnel-client gọi RA api.openai.com:443, không mở cổng vào
    ▼
 Gateway MCP (ngoài hộp, cùng máy)                  [Phase 2: xong; sau tunnel từ 09/12]
-   │  15 công cụ, kiểm workspace + quyền trước khi chuyển tiếp, che bí mật, ghi sổ kiểm toán
+   │  17 công cụ, kiểm workspace + quyền trước khi chuyển tiếp, che bí mật, ghi sổ kiểm toán
    │  unix socket (quyền 600)  ~/.local/share/chalicelab-agent-bridge/run/cao.sock
    ▼
 ╔═ HỘP (bubblewrap: HOME riêng, chỉ loopback, PID riêng, no_new_privs) ════════════╗   [Phase 0-1: xong]
@@ -153,7 +153,7 @@ approver (ngoài hộp, cạnh gateway)
 | `src/agent_bridge/probe.py` | Máy chủ MCP thử cho cổng 5 (một công cụ đọc, một công cụ ghi) | có kiểm thử; ChatGPT đã gọi cả hai công cụ (08/12) |
 | `src/agent_bridge/redact.py` | Che bí mật trong chữ trả về | nối vào gateway, có kiểm thử |
 | `src/agent_bridge/registry.py` | Đăng ký, tắt và sửa workspace: kiểm repo và nhánh, đọc profile, sổ, dựng và đổi thư mục có gỡ lại | có kiểm thử với repo tạm; chưa chạy với GitHub, Telegram và hộp thật |
-| `src/agent_bridge/gateway.py` | Mặt công cụ cho ChatGPT: 15 công cụ MCP (stdio), sổ kiểm toán, lệnh của người (`pending`, `approve`, `telegram-enroll`), hàm duyệt và từ chối dùng chung cho terminal và Telegram | chạy, có kiểm thử; đã thử với CAO thật (08/12); đặt sau tunnel 09/12 |
+| `src/agent_bridge/gateway.py` | Mặt công cụ cho ChatGPT: 17 công cụ MCP (stdio), sổ kiểm toán, lệnh của người (`pending`, `approve`, `telegram-enroll`), hàm duyệt và từ chối dùng chung cho terminal và Telegram | chạy, có kiểm thử; đã thử với CAO thật (08/12); đặt sau tunnel 09/12 |
 | `src/agent_bridge/telegram.py` | Bot Telegram của Linh: gửi kế hoạch chờ duyệt (dựng từ tệp chờ duyệt, chia phần, nút Duyệt/Từ chối ở tin cuối) và lệnh ghi danh `telegram-enroll` | có kiểm thử với Telegram giả; chạy với Telegram thật từ 13/12 |
 | `src/agent_bridge/approver.py` | Nhận nút bấm bằng long polling, chỉ từ tài khoản và cuộc trò chuyện đã ghi danh; duyệt hay từ chối qua cùng hàm với lệnh ở terminal; nhận nút Gộp / Không gộp và chạy luồng xem lại PR mức `merge` | có kiểm thử với Telegram giả; chạy cạnh gateway khi `tunnel.py up gateway` và đã ghi danh |
 | `src/agent_bridge/merge.py` | Luật của nút Gộp, đọc PR, lần ghi GitHub duy nhất, bản ghi từng PR, lượt xem lại và lần bấm | có kiểm thử với GitHub giả; đã gộp một PR thật bằng nút (25/12/2026) |
@@ -205,7 +205,7 @@ input: objective, criteria (cố định cho cả run), check_cmd, max_rounds �
 
 ## Mặt công cụ cho ChatGPT (`src/agent_bridge/gateway.py`)
 
-Mười lăm công cụ (mười một theo mục 7 của quyết định, thêm bốn cho việc đăng ký, xem, tắt và sửa workspace). Số đo: `docs/poc-results.md`, mục "Phase 2". Chặng 1 từng thêm
+Mười bảy công cụ (mười một theo mục 7 của quyết định, thêm bốn cho việc đăng ký, xem, tắt và sửa workspace, thêm hai cho danh sách model của người soát). Số đo: `docs/poc-results.md`, mục "Phase 2". Chặng 1 từng thêm
 `approve_plan` (duyệt bằng mã sáu số do ChatGPT chuyển); ngày 11/12/2026 ChatGPT từ chối chuyển mã, nên từ 12/12/2026
 công cụ đó bị bỏ và Linh duyệt bằng nút Telegram hoặc ở terminal.
 
@@ -216,6 +216,8 @@ công cụ đó bị bỏ và Linh duyệt bằng nút Telegram hoặc ở termi
 | `get_workspace_status` | sổ đăng ký, tệp chờ duyệt, và danh sách mục mà hộp đang chạy đã nạp (`run/loaded-workspaces.json`, `box.py` ghi) |
 | `disable_workspace` | không qua CAO: ghi `disabled_at` vào mục, bỏ kế hoạch chờ của workspace, rồi chờ `ask_agent` đang mở dở xong |
 | `update_workspace` | `registry.py`: kế hoạch ghim bản sổ và đích chính xác, chỉ nút Telegram duyệt được; hỏi CAO run nào đang chạy, và `GET /sessions/{tên}/terminals` trước khi đổi checkout |
+| `list_reviewer_models` | không qua CAO: `options.codex_catalog` đọc `home/.codex/models_cache.json` của hộp (chỉ các trường trong danh sách trắng), đặt cạnh `run_options.reviewer` |
+| `update_reviewer_options` | không qua CAO, trừ lúc hỏi run nào đang chạy: kế hoạch ghim băm của `gateway.json` và mọi cặp, chỉ nút Telegram duyệt được; thay đúng khối `run_options.reviewer` |
 | `start_workflow` | `POST /workflows/runs:submit` với kịch bản **cố định** `review_loop`; `check_cmd` và hạn mỗi bước lấy từ cấu hình workspace, không nhận từ ChatGPT; một run một lúc. Ở `host` thêm `deliver` (`branch`, `pr`, `merge`; không vượt `max_deliver`, bỏ trống thì lấy `max_deliver`), và câu trả lời có `plan_hint` khi chữ của việc có vẻ đòi thứ mức đó không cho (chỉ dò mẫu chữ, không chặn) |
 | `get_workflow_status`, `get_workflow_result` | `GET /workflows/runs/{id}`, cộng `~/results/<id>.json` do kịch bản ghi; run bị huỷ không có tệp kết quả. Ở `host`, bước người làm hết hạn không có `screen_tail` (chỉ `screen_note`): không công cụ nào của gateway trả màn hình người làm (nó vẫn có thể tới OpenAI qua người soát, xem mô hình đe doạ); đọc ở máy bằng `gateway screen`. Kết quả `host` có `violations`, kèm `warning` khi thấy vi phạm; ở mức `merge` thêm `result.merge` và khi nối tiếp được thì `merge_note` |
 | `get_agent_conversation` | `…/steps/{step}/transcript` (chưa có thì `…/screen` của terminal còn mở), hoặc câu trả lời mới nhất của một cuộc hỏi-đáp; gateway tự cắt trang 12.000 ký tự |
@@ -233,7 +235,7 @@ Luật của lớp này:
   `{"workspaces": {"<tên>": {"write": true, "check_cmd": "…", "step_timeout": 900}}}`. Thiếu tệp thì mọi
   công cụ từ chối. Thiếu `"write": true` thì workspace chỉ đọc được, không chạy workflow.
 - **Workspace đăng ký** nằm ở sổ riêng `gateway/registry/workspaces.json` (ghi nguyên tử; hộp không thấy); `gateway.json`
-  vẫn chỉ do Linh ghi và thắng khi trùng tên. Mỗi mục có một mã; `box.py up` đọc sổ TRƯỚC khi dựng mount rồi ghi các mã đã
+  do Linh ghi (ngoại lệ duy nhất: mục "Model của người soát" dưới đây) và thắng khi trùng tên. Mỗi mục có một mã; `box.py up` đọc sổ TRƯỚC khi dựng mount rồi ghi các mã đã
   nạp vào `run/`, nên mục đăng ký trong lúc hộp chạy hay đang dựng là `restart_required` tới lần khởi động sau. Kế hoạch
   đăng ký dùng chung tệp chờ, khoá, nút và lệnh duyệt với kế hoạch run, nhưng `approve_ref` không gọi CAO.
 - **Tắt và sửa workspace đăng ký.** Thứ tự khoá: khoá đăng ký (không chờ) → khoá mở hỏi-đáp (`registry/asks/`) → `_START`
@@ -248,6 +250,12 @@ Luật của lớp này:
   vào `staging/` ngoài khoá; trong khoá thì ghi `updating`, chuyển checkout cũ sang `retired/`, chuyển bản mới vào, ghi
   mục cuối (mã mới, nên `restart_required`). Hỏng ở đâu cũng trở lại bằng đổi tên; máy tắt giữa chừng thì `updating` giữ
   mục ở `unavailable`.
+- **Model của người soát.** Ba lớp tách nhau: trần là bảng cố định `options.REVIEWER_MODELS` (slug đã thấy trong danh mục,
+  kèm mức), danh sách bật là `run_options.reviewer` của `gateway.json`, và danh mục trong hộp chỉ để xem và để kiểm lúc xin
+  bật. Trần không đọc từ cache vì hộp ghi được cache, và cache đổi không được làm đổi cặp đã duyệt. `start_workflow` kiểm
+  đúng cặp trước mọi lời gọi CAO và kiểm lại trong khoá nộp. `update_reviewer_options` là đoạn mã duy nhất ghi
+  `gateway.json`: trong `_START` và khoá tệp chờ, nó so băm, tra danh mục, hỏi run đang chạy, tiêu lượt duyệt, lưu bản cũ ra
+  `gateway.json.before`, rồi thay tệp bằng `os.replace`.
 - **Duyệt là việc của người, bằng nút Telegram hoặc ở máy.** Khi CAO đòi duyệt, `start_workflow` trả
   `approval_required` kèm `plan_ref` và `plan`, và ghi input (cùng nonce và mã kế hoạch của CAO) vào
   `gateway/pending/`, nơi hộp không thấy. Hai đường, cùng một hàm (`approve_ref`, `deny_ref` trong `gateway.py`),
@@ -287,7 +295,7 @@ Luật của lớp này:
 - **Đường truyền.** MCP qua stdio (thử cục bộ), hoặc `gateway serve <socket>`: HTTP không giữ phiên trên
   một unix socket quyền 600, chỉ nhận Host `gateway`. Sau tunnel, gateway chạy ngoài hộp tunnel và
   `tunnel-client` nối vào socket đó (`--mcp.server-url …,unix-socket=…`): binary của bên thứ ba chỉ nói
-  được MCP với 15 công cụ, không chạm được `cao.sock`. Không có cổng TCP nào nghe, nên không cần Bearer.
+  được MCP với 17 công cụ, không chạm được `cao.sock`. Không có cổng TCP nào nghe, nên không cần Bearer.
   Approver cũng chạy ngoài hộp (nó giữ token bot, gọi `api.telegram.org`, và gọi GitHub bằng `gh` cho mức `merge`);
   nó chỉ gọi ra, không mở cổng nào.
 

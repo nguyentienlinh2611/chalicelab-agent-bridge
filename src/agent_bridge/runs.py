@@ -93,17 +93,22 @@ def _read(path: Path) -> dict | None:
 
 
 def _write(path: Path, d: dict, limit: int | None = None) -> None:
-    """Quyền 600, ghi qua tệp tạm rồi os.replace: người đọc không bao giờ thấy tệp ghi dở. `limit`: quá số byte này
+    """JSON qua `_put`: người đọc không bao giờ thấy tệp ghi dở. `limit`: quá số byte này
     thì ValueError, không ghi gì."""
     text = json.dumps(d, indent=1)  # ensure_ascii: chữ lạ của ChatGPT (nửa cặp surrogate) vẫn ghi được
     if limit is not None and len(text) > limit:
         raise ValueError("run book row is too large")
+    _put(path, text.encode())
+
+
+def _put(path: Path, data: bytes) -> None:
+    """Ghi nguyên tử, quyền 600: tệp cũ còn nguyên cho tới lúc os.replace."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.stem}.{secrets.token_hex(4)}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
-        with os.fdopen(fd, "w") as f:
-            f.write(text)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)

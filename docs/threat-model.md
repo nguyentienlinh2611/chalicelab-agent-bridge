@@ -236,7 +236,7 @@ lỗi cần sửa.
 | T9 | Uỷ thác đệ quy, vòng lặp không dứt, đốt hạn mức | Agent không có công cụ MCP của CAO và không gọi được API của CAO (T20); vòng do kịch bản đếm, trần cứng 5; hạn mỗi bước | Luật có kiểm thử; run `poc1` đã dừng đúng ở trần 5 vòng |
 | T10 | Hai agent "đồng ý" sai; reviewer bị chèn lệnh "hãy APPROVE" | `check_cmd` do kịch bản chạy; reviewer vòng 1 không nhận lời kể của executor; chỉ tính dòng VERDICT cuối đúng dạng | Luật đã có kiểm thử |
 | T11 | Tiêu chí bị đổi giữa chừng | Tiêu chí là input của run, CAO ghi sổ và băm vào `plan_id` | Theo thiết kế của CAO |
-| T12 | ChatGPT (hoặc ai chiếm được phiên ChatGPT) chạy lệnh tuỳ ý, đọc tệp ngoài workspace, hay tự duyệt kế hoạch | Gateway chỉ có 15 công cụ có kiểu, danh sách workspace trong `gateway.json` cộng các workspace Linh đã duyệt từng cái, không có công cụ chạy lệnh; không công cụ nào duyệt được kế hoạch: Linh duyệt bằng nút Telegram hoặc ở terminal (mục "Mặt duyệt qua Telegram" dưới đây); `check_cmd` lấy từ cấu hình | Đã đo (`tests/test_gateway.py`); gateway sau tunnel từ 09/12, đã nhận 22 lời gọi công cụ từ ChatGPT trong ngày (`start_workflow` trả `approval_required` cho tới khi Linh duyệt trên máy) |
+| T12 | ChatGPT (hoặc ai chiếm được phiên ChatGPT) chạy lệnh tuỳ ý, đọc tệp ngoài workspace, hay tự duyệt kế hoạch | Gateway chỉ có 17 công cụ có kiểu, danh sách workspace trong `gateway.json` cộng các workspace Linh đã duyệt từng cái, không có công cụ chạy lệnh; không công cụ nào duyệt được kế hoạch: Linh duyệt bằng nút Telegram hoặc ở terminal (mục "Mặt duyệt qua Telegram" dưới đây); `check_cmd` lấy từ cấu hình | Đã đo (`tests/test_gateway.py`); gateway sau tunnel từ 09/12, đã nhận 22 lời gọi công cụ từ ChatGPT trong ngày (`start_workflow` trả `approval_required` cho tới khi Linh duyệt trên máy) |
 | T13 | Lộ bí mật qua chữ trả về ChatGPT | `redact.py` che dạng token và cả khối khoá riêng trước khi trả; thân lỗi của CAO và mọi lỗi nội bộ ở lại sổ kiểm toán; CAO cũng che bản ghi bước | Đã đo. Là lớp thứ hai: ranh giới thật là hộp không có bí mật của máy |
 | T14 | Lệch phiên Codex: bản chép `auth.json` trong hộp làm mới token, bản ngoài hỏng (hoặc ngược lại) | Token còn hạn 7,9 ngày lúc chép nên PoC chưa đụng; lâu dài cần `codex login` riêng trong hộp | **Mở** |
 | T15 | Đầu vào từ Internet tới máy | Không mở cổng vào: tunnel gọi ra; `cao-server` chỉ nghe loopback trong hộp | Theo thiết kế |
@@ -275,7 +275,7 @@ lỗi cần sửa.
    đọc repo. Một lỗi trong gateway vì vậy là lỗi trên máy thật. Giảm nhẹ: tham số có kiểu và được kiểm bằng
    biểu thức chính quy, không chuỗi nào của ChatGPT đi vào shell, mọi thứ chạm tới repo đều ở trong sandbox.
 9. **Chữ của agent và của repo tới ChatGPT nguyên văn** (đã che bí mật). Một repo có thể chứa câu nhằm lái
-   ChatGPT. ChatGPT không leo quyền được qua 15 công cụ, và workflow nào cũng cần người duyệt (một lần bấm Duyệt từ tài khoản Telegram đã ghi danh của Linh, hoặc lệnh ở máy),
+   ChatGPT. ChatGPT không leo quyền được qua 17 công cụ, và workflow nào cũng cần người duyệt (một lần bấm Duyệt từ tài khoản Telegram đã ghi danh của Linh, hoặc lệnh ở máy),
    nhưng người đọc câu trả lời của ChatGPT nên biết nguồn chữ đó.
 10. **Git tin kho object của repo.** Object giả không bị kiểm băm khi đọc, nên `get_git_diff` cho thấy thứ
     repo khai; `git fetch` từ bên ngoài (bước lấy kết quả ra) thì có kiểm. Cấu hình git của repo vẫn chạy
@@ -296,6 +296,8 @@ ChatGPT chọn được model và mức suy luận cho từng vai, và hạn m�
 | Rủi ro | Chặn bằng | Trạng thái |
 |---|---|---|
 | Người soát yếu đi: ChatGPT chọn model nhỏ hoặc mức thấp cho Codex | Chỉ giá trị trong `run_options` của `gateway.json` (đừng liệt kê mức thấp cho người soát); dòng "Người soát (Codex)" trên màn duyệt | `tests/test_gateway.py`, `tests/test_options.py` |
+| ChatGPT bị lái xin nới danh sách model của người soát (`update_reviewer_options`) | Chỉ nút Telegram duyệt được; tin nêu mọi cặp và chỗ đổi; lượt duyệt dùng một lần, ghim băm của cả `gateway.json`; chỉ bốn slug trong bảng cố định, chỉ khối `run_options.reviewer` được ghi; từ chối khi có run đang chạy. Còn lại: Linh bấm nhầm, và Linh sửa tay tệp đúng lúc ghi (so lại ngay trước khi thay, khe còn rất ngắn) | `tests/test_reviewer_options.py` |
+| Hộp giả danh mục model (nó ghi được `home/.codex`) để đưa chữ ra ChatGPT, bắt gateway đọc tệp khác, hay tự bật một model | Không theo symlink, chỉ tệp thường, có trần cỡ; chỉ trả trường trong danh sách trắng, slug theo mẫu hẹp, tên hiển thị chỉ khi khớp slug; danh mục không bao giờ tự bật gì. Còn lại: hộp làm một model trong bảng trông như có hay không có trong danh mục | `tests/test_options.py`, `tests/test_reviewer_options.py` |
 | Hết hạn mức thuê bao nhanh: model lớn, mức cao, nhiều vòng | Danh sách cho phép; "cả run dài nhất khoảng N phút" trên màn duyệt và trong câu trả lời của `start_workflow`; nghỉ 120 giây sau một run không trọn vẹn | Đã có test; con số 120 giây chờ phép đo 6 ở nghiệm thu |
 | CLI im lặng với giá trị sai (đo 09/12: Claude nhận model lạ kèm cảnh báo, bỏ qua mức lạ; Codex khởi động với cả hai) | Chỉ giá trị đã qua `deploy/check_options.py` mới vào danh sách. Cầu nối không tự so banner lúc chạy: chuỗi banner đổi theo bản CLI và có khi không còn trong bản ghi (`transcript_truncated`) | Lệnh kiểm có test trên chính kết quả đo 09/12 |
 

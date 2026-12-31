@@ -13,9 +13,10 @@ Ba khoá cuối của một mục có thể vắng (mục đăng ký trước kh
 `disabled_at` có mặt là đang tắt; `updating` có mặt là một lượt đổi nhánh chưa xong, giá trị là tên thư mục trong
 retired/ giữ checkout cũ, và mục không dùng được tới khi Linh sửa.
 
-Sổ này tách khỏi gateway.json (tệp của Linh, không đoạn mã nào ghi vào); mục của Linh trùng tên thì thắng. `config` có
-đúng khuôn một workspace của gateway.json, dựng từ profile đã duyệt lúc đăng ký: sửa hay bỏ profile sau đó không đổi
-workspace đã có. ChatGPT chỉ chọn được TÊN profile; đường dẫn, lệnh và URL đều do module này hay profile đặt.
+Sổ này tách khỏi gateway.json (tệp của Linh; chỉ gateway.update_reviewer_options ghi vào đó, đúng khối reviewer); mục
+của Linh trùng tên thì thắng. `config` có đúng khuôn một workspace của gateway.json, dựng từ profile đã duyệt lúc đăng
+ký: sửa hay bỏ profile sau đó không đổi workspace đã có. ChatGPT chỉ chọn được TÊN profile; đường dẫn, lệnh và URL đều
+do module này hay profile đặt.
 
 Chữ của `RegistryError` là câu tiếng Anh cố định, đưa ra ChatGPT được: không mang đường dẫn hay đầu ra của git.
 """
