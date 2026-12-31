@@ -135,3 +135,14 @@ def test_keeps_config_variables_that_are_not_the_known_guard(repos, pushes, monk
     local_push(repos.source, repos.root, "main")
     assert {k: envs[-1][k] for k in PUSH_BLOCK} == {**PUSH_BLOCK, **change}
     assert envs[-1]["GIT_ALLOW_PROTOCOL"] == "file"
+
+
+def test_refuses_git_config_variable_that_hides_a_rewrite(repos, pushes, monkeypatch):
+    """`GIT_CONFIG` chỉ đổi tệp mà `git config` (bước xác minh) đọc; `git push` vẫn theo config thường."""
+    git(repos.source, "config", f"url.{repos.outside}.insteadOf", str(repos.origin))
+    empty = repos.root / "empty"
+    empty.write_text("")
+    monkeypatch.setenv("GIT_CONFIG", str(empty))
+    with pytest.raises(Unsafe):
+        local_push(repos.source, repos.root, "main", remote=repos.origin)
+    assert not pushes and not git(repos.outside, "for-each-ref")
