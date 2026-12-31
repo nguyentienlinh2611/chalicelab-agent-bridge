@@ -17,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from local_push import local_push
 
 from agent_bridge import finalize, gateway, hostexec, rundir, runs, telegram
 
@@ -115,7 +116,7 @@ def gate(tmp_path, monkeypatch, entry_patch):
     seed = tmp_path / "seed"
     subprocess.run(["git", "clone", "-q", str(origin), str(seed)], check=True, capture_output=True)
     base = commit(seed, {"README.md": "hello\n", "src/app.py": "print(1)\n"}, "base")
-    git(seed, "push", "-q", "origin", "main")
+    local_push(seed, tmp_path, "main")
     source = tmp_path / "source"
     subprocess.run(["git", "clone", "-q", str(origin), str(source)], check=True, capture_output=True)
     run_dir = runs.RUNS_ROOT / RUN
