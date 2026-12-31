@@ -188,6 +188,15 @@ _SLUG = re.compile(r"gpt-[0-9]{1,2}(\.[0-9]{1,2})?(-[a-z]{1,12})?")
 _WHEN = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,9})?(Z|[+-]\d\d:\d\d)")
 
 
+def once(pairs: list[tuple]) -> dict:
+    """`object_pairs_hook` của json: khoá trùng là ValueError. json giữ giá trị sau cùng, nên một model ẩn thành model
+    chọn được, và ghi lại gateway.json làm mất khoá trước mà Linh không biết."""
+    d = dict(pairs)
+    if len(d) < len(pairs):
+        raise ValueError("a key appears twice")
+    return d
+
+
 def _catalog_file(state: Path) -> tuple[bytes, float]:
     """STATE/home/.codex/models_cache.json và giờ sửa. Hộp ghi được `home`: không đi theo symlink ở `.codex` hay ở tệp,
     chỉ tệp thường, có trần cỡ. OSError hay ValueError khi không đọc được."""
@@ -222,7 +231,7 @@ def codex_catalog(state: Path) -> dict:
         return {**out, "reason": "the model catalog in the reviewer's sandbox is not a readable regular file"}
     out["file_mtime"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(mtime))
     try:
-        cache = json.loads(data)
+        cache = json.loads(data, object_pairs_hook=once)
     except (ValueError, RecursionError):
         cache = None
     listed = cache.get("models") if isinstance(cache, dict) else None

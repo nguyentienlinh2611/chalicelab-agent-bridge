@@ -303,7 +303,7 @@ Bật thêm model sau khi cài bản này (ví dụ Sol và hai Luna, Astra đã
 4. Chạy thử một run nhỏ với mỗi model mới. Có trong danh mục **không** chứng minh gói thuê bao gọi được.
 
 Bị từ chối khi: cặp không có trong danh mục lúc đó, danh mục không đọc được, `gateway.json` đã đổi từ lúc đọc
-`config_revision`, đang có run hay không hỏi được CAO. Chỉ khối `run_options.reviewer` đổi; tệp được thay nguyên tử, quyền
+`config_revision`, đang có run, không hỏi được CAO hay CAO trả danh sách run sai dạng. Chỉ khối `run_options.reviewer` đổi; tệp được thay nguyên tử, quyền
 600, thụt lề mới. Danh mục không được đọc lúc chạy run, nên nó đổi sau khi duyệt thì run vẫn dùng đúng model đã duyệt.
 
 Quay lui: xin lại danh sách `previous` trong câu trả lời (một lượt duyệt mới), hoặc khi không có run nào đang chạy:

@@ -1459,17 +1459,10 @@ def _config_bytes() -> bytes:
         return f.read()
 
 
-def _once(pairs: list[tuple]) -> dict:
-    d = dict(pairs)
-    if len(d) < len(pairs):     # json giữ khoá sau cùng: ghi lại sẽ làm mất khoá trước mà Linh không biết
-        raise ValueError("a key appears twice")
-    return d
-
-
 def _config_parts(raw: bytes) -> dict:
     """Nội dung của gateway.json, chắc chắn ghi lại được mà không mất gì; không thì Refused."""
     try:
-        cfg = json.loads(raw, object_pairs_hook=_once)
+        cfg = json.loads(raw, object_pairs_hook=options.once)
     except (ValueError, RecursionError) as e:
         raise Refused(CONFIG_FIXED.format(why="it is not valid JSON, or has a key twice"), detail=type(e).__name__) from None
     if not isinstance(cfg, dict) or not isinstance(cfg.get("run_options", {}), dict):
@@ -1587,15 +1580,20 @@ def update_reviewer_options(*, model_efforts: dict[str, list[str]], config_revis
 
 _START = threading.Lock()  # ponytail: gateway là một tiến trình; nhiều tiến trình thì khoá tệp
 BUSY_RECHECK_SECONDS = 5
+RUN_STATES = ("running", "completed", "failed", "cancelled")   # RunState của CAO 2.6.0 (bản đã ghim)
 
 
 def _busy_in_lock() -> None:
     """I1: một run CAO một lúc trên mọi workspace. Gọi TRONG `_START` và `runs.lock(PENDING)`, khi kế hoạch đã duyệt,
     trước khi tiêu lượt duyệt: mọi lần đọc ngoài khoá có thể đã cũ, mà nộp cũng nằm trong khoá này, nên hai lời gọi
     không bao giờ cùng nộp. Run host còn mở mà CAO không liệt kê (dòng sổ chưa chốt, chưa quá hạn) cũng tính là bận,
-    với cả hai chế độ."""
+    với cả hai chế độ. Danh sách sai dạng, dù chỉ một dòng, là không biết: từ chối, không coi là rảnh."""
     listed = cao.call("GET", "/workflows/runs", timeout=BUSY_RECHECK_SECONDS)
-    busy = [r["run_id"] for r in listed if isinstance(r, dict) and r.get("state") == "running"]
+    if not isinstance(listed, list) or not all(isinstance(r, dict) and isinstance(r.get("run_id"), str)
+                                               and r.get("state") in RUN_STATES for r in listed):
+        raise Refused("the orchestrator's list of runs could not be understood, so it is unknown whether a run is active; "
+                      "nothing was changed or started", detail=f"/workflows/runs: {type(listed).__name__}")
+    busy = [r["run_id"] for r in listed if r["state"] == "running"]
     if busy:
         raise Refused(f"a workflow is already running: {busy[0]}")
     still = next((e["run_id"] for e in finalize._host_rows(BOOK) if runs.book_running(e, _now())), None)

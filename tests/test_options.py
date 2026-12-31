@@ -129,6 +129,22 @@ def test_a_damaged_catalog_is_unknown(tmp_path, data):
     assert not options.codex_supports(cat, "gpt-6-astra", "low")
 
 
+@pytest.mark.parametrize("old, new", [
+    ('"visibility": "list"', '"visibility": "hide", "visibility": "list"'),
+    ('"slug": "gpt-6-astra"', '"slug": "gpt-6-nova", "slug": "gpt-6-astra"'),
+    ('"effort": "low"', '"effort": "none", "effort": "low"'),
+    ('"models": [', '"models": [], "models": [')])
+def test_a_catalog_with_a_key_twice_is_unknown(tmp_path, old, new):
+    """json giữ khoá sau cùng: một model ẩn sẽ thành model chọn được. Không đoán giá trị nào đúng, ở mọi tầng."""
+    text = json.dumps({"models": [model("gpt-6-astra")]})
+    codex_home(tmp_path, text)
+    assert options.codex_supports(options.codex_catalog(tmp_path), "gpt-6-astra", "low") and text.count(old) == 1
+    codex_home(tmp_path, text.replace(old, new))
+    cat = options.codex_catalog(tmp_path)
+    assert (cat["status"], cat["models"]) == ("unknown", {}) and "damaged" in cat["reason"]
+    assert not options.codex_supports(cat, "gpt-6-astra", "low")
+
+
 def test_a_missing_or_redirected_catalog_is_unknown(tmp_path):
     """Hộp ghi được home/.codex: symlink ở tệp hay ở thư mục, FIFO, tệp quá lớn đều không được đọc theo."""
     assert options.codex_catalog(tmp_path)["status"] == "unknown"

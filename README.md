@@ -870,7 +870,7 @@ effort makes a weaker reviewer):
 - The old form `{"models": [...], "efforts": [...]}` still works: every model with every effort, minus the pairs a model
   does not take and minus unknown names.
 - `list_reviewer_models` keeps three things apart: `in_catalog` (the CLI in the sandbox lists the model in its own cache,
-  as old as `fetched_at`; `"unknown"` when the cache is missing or damaged), `enabled_in_bridge`, and `invocation`, which is
+  as old as `fetched_at`; `"unknown"` when the cache is missing or damaged, or has a key twice), `enabled_in_bridge`, and `invocation`, which is
   always `not_verified`. **A model in the catalog is not proof that your subscription can call it**; only a real run is.
 - The catalog is never consulted when a run starts. If it changes after you approved a plan, the run still uses exactly the
   approved model and effort.
@@ -887,7 +887,7 @@ Astra already on):
 4. Start one small run with each new model: that is the first real proof that it can be called.
 
 The change is refused when a pair is not in the catalog now, when `gateway.json` changed after `config_revision` was read,
-while any run is active or the orchestrator cannot be asked, and when `gateway.json` is a symlink or has a key twice. The
+while any run is active, or the orchestrator cannot be asked or its list of runs cannot be understood, and when `gateway.json` is a symlink or has a key twice. The
 terminal cannot approve it. Only `run_options.reviewer` changes; the file is replaced atomically, with mode 600 and new
 line breaks and indentation. You can also edit the file yourself, and run `python3 deploy/check_options.py` before and after.
 

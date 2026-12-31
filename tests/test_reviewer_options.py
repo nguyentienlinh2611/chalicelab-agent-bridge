@@ -324,6 +324,43 @@ def test_an_active_run_or_an_unreachable_orchestrator_blocks(rv, monkeypatch, ho
         assert update(NEW, rev)["status"] == "updated"
 
 
+BAD_LISTS = ["SECRET-BODY", "", None, {}, {"runs": [{"run_id": "wf-1", "state": "running"}]}, ["wf-1"], [None],
+             [{"run_id": "wf-1"}], [{"state": "completed"}], [{"run_id": 7, "state": "completed"}],
+             [{"run_id": "wf-1", "state": "RUNNING"}], [{"run_id": "wf-1", "state": ["running"]}],
+             [{"run_id": "wf-0", "state": "completed"}, {"run_id": "wf-1", "state": None}]]
+
+
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("listed", BAD_LISTS, ids=repr)
+def test_a_run_list_of_the_wrong_shape_blocks(rv, listed, late):
+    """CAO trả 200 mà không đọc được là có run hay không: không phải "không có run". Trước và sau khi duyệt."""
+    rev, raw, good = approved() if late else revision(), gateway.CONFIG.read_bytes(), rv.c.runs
+    rv.c.runs = listed
+    with pytest.raises(gateway.Refused, match="list of runs") as e:
+        update(NEW, rev)
+    assert "SECRET" not in str(e.value) and gateway.CONFIG.read_bytes() == raw
+    assert not (rv.root / "gateway.json.before").exists() and len(rv.sent) == late
+    rv.c.runs = good                # lượt duyệt chưa tiêu
+    assert update(NEW, rev)["status"] == ("updated" if late else "approval_required")
+
+
+def test_finished_runs_do_not_block(rv):
+    rv.c.runs += [{"run_id": f"wf-{s}", "state": s, "finished_at": None} for s in ("completed", "failed", "cancelled")]
+    assert update(NEW, approved())["status"] == "updated"
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_hidden_model_with_a_second_visibility_cannot_be_enabled(rv, late):
+    rev, raw = approved() if late else revision(), gateway.CONFIG.read_bytes()
+    path = rv.root / "home/.codex/models_cache.json"
+    path.write_text(path.read_text().replace('"visibility": "list"', '"visibility": "hide", "visibility": "list"'))
+    out = gateway.list_reviewer_models()
+    assert out["catalog"]["status"] == "unknown" and not any(r["can_be_enabled"] for r in out["models"])
+    with pytest.raises(gateway.Refused, match="catalog is unknown"):
+        update(NEW, rev)
+    assert gateway.CONFIG.read_bytes() == raw and len(rv.sent) == late
+
+
 @pytest.mark.parametrize("fail_at", ["gateway.json.before", "gateway.json"])
 def test_a_failed_write_leaves_the_old_file_and_spends_the_approval(rv, monkeypatch, fail_at):
     rev, raw, real = approved(), gateway.CONFIG.read_bytes(), os.replace
