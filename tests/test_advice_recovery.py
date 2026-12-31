@@ -313,12 +313,21 @@ def test_nothing_runs_before_the_user_approves_and_a_changed_worktree_needs_a_ne
     assert len(b.hs.c.submitted) == sent and not b.questions()["consumed"]
 
 
-def test_the_turn_is_read_again_under_the_lock_before_the_approval_is_used(b):
+@pytest.mark.parametrize("change", ["claimed", "another-turn"])
+def test_the_turn_is_read_again_under_the_lock_before_the_approval_is_used(b, change):
     r1 = b.interrupted("advise")
     ref = b.plan(continue_run=r1, **RESUME)["plan_ref"]
     assert gateway.approve_ref(ref, via="telegram") == "approved"
     real, sent = gateway._ack_gate, len(b.hs.c.submitted)
-    b.monkeypatch.setattr(gateway, "_ack_gate", lambda *a: ((b.dir / "step-implement-2.claimed").touch(), real(*a))[1])
+    look = advisory.inspect
+
+    def meanwhile(*a):
+        if change == "claimed":
+            (b.dir / "step-implement-2.claimed").touch()
+        else:       # vẫn khôi phục được, nhưng không còn là thứ đã duyệt
+            b.monkeypatch.setattr(advisory, "inspect", lambda *x: ({**look(*x)[0], "ledger_hash": cp.digest(b"x")}, Q, TIP))
+        return real(*a)
+    b.monkeypatch.setattr(gateway, "_ack_gate", meanwhile)
     with pytest.raises(gateway.Refused, match="changed after the plan was made"):
         b.plan(continue_run=r1, **RESUME)
     assert len(b.hs.c.submitted) == sent and not list(gateway.PENDING.glob("*.json")) and len(list(gateway.BOOK.glob("*.json"))) == 1

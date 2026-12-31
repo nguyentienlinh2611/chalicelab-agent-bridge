@@ -117,7 +117,8 @@ a question), `escalated:unverified` (the reviewer approved, but the final state 
 `host` run has one more: `escalated:policy_conflict` (a criterion can only be met by something the run's delivery level
 forbids, such as a merge; the run cannot be continued, so rewrite the task and start a new one). A `host` workspace with
 `advice` on can also end in `escalated:advice_parked` (the one technical question could not be answered or continued
-safely, or an executor session could not be proven to have ended; the commits are kept, start a new run).
+safely, or an executor session could not be proven to have ended; the commits are kept, and `advice_resume` in
+`get_workflow_status` says whether the stored turn can be continued).
 
 **Longest run:** a run whose worst case (rounds times step timeout, with the check command and overheads) could
 exceed 8,400 seconds is refused, and the refusal names the most rounds that fit. CAO kills a script at 8,700
@@ -432,6 +433,12 @@ question. The reviewing agent answers it read-only from the committed code, in p
 session continues in the same worktree with the stored answer. The advice is never a verdict or an approval; the final
 review and the checks still decide. It adds 60 seconds to the longest run and needs at least 2 rounds. Tested with fakes
 only, not yet on a live CAO. Details: `docs/architecture.md`, AB-QA2A.
+
+If such a run is interrupted around its question, `advice_resume` in `get_workflow_status` says whether the stored turn
+can be continued. `start_workflow` with `continue_run` and `resume_advice` then makes a new plan for you to approve: with
+stored advice, one new executor session continues in the same worktree; without it, the reviewing agent is only asked
+again, and a second plan shows you the advice. An executor session that already started is never run again. Reinstall the
+`review_loop` workflow in CAO when you update. Details: AB-QA2B in the same file.
 
 `max_rounds` here is the default when ChatGPT does not choose, not a ceiling (the limits stay 1–5 rounds and 8,400
 seconds). An empty `check_cmd` runs no check. A check runs outside the sandbox with your rights, so the plan you

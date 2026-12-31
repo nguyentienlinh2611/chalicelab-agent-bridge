@@ -141,7 +141,7 @@ def test_a_technical_question_is_answered_and_the_same_worktree_continues(flow, 
     def while_advising():
         seen["copy"] = (host.gate.review / REPO / "half.py").read_text()
         seen["asked"] = host.questions()["requests"][0]["status"]
-        with finalize.chain_lock(RUN, 0) as got:                 # phiên hỏi đã dừng: không ai giữ chuỗi
+        with finalize.chain_lock(RUN, 5) as got:     # phiên hỏi đã dừng: không ai giữ chuỗi (cổng trả lời rồi mới nhả)
             seen["free"] = got
     r = flow({"implement-1": ASKED, "advice-1": ADVISED, "implement-2": "SECOND-REPORT"},
              {"implement-1": work("half"), "advice-1": while_advising, "implement-2": work("rest")})

@@ -1472,8 +1472,9 @@ _PICKS = ("executor_model", "executor_effort", "reviewer_model", "reviewer_effor
 
 
 def _advice_turn(rows: list[dict]) -> tuple[dict, str, str | None]:
-    """`advisory.inspect` trong khoá chuỗi, không chờ. `rows`: các dòng sổ của chuỗi, theo giờ nộp."""
-    with finalize.chain_lock(rows[0]["chain"], 0) as got:
+    """`advisory.inspect` trong khoá chuỗi. Chờ một giây: cổng trả lời trước khi quét cgroup rồi mới nhả khoá. `rows`: các
+    dòng sổ của chuỗi, theo giờ nộp."""
+    with finalize.chain_lock(rows[0]["chain"], 1) as got:
         if not got:
             raise advisory.AdviceError("busy")
         return advisory.inspect(finalize.CHAIN_LOCKS, rows)
@@ -3372,6 +3373,7 @@ _CUT_LISTS = {"commits": "danh sách commit", "uncommitted": "danh sách tệp c
 _KEPT = {finalize.KEPT_RUNNING: "phiên người làm còn chạy", finalize.KEPT_UNREADABLE: "không đọc được bảng đầu nhánh",
          finalize.KEPT_ASKED: "kịch bản yêu cầu giữ", finalize.KEPT_QUESTION: "run dừng để hỏi bạn",
          finalize.KEPT_CONTINUATION: "lượt nối tiếp kết thúc mà chưa được duyệt",
+         finalize.KEPT_ADVICE: "một câu hỏi kỹ thuật chưa được đi tiếp",
          finalize.KEPT_FIXABLE: "PR của run có thể còn phải sửa, mà lượt sửa cần đủ worktree; giữ tới khi bạn chạy "
                                 "lệnh clean"}
 GITHUB_ONLY = "không xem repo ngoài run, bảng project hay gist"
