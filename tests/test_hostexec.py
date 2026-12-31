@@ -617,6 +617,35 @@ def test_check_runs_the_approved_command_from_the_book(gate):
     assert r["timed_out"] and no_process_left(r)
 
 
+@pytest.mark.parametrize("cmd, before, after", [
+    ("true", "head", "head"),
+    ("git commit -q --allow-empty -m by-check", "head", "new"),      # chính lệnh kiểm commit thêm
+    ("git checkout -q --detach HEAD~1", "head", None),               # worktree rời đầu nhánh
+    ("git checkout -q --detach; git update-ref -d refs/heads/agent/wf-1", "head", None),       # nhánh mất
+    ("exit 3", "head", "head")])
+def test_check_reports_the_head_around_the_command(gate, cmd, before, after):
+    gate.book(checks={REPO: [cmd, 30]})
+    r = gate.ask({"v": 1, "job": "check", "run_id": RUN, "repo": REPO})
+    want = {"head": gate.head, None: None}
+    if after == "new":
+        want["new"] = git(gate.wt, "rev-parse", f"refs/heads/agent/{RUN}")
+        assert want["new"] != gate.head
+    assert (r["head_before"], r["head_after"]) == (want[before], want[after]), r["output"]
+
+
+def test_check_on_a_worktree_off_the_branch_has_no_head_before(gate):
+    git(gate.wt, "checkout", "-q", "--detach", "HEAD~1")
+    r = gate.ask({"v": 1, "job": "check", "run_id": RUN, "repo": REPO})
+    assert r["exit_code"] == 0 and r["head_before"] is None and r["head_after"] is None
+
+
+def test_check_head_is_unknown_when_git_does_not_answer(gate, monkeypatch):
+    real = rundir._git
+    monkeypatch.setattr(rundir, "_git", lambda p, *a, **k: None if a[0] == "rev-parse" else real(p, *a, **k))
+    r = gate.ask({"v": 1, "job": "check", "run_id": RUN, "repo": REPO})
+    assert r["exit_code"] == 0 and r["head_before"] is None and r["head_after"] is None
+
+
 def test_check_details(gate):
     gate.book(checks={REPO: ["pwd; printf 'x%.0s' $(seq 1 5000); echo; env | sort; sleep 60 & exit 0", 30]})
     t = time.monotonic()
