@@ -93,7 +93,7 @@ kiểm, không bao giờ thành cờ, đường dẫn hay lệnh. Chữ trả v�
 |---|---|---|
 | `claude` | lớp bọc `claude` trong hộp, khi CAO mở một bước của người làm (`propose`, `implement-N`) | Dựng lại argv từ danh sách cho phép (từ chối `--dangerously-skip-permissions`, `bypassPermissions`, `--disallowedTools`), chép tệp lời nhắc của CAO không theo symlink, dựng môi trường từ chín biến của chính cổng (không lấy biến nào của hộp) cộng các giá trị cố định (tắt tự cập nhật, tắt màn hình phụ, tắt việc nền; ở mức `branch` thêm `pushurl` chết), chạy Claude Code trong pty tại worktree của repo chính (worktree của các repo khác thêm bằng `--add-dir`, lấy từ sổ run; hộp gửi `--add-dir` thì bị từ chối), chuyển luồng byte và cỡ màn hình hai chiều. `--model` và `--effort` chỉ nhận đúng giá trị đã duyệt. Mỗi run tối đa 1 + `max_rounds` phiên (`propose`, `implement-1..N` theo input đã duyệt), mỗi bước một lần; bước lặp lại bị từ chối. Giữ khoá chuỗi; đọc lại sổ mỗi 5 giây và giết phiên khi run đã chốt hay quá hạn. Đóng kết nối là giết cả nhóm tiến trình, rồi quét cgroup tới trống |
 | `snapshot` | kịch bản, trước `review-proposal` và trước mỗi `review-N` | Ghi đầu nhánh của từng repo, xuất bản để soát của mọi repo (bản của repo ngoài run bị dời khỏi `review/`), trả bảng: repo, gốc, đầu nhánh, số tệp đổi, tên tệp chưa commit. `.diff` và `.commits` bị cắt thì kết bằng dòng `[cut]` |
-| `check` | kịch bản, sau vòng làm–soát | Chạy lệnh kiểm của một repo trong worktree của run, lấy lệnh và hạn từ sổ run (input đã duyệt), không bao giờ từ hộp; trả mã thoát và phần cuối kết quả |
+| `check` | kịch bản, sau vòng làm–soát | Chạy lệnh kiểm của một repo trong worktree của run, lấy lệnh và hạn từ sổ run (input đã duyệt), không bao giờ từ hộp; trả mã thoát, phần cuối kết quả, quá hạn hay bị dừng, và đầu nhánh ngay trước, ngay sau lệnh (`head_before`, `head_after`; `null` khi worktree không đứng ở đầu nhánh hay git không trả lời) |
 | `finish` | kịch bản, việc cuối trước khi viết tệp kết quả | Gọi `finalize.finalize`: bảng đầu nhánh, gỡ worktree rỗng (mức `merge` có commit thì giữ hết), báo những gì run đổi ngoài nhánh (repo thật, ref trên origin, cấu hình git, ghi nhớ, container), tìm hai vi phạm (PR của run đã gộp hay bật tự gộp, commit của run trên `main`), đọc PR (kèm CI) và hoạt động GitHub của từng repo, ghi sổ lệnh. Trả về hộp bảng rút gọn (như bảng gateway trả ChatGPT). Run dừng vì câu hỏi giữ worktree với lý do câu hỏi. Vẫn phục vụ sau khi dấu "đang chạy" quá hạn |
 
 Ai gọi được cổng: CAO, kịch bản và lớp bọc `claude` trong hộp. Các thành phần này không chạy dưới Landlock và được tin
@@ -186,17 +186,40 @@ input: objective, criteria (cố định cho cả run), check_cmd, max_rounds �
        VERDICT: REQUEST_CHANGES  → phát hiện chuyển cho implement-(n+1)
        không có dòng VERDICT     → dừng, "escalated:no_verdict"
        hai vòng liền không có commit mới mà vẫn REQUEST_CHANGES → dừng, "escalated:stalled"
- kịch bản tự chạy check_cmd (dưới Landlock, quyền của executor), rồi đọc lại HEAD
-       check_cmd khác 0                                  → "escalated:check_failed"
-       được duyệt nhưng HEAD khác commit reviewer đã soát → "escalated:head_moved"
+ kịch bản tự chạy check_cmd một lần (dưới Landlock, quyền của executor), rồi đọc lại HEAD
+       được duyệt nhưng check_state không cho qua (bảng dưới) → "escalated:check_failed"
+       được duyệt nhưng HEAD khác commit reviewer đã soát     → "escalated:head_moved"
+       được duyệt nhưng không đọc được đầu nhánh              → "escalated:unverified"
  kết quả: approved | escalated:max_rounds | escalated:stalled | escalated:no_verdict | escalated:check_failed
           | escalated:head_moved | escalated:step_timeout | escalated:needs_input
-          | (chỉ `host`) escalated:policy_conflict | escalated:unverified
+          | escalated:unverified | (chỉ `host`) escalated:policy_conflict
 ```
+
+### Soát trước, lệnh kiểm sau (AB-GATE)
+
+Người soát chấm thứ đang có; kết quả lệnh kiểm cuối chỉ có sau lượt soát. Lời giao nói rõ ba việc khác nhau: soát đề xuất
+(tính khả thi, chưa có code là bình thường), soát code (commit hiện tại và bằng chứng test liên quan đã có), và lệnh kiểm
+cuối của Bridge (đang `pending`). Thiếu kết quả tương lai đó tự nó không phải blocker, không ai được nói nó đã đạt, và
+APPROVE không thay được nó. Lỗi thật, test liên quan thiếu hay hỏng vẫn là REQUEST_CHANGES. Lời giao không chép lệnh kiểm.
+
+Kết quả có hai trường do kịch bản đặt, không lấy từ chữ của agent: `review_verdict` (VERDICT của lượt soát code cuối, hoặc
+`null`) và `check_state` (`box`: một chuỗi; `host`: một chuỗi cho mỗi repo). `check` vẫn là kết quả thô.
+
+| `check_state` | Khi nào | Duyệt được |
+|---|---|---|
+| `passed` | `exit_code` đúng là số nguyên 0, không quá hạn, không bị dừng, đủ mọi trường, đầu nhánh trước và sau lệnh đúng commit đã soát | có |
+| `failed`, `timeout` | mã khác 0; quá hạn | không |
+| `unknown` | thiếu trường, sai dạng, bị dừng giữa chừng, cổng hỏng, hoặc đầu nhánh khác commit đã soát (riêng trường hợp này trạng thái run là `head_moved`) | không |
+| `not_configured` | không có lệnh kiểm | có, nhưng không phải là đã kiểm |
+| `not_applicable` | không có commit mới, hoặc run dừng sớm | có khi không có commit mới, nhưng không phải là đã kiểm |
+
+`pending` chỉ có trong lời giao, không bao giờ nằm trong tệp kết quả. `box` khác `host` ở một chỗ: `box` vẫn chạy lệnh khi
+không có commit mới; lệnh hỏng thì chặn duyệt, lệnh đạt thì ghi `not_applicable`. Kịch bản mới cần `hostexec` mới: cổng bản
+cũ không trả `ended`, `head_before`, `head_after`, nên lệnh kiểm nào cũng thành `unknown` và run không được duyệt.
 
 - Chuyển bước là code: biểu thức chính quy trên dòng `VERDICT` cuối cùng và một bộ đếm. Không có mô hình
   thứ ba làm trọng tài.
-- Hai agent đồng ý chưa phải bằng chứng: phải thêm `check_cmd` trả 0, do kịch bản chạy. Và cả hai cộng lại
+- Hai agent đồng ý chưa phải bằng chứng: phải thêm `check_cmd` trả 0 trên đúng commit đã soát, do kịch bản chạy. Và cả hai cộng lại
   vẫn chưa thay người xem diff: run `poc1-r2` được duyệt với 4 tệp `.pyc` nằm trong commit.
 - Tiêu chí nằm trong input; CAO ghi input vào sổ và băm vào `plan_id`, nên không đổi được giữa chừng.
 - Chạy trong `cao-server`, không cần trình duyệt mở. Mỗi bước có hạn `step_timeout`; quá hạn thì kịch bản đóng terminal của bước và dừng với `escalated:step_timeout`.

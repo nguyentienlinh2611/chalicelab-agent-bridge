@@ -639,9 +639,11 @@ def test_check_on_a_worktree_off_the_branch_has_no_head_before(gate):
     assert r["exit_code"] == 0 and r["head_before"] is None and r["head_after"] is None
 
 
-def test_check_head_is_unknown_when_git_does_not_answer(gate, monkeypatch):
-    real = rundir._git
-    monkeypatch.setattr(rundir, "_git", lambda p, *a, **k: None if a[0] == "rev-parse" else real(p, *a, **k))
+@pytest.mark.parametrize("code", [None, 128])
+def test_check_head_is_unknown_when_git_does_not_answer(gate, monkeypatch, code):
+    real, out = rundir._git, f"{gate.head}\n{gate.head}\n".encode()
+    bad = None if code is None else subprocess.CompletedProcess([], code, out)      # None: quá hạn hay không chạy được
+    monkeypatch.setattr(rundir, "_git", lambda p, *a, **k: bad if a[0] == "rev-parse" else real(p, *a, **k))
     r = gate.ask({"v": 1, "job": "check", "run_id": RUN, "repo": REPO})
     assert r["exit_code"] == 0 and r["head_before"] is None and r["head_after"] is None
 

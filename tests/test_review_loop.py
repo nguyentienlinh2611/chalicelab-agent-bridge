@@ -1945,10 +1945,10 @@ def test_box_head_is_verified_around_the_check(wf, monkeypatch, reads, status, s
     assert (out["status"], out["check_state"]) == (status, state)
 
 
-def test_box_unreadable_head_without_a_check_is_unverified(wf, monkeypatch):
+@pytest.mark.parametrize("bad", [{"exit_code": 128}, {"exit_code": 0, "output": "fatal: x"}])
+def test_box_unreadable_head_without_a_check_is_unverified(wf, monkeypatch, bad):
     # hai lần đọc hỏng y như nhau không phải là "cùng một commit"
-    out, _ = run(wf, monkeypatch, OK2, inputs={"check_cmd": ""},
-                 box_sh=head_reads({k: {"exit_code": 128, "output": "fatal: x"} for k in (2, 3)}))
+    out, _ = run(wf, monkeypatch, OK2, inputs={"check_cmd": ""}, box_sh=head_reads({2: bad, 3: bad}))
     assert (out["status"], out["check_state"], out["head"]) == ("escalated:unverified", "not_configured", None)
 
 
@@ -1958,6 +1958,11 @@ def test_box_without_new_commits_still_checks_but_is_not_called_passed(wf, monke
     assert (out["status"], out["check_state"], out["check"]["exit_code"]) == ("approved", "not_applicable", 0)
     out, _ = run(wf, monkeypatch, OK2, commits=False, check_exit=1)
     assert (out["status"], out["check_state"]) == ("escalated:check_failed", "failed")
+
+
+def test_box_failed_check_keeps_the_status_of_a_rejected_loop(wf, monkeypatch):
+    out, _ = run(wf, monkeypatch, ["VERDICT: APPROVE", "I think it is fine."], check_exit=1)
+    assert (out["status"], out["check_state"], out["review_verdict"]) == ("escalated:no_verdict", "failed", None)
 
 
 def test_box_states_without_a_check_run(wf, monkeypatch):
