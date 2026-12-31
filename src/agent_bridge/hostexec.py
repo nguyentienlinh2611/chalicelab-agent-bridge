@@ -32,7 +32,9 @@ lấy khoá sổ. Cổng không bao giờ lấy khoá sổ khi đang giữ khoá
   đọc lại sổ sau khi giành được khoá: `finalize` ghi `finalized_at` trước rồi chờ khoá chuỗi, nên nó chờ việc đang chạy
   xong, và việc nào giành khoá sau đó thấy run đã chốt. `snapshot` giữ khoá để không xuất khi phiên người làm của bước
   trước chưa chết hẳn; `check` giữ khoá vì nó chạy trong worktree mà `finalize` có thể gỡ.
-- `finish` không giữ khoá chuỗi: `flock` gắn với tệp mở, nên `finalize` (mở tệp khoá lần nữa) sẽ chờ chính việc này.
+- `finish` không giữ khoá chuỗi khi gọi `finalize`: `flock` gắn với tệp mở, nên `finalize` (mở tệp khoá lần nữa) sẽ chờ
+  chính việc này. Run `advice` cần xác nhận bằng chứng trong khoá trước đó, nên `finish` tự ghi `finalized_at` TRƯỚC, rồi
+  giành khoá (tối đa `FINISH_WAIT`), xác nhận, nhả: ai giành khoá sau đó đều thấy run đã chốt, nên bằng chứng không cũ đi.
 - Trước khi nhả khoá chuỗi, tiến trình cổng (chỉ nó, `main()`) SIGKILL mọi tiến trình khác trong cgroup của unit mình
   tới khi trống (`_sweep_cgroup`): tiến trình tự tách nhóm sống qua killpg, và `KillMode` chỉ giết chúng sau khi khoá
   đã nhả.
@@ -85,6 +87,7 @@ HEADER_MAX = 65536
 HEADER_TIMEOUT = 30         # giây cho CẢ dòng header (một hạn, không phải mỗi recv: chống gửi nhỏ giọt) và chờ gửi trả lời
 PROMPT_MAX = 262144
 CLAIM_WAIT = 30
+FINISH_WAIT = 5             # `finish` của run `advice` chờ khoá chuỗi; cộng finalize.FINALIZE_BUDGET vẫn dưới 60 giây của hộp
 KILL_GRACE = 5
 WATCH_EVERY = 5
 EXECUTOR_STEP = re.compile(r"propose|implement-[0-9]{1,2}")
@@ -638,18 +641,26 @@ def finish_args(header: dict) -> tuple[bool | None, bool]:
 def finish(entry: dict, keep: bool | None, now: float | None = None, question: bool = False) -> dict:
     """`finalize.finalize` của run, trả bảng rút gọn như ra ChatGPT (`gateway._host_final`: không đường dẫn bản ghi
     phiên, tệp ghi nhớ chỉ còn số, khoá cấu hình chỉ còn tên đã lọc), vì trả lời này vào ~/results và tới người soát.
-    Bảng đủ nằm trong sổ cho `finish` ở máy. Gọi KHÔNG giữ khoá chuỗi (xem docstring module).
+    Bảng đủ nằm trong sổ cho `finish` ở máy. Gọi `finalize` KHÔNG giữ khoá chuỗi (xem docstring module).
 
-    Run được duyệt với `advice` có thêm `writer_settled`: sai khi một phiên chưa được chứng minh là đã dừng (hay lượt hỏi
-    còn dở). Khi đó vẫn chốt, luôn giữ worktree, và kịch bản không được coi run là `approved`."""
+    Run được duyệt với `advice` có thêm `writer_settled`: sai khi một phiên chưa được chứng minh là đã dừng, lượt hỏi còn
+    dở, bằng chứng chưa bền, hay còn ai giữ khoá chuỗi. Khi đó vẫn chốt, luôn giữ worktree, và kịch bản không được coi run
+    là `approved`. `finalized_at` được ghi trước khi xác nhận: không phiên nào bắt đầu được giữa lúc xác nhận và lúc chốt."""
+    now = time.time() if now is None else now
     settled = True
     if advisory.enabled(entry):
-        try:
-            _advice(lambda: advisory.pending(PRIVATE, entry))
-        except Refused:
-            settled, keep = False, True
-    final = gateway._host_final(finalize.finalize(gateway.BOOK, entry["run_id"], keep_worktrees=keep,
-                                                  now=time.time() if now is None else now,
+        with runs.lock(gateway.BOOK):
+            row = runs.book_read(gateway.BOOK, entry["run_id"])
+            if row is not None and row["host"].get("finalized_at") is None:
+                runs.book_update(gateway.BOOK, entry["run_id"], finalized_at=now)
+        with finalize.chain_lock(entry["chain"], FINISH_WAIT) as got:
+            try:
+                if not got:
+                    raise Refused("an executor session of this run is still running")
+                _advice(lambda: advisory.pending(PRIVATE, entry))
+            except Refused:
+                settled, keep = False, True
+    final = gateway._host_final(finalize.finalize(gateway.BOOK, entry["run_id"], keep_worktrees=keep, now=now,
                                                   result_of=gateway._result_file, question=question))
     return final | ({"writer_settled": settled} if advisory.enabled(entry) else {})
 
@@ -1041,7 +1052,9 @@ def run_claude(conn: socket.socket, header: dict, entry: dict, *, now: Callable[
         if advisory.enabled(entry):
             info["settled"] = False
             if swept and _group_gone(session.get("pid")):
-                try:                    # hỏng thì trên đĩa không có bằng chứng, và `advisory.pending` chặn mọi việc sau
+                # Hỏng thì tệp mới có thể đã nhìn thấy được mà chưa bền; `settle_error` chỉ để đọc. `advisory.pending` tự
+                # xác nhận lại trước mọi việc sau, và chặn khi không xác nhận được.
+                try:
                     proof = advisory.record_settled(PRIVATE, entry, step, attempt)
                     if owner:
                         advisory.complete(PRIVATE, entry, owner, proof)

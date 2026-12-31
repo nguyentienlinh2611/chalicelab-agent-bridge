@@ -242,6 +242,7 @@ qua, và bước không vào `log`. Lượt soát cuối trên đúng đầu nh�
 | `advise` | `complete(advice-N)` (worktree phải y nguyên), rồi `advise` | như trên; chữ khác thì từ chối |
 | `implement-(N+1)` bắt đầu | dấu bước; `consume`; `begin(implement-(N+1))` | bước không chạy lần hai; chuỗi dừng ở đó |
 | `implement-(N+1)` hết | biên nhận, rồi `complete` | thiếu biên nhận hay bước còn `started`: mọi phiên người làm sau, `snapshot` và `check` bị từ chối |
+| `finish` | `finalized_at` trong sổ run, trước; rồi mới giành khoá chuỗi và xác nhận bằng chứng | run đã chốt dở: không phiên nào bắt đầu được nữa |
 
 `implement-N` không phải một bước của checkpoint: nó xong trước khi checkpoint mở, và biên nhận là bằng chứng của nó. Vì
 vậy không cần `interrupt`, `generation` không tăng, và không có chấp thuận nào phải dựng lên. Hai chỗ của AB-QA1 được nới,
@@ -265,9 +266,19 @@ chỉ cho `AGENT_ADVICE`: `settle` nhận `generation` bằng lúc hỏi khi vâ
   `escalated:check_failed`; `finish` vẫn chốt, luôn giữ worktree và trả `writer_settled: false`, thì ra
   `escalated:unverified`. `NEEDS_INPUT` của người làm không đổi, vì nó dừng run trước mọi việc này. Run không có
   `advice` không có phép kiểm này.
+- **Nhìn thấy tệp chưa phải bằng chứng.** Fsync thư mục có thể hỏng ngay sau `os.replace`: biên nhận hay sổ `completed`
+  mới đã đọc được, nhưng mất điện thì vẫn mất. Nên mỗi lần dựa vào biên nhận hay hai sổ, cổng fsync lại, trong khoá chuỗi,
+  đúng các byte vừa kiểm (so digest) và mọi thư mục từ đó lên tới STATE. Có một lần hỏng thì từ chối với mã `not_durable`,
+  đi đúng các đường dừng ở trên. Lỗi đã qua thì lần xác nhận sau thành công và run đi tiếp trên đúng các byte đó, không ghi
+  lại gì. Riêng biên nhận của phiên nối tiếp hỏng thì checkpoint còn `started`, và run vẫn dừng dù đĩa đã khoẻ lại. Cổng
+  cũng đòi hai sổ khớp attempt và digest của biên nhận.
+- **Không ai chen được vào giữa lần xác nhận cuối và lúc chốt.** `finish` ghi `finalized_at` trước khi giành khoá chuỗi
+  (tối đa 5 giây) và xác nhận. Phiên đang chờ khoá đọc lại sổ run sau khi giành được, nên bị từ chối. Không giành được khoá
+  thì `writer_settled: false`.
 - **Người soát chỉ thấy commit.** Phần chưa commit không tới được bản để soát, nên worktree dở thì không hỏi.
 
-Giới hạn: cổng không biết lời khuyên có thật do Codex viết không, phần đó tin kịch bản trong hộp như mọi việc khác.
+Giới hạn: fsync lại thành công là mức chứng minh mà kernel và hệ tệp cho; đĩa nói dối về việc đã ghi thì không thấy được.
+Cổng không biết lời khuyên có thật do Codex viết không, phần đó tin kịch bản trong hộp như mọi việc khác.
 Người làm `host` cùng UID nên sửa được sổ và biên nhận, và rời được cgroup (`threat-model.md`). Triển khai phải cài kịch
 bản, `hostexec` và gateway cùng lúc.
 

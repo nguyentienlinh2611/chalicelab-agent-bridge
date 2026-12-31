@@ -9,6 +9,9 @@ Thứ tự ghi, với lượt hỏi ở `implement-N` (mọi thứ dưới PRIVA
    Không chứng minh được (kể cả khi việc quét bị bỏ qua) thì không có biên nhận, và mọi bước sau từ chối. Luật này áp
    cho mọi phiên của run (`pending`): thiếu biên nhận hay lượt hỏi còn dở thì cổng cũng từ chối `snapshot` và `check`, và
    `finish` báo `writer_settled: false`, nên không lượt soát cuối hay kết quả `approved` nào đứng trên phiên đó;
+   Nhìn thấy một tệp chưa phải bằng chứng: `cp._replace` hỏng ở fsync thư mục thì tệp mới đã nằm đó mà mất điện vẫn có
+   thể mất. Mỗi việc của cổng là một tiến trình, nên không ai nhớ lần hỏng đó: mỗi lần đọc biên nhận hay hai sổ làm bằng
+   chứng, `_durable` fsync lại đúng các byte vừa kiểm và đường tới chúng; hỏng thì từ chối (`not_durable`);
 2. `ask`: worktree sạch → `qr.create`, `qr.ask` → `cp.create` với đúng hai bước [`advice-N` đọc, `implement-(N+1)` ghi], gốc
    là vân tay vừa hỏi → `qr.settle` → `cp.begin(advice-N)`;
 3. `advise`: `cp.complete(advice-N)` (worktree phải y nguyên) → `qr.advise`; trả lại bản đọc từ đĩa;
@@ -78,7 +81,36 @@ def _snapshot(entry: dict) -> dict:
     return cp._snapshot({"repos": {n: f"{host['run_dir']}/{n}" for n in host["repos"]}})
 
 
-# --- biên nhận: phiên đã kết thúc thật ------------------------------------------------------------------------------
+# --- bằng chứng: bền thật, và là của phiên đã kết thúc thật ----------------------------------------------------------
+
+def _durable(priv: Path, where: Path, name: str, proof: str) -> None:
+    """Chỉ trả về khi tệp `where`/`name` vẫn đúng digest `proof` vừa kiểm và mọi fsync đều thành công: tệp, thư mục của
+    nó, rồi từng thư mục cha tới STATE (`priv` là STATE/run/hostexec; cổng tạo chúng mà không fsync). Không ghi lại gì.
+    Người gọi giữ khoá chuỗi."""
+    try:
+        d = os.open(where, cp._DIR | os.O_RDONLY)
+        try:
+            with open(cp._open(name, os.O_RDONLY | os.O_NONBLOCK, d), "rb") as f:
+                cp._plain(f.fileno())
+                if cp.digest(f.read(cp.LEDGER_MAX + 1)) != proof:
+                    raise AdviceError("not_durable")
+                os.fsync(f.fileno())
+            os.fsync(d)
+        finally:
+            os.close(d)
+        top = Path(priv).parents[1]
+        for p in where.parents:
+            d = os.open(p, cp._DIR | os.O_RDONLY)
+            try:
+                os.fsync(d)
+            finally:
+                os.close(d)
+            if p == top:
+                return
+    except (OSError, cp.CheckpointError):
+        pass
+    raise AdviceError("not_durable")
+
 
 def record_settled(priv: Path, entry: dict, step: str, attempt_id: str) -> str:
     """Ghi biên nhận của một phiên người làm; trả digest của nó. Người gọi (cổng) chỉ gọi khi đã chứng minh được nhóm
@@ -94,7 +126,7 @@ def record_settled(priv: Path, entry: dict, step: str, attempt_id: str) -> str:
 
 
 def _settled(priv: Path, entry: dict, step: str) -> tuple[dict, str]:
-    """(biên nhận, digest) của phiên `step`; thiếu, hỏng hay của run khác thì từ chối."""
+    """(biên nhận, digest) của phiên `step`, đã xác nhận là bền; thiếu, hỏng hay của run khác thì từ chối."""
     try:
         d = os.open(_root(priv, entry), cp._DIR | os.O_RDONLY)
         try:
@@ -110,6 +142,7 @@ def _settled(priv: Path, entry: dict, step: str) -> tuple[dict, str]:
     if not cp._shape(doc, _RECEIPT) or cp._dump(doc) != raw or (doc["chain"], doc["run_id"], doc["step"]) != (
             entry["chain"], entry["run_id"], step):
         raise AdviceError("not_settled")
+    _durable(priv, _root(priv, entry), f"settled-{step}.json", cp.digest(raw))
     return doc, cp.digest(raw)
 
 
@@ -243,9 +276,22 @@ def _all_settled(priv: Path, entry: dict) -> None:
         _settled(priv, entry, m[1])
 
 
+def _bound(priv: Path, entry: dict, r: dict, doc: dict) -> None:
+    """Hai sổ nói về đúng các phiên có biên nhận: câu hỏi `settled` bằng biên nhận của phiên đã hỏi, và bước nối tiếp
+    `completed` bằng biên nhận của chính nó (attempt và digest)."""
+    says = {r["origin"]["step"]: r["settled"] and (r["settled"]["attempt_id"], r["settled"]["digest"])}
+    says |= {a["step"]: (a["attempt_id"], a["output_hash"]) for a in doc["attempts"]
+             if a["status"] == "completed" and _STEP.fullmatch(a["step"])}
+    for step, said in says.items():
+        receipt, proof = _settled(priv, entry, step)
+        if said != (receipt["attempt_id"], proof):
+            raise AdviceError("not_settled")
+
+
 def pending(priv: Path, entry: dict, step: str = "") -> dict | None:
-    """Chỉ đọc; cổng gọi trong khoá chuỗi trước mỗi phiên người làm (trước khi đặt dấu bước), `snapshot` và `check`, và
-    trước `finish`. Từ chối khi một phiên trước chưa được chứng minh là đã dừng. None: chuỗi không có lượt hỏi nào còn dở.
+    """Không đổi nội dung nào, chỉ fsync lại thứ nó dựa vào (`_durable`). Cổng gọi trong khoá chuỗi trước mỗi phiên người
+    làm (trước khi đặt dấu bước), `snapshot` và `check`, và ở `finish`. Từ chối khi một phiên trước chưa được chứng minh
+    là đã dừng, hay bằng chứng chưa được xác nhận là bền. None: chuỗi không có lượt hỏi nào còn dở.
     Có thì phiên `step` phải đúng là `implement-(N+1)` của cùng run và đã có câu trả lời; mọi phiên và mọi việc khác
     (`step` rỗng) bị từ chối."""
     _all_settled(priv, entry)
@@ -253,20 +299,24 @@ def pending(priv: Path, entry: dict, step: str = "") -> dict | None:
     if not os.path.lexists(root / chain):
         return None
     try:
-        requests = qr.load(root, chain).doc["requests"]
+        book = qr.load(root, chain)
     except qr.QuestionError:
         raise AdviceError("unreadable") from None
+    _durable(priv, root / chain, qr._FILE, book.ledger_hash)
+    requests = book.doc["requests"]
     r = requests[0] if requests else None
     if r is None or r["kind"] != "AGENT_ADVICE":    # chưa hỏi được, hay thuộc chủ sở hữu: đường needs_input lo
         return None
-    doc = cp.load(root, chain).doc
+    point = cp.load(root, chain)
+    _durable(priv, root / chain, cp._LEDGER, point.ledger_hash)
+    doc = point.doc
     done = {a["step"] for a in doc["attempts"] if a["status"] == "completed"}
     left = [s["id"] for s in doc["steps"] if s["id"] not in done]
-    if not left:
-        return None
-    if left != [step] or r["origin"]["run_id"] != entry["run_id"] or r["status"] != "resolved" or r["consumed"]:
+    if left and (left != [step] or r["origin"]["run_id"] != entry["run_id"] or r["status"] != "resolved" or r["consumed"]):
         raise AdviceError("advice_open")
-    return r
+    if enabled(entry):                  # run nối tiếp không có biên nhận của run đầu trong tay
+        _bound(priv, entry, r, doc)
+    return r if left else None
 
 
 def resume(priv: Path, entry: dict, step: str, r: dict, attempt_id: str) -> cp.Owner:

@@ -1,7 +1,9 @@
 """Một lượt hỏi kỹ thuật trong luồng `host` (AB-QA2A): kịch bản `review_loop` thật nói với cổng `hostexec.serve` thật qua
 socket unix, trên repo git tạm; mỗi bước của người làm là một phiên thật của việc `claude` (pty, nhóm tiến trình, khoá
 chuỗi, quét cgroup). Giả: `step` của CAO, chữ của hai agent, chương trình `claude` (một tệp sh) và cây cgroup."""
+import errno
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -477,6 +479,242 @@ def test_a_crash_at_any_write_is_finished_by_the_same_call(asked, monkeypatch, a
         at["left"] = n + 1                                       # đúng n lần ghi: lần thứ n + 1 không tới
         assert call() == results[0] and all(r == results[0] for r in results)
     assert [a["step"] for a in asked.steps()["attempts"]] == ["advice-1"] and len(asked.questions()["requests"]) == 1
+
+
+# --- fsync thư mục hỏng ngay SAU os.replace: tệp mới đã nhìn thấy được, nhưng chưa chắc bền (AB-QA2A-R1) -----------------
+
+def lose_dir_sync(monkeypatch, step: str, what: str, times: int | None = None) -> SimpleNamespace:
+    """`os.replace` thật đặt xong biên nhận (`receipt`) hay sổ checkpoint `completed` (`ledger`) của phiên `step`, rồi mọi
+    `os.fsync` của đúng thư mục đó trả EIO: mãi mãi, hay `times` lần đầu. `raw`: byte vừa thành nhìn thấy được; `old`: byte
+    trước đó, thứ có thể trở lại sau khi mất điện; `path`: tệp; `heal()`: hết lỗi."""
+    replace, fsync = os.replace, os.fsync
+    fault = SimpleNamespace(dir=None, left=times, hits=0, raw=None, old=None, path=None)
+    fault.heal = lambda: setattr(fault, "dir", None)
+    target = f"settled-{step}.json" if what == "receipt" else "ledger.json"
+
+    def done(raw: bytes) -> bool:
+        return what == "receipt" or any((a["step"], a["status"]) == (step, "completed") for a in json.loads(raw)["attempts"])
+
+    def replacing(src, dst, **kw):
+        if dst != target or fault.raw is not None:
+            return replace(src, dst, **kw)
+        d = Path(os.readlink(f"/proc/self/fd/{kw['dst_dir_fd']}"))
+        old = (d / dst).read_bytes() if (d / dst).exists() else None
+        replace(src, dst, **kw)
+        if done(raw := (d / dst).read_bytes()):
+            fault.path, fault.raw, fault.old = d / dst, raw, old
+            fault.dir = (d.stat().st_dev, d.stat().st_ino)
+
+    def syncing(fd):
+        st = os.fstat(fd)
+        if fault.dir == (st.st_dev, st.st_ino) and fault.left != 0:
+            fault.hits += 1
+            fault.left = None if fault.left is None else fault.left - 1
+            raise OSError(errno.EIO, "Input/output error")
+        return fsync(fd)
+    monkeypatch.setattr(os, "replace", replacing)
+    monkeypatch.setattr(os, "fsync", syncing)
+    return fault
+
+
+def sessions(host) -> int:
+    return len((host.gate.tmp / "pwd").read_text().split())
+
+
+SAYS = {"implement-1": ASKED, "advice-1": ADVISED}
+DOES = {"implement-1": work("half"), "implement-2": work("rest")}
+
+
+@pytest.mark.parametrize("step, what, ids, last", [
+    ("propose", "receipt", ["propose"], "agent work"),
+    ("implement-1", "receipt", ["propose", "review-proposal", "implement-1"], "half"),
+    ("implement-2", "receipt", ["propose", "review-proposal", "implement-1", "advice-1", "implement-2"], "rest"),
+    ("implement-2", "ledger", ["propose", "review-proposal", "implement-1", "advice-1", "implement-2"], "rest")])
+def test_a_visible_file_that_never_became_durable_is_not_proof(flow, host, monkeypatch, step, what, ids, last):
+    """Người soát sẽ APPROVE và lệnh kiểm sẽ qua; tệp mới nằm trên đĩa và đúng từng byte, chỉ fsync thư mục là hỏng mãi."""
+    fault = lose_dir_sync(monkeypatch, step, what)
+    r = flow(SAYS, DOES)
+    assert fault.path.read_bytes() == fault.raw and fault.hits >= 2             # lần ghi, rồi ít nhất một lần cổng hỏi lại
+    if what == "ledger":
+        assert [a["status"] for a in host.steps()["attempts"]] == ["completed", "completed"]
+        assert (host.chain / "settled-implement-2.json").exists()
+    assert r.ids == ids                                                         # không lượt soát code nào sau đó
+    unproven_run(r, host, "not_durable")
+    assert git(host.gate.wt, "log", "-1", "--format=%s") == last                # commit đã làm còn nguyên
+    ran = sessions(host)
+    assert ran == len([s for s in ids if s == "propose" or s.startswith("implement")])
+    for s in ("propose", "implement-1", "implement-2"):                         # không phiên nào chạy lại hay chạy tiếp
+        assert not host.session(s, work("again"))["ok"]
+    assert sessions(host) == ran
+
+
+@pytest.mark.parametrize("step, what", [("propose", "receipt"), ("implement-1", "receipt"), ("implement-2", "ledger")])
+def test_a_failure_that_passes_continues_only_after_the_same_bytes_are_synced(flow, host, monkeypatch, step, what):
+    fault = lose_dir_sync(monkeypatch, step, what, times=1)
+    r = flow(SAYS, DOES)
+    assert fault.hits == 1 and r.out["status"] == "approved" and sessions(host) == 3
+    assert fault.path.read_bytes() == fault.raw                                 # chỉ fsync lại, không ghi lại
+    assert [x["settled"] for x in host.gate.log_lines() if x["job"] == "claude"].count(False) == 1
+
+
+def test_a_continuation_whose_receipt_failed_stays_parked_even_after_the_disk_recovers(flow, host, monkeypatch):
+    """Biên nhận về sau thành bền, nhưng checkpoint chưa bao giờ ghi `completed`: không ai ghi bù."""
+    lose_dir_sync(monkeypatch, "implement-2", "receipt", times=1)
+    r = flow(SAYS, DOES)
+    unproven_run(r, host, "advice_open")
+    assert [a["status"] for a in host.steps()["attempts"]] == ["completed", "started"]
+
+
+@pytest.mark.parametrize("when, status", [("check", "escalated:check_failed"), ("finish", "escalated:unverified")])
+def test_durability_is_confirmed_again_after_the_final_review(flow, host, monkeypatch, when, status):
+    """Lần ghi hỏng ở lúc trước đó không để lại gì trong bộ nhớ: từng việc tự xác nhận, kể cả hai việc cuối."""
+    fault = lose_dir_sync(monkeypatch, "implement-2", "ledger", times=1)
+
+    def again():
+        st = fault.path.parent.stat()
+        fault.dir, fault.left = (st.st_dev, st.st_ino), None
+    does = dict(DOES)
+    if when == "check":
+        does["review-2"] = again
+    else:
+        real = hostexec.check
+        monkeypatch.setattr(hostexec, "check", lambda *a: (real(*a), again())[0])
+    r = flow(SAYS, does)
+    assert (r.out["review_verdict"], r.out["status"], r.out["kept_worktrees"]) == ("APPROVE", status, True)
+    assert r.out["check_state"] == {REPO: "unknown" if when == "check" else "passed"}
+
+
+def test_an_owner_question_still_wins_over_a_receipt_that_is_not_durable(flow, host, monkeypatch):
+    lose_dir_sync(monkeypatch, "implement-1", "receipt")
+    r = flow({"implement-1": "NEEDS_INPUT: Which name?"}, DOES)
+    assert (r.out["status"], r.out["question"]) == ("escalated:needs_input", "Which name?") and r.ids[-1] == "implement-1"
+
+
+def test_without_advice_the_gate_confirms_nothing_and_finish_is_as_before(flow, monkeypatch):
+    asked, seen = [], []
+    real = finalize.finalize
+    monkeypatch.setattr(advisory, "_durable", lambda *a: asked.append(a), raising=False)
+    monkeypatch.setattr(finalize, "finalize", lambda book, run, **kw: (
+        seen.append(runs.book_read(book, run)["host"].get("finalized_at")), real(book, run, **kw))[1])
+    assert flow({}, {"implement-1": work("half")}, advice="").out["status"] == "approved"
+    assert asked == [] and seen == [None]
+
+
+@pytest.fixture
+def finished(asked):
+    """Cả lượt hỏi đã xong: `implement-2` đã chạy, có biên nhận, sổ checkpoint `completed`."""
+    assert asked.job("ask", question=Q)["ok"] and asked.job("advise", text=TIP)["ok"]
+    assert asked.session("implement-2", work("rest"))["ok"] and asked.job("snapshot")["ok"]
+    return asked
+
+
+REFUSED = "the advice turn was refused"
+
+
+def test_replay_after_a_failure_is_refused_until_the_sync_works_and_never_runs_again(asked, monkeypatch):
+    asked.gate.book(inputs={"advice": "true", "max_rounds": 3})
+    assert asked.job("ask", question=Q)["ok"] and asked.job("advise", text=TIP)["ok"]
+    fault = lose_dir_sync(monkeypatch, "implement-2", "ledger")
+    assert asked.session("implement-2", work("rest"))["ok"]
+    for _ in range(2):
+        for job, kw in (("snapshot", {}), ("check", {"repo": REPO})):
+            assert asked.job(job, **kw)["error"] == f"{REFUSED} (not_durable)"
+        assert asked.session("implement-3", work("more"))["error"] == f"{REFUSED} (not_durable)"
+    assert not (asked.chain / "step-implement-3.claimed").exists()              # bị từ chối trước khi tiêu bước
+    # mất điện lúc chưa bền: sổ cũ trở lại, nên bước vẫn dở; phiên đã chạy không bao giờ chạy lại
+    fault.heal()
+    fault.path.write_bytes(fault.old)
+    assert asked.job("snapshot")["error"] == f"{REFUSED} (advice_open)"
+    assert not asked.session("implement-2", work("again"))["ok"]
+    # không mất điện, đĩa khoẻ lại: đúng các byte đó được xác nhận, và phiên sau mới được mở
+    fault.path.write_bytes(fault.raw)
+    assert asked.job("snapshot")["ok"] and asked.job("check", repo=REPO)["ok"]
+    assert asked.session("implement-2", work("again"))["error"] == "this step already had an executor session"
+    assert sessions(asked) == 2 and fault.path.read_bytes() == fault.raw
+    assert asked.session("implement-3", work("more"))["ok"]
+
+
+@pytest.mark.parametrize("where", ["settled-implement-1.json", "settled-implement-2.json", f"{RUN}/questions.json",
+                                   f"{RUN}/ledger.json", RUN, ".", "..", "../..", "../../.."])
+def test_every_file_and_every_directory_up_to_the_state_must_sync(finished, monkeypatch, where):
+    """Tệp mới chỉ tới được sau khi mất điện nếu mọi thư mục mới tạo trên đường tới nó cũng bền."""
+    st = (finished.chain / where).resolve().stat()
+    real, broken = os.fsync, [True]
+
+    def syncing(fd):
+        now = os.fstat(fd)
+        if broken[0] and (now.st_dev, now.st_ino) == (st.st_dev, st.st_ino):
+            raise OSError(errno.EIO, "Input/output error")
+        return real(fd)
+    monkeypatch.setattr(os, "fsync", syncing)
+    assert finished.job("snapshot")["error"] == f"{REFUSED} (not_durable)"
+    assert finished.job("check", repo=REPO)["error"] == f"{REFUSED} (not_durable)"
+    if where.startswith(RUN):                                                   # run nối tiếp đọc cùng hai sổ đó
+        with pytest.raises(advisory.AdviceError, match="not_durable"):
+            advisory.pending(hostexec.PRIVATE, finished.entry() | {"run_id": "wf-2"}, "implement-1")
+    broken[0] = False
+    assert finished.job("snapshot")["ok"]
+
+
+@pytest.mark.parametrize("step", ["implement-1", "implement-2"])
+def test_a_receipt_of_another_attempt_is_not_the_one_in_the_ledgers(finished, step):
+    f = finished.chain / f"settled-{step}.json"
+    f.write_bytes(cp._dump(json.loads(f.read_bytes()) | {"attempt_id": f"{step}-ffffffffffffffff"}))
+    assert finished.job("snapshot")["error"] == f"{REFUSED} (not_settled)"
+
+
+@pytest.mark.parametrize("name", ["questions.json", "ledger.json", "settled-implement-2.json"])
+def test_only_the_exact_bytes_that_were_checked_are_confirmed(finished, monkeypatch, name):
+    """Tệp đổi giữa lúc kiểm và lúc fsync: digest khác, nên không phải bằng chứng đã kiểm."""
+    real = advisory._durable
+
+    def swapped(priv, where, file, proof):
+        if file == name:
+            (where / file).write_bytes((where / file).read_bytes() + b" ")
+        real(priv, where, file, proof)
+    monkeypatch.setattr(advisory, "_durable", swapped)
+    assert finished.job("snapshot")["error"] == f"{REFUSED} (not_durable)"
+
+
+def test_no_writer_can_start_between_the_last_proof_and_the_closing_table(flow, host, monkeypatch):
+    """Phiên đã qua lần kiểm quyền đầu và đang chờ khoá chuỗi thì giành được khoá đúng lúc `finish` vừa xác nhận xong và
+    nhả khoá, trước `finalize`: nó phải bị từ chối, và không ghi gì."""
+    at_lock, gap, late, armed = threading.Event(), threading.Event(), [], []
+    lock, finish, final = finalize.chain_lock, hostexec.finish, finalize.finalize
+
+    def queued(chain, wait):
+        if armed and wait == hostexec.CLAIM_WAIT:
+            at_lock.set()
+            assert gap.wait(20)
+        return lock(chain, wait)
+
+    def finishing(*a):
+        armed.append(1)
+        t = threading.Thread(target=lambda: late.append(host.session("implement-2", "echo late > late.txt")), daemon=True)
+        t.start()
+        assert at_lock.wait(20)
+        late.append(t)
+        return finish(*a)
+
+    def closing(*a, **kw):
+        gap.set()
+        late[0].join(20)
+        return final(*a, **kw)
+    monkeypatch.setattr(finalize, "chain_lock", queued)
+    monkeypatch.setattr(hostexec, "finish", finishing)
+    monkeypatch.setattr(finalize, "finalize", closing)
+    r = flow({}, {"implement-1": work("half")})
+    assert late[1] == {"ok": False, "error": "run is not running"}
+    assert not (host.gate.wt / "late.txt").exists() and not (host.chain / "step-implement-2.claimed").exists()
+    assert r.out["status"] == "approved" and sessions(host) == 2
+
+
+def test_finish_proves_nothing_while_someone_holds_the_chain(finished, monkeypatch):
+    monkeypatch.setattr(hostexec, "FINISH_WAIT", 0.2, raising=False)
+    monkeypatch.setattr(finalize, "FINALIZE_WAIT", 0.2)
+    with finalize.chain_lock(RUN, 0) as got:
+        r = finished.job("finish", keep=False)
+    assert got and r["ok"] and r["writer_settled"] is False and r["kept_worktrees"] is True
 
 
 # --- sổ QA1: chỉ lời khuyên kỹ thuật trong cùng run được nới --------------------------------------------------------
