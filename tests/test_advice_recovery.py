@@ -504,6 +504,75 @@ def test_a_writer_that_was_not_proven_to_stop_is_not_reviewed_or_continued(b):
     b.refused(r2, "writer_claimed")
 
 
+def lose(b, what: str) -> None:
+    """Bằng chứng đã ghim mất sau khi kế hoạch được duyệt."""
+    if what == "chain-folder":
+        shutil.rmtree(b.dir)
+        return
+    shutil.rmtree(b.dir / b.chain)
+    if what == "empty-ledger":          # sổ hợp lệ, đúng kế hoạch, nhưng chưa ai hỏi gì
+        qr.create(b.dir, b.chain, mode="host", advice_roles=[advisory.REVIEWER],
+                  plan_digest=advisory.plan_digest(runs.book_read(gateway.BOOK, b.chain)))
+
+
+@pytest.mark.parametrize("what", ["both-ledgers", "chain-folder", "empty-ledger"])
+def test_a_recovery_whose_evidence_is_gone_opens_no_session(b, what):
+    """Mất hai sổ không phải là "chưa từng hỏi": không phiên, không dấu bước, không soát, không kiểm."""
+    r2 = b.go(continue_run=b.interrupted("advise"), **RESUME)
+    ran, head = b.ran(), sh(b.wt, "rev-parse", "HEAD")
+    assert b.job("recover", r2)["advice"] == TIP
+    lose(b, what)
+    for step in ("implement-2", "implement-1", "propose"):
+        assert b.session(r2, step, work("rest")).endswith("(evidence_lost)")
+    assert not (b.dir / "step-implement-2.claimed").exists()
+    for job in ("snapshot", "check"):
+        assert b.job(job, r2)["error"].endswith("(evidence_lost)")
+    assert b.ran() == ran and sh(b.wt, "rev-parse", "HEAD") == head
+
+
+@pytest.mark.parametrize("when", ["before-the-writer", "during-the-writer"])
+def test_a_recovery_that_loses_its_evidence_is_never_approved_and_keeps_its_worktree(b, wf, when):  # noqa: F811
+    r2 = b.go(continue_run=b.interrupted("advise"), **RESUME)
+    ran, real, does = b.ran(), wf.gate, work("rest")
+
+    def gate(job, *a, **kw):
+        reply = real(job, *a, **kw)
+        if job == "recover":
+            lose(b, "both-ledgers")
+        return reply
+    wrote = when == "during-the-writer"
+    if wrote:
+        r = b.play(r2, does={"implement-2": does + f"\nrm -rf {b.dir / b.chain}"})
+        assert r.out["status"] == "escalated:advice_parked" and r.ids == ["implement-2"] and "check" not in r.jobs
+    else:                               # cổng không cho mở phiên: bước hỏng, và run hỏng theo
+        b.monkeypatch.setattr(wf, "gate", gate)
+        with pytest.raises(wf.ShimHTTPError, match="evidence_lost"):
+            b.play(r2, does={"implement-2": does})
+        cao_state(b.hs, r2, "failed")
+        b.hs.clock.now += 1
+    b.refused(r2, "evidence_lost")
+    assert b.ran() == ran + wrote and sh(b.wt, "log", "-1", "--format=%s") == ("rest" if wrote else "half")
+    assert runs.book_read(gateway.BOOK, r2)["host"]["final"]["kept_worktrees"] is True
+
+
+def test_a_finished_recovery_is_not_run_again_when_only_its_claim_is_gone(b):
+    """Hai sổ nói người làm đã xong mà dấu bước mất: không mở lại. Bước sau của run vẫn được."""
+    r2 = b.go(continue_run=b.interrupted("advise"), **RESUME)
+    assert b.session(r2, "implement-2", work("rest")) is None
+    ran = b.ran()
+    assert b.job("snapshot", r2)["ok"]
+    (b.dir / "step-implement-2.claimed").unlink()
+    assert b.session(r2, "implement-2", work("again")).endswith("(stale)")
+    assert b.ran() == ran and not (b.dir / "step-implement-2.claimed").exists()
+    f = gateway.BOOK / f"{r2}.json"                              # người làm đã xong không phải attempt được duyệt
+    row = json.loads(f.read_text())
+    pin = json.loads(row["inputs"]["advice_resume"])
+    pin["linked"]["attempt_id"] = "implement-2-ffffffffffffffff"
+    row["inputs"]["advice_resume"] = json.dumps(pin)
+    f.write_text(json.dumps(row))
+    assert b.job("snapshot", r2)["error"].endswith("(stale)")
+
+
 # --- mọi đường cũ ---------------------------------------------------------------------------------------------------
 
 def test_an_owner_question_still_needs_the_owners_answer(b):

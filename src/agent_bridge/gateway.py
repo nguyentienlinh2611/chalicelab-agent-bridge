@@ -190,6 +190,7 @@ ADVICE_WHY = {
     "not_closed": "a run of this work is not closed on the server yet; start_workflow closes a run that has stopped",
     "not_enabled": "the first run of this work was not allowed to ask a technical question",
     "no_question": "no technical question to the reviewing agent was stored",
+    "evidence_lost": "a stored question was approved for a continuation, but its records are no longer on the server",
     "writer_claimed": "the executor session that continues from the advice was already claimed, so work may have been done "
                       "there and it is never run again",
     "other_continuation": "another continuation already worked in this worktree",

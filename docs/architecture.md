@@ -325,12 +325,19 @@ người soát cũ đã chết; nó chỉ đọc, và câu trả lời muộn c�
 lại được và `implement-(N+1)` có nhiều nhất một phiên trên cả chuỗi. Run khôi phục chết trước dấu đó thì khôi phục lại
 được, bằng kế hoạch và attempt mới; chết sau đó thì không.
 
+**Mất bằng chứng sau khi duyệt.** Run khôi phục có bản ghim, nên lượt hỏi chắc chắn đã có. Thư mục hai sổ mất, hay sổ không
+còn lượt hỏi đó, thì cổng từ chối mọi phiên, `snapshot` và `check` (`evidence_lost`) và không đặt dấu bước. Mất trước người
+làm: bước đó bị từ chối và run hỏng, như mọi lần cổng không cho mở phiên. Mất khi người làm đang chạy: run dừng ở
+`escalated:advice_parked`, không soát, không kiểm. Cả hai lần worktree và commit đều được giữ. Run không có bản ghim (run đầu của
+chuỗi) thì không phân biệt được mất cả hai sổ với chưa từng hỏi: chỗ đó giữ nguyên như AB-QA2A.
+
 **Từ chối, giữ nguyên worktree, commit và hai sổ** (`reason`):
 
 | Mã | Nghĩa |
 | --- | --- |
 | `not_closed`, `busy`, `superseded` | run chưa chốt; chuỗi đang bị giữ; đã có run sau trong chuỗi |
 | `not_enabled`, `no_question`, `other_continuation` | không có lượt hỏi, hay một lượt nối tiếp thường đã làm việc ở đây |
+| `evidence_lost` | đã có run khôi phục được duyệt cho lượt hỏi này, mà sổ của nó không còn |
 | `writer_claimed` | `implement-(N+1)` đã có dấu bước, hay lời khuyên đã được nhận: có thể đã có tác dụng phụ |
 | `question_incomplete`, `advice_incomplete` | cổng chết giữa hai sổ; ở `advise` thì chữ trả lời đã mất |
 | `not_settled`, `not_durable` | thiếu biên nhận phiên người làm; không fsync lại được |

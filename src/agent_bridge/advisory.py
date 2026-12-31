@@ -338,12 +338,16 @@ def _bound(priv: Path, entry: dict, r: dict, doc: dict) -> None:
 def pending(priv: Path, entry: dict, step: str = "") -> dict | None:
     """Không đổi nội dung nào, chỉ fsync lại thứ nó dựa vào (`_durable`). Cổng gọi trong khoá chuỗi trước mỗi phiên người
     làm (trước khi đặt dấu bước), `snapshot` và `check`, và ở `finish`. Từ chối khi một phiên trước chưa được chứng minh
-    là đã dừng, hay bằng chứng chưa được xác nhận là bền. None: chuỗi không có lượt hỏi nào còn dở.
+    là đã dừng, hay bằng chứng chưa được xác nhận là bền. None: chuỗi không có lượt hỏi nào còn dở. Run có bản ghim khôi phục
+    thì lượt hỏi chắc chắn đã có: không còn thấy nó là mất bằng chứng (`evidence_lost`), không phải là "chưa từng hỏi", và
+    None chỉ khi hai sổ nói đúng attempt `linked` đã duyệt đã làm xong (khi đó chính bước ấy cũng không mở lại).
     Có thì phiên `step` phải đúng là `implement-(N+1)` của cùng run và đã có câu trả lời; mọi phiên và mọi việc khác
     (`step` rỗng) bị từ chối."""
     _all_settled(priv, entry)
-    root, chain = _root(priv, entry), entry["chain"]
+    root, chain, pin = _root(priv, entry), entry["chain"], _pin(entry)
     if not os.path.lexists(root / chain):
+        if pin:
+            raise AdviceError("evidence_lost")
         return None
     try:
         book = qr.load(root, chain)
@@ -353,12 +357,14 @@ def pending(priv: Path, entry: dict, step: str = "") -> dict | None:
     requests = book.doc["requests"]
     r = requests[0] if requests else None
     if r is None or r["kind"] != "AGENT_ADVICE":    # chưa hỏi được, hay thuộc chủ sở hữu: đường needs_input lo
+        if pin:
+            raise AdviceError("evidence_lost")
         return None
     point = cp.load(root, chain)
     _durable(priv, root / chain, cp._LEDGER, point.ledger_hash)
     doc = point.doc
     done = {a["step"] for a in doc["attempts"] if a["status"] == "completed"}
-    left, pin = [s["id"] for s in doc["steps"] if s["id"] not in done], _pin(entry)
+    left = [s["id"] for s in doc["steps"] if s["id"] not in done]
     if left and (left != [step] or r["origin"]["run_id"] != _asker(entry) or r["status"] != "resolved" or r["consumed"]
                  or (pin is not None and pin["state"] != "resolved")):
         raise AdviceError("advice_open")
@@ -367,6 +373,8 @@ def pending(priv: Path, entry: dict, step: str = "") -> dict | None:
             raise AdviceError("stale")
         if _snapshot(entry)["digest"] != pin["snapshot_digest"]:
             raise AdviceError("tree_changed")
+    if pin and not left and (step in done or not r["consumed"] or r["consumed"]["linked"] != pin["linked"]):
+        raise AdviceError("stale")      # xong rồi mà dấu bước mất, hay người làm đã xong không phải attempt được duyệt
     if enabled(entry):                  # run nối tiếp không có biên nhận của run đầu trong tay
         _bound(priv, entry, r, doc)
     return r if left else None
@@ -435,13 +443,14 @@ def _inspect(priv: Path, rows: list[dict]) -> tuple[dict, str, str | None]:
     if first["run_id"] != first["chain"] or _pin(first) or not enabled(first):
         raise AdviceError("not_enabled")
     root, chain = _root(priv, first), first["chain"]
+    none = "evidence_lost" if any(map(_pin, rows)) else "no_question"      # đã từng ghim được thì đã từng có
     if not os.path.lexists(root / chain / qr._FILE):
-        raise AdviceError("no_question")
+        raise AdviceError(none)
     book = qr.load(root, chain)
     _durable(priv, root / chain, qr._FILE, book.ledger_hash)
     r = book.doc["requests"][0] if book.doc["requests"] else None
     if r is None or r["kind"] != "AGENT_ADVICE":
-        raise AdviceError("no_question")
+        raise AdviceError(none)
     if r["consumed"]:
         raise AdviceError("writer_claimed")
     step = r["origin"]["step"]
