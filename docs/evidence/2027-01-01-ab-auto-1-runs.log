@@ -1,0 +1,60 @@
+=== turn 1 | HEAD 44aee52 | dirty files: 3
+$ PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=var/ab-auto-1/t1 --tb=short tests/test_policy.py
+.......F................................................................ [ 64%]
+.......................................                                  [100%]
+=================================== FAILURES ===================================
+_ test_protected_operations_are_never_eligible_even_when_the_grant_lists_them __
+tests/test_policy.py:135: in test_protected_operations_are_never_eligible_even_when_the_grant_lists_them
+    assert got == ["delivery_protected:merge", "action_protected:deploy", "action_protected:merge",
+E   AssertionError: assert ['delivery_pr..._github', ...] == ['delivery_pr...d:use_secret']
+E
+E     Left contains 5 more items, first extra item: 'action_not_in_plan:comment_github'
+E     Use -v to get more diff
+=========================== short test summary info ============================
+FAILED tests/test_policy.py::test_protected_operations_are_never_eligible_even_when_the_grant_lists_them
+1 failed, 110 passed in 2.92s
+exit=1 seconds=3.575227563
+=== turn 2 | HEAD 0b7624f | dirty files: 0
+$ PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=var/ab-auto-1/t2 tests/test_policy.py
+........................................................................ [ 64%]
+.......................................                                  [100%]
+111 passed in 2.77s
+exit=0 seconds=3.436549779
+=== turn 3 | HEAD 0b7624f | dirty files: 0
+$ PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=var/ab-auto-1/t3 tests/test_gateway.py -k tool_surface_over_stdio\ or\ terminal_approve_prints\ or\ one_approval_buys_one_run\ or\ pins_run_dir_state\ or\ human_screen
+......                                                                   [100%]
+6 passed, 623 deselected in 3.33s
+exit=0 seconds=3.994322177
+=== turn 4 | HEAD 0b7624f | dirty files: 0
+$ BRIDGE_STATE=$PWD/var/ab-auto-1/t4-state PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m agent_bridge.gateway policy-preview 0000000000000000 var/ab-auto-1/t4-grant.json; find var/ab-auto-1/t4-state | wc -l
+{
+ "plan_ref": "0000000000000000",
+ "rules_version": 1,
+ "eligible_for_policy": false,
+ "reasons": [
+  {
+   "code": "grant_malformed",
+   "detail": "grant"
+  },
+  {
+   "code": "plan_malformed",
+   "detail": "plan"
+  },
+  {
+   "code": "scope_unknown",
+   "detail": ""
+  }
+ ],
+ "policy": null,
+ "observed": null,
+ "budget": {
+  "used": null,
+  "plan": null,
+  "limit": null
+ },
+ "provenance_verified": false,
+ "requires_existing_approval": true,
+ "authorizes_run": false
+}
+1
+exit=0 seconds=.469896751
