@@ -918,6 +918,7 @@ Installing the workflow script, running a workflow without ChatGPT, keeping the 
 | `src/agent_bridge/approver.py` | Receives the button presses (long polling, enrolled account only): approves or denies through the same function as the terminal command, handles the Merge buttons, and watches the pull requests of level `merge` |
 | `src/agent_bridge/merge.py` | The Merge button: the rules, reading a pull request, the only two GitHub writes, and the record of each button |
 | `src/agent_bridge/scratch.py` | Optional private disk scratch and free-space check before each host check command (`check_scratch`) |
+| `src/agent_bridge/admission.py` | The reservation ledger and queue for running several workflows at once. Not connected yet: the gateway still runs one workflow at a time |
 | `src/agent_bridge/hostexec.py` | The exec gate for host workspaces: four fixed jobs (`claude`, `snapshot`, `check`, `finish`) behind a `systemd --user` socket |
 | `src/agent_bridge/rundir.py`, `src/agent_bridge/finalize.py` | Run directories and worktrees in the real repository, the review copy, and finalizing and cleaning a host run |
 | `src/agent_bridge/ledger.py` | The command ledger of a host run: the executor's tool calls, taken from its own session transcript, with secrets masked |

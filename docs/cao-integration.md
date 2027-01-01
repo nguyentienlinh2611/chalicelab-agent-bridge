@@ -134,6 +134,12 @@ trên CAO đang chạy.
   thấy đường được hỗ trợ nào để khởi chạy một kế hoạch chưa duyệt theo phạm vi; coi là **chưa kiểm chứng**, và không phần nào
   của repo này dựa vào nó.
 
+**Số run cùng lúc là giới hạn của CAO.** Ở cùng commit đó, một máy chủ chạy tối đa 12 workflow nền một lúc:
+`WORKFLOW_MAX_CONCURRENT_BACKGROUND_DRIVES = 12` (`constants.py:1223`), một semaphore chung cho cả tiến trình
+(`api/main.py:8443-8450`, lấy ở dòng 8564). Run đợi tới lượt cũng báo `running` (`docs/workflows.md:552`), nên danh sách run không
+cho biết run nào đang chạy thật. Đây không phải trần của Bridge: sổ nhận run (`docs/architecture.md`, AB-PAR-1) lấy số này từ
+bản chụp, và không biết thì không nhận.
+
 ## 4. Ranh giới (CAO không cung cấp, ta tự dựng)
 
 Ở workspace `host` (chặng 2) người làm **không** chạy trong hộp: lớp bọc `claude` chuyển bước của nó sang cổng chạy
