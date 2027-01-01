@@ -1,0 +1,202 @@
+"""ID ổn định của repo GitHub đứng sau mỗi nguồn `host` (AB-PAR-2A). Tắt khi `gateway.json` không có `"repo_identity": true`.
+
+Tên repo trên GitHub đổi được và dùng lại được; `id` thì không. Module này đọc `id` bằng đúng đường đọc đã có
+(`finalize._gh_get`: `gh api -X GET`, host ghim, môi trường lọc, có hạn, stderr bỏ), từ tên mà `origin` của checkout đang
+ghi, không bao giờ từ tên do agent hay ChatGPT đưa. Chỉ đọc: không ghi gì, không duyệt hay nộp gì.
+
+Một bản ghim (`pin`) của một repo: {"host", "repository_id", "origin", "canonical", "path"}; tên viết chữ thường. `origin` là
+tên checkout đang dùng, `canonical` là tên GitHub trả lời. Hai tên khác nhau chỉ được nhận là đổi tên khi hỏi lại bằng tên
+mới cũng ra đúng ID và tên đó.
+
+`mark` là phần đuôi của `nonce`: băm mọi bản ghim và gốc đã duyệt. CAO băm nguyên `nonce` vào `plan_id`, kịch bản không đọc nó,
+nên bản ghim gắn vào đúng kế hoạch mà `review_loop.py` không đổi một byte (đổi tệp đó làm mất mọi lượt duyệt đang chờ).
+
+`IdentityError` chỉ mang một mã trong `WHY` và tên repo trong cấu hình; không chữ nào của GitHub hay git đi ra.
+"""
+from __future__ import annotations
+
+import os
+import re
+import time
+from pathlib import Path
+
+from agent_bridge import finalize, parallel, policy, rundir
+
+KEY = "repo_identity"
+HOST = "github.com"
+NONCE_RANDOM = 32       # số ký tự ngẫu nhiên ở đầu `nonce`; phần sau đó là `mark`
+MAX_AGE = 60            # giây từ lúc bắt đầu đọc tới lúc tiêu lượt duyệt
+# Như admission._repo_name (test giữ khớp; module đó chưa được phép nhập): chữ thường, không `.git`.
+_NAME = re.compile(r"[a-z0-9][a-z0-9-]*/(?!\.{1,2}$)(?![a-z0-9._-]*\.git$)[a-z0-9._-]{1,100}")
+_SHOWN = ("host", "repository_id", "origin", "canonical")   # phần người duyệt thấy; `path` ở `request.sources`
+
+WHY = {
+    "path": "its folder is no longer a plain directory at the configured path",
+    "not_allowed": "its origin is not a plain github.com repository that this workspace may use",
+    "unsafe": "its git settings could redirect origin or run a program, or could not be read",
+    "unavailable": "GitHub could not be read (network, login, rate limit, time limit, or no such repository)",
+    "invalid": "GitHub's answer has no usable repository id and name",
+    "ambiguous": "GitHub's answers for its old and its new name do not agree",
+    "conflict": "it is the same GitHub repository as another one of this plan, or shares a name or folder with it",
+    "other_repository": "its name now belongs to a different GitHub repository (the id changed)",
+    "renamed": "it was renamed on GitHub (same id, new name)",
+    "origin": "its origin now names another address than the approved one",
+    "base": "main on origin is no longer the approved base commit",
+    "base_unknown": "main on origin could not be read",
+}
+# Chứng minh được là khác thứ đã duyệt: cần kế hoạch mới. Các mã còn lại là chưa biết: lượt duyệt được giữ để thử lại.
+CHANGED = frozenset({"path", "not_allowed", "conflict", "other_repository", "renamed", "origin", "base"})
+
+
+class IdentityError(Exception):
+    def __init__(self, code: str, repo: str = ""):
+        super().__init__(code)
+        self.code, self.repo = code, repo
+
+
+def enabled(raw: object) -> bool:
+    """Khoá gốc `repo_identity` của gateway.json. Thiếu là tắt; khác true/false thì ValueError."""
+    v = raw.get(KEY, False) if isinstance(raw, dict) else None
+    if type(v) is not bool:
+        raise ValueError(f"{KEY} must be true or false")
+    return v
+
+
+def _is_name(v: object) -> bool:
+    return isinstance(v, str) and bool(_NAME.fullmatch(v))
+
+
+def _is_id(v: object) -> bool:
+    return type(v) is int and 0 < v < 2**63     # `True` là int trong Python: không phải ID
+
+
+def local(source: Path, approved: str | None = None) -> str:
+    """Tên GitHub mà `origin` của checkout đang ghi, không gọi mạng. `approved`: tên đã duyệt lúc đăng ký workspace."""
+    try:
+        plain = os.path.realpath(source, strict=True) == str(source) and os.path.isdir(source)
+    except (OSError, ValueError):
+        plain = False
+    if not plain:
+        raise IdentityError("path")
+    if rundir.risky_config(source) != []:
+        raise IdentityError("unsafe")
+    got = rundir.origin_github(source)
+    name = "/".join(got).lower() if got else None
+    if not _is_name(name) or (approved is not None and name != approved.lower()):
+        raise IdentityError("not_allowed")
+    return name
+
+
+def _ask(name: str, deadline: float) -> tuple[int, str]:
+    try:
+        d = finalize._gh_get(f"repos/{name}", finalize.GH, finalize.GITHUB_TIMEOUT, deadline, finalize._gh_env(None))
+    except finalize.BadAnswer:
+        raise IdentityError("invalid") from None
+    except finalize.GitHubCheckError:
+        raise IdentityError("unavailable") from None
+    rid, full = (d.get("id"), d.get("full_name")) if isinstance(d, dict) else (None, None)
+    # isascii trước lower(): U+212A viết thường thành "k"
+    if not _is_id(rid) or not isinstance(full, str) or not full.isascii() or not _is_name(full.lower()):
+        raise IdentityError("invalid")
+    return rid, full.lower()
+
+
+def _one(source: Path, approved: str | None, deadline: float) -> dict:
+    origin = local(source, approved)
+    rid, canonical = _ask(origin, deadline)
+    if canonical != origin and _ask(canonical, deadline) != (rid, canonical):
+        raise IdentityError("ambiguous")
+    return {"host": HOST, "repository_id": rid, "origin": origin, "canonical": canonical, "path": str(source)}
+
+
+def resolve(sources: dict[str, Path], approved: str | None = None) -> dict[str, dict]:
+    """{tên repo: bản ghim} của mọi nguồn, cùng lúc, dưới hạn chung `finalize.GITHUB_BUDGET`; hoặc IdentityError của repo
+    hỏng đầu tiên theo tên. Không bao giờ trả thiếu repo."""
+    deadline = time.monotonic() + finalize.GITHUB_BUDGET
+    got = parallel.each(sources, lambda n: _one(sources[n], approved, deadline), deadline=deadline)
+    for n in sorted(got):
+        if isinstance(got[n], BaseException):
+            raise IdentityError(got[n].code if isinstance(got[n], IdentityError) else "unavailable", n)
+    _no_clash(got)
+    return got
+
+
+def _no_clash(pins: dict[str, dict]) -> None:
+    """Hai repo của một kế hoạch trùng ID, trùng bất kỳ tên nào (kể cả khi ID khác nhau), hay có đường dẫn lồng nhau."""
+    names = sorted(pins)
+    for i, n in enumerate(names):
+        for m in names[:i]:
+            a, b = pins[n], pins[m]
+            p, q = Path(a["path"]), Path(b["path"])
+            if (a["repository_id"] == b["repository_id"] or {a["origin"], a["canonical"]} & {b["origin"], b["canonical"]}
+                    or p.is_relative_to(q) or q.is_relative_to(p)):
+                raise IdentityError("conflict", n)
+
+
+def valid(pins: object) -> bool:
+    return (isinstance(pins, dict) and bool(pins) and all(
+        isinstance(n, str) and isinstance(p, dict) and p.keys() == {*_SHOWN, "path"} and p["host"] == HOST
+        and _is_id(p["repository_id"]) and _is_name(p["origin"]) and _is_name(p["canonical"])
+        and isinstance(p["path"], str) and os.path.isabs(p["path"]) for n, p in pins.items()))
+
+
+def mark(pins: dict[str, dict], bases: dict[str, str]) -> str:
+    return "." + policy.digest({"v": 1, "repos": pins, "bases": bases}).removeprefix("sha256:")
+
+
+def shown(pins: dict[str, dict], chain: dict[str, dict] | None) -> dict[str, dict]:
+    """Phần của bản ghim vào `plan`, kèm tên cũ khi chuỗi đã được ghim dưới tên khác."""
+    return {n: {**{k: p[k] for k in _SHOWN},
+                **{f"previous_{k}": chain[n][k] for k in ("origin", "canonical") if chain and chain[n][k] != p[k]}}
+            for n, p in pins.items()}
+
+
+def approved(pending: dict) -> dict[str, dict] | None:
+    """Bản ghim của một kế hoạch chờ, dựng lại từ thứ người duyệt đã thấy, hay None khi nó không khớp `nonce`, tức không phải
+    thứ CAO đã băm vào `plan_id`."""
+    try:
+        seen, paths = pending["show"][KEY], pending["request"]["sources"]
+        pins = {n: {**{k: p[k] for k in _SHOWN}, "path": paths[n]} for n, p in seen.items()}
+        ok = (valid(pins) and pins.keys() == paths.keys()
+              and pending["inputs"]["nonce"][NONCE_RANDOM:] == mark(pins, policy.loads(pending["inputs"]["repos"])))
+    except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
+        return None
+    return pins if ok else None
+
+
+def row(pins: dict[str, dict], bases: dict[str, str], at: float) -> dict:
+    """Bản ghim trong dòng sổ của run (`host.repo_identity`)."""
+    return {"repos": pins, "mark": mark(pins, bases), "verified_at": at}
+
+
+def of_chain(rows: list[dict]) -> dict[str, dict] | None:
+    """Bản ghim mới nhất của một chuỗi (các dòng sổ theo giờ nộp), None khi chưa run nào của chuỗi được ghim. Một bản hỏng,
+    hay hai run mang ID khác nhau, thì ValueError: không bao giờ đọc thành "chưa ghim"."""
+    last = None
+    for e in rows:
+        h = e["host"]
+        if KEY not in h:
+            continue
+        pins = h[KEY].get("repos") if isinstance(h[KEY], dict) else None
+        if not valid(pins) or h[KEY].get("mark") != mark(pins, {n: r["base"] for n, r in h["repos"].items()}):
+            raise ValueError("damaged identity")
+        if last is not None and ids(last) != ids(pins):
+            raise ValueError("identities of one chain differ")
+        last = pins
+    return last
+
+
+def ids(pins: dict[str, dict]) -> dict[str, tuple]:
+    return {n: (p["host"], p["repository_id"]) for n, p in pins.items()}
+
+
+def check(old: dict[str, dict], now: dict[str, dict]) -> None:
+    """`now` vẫn đúng là `old`, hoặc IdentityError. ID xét trước tên: cùng tên mà khác ID là repo khác."""
+    if old.keys() != now.keys():
+        raise IdentityError("conflict", min(old.keys() ^ now.keys()))
+    for n in sorted(old):
+        a, b = old[n], now[n]
+        for code, keys in (("other_repository", ("host", "repository_id")), ("path", ("path",)),
+                           ("origin", ("origin",)), ("renamed", ("canonical",))):
+            if any(a[k] != b[k] for k in keys):
+                raise IdentityError(code, n)

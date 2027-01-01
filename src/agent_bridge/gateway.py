@@ -45,8 +45,8 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from agent_bridge import (advisory, cao, finalize, ledger, merge, options, parallel, policy, registry, rundir, runs,
-                          scratch, telegram)
+from agent_bridge import (advisory, cao, finalize, identity, ledger, merge, options, parallel, policy, registry, rundir,
+                          runs, scratch, telegram)
 from agent_bridge.redact import redact
 
 STATE = cao.STATE
@@ -57,6 +57,7 @@ RESULTS = STATE / "home" / "results"  # review_loop.py tự lưu kết quả c�
 # Thiếu run_options thì ChatGPT không chọn được model hay mức suy luận; thiếu step_timeout_max thì nó chỉ rút ngắn
 # được hạn bước. Trước khi thêm một giá trị vào run_options: python3 deploy/check_options.py
 # Khoá gốc "check_scratch" (tuỳ chọn, thiếu là tắt): thư mục tạm riêng cho mỗi lệnh kiểm, xem scratch.py và README.
+# Khoá gốc "repo_identity" (tuỳ chọn, thiếu là tắt): ghim ID GitHub của mỗi repo `host` vào kế hoạch, xem identity.py.
 CONFIG = STATE / "gateway.json"
 AUDIT = STATE / "gateway" / "audit.log"
 PENDING = STATE / "gateway" / "pending"  # tệp chờ duyệt (agent_bridge.runs): giữ nonce và mã kế hoạch của CAO
@@ -169,6 +170,18 @@ SCREEN_LIVE_NOTE = ("this is the screen at the moment it was read, so it can be 
                     "out (the script closes that terminal on timeout; if terminal_closed is not 'closed' the agent may "
                     "still be running)")
 TERMINAL_CLOSED = re.compile(r"closed|skipped|unreachable|http_[0-9]{3}")
+IDENTITY_NO_PLAN = "no plan was made: the GitHub identity of {why}. Nothing was submitted; try again or tell the user"
+IDENTITY_UNKNOWN = ("the approved plan was not started, because the server could not verify it again: {why}. Nothing was "
+                    "submitted and the approval is kept; call start_workflow again with the same arguments before it expires")
+IDENTITY_LATE = ("the GitHub identity of the repositories was not read just before this start (the plan was approved during "
+                 "this call, or the call waited too long). Nothing was submitted and the approval is kept; call "
+                 "start_workflow again with the same arguments")
+IDENTITY_CHANGED = ("the approved plan no longer matches: {why}. Nothing was submitted and that approval is void; call "
+                    "start_workflow again to get a new plan to approve")
+IDENTITY_OTHER = ("a repository of this chain now belongs to a different GitHub repository than the one the chain was "
+                  "verified on, so it cannot be continued; tell the user, and start a new run if that is intended")
+IDENTITY_DAMAGED = ("the run book on the server has a damaged repository identity for the chain of run {run_id}, so it "
+                    "cannot be continued; start a new run instead")
 CHANGED_NOTE = "the workspace changed since the earlier plan was shown; this is a new plan to approve"
 # Workspace `host`: người làm chạy trên máy bằng tài khoản của Linh. Chữ dưới đây đi ra ChatGPT (tiếng Anh).
 EXECUTOR_STEP = re.compile(r"propose|implement-[0-9]{1,3}")
@@ -469,6 +482,10 @@ def _check_config() -> None:
             os.close(scratch.open_root(space["root"], (STATE, runs.RUNS_ROOT)))
     except (OSError, ValueError, RuntimeError) as e:
         sys.exit(f"check_scratch: {e}")
+    try:
+        identity.enabled(_raw_config())
+    except ValueError as e:
+        sys.exit(str(e))
     # chỉ mục của Linh: một mục đăng ký hỏng về sau chỉ làm chính nó `unavailable`, không làm gateway thôi khởi động
     cfgs, hosts = _operator_config(), 0
     for name, cfg in cfgs.items():
@@ -1865,12 +1882,17 @@ def _continued_host(workspace: str, continue_run: str, h: dict, resume_advice: b
     if run_dir.is_symlink() or any((run_dir / n).is_symlink() or not (run_dir / n).is_dir() for n in fh["repos"]):
         raise Refused("the run directory of this chain is gone (cleaned up); start a new run")
     _within_level(workspace, i["deliver"], h)
+    try:
+        pinned = identity.of_chain([e for e in entries if e["chain"] == entry["chain"] and e.get("mode") == "host"])
+    except ValueError:
+        raise Refused(IDENTITY_DAMAGED.format(run_id=continue_run)) from None
     if by_bridge:       # sau mọi phép kiểm trên máy: chỉ run còn nối tiếp được mới tốn lời gọi GitHub
         question = _fix_question(continue_run, found)
     return {"objective": i["objective"], "criteria": i["criteria"], "picks": {k: i[k] for k in _PICKS},
             "step_timeout": i["step_timeout"], "max_rounds": i["max_rounds"], "deliver": i["deliver"],
             "decisions": prior, "question": question, "by_bridge": by_bridge, "turn": turn, "chain": entry["chain"],
-            "run_dir": run_dir, "branch": fh["branch"], "bases": {n: r["base"] for n, r in fh["repos"].items()}}
+            "run_dir": run_dir, "branch": fh["branch"], "bases": {n: r["base"] for n, r in fh["repos"].items()},
+            "identity": pinned}
 
 
 def _finalize_dead(listed: list) -> None:
@@ -2159,6 +2181,51 @@ def _host_pre(sources: dict[str, Path]) -> dict:
             "containers_before": rundir.containers()}
 
 
+def _identities(workspace: str, sources: dict[str, Path]) -> dict[str, dict]:
+    """`identity.resolve` của mọi nguồn. Workspace đăng ký chỉ được dùng đúng repo Linh đã duyệt lúc đăng ký; workspace
+    trong gateway.json không có danh sách tên, nên người duyệt xem tên và ID trong kế hoạch."""
+    if workspace in _operator_config():
+        return identity.resolve(sources)
+    entry = _managed().get(workspace)
+    if entry is None:
+        raise Refused(f"unknown workspace {workspace!r}; call list_workspaces")
+    return identity.resolve(sources, entry["repository"])
+
+
+def _identity_gate(pend: dict, sources: dict[str, Path], read: tuple | None, heads: dict | None) -> dict:
+    """Ngay trước khi tiêu một lượt duyệt có ghim ID, TRONG khoá: bản ghim cho dòng sổ, hoặc Refused mà chưa nộp hay tạo gì.
+    `read`: (giờ monotonic lúc bắt đầu đọc, giờ sổ, bản ghim hay IdentityError), đọc GitHub NGOÀI khoá; ở đây chỉ so nó và
+    đọc lại phần trên máy. `heads`: đầu main trên origin (`_host_pre`), None ở lượt nối tiếp vì chuỗi giữ gốc của nó.
+    Chứng minh được là đã đổi (identity.CHANGED) thì bỏ kế hoạch; chưa biết thì giữ lượt duyệt để thử lại trong hạn 30 phút."""
+    try:
+        old = identity.approved(pend)
+        if old is None:
+            raise identity.IdentityError("conflict", "")
+        if read is None or not 0 <= time.monotonic() - read[0] <= identity.MAX_AGE:
+            raise Refused(IDENTITY_LATE)
+        if isinstance(read[2], identity.IdentityError):
+            raise read[2]
+        identity.check(old, read[2])
+        bases = json.loads(pend["inputs"]["repos"])
+        for n in sorted(bases) if heads is not None else ():
+            if heads.get(n) != bases[n]:
+                raise identity.IdentityError("base_unknown" if heads.get(n) is None else "base", n)
+        for n in sorted(old):
+            try:
+                if identity.local(sources[n]) != old[n]["origin"]:
+                    raise identity.IdentityError("origin")
+            except identity.IdentityError as e:
+                raise identity.IdentityError(e.code, n) from None
+    except identity.IdentityError as e:
+        why = f"repository {e.repo}: {identity.WHY[e.code]}" if e.repo else "its stored repository identity is damaged"
+        if e.code not in identity.CHANGED:
+            raise Refused(IDENTITY_UNKNOWN.format(why=why), detail=e.code) from None
+        with contextlib.suppress(OSError):
+            runs.pending_drop(PENDING, pend["plan_ref"])
+        raise Refused(IDENTITY_CHANGED.format(why=why), detail=e.code) from None
+    return identity.row(old, bases, read[1])
+
+
 def _undo_host(made: dict, *, sure: bool) -> bool:
     """Gỡ thứ lời gọi này tạo cho một run. `sure`: CAO chắc chắn không nhận (403, 409) hay chưa nộp gì: gỡ worktree và
     nhánh. Không chắc: chỉ gỡ worktree còn rỗng. Lượt nối tiếp không tạo worktree: không gỡ gì. False khi một lần gỡ
@@ -2210,6 +2277,8 @@ def _make_host_run(workspace: str, run_id: str, inputs: dict, ctx: dict, pre: di
                 **({"advice_authorization": ctx["authorization"]} if ctx.get("authorization") else {}), **pre}
         if "check_scratch" in inputs:       # cổng kiểm đòi hai bản giống hệt: input đã duyệt và dòng sổ (AB-PAR-0)
             host["check_scratch"] = inputs["check_scratch"]
+        if "identity" in ctx:
+            host[identity.KEY] = ctx["identity"]
         with runs.lock(BOOK):
             runs.book_write(BOOK, run_id, workspace=workspace, inputs=inputs,
                             chain=run_id if cont is None else cont["chain"], now=_now(), host=host)
@@ -2251,6 +2320,10 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
         space = scratch.policy(_raw_config())
     except (OSError, ValueError, RecursionError) as e:
         raise Refused("check_scratch in the server configuration is not valid", detail=type(e).__name__) from None
+    try:    # chuỗi đã ghim thì vẫn được kiểm khi khoá đã tắt
+        pinning = identity.enabled(_raw_config()) or bool(cont and cont["identity"])
+    except (OSError, ValueError, RecursionError) as e:
+        raise Refused("repo_identity in the server configuration is not valid", detail=type(e).__name__) from None
     advice = advice and rounds > 1                      # một vòng thì không còn lượt làm nào sau câu trả lời
     listed = cao.call("GET", "/workflows/runs")
     _finalize_dead(listed)
@@ -2272,13 +2345,22 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
               **({"advice": "true"} if advice else {}),
               **({"check_scratch": json.dumps(space, sort_keys=True)} if space else {})}
     request = {"workspace": workspace, **common, "sources": {n: str(p) for n, p in sources.items()},
-               **({"advice_turn": turn["facts"]} if turn else {})}
+               **({"advice_turn": turn["facts"]} if turn else {}), **({identity.KEY: True} if pinning else {})}
     worst = math.ceil(options.worst_case_host(rounds, opts["step_timeout"], [c[1] for c in checks.values()],
                                               advice=advice) / 60)
     chosen = {"options": opts, "worst_case_minutes": worst, "plan_hint": _plan_hint(objective, criteria, level, h["max_deliver"])}
     probe = runs.pending_find(PENDING, request, _now())   # ngoài khoá (R44): chỉ để biết có cần fetch không
     fixed = shown = None
+    mark = ""       # đuôi của nonce: gắn bản ghim ID vào plan_id (identity.py); rỗng thì nonce như cũ
     if probe is None:
+        if pinning:
+            try:
+                pins = _identities(workspace, sources)
+                if cont and cont["identity"] and identity.ids(cont["identity"]) != identity.ids(pins):
+                    raise Refused(IDENTITY_OTHER)
+            except identity.IdentityError as e:
+                raise Refused(IDENTITY_NO_PLAN.format(why=f"repository {e.repo}: {identity.WHY[e.code]}"),
+                              detail=e.code) from None
         try:
             if cont:
                 bases = cont["bases"]
@@ -2292,7 +2374,8 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
                  # mã run và attempt của người làm nối tiếp đặt ngay ở đây, để thứ được duyệt gồm đúng attempt đó
                  **({"advice_resume": json.dumps(advisory.pinned(turn["facts"], cont["chain"], _new_run_id(),
                                                                  secrets.token_hex(8)))} if turn else {})}
-        over = runs.input_bytes({**fixed, "nonce": "0" * 32}) - runs.INPUT_BUDGET
+        mark = identity.mark(pins, bases) if pinning else ""
+        over = runs.input_bytes({**fixed, "nonce": "0" * 32 + mark}) - runs.INPUT_BUDGET
         if over > 0:
             raise Refused(f"the question-and-answer history makes this run's inputs {over} bytes too large; shorten "
                           f"the answer by about {math.ceil(over / 6)} characters, or start a new run and copy the "
@@ -2313,6 +2396,10 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
                                if pin else {})} for n in names], "plan_hint": chosen["plan_hint"]}
         if advice:
             shown["advice"] = True
+        if pinning:
+            shown[identity.KEY] = identity.shown(pins, cont and cont["identity"])
+            if cont and not cont["identity"]:       # chuỗi cũ: chỉ biết ID từ lúc này, không biết của run đầu chuỗi
+                shown["repo_identity_from_now"] = True
         if turn:
             shown["advice_resume"] = {"state": turn["facts"]["state"], "step": turn["facts"]["step"],
                                       "question": redact(turn["question"]), "advice": redact(turn["advice"] or "")}
@@ -2322,7 +2409,15 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
             shown["merge"] = {"button": [n for n in names if h["repos"][n]["merge"] is not None],
                               "none": [n for n in names if h["repos"][n]["merge"] is None]}
     ctx = {"cont": cont, "sources": sources}
-    pre = _host_pre(sources) if probe is not None and probe["approved_at"] is not None else None
+    pre = read = None
+    if probe is not None and probe["approved_at"] is not None:
+        began = time.monotonic()
+        pre = _host_pre(sources)
+        if pinning:
+            try:
+                read = (began, _now(), _identities(workspace, sources))
+            except identity.IdentityError as e:
+                read = (began, _now(), e)
     # Mục 13: lượt nối tiếp giữ khoá chuỗi từ kiểm H29 tới khi ghi sổ xong; `finalize.clean` giữ cùng khoá khi gỡ.
     chain_hold = contextlib.ExitStack()
     with _START, runs.lock(PENDING), chain_hold:
@@ -2334,6 +2429,7 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
             if pend:
                 fixed = {k: v for k, v in pend["inputs"].items() if k != "nonce"}
                 shown = {k: v for k, v in pend["show"].items() if k != "plan_ref"}
+                mark = str(pend["inputs"].get("nonce") or "")[identity.NONCE_RANDOM:] if pinning else ""
             ready = bool(pend) and pend["approved_at"] is not None
             if ready and cont:   # H29: thư mục run của chuỗi phải còn đúng như lúc kế hoạch được lập
                 if not chain_hold.enter_context(finalize.chain_lock(cont["chain"], 0)):
@@ -2364,13 +2460,16 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
             if ready:   # I1, N6: trong khoá, trước khi giành lượt duyệt; mọi thứ đọc ngoài khoá có thể đã cũ
                 _ack_gate(workspace, sources)
                 _busy_in_lock()
+                if pinning:
+                    ctx["identity"] = _identity_gate(pend, sources, read,
+                                                     None if cont or pre is None else pre["remote_main_before"])
             if pend:  # tiêu lượt duyệt TRƯỚC khi tạo hay nộp, như chặng 1
                 try:
                     runs.pending_drop(PENDING, pend["plan_ref"])
                 except OSError as e:
                     raise Refused("the plan waiting on the server could not be claimed, so nothing was submitted; "
                                   "see the gateway audit log", detail=type(e).__name__) from None
-            inputs = pend["inputs"] if pend else {**fixed, "nonce": secrets.token_hex(16)}
+            inputs = pend["inputs"] if pend else {**fixed, "nonce": secrets.token_hex(16) + mark}
             run_id = _new_run_id()
             if turn and (linked := json.loads(fixed["advice_resume"])["linked"]):
                 run_id = linked["run_id"]       # CAO không giữ mã của lượt nộp bị trả 403; trùng mã thì 409, không chạy
