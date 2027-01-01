@@ -93,7 +93,7 @@ kiểm, không bao giờ thành cờ, đường dẫn hay lệnh. Chữ trả v�
 |---|---|---|
 | `claude` | lớp bọc `claude` trong hộp, khi CAO mở một bước của người làm (`propose`, `implement-N`) | Dựng lại argv từ danh sách cho phép (từ chối `--dangerously-skip-permissions`, `bypassPermissions`, `--disallowedTools`), chép tệp lời nhắc của CAO không theo symlink, dựng môi trường từ chín biến của chính cổng (không lấy biến nào của hộp) cộng các giá trị cố định (tắt tự cập nhật, tắt màn hình phụ, tắt việc nền; ở mức `branch` thêm `pushurl` chết), chạy Claude Code trong pty tại worktree của repo chính (worktree của các repo khác thêm bằng `--add-dir`, lấy từ sổ run; hộp gửi `--add-dir` thì bị từ chối), chuyển luồng byte và cỡ màn hình hai chiều. `--model` và `--effort` chỉ nhận đúng giá trị đã duyệt. Mỗi run tối đa 1 + `max_rounds` phiên (`propose`, `implement-1..N` theo input đã duyệt), mỗi bước một lần; bước lặp lại bị từ chối. Giữ khoá chuỗi; đọc lại sổ mỗi 5 giây và giết phiên khi run đã chốt hay quá hạn. Đóng kết nối là giết cả nhóm tiến trình, rồi quét cgroup tới trống |
 | `snapshot` | kịch bản, trước `review-proposal` và trước mỗi `review-N` | Ghi đầu nhánh của từng repo, xuất bản để soát của mọi repo (bản của repo ngoài run bị dời khỏi `review/`), trả bảng: repo, gốc, đầu nhánh, số tệp đổi, tên tệp chưa commit. `.diff` và `.commits` bị cắt thì kết bằng dòng `[cut]` |
-| `check` | kịch bản, sau vòng làm–soát | Chạy lệnh kiểm của một repo trong worktree của run, lấy lệnh và hạn từ sổ run (input đã duyệt), không bao giờ từ hộp; trả mã thoát, phần cuối kết quả, quá hạn hay bị dừng, và đầu nhánh ngay trước, ngay sau lệnh (`head_before`, `head_after`; `null` khi worktree không đứng ở đầu nhánh hay git không trả lời) |
+| `check` | kịch bản, sau vòng làm–soát | Chạy lệnh kiểm của một repo trong worktree của run, lấy lệnh và hạn từ sổ run (input đã duyệt), không bao giờ từ hộp; trả mã thoát, phần cuối kết quả, quá hạn hay bị dừng, và đầu nhánh ngay trước, ngay sau lệnh (`head_before`, `head_after`; `null` khi worktree không đứng ở đầu nhánh hay git không trả lời). Có `check_scratch` thì chạy trong thư mục tạm riêng, hoặc không chạy khi thiếu chỗ (AB-PAR-0) |
 | `finish` | kịch bản, việc cuối trước khi viết tệp kết quả | Gọi `finalize.finalize`: bảng đầu nhánh, gỡ worktree rỗng (mức `merge` có commit thì giữ hết), báo những gì run đổi ngoài nhánh (repo thật, ref trên origin, cấu hình git, ghi nhớ, container), tìm hai vi phạm (PR của run đã gộp hay bật tự gộp, commit của run trên `main`), đọc PR (kèm CI) và hoạt động GitHub của từng repo, ghi sổ lệnh. Trả về hộp bảng rút gọn (như bảng gateway trả ChatGPT). Run dừng vì câu hỏi giữ worktree với lý do câu hỏi. Vẫn phục vụ sau khi dấu "đang chạy" quá hạn |
 | `ask`, `advise` | kịch bản, chỉ khi run được duyệt với `advice` | Ghi câu hỏi kỹ thuật của phiên người làm vừa kết thúc và xuất bản để soát; lưu lời khuyên và trả lại bản đã lưu. Xem "Một lượt hỏi kỹ thuật" (AB-QA2A) |
 | `recover` | kịch bản, chỉ ở run khôi phục đã duyệt | Việc đầu tiên của run khôi phục: trả lời khuyên đã lưu (chỉ đọc), hay ngắt lượt đọc cũ, mở lượt đọc mới và xuất bản để soát. Xem "Khôi phục một lượt hỏi bị ngắt" (AB-QA2B) |
@@ -214,12 +214,53 @@ Kết quả có hai trường do kịch bản đặt, không lấy từ chữ c�
 | `passed` | `exit_code` đúng là số nguyên 0, không quá hạn, không bị dừng, đủ mọi trường, đầu nhánh trước và sau lệnh đúng commit đã soát | có |
 | `failed`, `timeout` | mã khác 0; quá hạn | không |
 | `unknown` | thiếu trường, sai dạng, bị dừng giữa chừng, cổng hỏng, hoặc đầu nhánh khác commit đã soát (riêng trường hợp này trạng thái run là `head_moved`) | không |
+| `resource_wait` | `check_scratch` được bật mà phân vùng thiếu byte hay inode: lệnh không chạy (AB-PAR-0) | không |
+| `scratch_refused` | `check_scratch`, root, số đo hay chính lệnh không hợp lệ: lệnh không chạy (AB-PAR-0) | không |
 | `not_configured` | không có lệnh kiểm | có, nhưng không phải là đã kiểm |
 | `not_applicable` | không có commit mới, hoặc run dừng sớm | có khi không có commit mới, nhưng không phải là đã kiểm |
 
 `pending` chỉ có trong lời giao, không bao giờ nằm trong tệp kết quả. `box` khác `host` ở một chỗ: `box` vẫn chạy lệnh khi
 không có commit mới; lệnh hỏng thì chặn duyệt, lệnh đạt thì ghi `not_applicable`. Kịch bản mới cần `hostexec` mới: cổng bản
 cũ không trả `ended`, `head_before`, `head_after`, nên lệnh kiểm nào cũng thành `unknown` và run không được duyệt.
+
+### Scratch riêng cho lệnh kiểm (`src/agent_bridge/scratch.py`, AB-PAR-0)
+
+**Vì sao.** Lệnh kiểm là `check_cmd` của repo trong `gateway.json`; gateway in nó trong kế hoạch, chép vào sổ run
+(`host.checks`), cổng chạy nguyên văn bằng `/bin/sh -c`. Môi trường của nó không có `TMPDIR`, nên công cụ nào không tự
+chọn chỗ thì ghi vào `/tmp`: một tmpfs dùng chung, 1.048.576 inode. Cây pytest của repo này trung bình 2,6 KB mỗi inode,
+còn `/tmp` có 15,7 KB mỗi inode, nên inode cạn khi byte mới dùng khoảng một phần sáu. Số đo và phần chưa xác minh:
+`docs/evidence/2027-01-01-ab-par-0.md`.
+
+**Bật.** Khoá gốc `check_scratch` của `gateway.json`, chỉ người vận hành viết (README, mục cài workspace `host`). Thiếu khoá
+thì môi trường, trả lời và sổ của cổng như cũ. Hộp, kế hoạch và sổ run không đưa được đường dẫn hay số nào vào đây.
+
+**Mỗi lần chạy**, dưới khoá chuỗi:
+
+1. Lệnh tự chọn chỗ tạm thì từ chối, không sửa lệnh đã duyệt: nhắc `/tmp`, `/var/tmp`, `/usr/tmp`, `/dev/shm`; đặt hay bỏ
+   `TMPDIR`, `TEMP`, `TMP`; `env -i`; `--basetemp` không nằm dưới `$TMPDIR/`. Đây là phép dò trên chữ: script mà lệnh gọi
+   vẫn tự chọn được, và cache dưới `$HOME` không được cô lập.
+2. Mở root từng cấp từ `/`, không theo symlink. Root phải của người dùng này, 0700, trên ext4 hay xfs, không nằm trong
+   checkout git, `STATE` hay thư mục run, và chỉ chứa thư mục `c-…` của chính cầu nối.
+3. Đo `fstatvfs` trên root đã mở: byte và inode trống đều phải đủ `check_* + reserve_*`. Thiếu là `resource_wait`; số đo
+   vô lý hay không đọc được là `scratch_refused`. Hạn ngạch đĩa theo người dùng không hiện trong số đo này.
+4. Tạo mới `c-<12 hex>` 0700, đặt `TMPDIR`, `TEMP`, `TMP` sau các biến của mức giao.
+
+Từ chối thì lệnh không chạy: `exit_code` là `null`, `refused` là mã, đầu nhánh vẫn được ghi, và `check_state` không bao giờ
+là `passed` dù trả lời kèm mã 0. Trả lời có `scratch`: tên, chỗ cần, chỗ trống trước và sau; không có đường dẫn root. Hiệu
+của hai số không phải đỉnh đã dùng: tệp tạo rồi xoá giữa chừng, hay việc khác trên phân vùng, không thấy được.
+
+**Dọn.** Chỉ xoá khi lệnh trả 0, nhóm tiến trình đã hết, `_sweep_cgroup` chứng minh cgroup của unit trống, và tên vẫn là
+đúng thư mục đã tạo. Xoá qua fd giữ từ lúc tạo, không theo symlink, không sang phân vùng khác, sau khi trả lời và nhả khoá
+chuỗi. Còn lại thì giữ, sổ của cổng (`STATE/run/hostexec.log`, `job: "scratch"`) ghi `kept` kèm lý do. Dòng `allocated`
+không có dòng kết đi kèm nghĩa là cổng chết giữa chừng. Tiến trình mà lệnh giao cho dịch vụ khác (docker, `systemd-run`)
+nằm ngoài cgroup của unit nên không được chứng minh là đã dừng.
+
+**Chưa phải chỗ giữ chỗ (việc của PAR sau).** Hai lệnh kiểm có thể cùng qua phép đo trên cùng phần trống rồi cùng làm đầy.
+Nhận nhiều workflow cùng lúc thì phần nhận run phải giữ chỗ trước theo byte và inode đã đo của từng lệnh, trừ vào cùng một
+phân vùng, và trả lại khi scratch được xoá thật (thư mục bị giữ vẫn chiếm chỗ). Trần số workflow cố định không thay được:
+một run bộ test đầy đủ tốn khoảng 140.000 inode, một run chỉ chạy lint gần như không tốn. Cũng phải cô lập những thứ AB-PAR-0
+chưa chạm tới: bản soát `review/` (một bản mỗi workspace, run sau ghi đè), `/tmp` của phiên người làm và người soát, và
+tiến trình của từng run.
 
 ### Một lượt hỏi kỹ thuật (AB-QA2A)
 

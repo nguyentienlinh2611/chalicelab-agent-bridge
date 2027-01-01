@@ -448,6 +448,37 @@ at 8,400: the sample above (2 rounds, 900 s, two 300 s checks) gives 6,630 s; 3 
 eight repositories that each have a 300 s check, even 2 rounds give 8,700 s and the gateway refuses to start: shorten
 the checks or the steps.
 
+**Optional, off by default: private disk scratch for every check.** Without it a check has no `TMPDIR`, so tools write to
+`/tmp`, which every run shares and which can run out of inodes while it still has free bytes. To turn it on:
+
+1. Read each `check_cmd`. One that names `/tmp`, `/var/tmp`, `/usr/tmp` or `/dev/shm`, sets or clears `TMPDIR`/`TEMP`/`TMP`,
+   uses `env -i`, or passes a `--basetemp` that is not under `$TMPDIR/` is refused, never rewritten: change it first. A
+   script that the command calls can still choose its own directory; the bridge does not see that.
+2. `mkdir -m 700 /var/tmp/ab-check`. The root must be yours, mode 0700, on ext4 or xfs, reached without a symlink, outside
+   every git checkout, the bridge state and the run folder, and hold nothing else. Keep the path short: Unix sockets under
+   `$TMPDIR` are limited to 107 characters. systemd may remove old entries of `/var/tmp`; if the root is gone, checks are
+   refused until you create it again.
+3. Install the `review_loop` workflow again. An older one shows a refusal as `unknown`, which is not approved either.
+4. Add this key at the top level of `gateway.json`, next to `workspaces`. All five fields are required:
+
+```json
+{"check_scratch": {"root": "/var/tmp/ab-check", "check_bytes": 1000000000, "check_inodes": 200000,
+                   "reserve_bytes": 10000000000, "reserve_inodes": 1000000}}
+```
+
+   `check_*` is the most one check may need, `reserve_*` what must stay free besides. The sample covers one full test run
+   of this repository (measured: 365 MB, 142,657 inodes); measure your own checks.
+   The exec gate reads the file at every check, so the key counts as soon as you save it.
+5. Restart the gateway. It does not start while the section, the root or a `check_cmd` in `gateway.json` is refused, so a
+   mistake shows here and not at the end of a run.
+
+A refused check did not run and the run ends `escalated:check_failed`, with `check_state` `resource_wait` (free some space
+or lower the numbers, then continue the run) or `scratch_refused` (fix the configuration or the command). A scratch
+directory is removed only after exit code 0 and proof that every process of the check is gone. Every other one stays, and
+`STATE/run/hostexec.log` has a `"job":"scratch"` line with its name and the reason. Look at it, make sure no check is
+running, then delete that one `c-…` directory yourself: kept directories use up the space the next check needs. To turn the
+feature off, remove the key. Details: `docs/architecture.md`, AB-PAR-0.
+
 Then restart the sandbox (it pins the new workspace's `.codex`/`.agents` and mounts the gate's directory), run
 `sh deploy/setup.sh` (installs `claude_host_executor` and its five effort variants), install the workflow script again
 (`PUT /workflows/review_loop`, see `README.vi.md`), and restart the tunnel; refresh the ChatGPT connection because the
@@ -875,6 +906,7 @@ Installing the workflow script, running a workflow without ChatGPT, keeping the 
 | `src/agent_bridge/telegram.py` | Sends a waiting plan to your Telegram bot with the Approve and Deny buttons; the one-time `telegram-enroll` |
 | `src/agent_bridge/approver.py` | Receives the button presses (long polling, enrolled account only): approves or denies through the same function as the terminal command, handles the Merge buttons, and watches the pull requests of level `merge` |
 | `src/agent_bridge/merge.py` | The Merge button: the rules, reading a pull request, the only two GitHub writes, and the record of each button |
+| `src/agent_bridge/scratch.py` | Optional private disk scratch and free-space check before each host check command (`check_scratch`) |
 | `src/agent_bridge/hostexec.py` | The exec gate for host workspaces: four fixed jobs (`claude`, `snapshot`, `check`, `finish`) behind a `systemd --user` socket |
 | `src/agent_bridge/rundir.py`, `src/agent_bridge/finalize.py` | Run directories and worktrees in the real repository, the review copy, and finalizing and cleaning a host run |
 | `src/agent_bridge/ledger.py` | The command ledger of a host run: the executor's tool calls, taken from its own session transcript, with secrets masked |

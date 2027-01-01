@@ -343,6 +343,13 @@ người ta đọc nó.
 - **"Đủ điều kiện" không phải "an toàn".** Nó nói kế hoạch khớp giấy tờ, không giới hạn người làm.
 - **Lời gọi ra ngoài duy nhất** là `git ls-remote origin` cho run mới, với chương trình đã ghim như lúc tạo run.
 
+## Scratch của lệnh kiểm (AB-PAR-0, 01/01/2027)
+
+Chỉ khi người vận hành đặt `check_scratch`. Nó chống cạn chỗ và lẫn tệp giữa các lần chạy, không phải hộp cách ly: lệnh kiểm
+vẫn chạy bằng uid của người vận hành, ghi được mọi nơi uid đó ghi được, kể cả scratch của lần chạy khác, và script nó gọi
+có thể bỏ qua `TMPDIR`. Root và mọi con số chỉ đến từ `gateway.json`. Phần của cầu nối (tạo, đo, xoá) không theo symlink và
+chỉ xoá đúng thư mục nó đã tạo cho lần chạy đó. Chưa chạy trên cổng thật.
+
 ## Mặt đăng ký workspace qua MCP (29/12/2026)
 
 ChatGPT xin thêm được một repo GitHub làm workspace. Đây là lần đầu danh sách workspace đổi mà Linh không tự sửa tệp.

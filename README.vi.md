@@ -469,6 +469,10 @@ người làm mới đi tiếp ở worktree cũ; chưa có thì chỉ hỏi lạ
 Phiên người làm đã bắt đầu thì không bao giờ chạy lại. Khi cập nhật, cài lại workflow `review_loop` trong CAO. Chi tiết:
 mục AB-QA2B.
 
+Tuỳ chọn, mặc định tắt: khoá gốc `check_scratch` trong `gateway.json` cho mỗi lệnh kiểm một thư mục tạm riêng trên đĩa, và
+không chạy lệnh khi phân vùng thiếu byte hay inode. Cách bật, lệnh nào bị từ chối và khi nào phải tự xoá thư mục còn lại:
+`README.md`, mục "Setting up a host workspace". Thiết kế: `docs/architecture.md`, mục AB-PAR-0.
+
 `max_rounds` ở đây là số vòng mặc định khi ChatGPT không chọn (trần vẫn 1–5 và 8.400 giây). `check_cmd` để trống thì
 không chạy lệnh kiểm. Lệnh kiểm chạy ngoài hộp bằng quyền của Linh, nên kế hoạch chờ duyệt (terminal và Telegram) hiện
 lệnh kiểm và hạn của từng repo. Rồi: khởi động lại hộp (ghim `.codex`/`.agents` của workspace mới, gắn `/run/bridge/exec`),
@@ -716,7 +720,7 @@ tệp ghi nhớ người làm đã đổi (`memory_changed`), và thứ người
 | Run mức `merge` đã `approved` mà không có nút Gộp | Đợi tin nêu lý do (bảng ở mục "Nút Gộp"), hay gọi `finish <mã run>` để xem mỗi repo đang ở đâu. Không có gì cả: approver không chạy, workspace hay repo không còn khai `merge`, cấu hình không còn hợp lệ (không có tin nào báo), hoặc run đã chốt quá 7 ngày |
 | `run/approver.log` lặp dòng `approver: getUpdates: TelegramError` | Token bị thu hồi, hoặc máy mất mạng (cũng có thể: một tiến trình khác đang hỏi cùng bot). Nhật ký cố ý chỉ giữ tên lớp lỗi, vì chữ lỗi có thể mang token, nên không phân biệt được các trường hợp: thử mạng trước, rồi ghi danh lại |
 | Bấm nút, bot báo "Kế hoạch <mã> không còn (…)" | Kế hoạch đã chạy, đã bị từ chối, hoặc quá 30 phút. Vẫn muốn chạy thì bảo ChatGPT gọi lại `start_workflow` để có kế hoạch mới |
-| `escalated:check_failed` | Người soát đã duyệt nhưng lệnh kiểm không cho bằng chứng đủ: xem `check_state`. `failed`: mã khác 0; `timeout`: quá hạn; `unknown`: kết quả thiếu, sai dạng, bị dừng giữa chừng hay cổng hỏng (xem `check.error`). Mọi run `host` có lệnh kiểm đều `unknown` sau khi nâng cấp: `hostexec` còn bản cũ |
+| `escalated:check_failed` | Người soát đã duyệt nhưng lệnh kiểm không cho bằng chứng đủ: xem `check_state`. `failed`: mã khác 0; `timeout`: quá hạn; `unknown`: kết quả thiếu, sai dạng, bị dừng giữa chừng hay cổng hỏng (xem `check.error`); `resource_wait`, `scratch_refused`: lệnh không chạy, xem `check.output` (chỉ khi bật `check_scratch`). Mọi run `host` có lệnh kiểm đều `unknown` sau khi nâng cấp: `hostexec` còn bản cũ |
 | `escalated:head_moved` | `HEAD` quanh hoặc sau lệnh kiểm khác commit reviewer vừa duyệt: executor (hoặc lệnh kiểm) đã commit thêm |
 | `start_workflow` trả `… is not enabled on this server` | `gateway.json` chưa có `run_options` cho vai đó |
 | `start_workflow` trả "a workflow is already running" sau khi hộp hay CAO khởi động lại, hoặc sau khi đăng xuất | Run đó chết theo hộp nhưng CAO vẫn liệt kê là đang chạy: bảo ChatGPT huỷ run đó (`cancel_workflow`; với run `host` việc này cũng chốt nó), rồi chờ 120 giây. Không `resume` run `host` |
