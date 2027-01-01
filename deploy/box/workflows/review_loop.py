@@ -70,6 +70,7 @@ INPUTS = {
     "primary": {"type": "string", "required": False, "default": ""},
     "deliver": {"type": "string", "required": False, "default": "branch"},
     "checks": {"type": "string", "required": False, "default": ""},
+    "check_scratch": {"type": "string", "required": False, "default": ""},      # như `checks`: cổng đọc từ sổ run
     "branch": {"type": "string", "required": False, "default": ""},
     "state_pin": {"type": "string", "required": False, "default": ""},
     "advice": {"type": "string", "required": False, "default": ""},     # "true": được hỏi kỹ thuật một lần (host)

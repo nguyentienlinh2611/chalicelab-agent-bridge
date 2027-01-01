@@ -231,8 +231,13 @@ chọn chỗ thì ghi vào `/tmp`: một tmpfs dùng chung, 1.048.576 inode. Câ
 còn `/tmp` có 15,7 KB mỗi inode, nên inode cạn khi byte mới dùng khoảng một phần sáu. Số đo và phần chưa xác minh:
 `docs/evidence/2027-01-01-ab-par-0.md`.
 
-**Bật.** Khoá gốc `check_scratch` của `gateway.json`, chỉ người vận hành viết (README, mục cài workspace `host`). Thiếu khoá
-thì môi trường, trả lời và sổ của cổng như cũ. Hộp, kế hoạch và sổ run không đưa được đường dẫn hay số nào vào đây.
+**Bật.** Khoá gốc `check_scratch` của `gateway.json`, chỉ người vận hành viết (README, mục cài workspace `host`). Gateway
+kiểm nó lúc lập kế hoạch và ghim bản JSON chuẩn vào `inputs.check_scratch` (nằm trong thứ được duyệt, nên đổi trước khi duyệt
+là kế hoạch mới), rồi lúc nhận run chép vào `host.check_scratch` của sổ run. Cổng kiểm chỉ đọc hai bản này, không đọc
+`gateway.json`: không có cả hai (run cũ hay lúc tắt) thì môi trường, trả lời và sổ của cổng như cũ; chỉ có một, lệch nhau
+hay không hợp lệ thì `scratch_refused`, không về mặc định. Hộp và agent không đưa được đường dẫn hay số nào vào đây: kịch bản
+nhận input này nhưng không dùng. Đổi, bật hay tắt khoá không đổi run đã nhận. Kế hoạch có khoá này không đủ điều kiện duyệt
+tự động (`policy.py` coi là input lạ).
 
 **Mỗi lần chạy**, dưới khoá chuỗi:
 

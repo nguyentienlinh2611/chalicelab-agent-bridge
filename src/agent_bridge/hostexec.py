@@ -10,8 +10,8 @@ duyệt còn đang chạy (dòng sổ của gateway, `runs.book_running`):
 - `snapshot`: xuất đúng nội dung đã commit ở đầu nhánh run vào `review/` của workspace cho người soát chỉ đọc; tệp
   không thuộc git chỉ được liệt kê tên.
 - `check`: chạy lệnh kiểm đã duyệt, lấy từ sổ run (`host.checks`), không bao giờ từ hộp; trả kèm đầu nhánh ngay trước
-  và ngay sau lệnh, để kịch bản biết lệnh chạy đúng trên commit đã soát. Khi `gateway.json` có `check_scratch`, mỗi lần
-  chạy có thư mục tạm riêng trên đĩa và chỉ bắt đầu khi còn đủ byte và inode (`scratch.py`, AB-PAR-0).
+  và ngay sau lệnh, để kịch bản biết lệnh chạy đúng trên commit đã soát. Khi run được nhận lúc `gateway.json` có
+  `check_scratch` (bản ghim trong sổ run), mỗi lần chạy có thư mục tạm riêng trên đĩa và chỉ bắt đầu khi còn đủ byte và inode (`scratch.py`, AB-PAR-0).
 - `finish`: gọi `finalize.finalize` (vẫn phục vụ sau khi dấu "đang chạy" quá hạn, Quyết định R12), rồi, khi đã trả lời
   hộp, gửi các tin Telegram của bảng chốt (`gateway._warn_github`: vi phạm, lần ghi GitHub).
 - `ask`, `advise` (AB-QA2A, `advisory.py`): chỉ cho run được duyệt với `advice`. `ask` ghi câu hỏi kỹ thuật của phiên
@@ -572,15 +572,19 @@ def _checked_head(worktree: Path, branch: str) -> str | None:
 
 
 def _new_scratch(entry: dict, cmd: str) -> scratch.Scratch | None:
-    """Thư mục tạm riêng của lần chạy này, None khi `check_scratch` không được bật, hay `scratch.Refusal`. Cấu hình không
-    đọc được là từ chối: không biết người vận hành có bật hay không. Dòng sổ ghi ngay khi tạo, để cổng chết giữa chừng
-    vẫn có dấu vết của thư mục bị bỏ lại."""
-    try:
-        p = scratch.policy(gateway._raw_config())
-    except (OSError, ValueError, RecursionError):
-        raise scratch.Refusal("scratch_refused", "gateway.json or its check_scratch section is not valid") from None
-    if p is None:
+    """Thư mục tạm riêng của lần chạy này, None khi run được nhận lúc `check_scratch` tắt (hay trước AB-PAR-0), hay
+    `scratch.Refusal`. Chính sách chỉ đến từ bản ghim lúc nhận run, không bao giờ từ gateway.json lúc này: input đã duyệt
+    và `host` của dòng sổ phải cùng có, giống hệt và hợp lệ; chỉ một bản hay lệch là từ chối, không về mặc định. Dòng sổ
+    ghi ngay khi tạo, để cổng chết giữa chừng vẫn có dấu vết của thư mục bị bỏ lại."""
+    pins = [d["check_scratch"] for d in (entry["inputs"], entry["host"]) if "check_scratch" in d]
+    if not pins:
         return None
+    try:
+        if len(pins) != 2 or pins[0] != pins[1] or not isinstance(pins[0], str):
+            raise ValueError
+        p = scratch.policy({"check_scratch": json.loads(pins[0])})
+    except (ValueError, RecursionError):
+        raise scratch.Refusal("scratch_refused", "the check_scratch pinned for this run is not valid") from None
     s = scratch.allocate(p, cmd, (STATE, runs.RUNS_ROOT))
     log_job("scratch", entry["run_id"], "", None, 0.0, scratch=s.name, state="allocated", free=s.before)
     return s

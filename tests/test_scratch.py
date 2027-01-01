@@ -39,14 +39,27 @@ def on(gate, tmp_path, monkeypatch):
     def fs(kind="ext4"):
         mounts.write_text(f"29 1 {os.major(dev)}:{os.minor(dev)} / / rw,relatime shared:1 - {kind} /dev/x rw\n")
 
+    pinned, book = {}, gate.book
+
+    def booked(**patch):
+        """Dòng sổ như lúc nhận run: chính sách đang ghim nằm ở cả inputs lẫn host."""
+        book(**{**pinned, **patch, "inputs": {**pinned, **patch.get("inputs", {})}})
+    gate.book = booked
+
+    def pin(text):
+        pinned["check_scratch"] = text
+        booked()
+
     def config(**patch):
-        gateway.CONFIG.write_text(json.dumps({"check_scratch": {"root": str(root), **NUMBERS, **patch}}))
+        section = {"root": str(root), **NUMBERS, **patch}
+        gateway.CONFIG.write_text(json.dumps({"check_scratch": section}))
+        pin(json.dumps(section, sort_keys=True))
 
     def space(monkey=monkeypatch, **patch):
         v = {"f_flag": 0, "f_frsize": 1, "f_blocks": 10**9, "f_bavail": 10**8, "f_files": 10**6, "f_favail": 10**5, **patch}
         monkey.setattr(os, "fstatvfs", lambda fd: SimpleNamespace(**v))
     fs(), config(), space()
-    return SimpleNamespace(root=root, ran=ran, fs=fs, config=config, space=space, names=lambda: sorted(os.listdir(root)))
+    return SimpleNamespace(root=root, ran=ran, fs=fs, config=config, pin=pin, pinned=pinned, book=book, space=space, names=lambda: sorted(os.listdir(root)))
 
 
 def scratch_log(gate) -> list[dict]:
@@ -94,9 +107,9 @@ BAD = {
     ("symlink parent", "(NotADirectoryError)"): lambda g, on: (_mkdir(g.tmp / "p" / "s"), on.config(root=_link(g.tmp / "l", g.tmp / "p") + "/s")),
     ("missing", "(FileNotFoundError)"): lambda g, on: on.config(root=str(g.tmp / "none")),
     ("a file", "(NotADirectoryError)"): lambda g, on: ((g.tmp / "f").write_text(""), on.config(root=str(g.tmp / "f"))),
-    ("relative", "section is not valid"): lambda g, on: on.config(root="s"),
-    ("dot dot", "section is not valid"): lambda g, on: on.config(root=f"{on.root}/../s"),
-    ("too long", "section is not valid"): lambda g, on: on.config(root=_mkdir(g.tmp / ("a" * 64))),
+    ("relative", "is not valid"): lambda g, on: on.config(root="s"),
+    ("dot dot", "is not valid"): lambda g, on: on.config(root=f"{on.root}/../s"),
+    ("too long", "is not valid"): lambda g, on: on.config(root=_mkdir(g.tmp / ("a" * 64))),
     ("readable by others", "mode 0700"): lambda g, on: on.root.chmod(0o755),
     ("parent writable by others", "changed by another user"): lambda g, on: on.config(root=(_mkdir(g.tmp / "w" / "s"), (g.tmp / "w").chmod(0o777))[0]),
     ("holds a pytest tree", "did not create"): lambda g, on: (on.root / "pytest-0").mkdir(),
@@ -109,14 +122,13 @@ BAD = {
     ("no inode count", "cannot be measured"): lambda g, on: on.space(f_files=0, f_favail=0),
     ("impossible figures", "cannot be measured"): lambda g, on: on.space(f_favail=10**7),
     ("read only", "cannot be measured"): lambda g, on: on.space(f_flag=os.ST_RDONLY),
-    ("extra key", "section is not valid"): lambda g, on: on.config(reserve=1),
-    ("bool", "section is not valid"): lambda g, on: on.config(check_inodes=True),
-    ("zero", "section is not valid"): lambda g, on: on.config(check_bytes=0),
-    ("negative", "section is not valid"): lambda g, on: on.config(reserve_inodes=-1),
-    ("null section", "section is not valid"): lambda g, on: gateway.CONFIG.write_text('{"check_scratch": null}'),
-    ("missing key", "section is not valid"): lambda g, on: gateway.CONFIG.write_text(json.dumps({"check_scratch": {"root": str(on.root)}})),
-    ("not JSON", "section is not valid"): lambda g, on: gateway.CONFIG.write_text("{"),
-    ("unreadable file", "section is not valid"): lambda g, on: (gateway.CONFIG.unlink(), gateway.CONFIG.mkdir()),
+    ("extra key", "is not valid"): lambda g, on: on.config(reserve=1),
+    ("bool", "is not valid"): lambda g, on: on.config(check_inodes=True),
+    ("zero", "is not valid"): lambda g, on: on.config(check_bytes=0),
+    ("negative", "is not valid"): lambda g, on: on.config(reserve_inodes=-1),
+    ("null section", "is not valid"): lambda g, on: on.pin("null"),
+    ("missing key", "is not valid"): lambda g, on: on.pin(json.dumps({"root": str(on.root)})),
+    ("not JSON", "is not valid"): lambda g, on: on.pin("{"),
 }
 
 
@@ -169,15 +181,39 @@ def test_only_the_three_temp_variables_change(gate, on, level):
     assert set(r) == SEVEN | {"ok", "scratch"} and set(r["scratch"]) == {"name", "need", "before", "after"}
 
 
-def test_without_the_key_nothing_changes(gate, on):
-    for text in ("{}", '{"workspaces": {}}', None):
-        gateway.CONFIG.write_text(text) if text else gateway.CONFIG.unlink()
-        on.ran.clear()
-        gate.book(checks={REPO: ["echo t=$TMPDIR; : /tmp/x", 30]})
-        r = gate.ask(ASK)
-        assert set(r) == SEVEN | {"ok"} and r["exit_code"] == 0 and r["output"] == "t=\n" and on.names() == []
-        assert on.ran[0][1]["env"] == hostexec.claude_env(os.environ, None, "branch")
-    assert [x["job"] for x in gate.log_lines()] == ["check"] * 3
+def test_a_run_admitted_without_scratch_never_reads_the_config(gate, on, monkeypatch):
+    """Run cũ hay lúc tắt: tệp cấu hình hỏng, không đọc được hay mới bật về sau đều không đụng tới lệnh kiểm."""
+    def broken():
+        raise OSError(13, "EACCES")
+    monkeypatch.setattr(gateway, "_raw_config", broken)
+    on.pinned.clear()
+    gate.book(checks={REPO: ["echo t=$TMPDIR; : /tmp/x", 30]})
+    r = gate.ask({**ASK, "check_scratch": {"root": str(on.root)}})
+    assert set(r) == SEVEN | {"ok"} and r["exit_code"] == 0 and r["output"] == "t=\n" and on.names() == []
+    assert on.ran[0][1]["env"] == hostexec.claude_env(os.environ, None, "branch")
+    assert [x["job"] for x in gate.log_lines()] == ["check"]
+
+
+def test_the_pinned_policy_outlives_a_config_change(gate, on):
+    gateway.CONFIG.write_text("{")
+    assert "scratch" in gate.ask(ASK) and len(on.names()) == 1
+    gateway.CONFIG.write_text("{}")
+    assert "scratch" in gate.ask(ASK) and len(on.names()) == 2
+
+
+GOOD = json.dumps({"root": "/var/tmp/x", **NUMBERS})
+
+
+@pytest.mark.parametrize("inputs, host", [
+    ({"check_scratch": GOOD}, {}), ({}, {"check_scratch": GOOD}),
+    ({"check_scratch": GOOD}, {"check_scratch": GOOD + " "}), ({"check_scratch": GOOD}, {"check_scratch": None}),
+    ({"check_scratch": None}, {"check_scratch": None}), ({"check_scratch": ""}, {"check_scratch": ""}),
+    ({"check_scratch": {}}, {"check_scratch": {}}), ({"check_scratch": "[" * 20000}, {"check_scratch": "[" * 20000})])
+def test_an_inconsistent_or_malformed_pin_starts_nothing(gate, on, wf, inputs, host):
+    on.book(inputs=inputs, **host)
+    r = gate.ask(ASK)
+    assert r["refused"] == "scratch_refused" and "pinned" in r["output"] and on.ran == [] and on.names() == []
+    never_approved(wf, r, gate.head, "scratch_refused")
 
 
 def test_two_checks_at_once_get_their_own_directory(gate, on):

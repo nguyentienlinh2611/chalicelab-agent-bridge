@@ -2132,6 +2132,29 @@ def started_host_run(hs, **kw):
     return types.SimpleNamespace(id=rid, worktree=runs.RUNS_ROOT / rid / WS, branch=f"agent/{rid}")
 
 
+def test_the_scratch_policy_is_pinned_into_the_approved_plan_and_the_run_row(host_state, state):
+    def policy(**patch):
+        cfg = json.loads((state.root / "gateway.json").read_text())
+        cfg["check_scratch"] = {"root": "/var/tmp/x", "check_bytes": 1, "check_inodes": 1,
+                                "reserve_bytes": 0, "reserve_inodes": 0, **patch}
+        (state.root / "gateway.json").write_text(json.dumps(cfg))
+    off = hstart()["plan_ref"]
+    assert "check_scratch" not in json.loads((gateway.PENDING / f"{off}.json").read_text())["inputs"]
+    policy()
+    old = hstart()["plan_ref"]
+    approve_all()                   # duyệt cả hai kế hoạch cũ
+    policy(check_bytes=2)
+    new = hstart()
+    assert new["status"] == "approval_required" and len({off, old, new["plan_ref"]}) == 3
+    approve_all()
+    host_state.clock.now += 1
+    rid = hstart()["run_id"]
+    row = runs.book_read(gateway.BOOK, rid)
+    pin = row["host"]["check_scratch"]
+    assert json.loads(pin)["check_bytes"] == 2
+    assert pin == row["inputs"]["check_scratch"] == submitted_inputs(host_state)["check_scratch"]
+
+
 def asked_host_run(hs, question="Giữ tên cũ hay đổi?"):
     """Run host đã chạy, commit trong worktree, rồi dừng để hỏi; CAO báo xong."""
     run = started_host_run(hs)

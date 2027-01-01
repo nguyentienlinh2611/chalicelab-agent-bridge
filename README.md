@@ -468,13 +468,16 @@ the checks or the steps.
 
    `check_*` is the most one check may need, `reserve_*` what must stay free besides. The sample covers one full test run
    of this repository (measured: 365 MB, 142,657 inodes); measure your own checks.
-   The exec gate reads the file at every check, so the key counts as soon as you save it.
+   The gateway reads the key when it makes a plan and pins it into that plan and into the run's book row. The exec gate uses
+   only that copy: a change applies to new plans (a plan that is still waiting no longer matches, so you get a new one), and a
+   run already accepted keeps what it was admitted with, on or off. A copy that is missing on one side, differs or is not
+   valid is `scratch_refused`. A plan with the key is not eligible for automatic approval.
 5. Restart the gateway. It does not start while the section, the root or a `check_cmd` in `gateway.json` is refused, so a
    mistake shows here and not at the end of a run.
 
 A refused check did not run and the run ends `escalated:check_failed`, with `check_state` `resource_wait` (free some space
-or lower the numbers, then continue the run) or `scratch_refused` (fix the configuration or the command). To turn the
-feature off, remove the key. Details: `docs/architecture.md`, AB-PAR-0.
+or lower the numbers, then continue the run) or `scratch_refused` (fix the configuration or the command, then continue the
+run, which pins the new values). To turn the feature off for new plans, remove the key. Details: `docs/architecture.md`, AB-PAR-0.
 
 **You delete the scratch directories; the bridge never does**, not even after a passed check. A check can hand work to
 Docker or `systemd-run`, which runs outside everything the gate can see, so the gate cannot prove that nothing uses the

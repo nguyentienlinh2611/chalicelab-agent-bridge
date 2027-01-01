@@ -470,7 +470,7 @@ Phiên người làm đã bắt đầu thì không bao giờ chạy lại. Khi c
 mục AB-QA2B.
 
 Tuỳ chọn, mặc định tắt: khoá gốc `check_scratch` trong `gateway.json` cho mỗi lệnh kiểm một thư mục tạm riêng trên đĩa, và
-không chạy lệnh khi phân vùng thiếu byte hay inode. Cầu nối không bao giờ tự xoá các thư mục đó. Cách bật, lệnh nào bị từ chối và cách tự xoá:
+không chạy lệnh khi phân vùng thiếu byte hay inode. Gateway đọc khoá lúc lập kế hoạch và ghim vào kế hoạch cùng sổ run: đổi khoá chỉ áp cho kế hoạch mới, run đã nhận giữ nguyên (bật hay tắt). Cầu nối không bao giờ tự xoá các thư mục đó. Cách bật, lệnh nào bị từ chối và cách tự xoá:
 `README.md`, mục "Setting up a host workspace". Thiết kế: `docs/architecture.md`, mục AB-PAR-0.
 
 `max_rounds` ở đây là số vòng mặc định khi ChatGPT không chọn (trần vẫn 1–5 và 8.400 giây). `check_cmd` để trống thì

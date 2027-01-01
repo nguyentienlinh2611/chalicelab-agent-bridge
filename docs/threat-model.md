@@ -347,7 +347,8 @@ người ta đọc nó.
 
 Chỉ khi người vận hành đặt `check_scratch`. Nó chống cạn chỗ và lẫn tệp giữa các lần chạy, không phải hộp cách ly: lệnh kiểm
 vẫn chạy bằng uid của người vận hành, ghi được mọi nơi uid đó ghi được, kể cả scratch của lần chạy khác, và script nó gọi
-có thể bỏ qua `TMPDIR`. Root và mọi con số chỉ đến từ `gateway.json`. Phần của cầu nối (tạo, đo) không theo symlink và
+có thể bỏ qua `TMPDIR`. Root và mọi con số chỉ đến từ `gateway.json` lúc lập kế hoạch, ghim
+vào input đã duyệt và sổ run; vì vậy đường dẫn root đi cùng input tới CAO trong hộp. Phần của cầu nối (tạo, đo) không theo symlink và
 không xoá gì: việc lệnh giao cho docker hay systemd có thể còn dùng thư mục. Chưa chạy trên cổng thật.
 
 ## Mặt đăng ký workspace qua MCP (29/12/2026)
