@@ -462,6 +462,12 @@ mới đi tiếp ở đúng worktree đó. Lời khuyên không bao giờ là ph
 quyết định. Run dài nhất thêm 60 giây và cần ít nhất 2 vòng. Mới kiểm thử với bản giả, chưa chạy trên CAO thật. Chi tiết:
 `docs/architecture.md`, mục AB-QA2A.
 
+Run bị ngắt quanh câu hỏi đó: `advice_resume` trong `get_workflow_status` nói có đi tiếp được không. Khi được, gọi
+`start_workflow` với `continue_run` và `resume_advice` để có một kế hoạch mới cho bạn duyệt. Đã có lời khuyên thì một phiên
+người làm mới đi tiếp ở worktree cũ; chưa có thì chỉ hỏi lại người soát, rồi một kế hoạch thứ hai cho bạn xem lời khuyên.
+Phiên người làm đã bắt đầu thì không bao giờ chạy lại. Khi cập nhật, cài lại workflow `review_loop` trong CAO. Chi tiết:
+mục AB-QA2B.
+
 `max_rounds` ở đây là số vòng mặc định khi ChatGPT không chọn (trần vẫn 1–5 và 8.400 giây). `check_cmd` để trống thì
 không chạy lệnh kiểm. Lệnh kiểm chạy ngoài hộp bằng quyền của Linh, nên kế hoạch chờ duyệt (terminal và Telegram) hiện
 lệnh kiểm và hạn của từng repo. Rồi: khởi động lại hộp (ghim `.codex`/`.agents` của workspace mới, gắn `/run/bridge/exec`),
@@ -702,7 +708,7 @@ tệp ghi nhớ người làm đã đổi (`memory_changed`), và thứ người
 | Kết quả nói không kiểm được GitHub (`checked: false`) | `gh` hay mạng hỏng lúc chốt, repo không có nhánh `main` (hay nhánh đó bị xoá trong lúc run), cấu hình git hay hook đổi trong lúc run, người làm có thể còn chạy, hoặc dòng sổ của bản cũ: tự xem PR và nhánh trên GitHub. Không được đọc là "sạch" |
 | Run `host` nào cũng đòi `finish` vì repo thật đổi | Người làm đã chạy `git fetch` trong worktree: `refs/remotes/origin/*` dùng chung nên đổi theo. Xem bảng rồi `finish <mã run>` |
 | `finish` báo `gitdir` đổi ngay sau khi nâng cấp | Dòng sổ ghi theo khuôn của bản trước 18/12/2026: xem nhánh và PR của run trên GitHub (các phép kiểm đó không chạy), rồi `finish <mã run>` một lần |
-| `escalated:advice_parked` | Lượt hỏi kỹ thuật không chứng minh được là an toàn để đi tiếp: xem `advice.error` trong kết quả (`not_settled`: một phiên người làm chưa chắc đã dừng; `advice_open`: lượt hỏi còn dở, thường vì không ghi được checkpoint; `tree_dirty`: còn tệp chưa commit; `read_changed_tree`: worktree đổi lúc đang hỏi). Worktree và commit còn nguyên; không nối tiếp được, tạo run mới |
+| `escalated:advice_parked` | Lượt hỏi kỹ thuật không chứng minh được là an toàn để đi tiếp: xem `advice.error` trong kết quả (`not_settled`: một phiên người làm chưa chắc đã dừng; `advice_open`: lượt hỏi còn dở, thường vì không ghi được checkpoint; `tree_dirty`: còn tệp chưa commit; `read_changed_tree`: worktree đổi lúc đang hỏi). Worktree và commit còn nguyên; `advice_resume` trong `get_workflow_status` nói lượt hỏi có khôi phục được không, và vì sao |
 | `escalated:step_timeout` | Một bước hết hạn (thường Claude dừng ở một hộp thoại): xem `screen_tail`; `get_agent_conversation` đọc được bản ghi của bước đó (màn hình đang mở nếu việc đóng terminal hỏng); xem `terminal_closed` |
 | Bấm nút trên Telegram mà không có gì xảy ra | Xem `run/approver.log`. Approver không chạy: chưa ghi danh lúc bật tunnel, hoặc `gateway/telegram.json` đã đổi hay bị xoá (approver dừng hẳn): khởi động lại tunnel. Trong lúc đó duyệt ở terminal |
 | Câu trả lời của `start_workflow` có trường `telegram` | Lần gọi này không gửi tin: gửi hỏng (chưa ghi danh, Telegram lỗi, quá 10 giây), hoặc kế hoạch đang chờ đã được gửi lúc tạo. Không có tin kèm nút cho `plan_ref` đó thì duyệt ở terminal, `approve <plan_ref>` |

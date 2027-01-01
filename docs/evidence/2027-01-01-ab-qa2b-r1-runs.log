@@ -1,0 +1,181 @@
+$ PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q tests/test_advice_recovery.py::test_no_writer_the_chain_already_had_is_opened_again_after_the_recovery
+commit: 3b35ad5f11659269d3c0a66271e3d15de88300a3 uncommitted: none
+F                                                                        [100%]
+=================================== FAILURES ===================================
+___ test_no_writer_the_chain_already_had_is_opened_again_after_the_recovery ____
+
+b = namespace(hs=namespace(c=namespace(approved={'plan-v2:ed5475df9ecb2060c00e7b67dc4e671ffde4d22458f38469791353d6c9f9039f...h('/tmp/pytest-of-linhnt2611/pytest-344/test_no_writer_the_chain_alrea0/state/run/hostexec/wf-20270101-013121-8f2d.d'))
+wf = <module 'review_loop' from '/home/linhnt2611/Documents/chalicelab-runs/wf-20270101-012825-e70e/chalicelab-agent-bridge/deploy/box/workflows/review_loop.py'>
+
+    def test_no_writer_the_chain_already_had_is_opened_again_after_the_recovery(b, wf):  # noqa: F811
+        """AB-QA2B-R1: dấu bước mất mà biên nhận còn thì `propose`, `implement-1` và mọi người làm đã xong vẫn không mở lại."""
+        r1 = b.go(objective="O", criteria="C", max_rounds=3, **PICKS)
+        b.play(r1, does={"implement-1": work("half")}, die="advise")
+        b.chain, b.wt, b.dir = r1, runs.RUNS_ROOT / r1 / WS, hostexec.PRIVATE / f"{r1}.d"
+        r2 = b.go(continue_run=r1, **RESUME)
+        real, checked = wf.gate, []
+
+        def replay(done: list[str]) -> None:
+            for step in done:
+                (b.dir / f"step-{step}.claimed").unlink(missing_ok=True)
+            before = b.kept()
+            for step in done:
+                error = b.session(r2, step, work("again"))
+                assert error and error.endswith("(writer_claimed)" if step in ("implement-2", "implement-3") else "(wrong_step)")
+            assert b.kept() == before                                # không dấu mới, không phiên, worktree y nguyên
+            for name, code in (("settled-implement-1.json", "(not_settled)"), (f"{r1}/ledger.json", "(missing)")):
+                f = b.dir / name
+                f.rename(f.with_name("gone"))
+                assert b.session(r2, "implement-1", work("again")).endswith(code)
+                f.with_name("gone").rename(f)
+            assert b.kept() == before
+
+        def gate(job, *a, **kw):
+            if job == "snapshot":                                    # ngay sau mỗi người làm, run còn chạy
+                checked.append(job)
+                replay(["implement-1", "propose", *(f"implement-{n}" for n in range(2, 2 + len(checked)))])
+            return real(job, *a, **kw)
+        b.monkeypatch.setattr(wf, "gate", gate)
+>       r = b.play(r2, {"review-2": "Broken.\nVERDICT: REQUEST_CHANGES"},
+                   {"implement-2": work("rest"), "implement-3": work("fix")})
+
+tests/test_advice_recovery.py:606:
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests/test_advice_recovery.py:142: in play
+    wf.main()
+deploy/box/workflows/review_loop.py:543: in main
+    host_main(i)
+deploy/box/workflows/review_loop.py:1097: in host_main
+    heads, copy = snapshot(f"review-{n}")
+                  ^^^^^^^^^^^^^^^^^^^^^^^
+deploy/box/workflows/review_loop.py:1018: in snapshot
+    rows = gate("snapshot", GATE_JOB_SECONDS, step=at).get("repos")
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_advice_recovery.py:132: in gate
+    reply = real(job, *a, **kw)
+            ^^^^^^^^^^^^^^^^^^^
+tests/test_advice_recovery.py:603: in gate
+    replay(["implement-1", "propose", *(f"implement-{n}" for n in range(2, 2 + len(checked)))])
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+done = ['implement-1', 'propose', 'implement-2']
+
+    def replay(done: list[str]) -> None:
+        for step in done:
+            (b.dir / f"step-{step}.claimed").unlink(missing_ok=True)
+        before = b.kept()
+        for step in done:
+            error = b.session(r2, step, work("again"))
+>           assert error and error.endswith("(writer_claimed)" if step in ("implement-2", "implement-3") else "(wrong_step)")
+E           assert (None)
+
+tests/test_advice_recovery.py:591: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_advice_recovery.py::test_no_writer_the_chain_already_had_is_opened_again_after_the_recovery
+1 failed in 4.09s
+exit: 1  wall: 4.747329914s
+
+$ PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q tests/test_advice_recovery.py::test_no_writer_the_chain_already_had_is_opened_again_after_the_recovery
+commit: 3b35ad5f11659269d3c0a66271e3d15de88300a3 uncommitted:  M src/agent_bridge/advisory.py  M tests/test_advice_recovery.py
+F                                                                        [100%]
+=================================== FAILURES ===================================
+___ test_no_writer_the_chain_already_had_is_opened_again_after_the_recovery ____
+
+b = namespace(hs=namespace(c=namespace(approved={'plan-v2:a25cabc26e3a4d4c3e7f3ba0b1dbb0cf1abb5d94e09c42cfd091a9da2c955ae8...h('/tmp/pytest-of-linhnt2611/pytest-345/test_no_writer_the_chain_alrea0/state/run/hostexec/wf-20270101-013131-383a.d'))
+wf = <module 'review_loop' from '/home/linhnt2611/Documents/chalicelab-runs/wf-20270101-012825-e70e/chalicelab-agent-bridge/deploy/box/workflows/review_loop.py'>
+
+    def test_no_writer_the_chain_already_had_is_opened_again_after_the_recovery(b, wf):  # noqa: F811
+        """AB-QA2B-R1: dấu bước mất mà biên nhận còn thì `propose`, `implement-1` và mọi người làm đã xong vẫn không mở lại."""
+        r1 = b.go(objective="O", criteria="C", max_rounds=3, **PICKS)
+        b.play(r1, does={"implement-1": work("half")}, die="advise")
+        b.chain, b.wt, b.dir = r1, runs.RUNS_ROOT / r1 / WS, hostexec.PRIVATE / f"{r1}.d"
+        r2 = b.go(continue_run=r1, **RESUME)
+        real, checked = wf.gate, []
+
+        def replay(done: list[str]) -> None:
+            for step in done:
+                (b.dir / f"step-{step}.claimed").unlink(missing_ok=True)
+            before = b.kept()
+            for step in done:
+                error = b.session(r2, step, work("again"))
+                assert error and error.endswith("(writer_claimed)" if step in ("implement-2", "implement-3") else "(wrong_step)")
+            assert b.kept() == before                                # không dấu mới, không phiên, worktree y nguyên
+            for name, code in (("settled-implement-1.json", "(not_settled)"), (f"{r1}/ledger.json", "(missing)")):
+                f = b.dir / name
+                f.rename(f.with_name("gone"))
+                assert b.session(r2, "implement-1", work("again")).endswith(code)
+                f.with_name("gone").rename(f)
+            assert b.kept() == before
+
+        def gate(job, *a, **kw):
+            if job == "snapshot":                                    # ngay sau mỗi người làm, run còn chạy
+                checked.append(job)
+                replay(["implement-1", "propose", *(f"implement-{n}" for n in range(2, 2 + len(checked)))])
+            return real(job, *a, **kw)
+        b.monkeypatch.setattr(wf, "gate", gate)
+>       r = b.play(r2, {"review-2": "Broken.\nVERDICT: REQUEST_CHANGES"},
+                   {"implement-2": work("rest"), "implement-3": work("fix")})
+
+tests/test_advice_recovery.py:606:
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests/test_advice_recovery.py:142: in play
+    wf.main()
+deploy/box/workflows/review_loop.py:543: in main
+    host_main(i)
+deploy/box/workflows/review_loop.py:1097: in host_main
+    heads, copy = snapshot(f"review-{n}")
+                  ^^^^^^^^^^^^^^^^^^^^^^^
+deploy/box/workflows/review_loop.py:1018: in snapshot
+    rows = gate("snapshot", GATE_JOB_SECONDS, step=at).get("repos")
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_advice_recovery.py:132: in gate
+    reply = real(job, *a, **kw)
+            ^^^^^^^^^^^^^^^^^^^
+tests/test_advice_recovery.py:603: in gate
+    replay(["implement-1", "propose", *(f"implement-{n}" for n in range(2, 2 + len(checked)))])
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+done = ['implement-1', 'propose', 'implement-2']
+
+    def replay(done: list[str]) -> None:
+        for step in done:
+            (b.dir / f"step-{step}.claimed").unlink(missing_ok=True)
+        before = b.kept()
+        for step in done:
+            error = b.session(r2, step, work("again"))
+            assert error and error.endswith("(writer_claimed)" if step in ("implement-2", "implement-3") else "(wrong_step)")
+        assert b.kept() == before                                # không dấu mới, không phiên, worktree y nguyên
+        for name, code in (("settled-implement-1.json", "(not_settled)"), (f"{r1}/ledger.json", "(missing)")):
+            f = b.dir / name
+            f.rename(f.with_name("gone"))
+>           assert b.session(r2, "implement-1", work("again")).endswith(code)
+E           AssertionError: assert False
+E            +  where False = <built-in method endswith of str object at 0x7eecb36f81b0>('(not_settled)')
+E            +    where <built-in method endswith of str object at 0x7eecb36f81b0> = 'the advice turn was refused (wrong_step)'.endswith
+E            +      where 'the advice turn was refused (wrong_step)' = <function b.<locals>.session at 0x7eecb68bce00>('wf-20270101-013132-9bc5', 'implement-1', 'echo again > again.py && git add -A && git commit -qm again')
+E            +        where <function b.<locals>.session at 0x7eecb68bce00> = namespace(hs=namespace(c=namespace(approved={'plan-v2:a25cabc26e3a4d4c3e7f3ba0b1dbb0cf1abb5d94e09c42cfd091a9da2c955ae8...h('/tmp/pytest-of-linhnt2611/pytest-345/test_no_writer_the_chain_alrea0/state/run/hostexec/wf-20270101-013131-383a.d')).session
+E            +        and   'echo again > again.py && git add -A && git commit -qm again' = work('again')
+
+tests/test_advice_recovery.py:596: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_advice_recovery.py::test_no_writer_the_chain_already_had_is_opened_again_after_the_recovery
+1 failed in 3.19s
+exit: 1  wall: 3.844479814s
+
+$ PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q tests/test_advice_recovery.py::test_no_writer_the_chain_already_had_is_opened_again_after_the_recovery
+commit: 3b35ad5f11659269d3c0a66271e3d15de88300a3 uncommitted:  M src/agent_bridge/advisory.py  M tests/test_advice_recovery.py
+.                                                                        [100%]
+1 passed in 3.57s
+exit: 0  wall: 4.231012535s
+
+$ PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q tests/test_advice_recovery.py
+commit: dc50b5240e8719e1517ee333728de4bc652c87af uncommitted: none
+..........................................                               [100%]
+42 passed in 50.42s
+exit: 0  wall: 51.106901657s
+
+$ PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q tests/test_advisory.py -k "technical_question_is_answered or never_replaces or without_advice"
+commit: dc50b5240e8719e1517ee333728de4bc652c87af uncommitted: none
+....                                                                     [100%]
+4 passed, 79 deselected in 3.29s
+exit: 0  wall: 3.950036067s

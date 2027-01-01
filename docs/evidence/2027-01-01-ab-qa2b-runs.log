@@ -1,0 +1,823 @@
+Mọi lần gọi pytest của AB-QA2B, trích máy từ bản ghi phiên: giờ gọi, giờ trả, lệnh nguyên văn, đầu ra nguyên văn (bỏ dấu cách cuối dòng).
+
+===== lần 1 | gọi 2026-12-31T19:37:10.399Z | trả 2026-12-31T19:37:50.644Z
+--- lệnh
+cd ~/Documents/chalicelab-runs/wf-20261231-192319-c819/chalicelab-agent-bridge && export TMPDIR=/var/tmp/abqa2b PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=$PWD/src PY=$HOME/Documents/chalicelab-agent-bridge/.venv/bin/python
+$PY -c "import agent_bridge;print(agent_bridge.__file__)"
+time timeout -k 5 90 $PY -m pytest -q -x -p no:cacheprovider --basetemp=/var/tmp/abqa2b/t1 tests/test_advice_recovery.py 2>&1 | tail -60; echo "exit ${PIPESTATUS[0]}"
+--- đầu ra
+/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-192319-c819/chalicelab-agent-bridge/src/agent_bridge/__init__.py
+.................................                                        [100%]
+33 passed in 39.54s
+
+real	0m40.205s
+user	0m17.867s
+sys	0m21.518s
+exit 0
+
+===== lần 2 | gọi 2026-12-31T19:38:19.144Z | trả 2026-12-31T19:38:19.350Z
+--- lệnh
+cd ~/Documents/chalicelab-runs/wf-20261231-192319-c819/chalicelab-agent-bridge && python3 - <<'EOF'
+from pathlib import Path
+p=Path("tests/test_review_loop.py"); s=p.read_text()
+a='{"snapshot", "check", "finish", "ask", "advise"} and set(wf.GATE_JOBS) <= set(hostexec.JOBS)'
+assert s.count(a)==1
+s=s.replace(a,'{"snapshot", "check", "finish", "ask", "advise", "recover"}\n    assert set(wf.GATE_JOBS) <= set(hostexec.JOBS)')
+p.write_text(s)
+p=Path("tests/test_advice_recovery.py"); s=p.read_text()
+a='''def test_the_final_review_still_decides(b):'''
+assert s.count(a)==1
+s=s.replace(a,'''def test_a_recovery_that_dies_before_its_writer_leaves_the_advice_for_a_new_plan(b):
+    """Lượt duyệt đã tiêu mà người làm chưa bắt đầu: đi tiếp được, nhưng bằng một lượt duyệt mới cho attempt mới."""
+    r1 = b.interrupted("advise")
+    r2 = b.go(continue_run=r1, **RESUME)
+    old = json.loads(b.hs.c.submitted[-1]["advice_resume"])["linked"]
+    b.play(r2, die="implement-2", hard=True)
+    b.hs.clock.now += 1
+    assert not b.questions()["consumed"]
+    r3 = b.go(continue_run=r2, **RESUME)
+    new = json.loads(b.hs.c.submitted[-1]["advice_resume"])["linked"]
+    assert (new["run_id"], old["run_id"]) == (r3, r2) and new["attempt_id"] != old["attempt_id"]
+    assert b.session(r2, "implement-2", work("old")) == "run is not running"
+    assert b.play(r3, does={"implement-2": work("rest")}).out["status"] == "approved"
+    assert b.questions()["consumed"]["linked"] == new
+
+
+'''+a)
+p.write_text(s)
+EOF
+grep -n "KEPT_FIXABLE\|KEPT_QUESTION" -r src tests deploy | grep -v "^src/agent_bridge/finalize.py" | head; grep -ln "README\|architecture.md\|threat-model" tests/*.py
+git add -A && git commit -qm "feat: AB-QA2B — khôi phục một lượt hỏi kỹ thuật bị ngắt qua kế hoạch được duyệt
+
+Run mới của cùng chuỗi đi tiếp từ câu hỏi (hỏi lại người soát rồi dừng) hay từ góp ý đã lưu
+(đúng một phiên người làm, đúng attempt chủ sở hữu đã duyệt). Không chứng minh được thì đóng,
+kèm mã lý do; worktree và commit giữ nguyên.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>" && git log --oneline -1
+run() { n=$1; shift; s=$(date +%s.%N); timeout -k 5 75 $PY -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/abqa2b/$n "$@" > /var/tmp/abqa2b/$n.log 2>&1; echo "[$n] exit=$? wall=$(echo "$(date +%s.%N)-$s"|bc) :: $(tail -1 /var/tmp/abqa2b/$n.log)"; grep -E "^(FAILED|ERROR)" /var/tmp/abqa2b/$n.log | head -20; }
+run rec1 tests/test_advice_recovery.py -k "stored_advice or unanswered or dies or final_review" &
+run adv tests/test_advisory.py &
+run rl tests/test_review_loop.py tests/test_runs.py tests/test_telegram.py &
+run gw tests/test_gateway.py -k "tools_are_fifteen or tool_surface or approve_ref or one_approval or host_continuation or dead_host_run or dead_continuation or dead_question or needs_a_new_plan or advice or continuation_pin or terminal_approve or changed_answer or docstrings" &
+run fin tests/test_finalize.py -k "keep or kept or remove or worktree or empty" &
+wait
+--- đầu ra
+tests/test_hostexec.py:825:    assert r["ok"] is True and r["kept_reason"] == finalize.KEPT_QUESTION and gate.wt.is_dir()
+src/agent_bridge/gateway.py:3373:         finalize.KEPT_ASKED: "kịch bản yêu cầu giữ", finalize.KEPT_QUESTION: "run dừng để hỏi bạn",
+src/agent_bridge/gateway.py:3375:         finalize.KEPT_FIXABLE: "PR của run có thể còn phải sửa, mà lượt sửa cần đủ worktree; giữ tới khi bạn chạy "
+tests/test_review_loop.py:686:    for executor, reason in (({"propose": "Plan.\n\nNEEDS_INPUT: " + Q}, finalize.KEPT_QUESTION), ({}, "")):
+tests/test_finalize.py:154:    assert f["kept_reason"] == finalize.KEPT_QUESTION and f["kept_worktrees"] is True and r.wt.is_dir()
+tests/test_finalize.py:157:    assert f["kept_reason"] == finalize.KEPT_QUESTION
+tests/test_finalize.py:218:    kept = (True, finalize.KEPT_FIXABLE) if work and deliver == "merge" else (False, "")
+tests/test_finalize.py:236:    assert (f["kept_worktrees"], f["kept_reason"]) == (True, finalize.KEPT_FIXABLE)
+tests/test_finalize.py:239:@pytest.mark.parametrize("how, reason", [({"question": True, "keep_worktrees": False}, finalize.KEPT_QUESTION),
+tests/test_gateway.py:3676:               kept_reason=finalize.KEPT_QUESTION)
+tests/test_approver.py
+tests/test_checkpoint.py
+tests/test_finalize.py
+tests/test_gateway.py
+tests/test_hostexec.py
+tests/test_registry_update.py
+tests/test_rundir.py
+tests/test_telegram.py
+cdeaa1e feat: AB-QA2B — khôi phục một lượt hỏi kỹ thuật bị ngắt qua kế hoạch được duyệt
+[gw] exit=125 wall=.008842756 :: For more information, try '--help'.
+[rec1] exit=125 wall=.011420059 :: For more information, try '--help'.
+[fin] exit=125 wall=.008804407 :: For more information, try '--help'.
+[rl] exit=125 wall=.009481425 :: For more information, try '--help'.
+[adv] exit=125 wall=.011962999 :: For more information, try '--help'.
+
+===== lần 3 | gọi 2026-12-31T19:38:28.073Z | trả 2026-12-31T19:39:25.081Z
+--- lệnh
+cd ~/Documents/chalicelab-runs/wf-20261231-192319-c819/chalicelab-agent-bridge && sed -n 3366,3382p src/agent_bridge/gateway.py
+python3 - <<'EOF'
+from pathlib import Path
+p=Path("src/agent_bridge/gateway.py"); s=p.read_text()
+a='''         finalize.KEPT_FIXABLE: "PR'''
+assert s.count(a)==1
+s=s.replace(a,'''         finalize.KEPT_ADVICE: "một câu hỏi kỹ thuật chưa được đi tiếp",
+'''+a)
+p.write_text(s)
+EOF
+cat > /tmp/claude-1000/s/520753091122/scratchpad/env.sh <<'EOF'
+export TMPDIR=/var/tmp/abqa2b PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=$PWD/src PY=$HOME/Documents/chalicelab-agent-bridge/.venv/bin/python
+run() { n=$1; shift; s=$(date +%s.%N); timeout -k 5 75 $PY -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/abqa2b/$n "$@" > /var/tmp/abqa2b/$n.log 2>&1; echo "[$n] exit=$? wall=$(echo "$(date +%s.%N)-$s"|bc) :: $(tail -1 /var/tmp/abqa2b/$n.log)"; grep -E "^(FAILED|ERROR)" /var/tmp/abqa2b/$n.log | head -20; }
+EOF
+. /tmp/claude-1000/s/520753091122/scratchpad/env.sh
+run rec1 tests/test_advice_recovery.py -k "stored_advice or unanswered or dies or final_review" &
+run adv tests/test_advisory.py &
+run rl tests/test_review_loop.py tests/test_runs.py tests/test_telegram.py &
+run gw tests/test_gateway.py -k "tools_are_fifteen or tool_surface or approve_ref or one_approval or host_continuation or dead_host_run or dead_continuation or dead_question or needs_a_new_plan or advice or continuation_pin or terminal_approve or changed_answer or docstrings" &
+run fin tests/test_finalize.py -k "keep or kept or remove or worktree or empty" &
+wait
+--- đầu ra
+          "refs": "nhánh, tag hay stash của repo", "gitdir": "cấu hình, hook hay info/ trong thư mục .git",
+          "tracking": "ref theo dõi origin (refs/remotes, như origin/main)",
+          "config": "cấu hình git của repo (.git/config và tệp include)",
+          "unreadable": "không đọc được", "no_record_before": "không có bản ghi trước run"}
+_CUT_LISTS = {"commits": "danh sách commit", "uncommitted": "danh sách tệp chưa commit",
+              "agent_files": "danh sách tệp chỉ dẫn agent đã đổi"}
+_KEPT = {finalize.KEPT_RUNNING: "phiên người làm còn chạy", finalize.KEPT_UNREADABLE: "không đọc được bảng đầu nhánh",
+         finalize.KEPT_ASKED: "kịch bản yêu cầu giữ", finalize.KEPT_QUESTION: "run dừng để hỏi bạn",
+         finalize.KEPT_CONTINUATION: "lượt nối tiếp kết thúc mà chưa được duyệt",
+         finalize.KEPT_FIXABLE: "PR của run có thể còn phải sửa, mà lượt sửa cần đủ worktree; giữ tới khi bạn chạy "
+                                "lệnh clean"}
+GITHUB_ONLY = "không xem repo ngoài run, bảng project hay gist"
+_RULE_VI = {"merged_pr": "PR của nhánh run đã được gộp hay bật tự gộp chưa",
+            "pushed_default": "commit của run có lên nhánh main của origin hay không"}
+_BROKE = "Người làm không được phép làm việc này: nếu không phải bạn tự làm thì run đã phá quy tắc giao."
+_REMOTE = {"absent": "không có", "present": "CÓ", "unknown": "không hỏi được"}
+
+[gw] exit=0 wall=5.379076250 :: 23 passed, 606 deselected in 4.59s
+[rl] exit=0 wall=8.397027226 :: 472 passed in 7.60s
+[rec1] exit=0 wall=10.380590681 :: 7 passed, 27 deselected in 9.62s
+[fin] exit=0 wall=10.679975359 :: 49 passed, 263 deselected in 9.93s
+[adv] exit=1 wall=56.880942346 :: 1 failed, 82 passed in 56.14s
+FAILED tests/test_advisory.py::test_a_technical_question_is_answered_and_the_same_worktree_continues
+
+===== lần 4 | gọi 2026-12-31T19:39:37.016Z | trả 2026-12-31T19:39:39.939Z
+--- lệnh
+cd ~/Documents/chalicelab-runs/wf-20261231-192319-c819/chalicelab-agent-bridge && . /tmp/claude-1000/s/520753091122/scratchpad/env.sh
+grep -n "def _with_chain" -A32 src/agent_bridge/hostexec.py; grep -n 'job in ("ask", "advise", "recover")' -B4 -A16 src/agent_bridge/hostexec.py; grep -n "def chain_lock" -A40 src/agent_bridge/finalize.py
+B=/var/tmp/abqa2b/base; mkdir -p $B && git archive 0e4d0d6 | tar -x -C $B
+T=test_a_technical_question_is_answered_and_the_same_worktree_continues
+# 6 lượt mỗi bên, chạy cùng lúc để có tải như lần hỏng
+one() { side=$1; i=$2; d=$PWD; [ $side = base ] && d=$B; (cd $d; PYTHONPATH=$d/src timeout -k 5 40 $PY -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/abqa2b/f-$side-$i tests/test_advisory.py -k $T > /var/tmp/abqa2b/f-$side-$i.log 2>&1; echo "$side $i exit=$? $(grep -E "'free': (True|False)\} !=" /var/tmp/abqa2b/f-$side-$i.log)"); }
+s=$(date +%s.%N); for i in 1 2 3 4 5 6; do one head $i & one base $i & done; wait; echo "wall=$(echo "$(date +%s.%N)-$s"|bc)"
+--- đầu ra
+1164:def _with_chain(entry: dict, job: str, now: Callable[[], float], work: Callable[[dict], dict], *, info: dict,
+1165-                late: Callable[[int | None], None]) -> dict:
+1166-    """`work(dòng sổ đọc lại)` trong khoá chuỗi; không giành được trong `CLAIM_WAIT` thì từ chối. Như phiên người làm,
+1167-    khoá chỉ nhả khi cgroup của unit chỉ còn cổng (`_sweep_cgroup`): con tự tách phiên của lệnh kiểm sống qua killpg.
+1168-    `work` tự gửi câu trả lời, nên client không chờ việc quét. `snapshot` và `check` chỉ chạy khi mọi phiên trước đó của
+1169-    run `advice` được chứng minh là đã dừng (`ask`, `advise`, `recover` tự kiểm phần của chúng)."""
+1170-    with finalize.chain_lock(entry["chain"], CLAIM_WAIT) as got:
+1171-        if not got:
+1172-            raise Refused("an executor session of this run is still running")
+1173-        reply = None
+1174-        try:
+1175-            entry = authorise(entry["run_id"], job, now())
+1176-            if job in ("snapshot", "check"):
+1177-                _advice(lambda: advisory.pending(PRIVATE, entry))
+1178-            reply = work(entry)
+1179-        finally:
+1180-            _sweep_cgroup(info, lambda: late(reply.get("exit_code", 0) if reply is not None else None))
+1181-        return reply
+1182-
+1183-
+1184-def serve(conn: socket.socket, *, now: Callable[[], float] = time.time) -> int:
+1185-    """Xử lý một kết nối: header, kiểm run, một việc, một dòng sổ. Trả 0 khi việc xong (hay mã của phiên `claude`),
+1186-    1 khi bị từ chối hay lỗi. Luôn đóng kết nối."""
+1187-    t0 = time.monotonic()
+1188-    job = run_id = step = ""
+1189-    exit_code: int | None = None
+1190-    extra: dict = {}
+1191-    rc = 1
+1192-    logged: list[bool] = []
+1193-
+1194-    def log_once(code: int | None) -> None:
+1195-        if not logged:
+1196-            logged.append(True)
+1217-            if job == "snapshot":
+1218-                _with_chain(entry, job, now, lambda e: answer(snapshot(e, STATE / "workspaces" / e["workspace"])),
+1219-                            info=extra, late=log_once)
+1220-                exit_code = 0
+1221:            elif job in ("ask", "advise", "recover"):
+1222-                _with_chain(entry, job, now, lambda e: answer(
+1223-                    advice_job(e, header, STATE / "workspaces" / e["workspace"])), info=extra, late=log_once)
+1224-                exit_code = 0
+1225-            elif job == "check":
+1226-                def still() -> bool:
+1227-                    try:
+1228-                        authorise(run_id, job, now())
+1229-                    except Refused:
+1230-                        return False
+1231-                    return not _closed(conn)
+1232-
+1233-                reply = _with_chain(entry, job, now, lambda e: answer(check(e, header.get("repo"), still)),
+1234-                                    info=extra, late=log_once)
+1235-                exit_code = reply["exit_code"]
+1236-                if reply["ended"]:
+1237-                    extra["ended"] = True
+213:def chain_lock(chain: str, wait: float):
+214-    """Khoá loại trừ của một chuỗi: `fcntl.flock` trên `CHAIN_LOCKS/<chain>.lock` (mở O_NOFOLLOW), thử lại tới `wait`
+215-    giây. Trả True khi giành được, False khi hết giờ. Đóng tệp là nhả; tiến trình chết cũng nhả."""
+216-    if not isinstance(chain, str) or not runs._REF.fullmatch(chain):
+217-        raise ValueError("invalid chain")
+218-    CHAIN_LOCKS.mkdir(mode=0o700, parents=True, exist_ok=True)
+219-    fd = os.open(CHAIN_LOCKS / f"{chain}.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+220-    try:
+221-        deadline = time.monotonic() + max(0.0, wait)
+222-        while True:
+223-            try:
+224-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+225-                got = True
+226-                break
+227-            except BlockingIOError:
+228-                if time.monotonic() >= deadline:
+229-                    got = False
+230-                    break
+231-                time.sleep(0.05)
+232-        yield got
+233-    finally:
+234-        os.close(fd)
+235-
+236-
+237-def _project_dir(path: Path | str) -> Path:
+238-    """Thư mục dự án của Claude cho một thư mục làm việc (M1: mọi ký tự không phải chữ hay số thành `-`)."""
+239-    return Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(path))
+240-
+241-
+242-def _keep(entry: dict, keep_worktrees: bool | None, result_of: Callable[[str], dict | None],
+243-          question: bool = False) -> str:
+244-    """Lý do giữ worktree (R39, luật 6.9 bước 5), hoặc "" khi không giữ. Câu hỏi xét trước `keep_worktrees`: kịch bản
+245-    hộp gọi finish (với `keep` tường minh và cờ `question`) trước khi ghi tệp kết quả."""
+246-    res = result_of(entry["run_id"])
+247-    status = res.get("status") if isinstance(res, dict) else None
+248-    if question or status == "escalated:needs_input":
+249-        return KEPT_QUESTION
+250-    if keep_worktrees is not None:
+251-        return KEPT_ASKED if keep_worktrees else ""
+252-    if entry["chain"] != entry["run_id"] and status != "approved":
+253-        return KEPT_CONTINUATION
+head 3 exit=0
+base 5 exit=0
+base 3 exit=0
+base 1 exit=0
+head 6 exit=0
+head 1 exit=0
+head 4 exit=0
+head 5 exit=0
+base 2 exit=0
+base 6 exit=0
+base 4 exit=0
+head 2 exit=0
+[12]   Done                       one base $i
+wall=2.832691725
+
+===== lần 5 | gọi 2026-12-31T19:40:08.644Z | trả 2026-12-31T19:40:13.057Z
+--- lệnh
+cd ~/Documents/chalicelab-runs/wf-20261231-192319-c819/chalicelab-agent-bridge && . /tmp/claude-1000/s/520753091122/scratchpad/env.sh
+python3 - <<'EOF'
+from pathlib import Path
+def edit(f,a,b):
+    p=Path(f); s=p.read_text(); assert s.count(a)==1,(f,s.count(a),a); p.write_text(s.replace(a,b))
+edit("src/agent_bridge/gateway.py",'''    """`advisory.inspect` trong khoá chuỗi, không chờ. `rows`: các dòng sổ của chuỗi, theo giờ nộp."""
+    with finalize.chain_lock(rows[0]["chain"], 0) as got:''','''    """`advisory.inspect` trong khoá chuỗi. Chờ một giây: cổng trả lời trước khi quét cgroup rồi mới nhả khoá. `rows`: các
+    dòng sổ của chuỗi, theo giờ nộp."""
+    with finalize.chain_lock(rows[0]["chain"], 1) as got:''')
+edit("tests/test_advisory.py",'''        with finalize.chain_lock(RUN, 0) as got:                 # phiên hỏi đã dừng: không ai giữ chuỗi
+''','''        with finalize.chain_lock(RUN, 5) as got:     # phiên hỏi đã dừng: không ai giữ chuỗi (cổng trả lời rồi mới nhả)
+''')
+# bản gốc + trễ 0,3 s giữa câu trả lời và lúc nhả khoá
+edit("/var/tmp/abqa2b/base/src/agent_bridge/hostexec.py",'''        finally:
+            _sweep_cgroup(info, lambda: late(reply''','''        finally:
+            time.sleep(0.3)
+            _sweep_cgroup(info, lambda: late(reply''')
+EOF
+R=$PWD
+mut() { n=$1; f=$2; k=$3; d=/var/tmp/abqa2b/m-$n; mkdir -p $d; cp -r src tests deploy pyproject.toml README*.md docs $d/ ; A="$4" B2="$5" python3 -c "
+import os,sys;p='$d/$f';s=open(p).read();a=os.environ['A'];assert s.count(a)==1,('$n',s.count(a));open(p,'w').write(s.replace(a,os.environ['B2']))" || return
+ (cd $d; s=$(date +%s.%N); PYTHONPATH=$d/src timeout -k 5 40 $PY -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/abqa2b/mt-$n tests/test_advice_recovery.py -k "$k" > /var/tmp/abqa2b/m-$n.log 2>&1; echo "[mut $n] exit=$? wall=$(echo "$(date +%s.%N)-$s"|bc) :: $(tail -1 /var/tmp/abqa2b/m-$n.log)"); }
+S=$(date +%s.%N)
+(cd /var/tmp/abqa2b/base; PYTHONPATH=$PWD/src timeout -k 5 40 $PY -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/abqa2b/race tests/test_advisory.py -k test_a_technical_question_is_answered > /var/tmp/abqa2b/race.log 2>&1; echo "[base+delay] exit=$? $(grep -E "'free'.*!=" /var/tmp/abqa2b/race.log)") &
+A=src/agent_bridge/advisory.py
+mut stale $A "serves_a_recovery_once" $'        raise AdviceError("stale")\n    _durable(priv, root / chain, qr._FILE, book.ledger_hash)\n    _durable(priv, root / chain, cp._LEDGER, point.ledger_hash)\n    if tree' $'        pass\n    if tree' &
+mut claimdir src/agent_bridge/hostexec.py "completed_step_is_never" 'home = entry["chain"] if advisory.enabled(entry) else run_id' 'home = run_id' &
+mut pendingstate $A "serves_a_recovery_once" ' or (pin is not None and pin["state"] != "resolved")' '' &
+mut tree $A "unproven_turn and tree_changed" $'    if now != tree:\n' $'    if False:\n' &
+mut relock src/agent_bridge/gateway.py "read_again_under_the_lock" '[0] != turn["facts"]:' '[0] is None:' &
+mut keep src/agent_bridge/finalize.py "stored_advice and killed" 'advisory.open_turn(CHAIN_LOCKS, entry)' 'False' &
+run hx tests/test_hostexec.py -k "claim_that_is_not_durable or synced_before_the_writer or finalized_while_the_claim or crash_right_after_the_claim or holds_the_chain or builds_the_session" &
+wait; echo "wall all=$(echo "$(date +%s.%N)-$S"|bc)"; grep -E "^E  " /var/tmp/abqa2b/m-*.log | awk -F: '!s[$1]++' | cut -c1-200
+--- đầu ra
+[hx] exit=0 wall=2.853349436 :: 11 passed, 234 deselected in 1.57s
+[base+delay] exit=1 E         {'free': False} != {'free': True}
+[mut tree] exit=1 wall=3.806497806 :: 1 failed, 33 deselected in 2.96s
+[mut relock] exit=0 wall=3.814824667 :: 1 passed, 33 deselected in 2.92s
+[mut stale] exit=1 wall=3.975104635 :: 1 failed, 33 deselected in 3.16s
+[mut pendingstate] exit=1 wall=3.995831309 :: 1 failed, 33 deselected in 3.18s
+[mut claimdir] exit=1 wall=4.129419601 :: 1 failed, 33 deselected in 3.36s
+[mut keep] exit=1 wall=4.250360352 :: 1 failed, 33 deselected in 3.09s
+[8]   Done                       run hx tests/test_hostexec.py -k "claim_that_is_not_durable or synced_before_the_writer or finalized_while_the_claim or crash_right_after_the_claim or holds_the_chain or builds_the_session"
+wall all=4.299665158
+/var/tmp/abqa2b/m-claimdir.log:E           AssertionError: assert None == 'this step already had an executor session'
+/var/tmp/abqa2b/m-keep.log:E               agent_bridge.gateway.Refused: the technical question of run wf-20261231-194012-b0c9 cannot be continued (tree_unknown): the worktree cannot be read completel
+/var/tmp/abqa2b/m-pendingstate.log:E           AssertionError: assert False
+/var/tmp/abqa2b/m-stale.log:E       AssertionError: assert (False)
+/var/tmp/abqa2b/m-tree.log:E       AssertionError: assert ((True, None, 'resolved') == (False, 'tree_changed', None)
+
+===== lần 6 | gọi 2026-12-31T19:40:24.698Z | trả 2026-12-31T19:40:28.656Z
+--- lệnh
+cd ~/Documents/chalicelab-runs/wf-20261231-192319-c819/chalicelab-agent-bridge && . /tmp/claude-1000/s/520753091122/scratchpad/env.sh
+python3 - <<'EOF'
+from pathlib import Path
+p=Path("tests/test_advice_recovery.py"); s=p.read_text()
+def e(a,b):
+    global s
+    assert s.count(a)==1,a; s=s.replace(a,b)
+e('''def test_the_turn_is_read_again_under_the_lock_before_the_approval_is_used(b):
+''','''@pytest.mark.parametrize("change", ["claimed", "another-turn"])
+def test_the_turn_is_read_again_under_the_lock_before_the_approval_is_used(b, change):
+''')
+e('''    b.monkeypatch.setattr(gateway, "_ack_gate", lambda *a: ((b.dir / "step-implement-2.claimed").touch(), real(*a))[1])
+''','''    look = advisory.inspect
+
+    def meanwhile(*a):
+        if change == "claimed":
+            (b.dir / "step-implement-2.claimed").touch()
+        else:       # vẫn khôi phục được, nhưng không còn là thứ đã duyệt
+            b.monkeypatch.setattr(advisory, "inspect", lambda *x: ({**look(*x)[0], "ledger_hash": cp.digest(b"x")}, Q, TIP))
+        return real(*a)
+    b.monkeypatch.setattr(gateway, "_ack_gate", meanwhile)
+''')
+p.write_text(s)
+EOF
+d=/var/tmp/abqa2b/m-relock; cp tests/test_advice_recovery.py $d/tests/
+(cd $d; PYTHONPATH=$d/src timeout -k 5 40 $PY -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/abqa2b/mt2 tests/test_advice_recovery.py -k read_again 2>&1 | grep -E "^FAILED|passed|failed" | sed 's/^/[mut relock2] /') &
+run again tests/test_advice_recovery.py -k read_again & wait
+grep -n "advice" README.md README.vi.md docs/architecture.md docs/threat-model.md docs/cao-integration.md | cut -c1-260; sed -n 215,270p docs/architecture.md; sed -n 205,218p docs/threat-model.md; sed -n 424,436p README.md; ls docs/evidence | tail -8; sed -n 1,60p docs/evidence/2027-01-01-ab-qa2a-r2.md
+--- đầu ra
+[again] exit=0 wall=3.846815230 :: 2 passed, 33 deselected in 3.18s
+[mut relock2] FAILED tests/test_advice_recovery.py::test_the_turn_is_read_again_under_the_lock_before_the_approval_is_used[another-turn]
+[mut relock2] 1 failed, 1 passed, 33 deselected in 3.19s
+README.md:119:`advice` on can also end in `escalated:advice_parked` (the one technical question could not be answered or continued
+README.md:430:Optional, off by default: `"advice": true` next to `mode` lets the executor end one step of a run with one technical
+README.md:432:session continues in the same worktree with the stored answer. The advice is never a verdict or an approval; the final
+README.vi.md:459:Tuỳ chọn, tắt theo mặc định: `"advice": true` cạnh `mode` cho người làm kết thúc một bước bằng một câu hỏi kỹ thuật, tối
+README.vi.md:705:| `escalated:advice_parked` | Lượt hỏi kỹ thuật không chứng minh được là an toàn để đi tiếp: xem `advice.error` trong kết quả (`not_settled`: một phiên người làm chưa chắc đã dừng; `advice_open`: lượt hỏi còn dở, thường vì không ghi được check
+docs/architecture.md:98:| `ask`, `advise` | kịch bản, chỉ khi run được duyệt với `advice` | Ghi câu hỏi kỹ thuật của phiên người làm vừa kết thúc và xuất bản để soát; lưu lời khuyên và trả lại bản đã lưu. Xem "Một lượt hỏi kỹ thuật" (AB-QA2A) |
+docs/architecture.md:116:`o = HOST_STEP_OVERHEAD` (30 giây), Σ chỉ gồm repo có lệnh kiểm; vẫn trần 8.400 giây. Run có `advice` cộng thêm 60.
+docs/architecture.md:224:Tắt theo mặc định. Workspace `host` có `"advice": true` trong `gateway.json` thì run đầu của chuỗi, từ hai vòng trở lên,
+docs/architecture.md:225:mang input `advice` = `"true"` (hiện trong kế hoạch chờ duyệt). Không có khoá đó thì input, lời giao và kết quả y như cũ;
+docs/architecture.md:229:implement-N ─ kết thúc bằng TECH_QUESTION ─▶ cổng `ask` ─▶ bước advice-N (người soát, chỉ đọc) ─▶ cổng `advise`
+docs/architecture.md:234:của cổng, sau khi lượt trước đã kết thúc. `advice-N` thay chỗ `review-N`, cùng hồ sơ, model và mức suy luận đã duyệt, nên
+docs/architecture.md:241:| `ask` | sổ hỏi đáp `create`, `ask`; checkpoint `create` với hai bước `advice-N` (đọc), `implement-(N+1)` (ghi), `generation` 1; `settle`; `begin(advice-N)` | gọi lại y hệt đi tiếp và trả cùng biên nhận |
+docs/architecture.md:242:| `advise` | `complete(advice-N)` (worktree phải y nguyên), rồi `advise` | như trên; chữ khác thì từ chối |
+docs/architecture.md:259:  không phải đầu nhánh, câu trả lời không có đoạn `ADVICE:`, có bí mật hay sổ hỏng: run dừng ở `escalated:advice_parked`,
+docs/architecture.md:262:- **Không soát, không kiểm, không duyệt trên một phiên chưa chắc đã dừng.** Áp cho mọi phiên của run `advice`, có hỏi hay
+docs/architecture.md:265:  `escalated:advice_parked` mà không gọi người soát. Bằng chứng mất sau lượt soát cuối: `check` bị từ chối thì ra
+docs/architecture.md:268:  `advice` không có phép kiểm này.
+docs/architecture.md:426:| `AGENT_ADVICE` | người gọi đặt `topic="technical"` và một vai có trong `advice_roles` của kế hoạch | đúng vai đó, qua `advise` |
+docs/threat-model.md:213:| Lượt hỏi kỹ thuật (`advice`, tắt theo mặc định) | Vai, attempt, chuỗi và digest do cổng đặt; người soát chỉ thấy bản đã commit; chỉ đi tiếp khi cổng chứng minh được phiên hỏi đã dừng (nhóm tiến trình hết, cgroup đọc được và trống) và
+| `not_configured` | không có lệnh kiểm | có, nhưng không phải là đã kiểm |
+| `not_applicable` | không có commit mới, hoặc run dừng sớm | có khi không có commit mới, nhưng không phải là đã kiểm |
+
+`pending` chỉ có trong lời giao, không bao giờ nằm trong tệp kết quả. `box` khác `host` ở một chỗ: `box` vẫn chạy lệnh khi
+không có commit mới; lệnh hỏng thì chặn duyệt, lệnh đạt thì ghi `not_applicable`. Kịch bản mới cần `hostexec` mới: cổng bản
+cũ không trả `ended`, `head_before`, `head_after`, nên lệnh kiểm nào cũng thành `unknown` và run không được duyệt.
+
+### Một lượt hỏi kỹ thuật (AB-QA2A)
+
+Tắt theo mặc định. Workspace `host` có `"advice": true` trong `gateway.json` thì run đầu của chuỗi, từ hai vòng trở lên,
+mang input `advice` = `"true"` (hiện trong kế hoạch chờ duyệt). Không có khoá đó thì input, lời giao và kết quả y như cũ;
+`box` không có đường này. Khi bật, người làm được kết thúc **một** `implement-N` còn vòng sau bằng đoạn `TECH_QUESTION:`.
+
+```
+implement-N ─ kết thúc bằng TECH_QUESTION ─▶ cổng `ask` ─▶ bước advice-N (người soát, chỉ đọc) ─▶ cổng `advise`
+   ─▶ implement-(N+1): phiên mới, cùng worktree, nhận bản đã lưu ─▶ review-(N+1) ─▶ check ─▶ finish
+```
+
+Không có gì được gõ vào một phiên đang chạy và không có streaming: mỗi mũi tên là một bước `step` của CAO hay một việc
+của cổng, sau khi lượt trước đã kết thúc. `advice-N` thay chỗ `review-N`, cùng hồ sơ, model và mức suy luận đã duyệt, nên
+số phiên và số bước không tăng; hạn tăng 60 giây. Chữ của nó chỉ được đọc qua dấu `ADVICE:`; một dòng VERDICT ở đó bị bỏ
+qua, và bước không vào `log`. Lượt soát cuối trên đúng đầu nhánh, `check` và `finish` vẫn bắt buộc.
+
+| Lúc | Ghi gì (dưới `PRIVATE/<chuỗi>.d`, trong khoá chuỗi) | Sập ngay sau đó |
+| --- | --- | --- |
+| `implement-N` hết | `settled-implement-N.json`, chỉ khi nhóm tiến trình đã hết và cgroup của unit **đọc được** và chỉ còn cổng | không có biên nhận thì `ask` từ chối |
+| `ask` | sổ hỏi đáp `create`, `ask`; checkpoint `create` với hai bước `advice-N` (đọc), `implement-(N+1)` (ghi), `generation` 1; `settle`; `begin(advice-N)` | gọi lại y hệt đi tiếp và trả cùng biên nhận |
+| `advise` | `complete(advice-N)` (worktree phải y nguyên), rồi `advise` | như trên; chữ khác thì từ chối |
+| `implement-(N+1)` bắt đầu | dấu bước; `consume`; `begin(implement-(N+1))` | bước không chạy lần hai; chuỗi dừng ở đó |
+| `implement-(N+1)` hết | biên nhận, rồi `complete` | thiếu biên nhận hay bước còn `started`: mọi phiên người làm sau, `snapshot` và `check` bị từ chối |
+| `finish` | `finalized_at` trong sổ run, trước; rồi mới giành khoá chuỗi và xác nhận bằng chứng | run đã chốt dở: không phiên nào bắt đầu được nữa |
+
+`implement-N` không phải một bước của checkpoint: nó xong trước khi checkpoint mở, và biên nhận là bằng chứng của nó. Vì
+vậy không cần `interrupt`, `generation` không tăng, và không có chấp thuận nào phải dựng lên. Hai chỗ của AB-QA1 được nới,
+chỉ cho `AGENT_ADVICE`: `settle` nhận `generation` bằng lúc hỏi khi vân tay worktree vẫn đúng như lúc hỏi; `consume` nhận
+`authorization=None` khi attempt nối tiếp thuộc cùng run. `OWNER_INPUT` và `PLAN_APPROVAL` giữ nguyên luật.
+
+- **Danh tính.** Header của hai việc chỉ có mã run, bước và chữ; khoá lạ (vai, attempt, chấp thuận) làm cả lời gọi bị từ
+  chối. Vai, attempt, chuỗi, `generation` và các digest do cổng đặt từ sổ run, biên nhận và worktree. Câu trả lời mang mã
+  yêu cầu, mã thông điệp, `reply_to`, các digest và `cursor` (`seq` của sổ), và giống hệt khi gọi lại.
+- **Chủ sở hữu.** `NEEDS_INPUT` hay đoạn báo xung đột chính sách trong cùng câu trả lời luôn thắng. Câu hỏi có từ thuộc
+  chủ sở hữu (gộp, deploy, chi phí, quyền…) thì không agent nào được hỏi: run dừng ở `escalated:needs_input` như thường.
+  Phép dò từ rộng có chủ ý, nên một câu kỹ thuật có chữ `production` cũng dừng run.
+- **Dừng khi không chứng minh được.** Không có biên nhận, worktree còn tệp chưa commit, worktree đổi lúc đang hỏi, HEAD
+  không phải đầu nhánh, câu trả lời không có đoạn `ADVICE:`, có bí mật hay sổ hỏng: run dừng ở `escalated:advice_parked`,
+  không chạy lệnh kiểm, giữ worktree và commit. Chưa nối tiếp được run đó (thuộc QA2B); tạo run mới. Bước người soát hết
+  hạn vẫn là `escalated:step_timeout`: câu hỏi nằm trong sổ, không gửi thẳng cho phiên nào.
+- **Không soát, không kiểm, không duyệt trên một phiên chưa chắc đã dừng.** Áp cho mọi phiên của run `advice`, có hỏi hay
+  không. Phiên đã có dấu bước mà không có biên nhận (việc quét bị bỏ qua, nhóm còn sống, ghi hỏng, cổng chết giữa phiên),
+  hay checkpoint còn dở, thì `advisory.pending` làm cổng từ chối `claude`, `snapshot` và `check`. Kịch bản dừng ở
+  `escalated:advice_parked` mà không gọi người soát. Bằng chứng mất sau lượt soát cuối: `check` bị từ chối thì ra
+  `escalated:check_failed`; `finish` vẫn chốt, luôn giữ worktree và trả `writer_settled: false`, thì ra
+  `escalated:unverified`. `NEEDS_INPUT` của người làm không đổi, vì nó dừng run trước mọi việc này. Run không có
+  `advice` không có phép kiểm này.
+- **Nhìn thấy tệp chưa phải bằng chứng.** Fsync thư mục có thể hỏng ngay sau `os.replace`: biên nhận hay sổ `completed`
+  mới đã đọc được, nhưng mất điện thì vẫn mất. Nên mỗi lần dựa vào biên nhận hay hai sổ, cổng fsync lại, trong khoá chuỗi,
+  `curl -d …`). Đừng giao việc buộc người làm gõ bí mật trên dòng lệnh.
+- `gateway clean <mã run>` xoá sổ lệnh của mọi run trong chuỗi. Nó không xoá bản ghi phiên trong `~/.claude/projects/`.
+
+### Những gì có thật, và giới hạn của chúng
+
+| Lớp | Làm gì | Giới hạn |
+|---|---|---|
+| Cổng chạy lệnh | Chỉ phục vụ run `host` đã duyệt còn đang chạy (dòng sổ run, dấu có hạn: giờ nộp + 8.700 giây), sáu việc cố định (`claude`, `snapshot`, `check`, `finish`, `ask`, `advise`); tự dựng argv và môi trường, không lấy biến nào của hộp; từ chối `--dangerously-skip-permissions`, `bypassPermissions` và `--disallowedTools`. Đóng kết nối là giết cả nhóm tiến trình của phiên; unit đặt `KillMode=control-group`, và cổng quét cgroup của nó tới trống trước khi nhả khoá chuỗi | Một tiến trình rời unit bằng `systemd-run --user` (hay một dịch vụ người dùng khác, hay một container Docker) nằm ngoài tầm của cổng. Cổng chỉ chạy khi Linh đăng nhập (`Linger=no`, Quyết định R29) |
+| Lượt hỏi kỹ thuật (`advice`, tắt theo mặc định) | Vai, attempt, chuỗi và digest do cổng đặt; người soát chỉ thấy bản đã commit; chỉ đi tiếp khi cổng chứng minh được phiên hỏi đã dừng (nhóm tiến trình hết, cgroup đọc được và trống) và worktree y nguyên; lời khuyên không bao giờ là VERDICT, chấp thuận hay câu trả lời của người vận hành | Người làm cùng UID sửa được sổ và biên nhận dưới `STATE`, và một tiến trình đã rời cgroup thì không bị thấy: đây là chống nhầm lẫn và sập, không phải chống đối phương. Cổng tin kịch bản trong hộp rằng chữ đó do người soát viết. Lời khuyên là chữ lạ đi vào lời giao của người làm, như nhận xét của người soát |
+| Ai gọi được cổng | Hộp gắn thư mục `STATE/exec` chỉ đọc ở `/run/bridge/exec`. Người soát và người làm của `poc1` chạy dưới Landlock `--no-unix`, không tạo được socket unix (đã đo cho hộp ở T19; H6 đạt ngày 16/12/2026, `docs/evidence/2026-12-14-stage2-acceptance.md`) | Người làm `host` gọi được cổng của chính nó, như mọi tiến trình cùng uid trên máy |
+| Sổ run hỏng chặn mọi run `host` | Một dòng sổ không đọc được (hỏng, sai khuôn, quá `runs._MAX_FILE`), hay **bất kỳ tệp `*.json` lạ nào** trong `gateway/runs/`, làm gateway từ chối mọi run `host` mới: không biết run đó đã đổi gì. `finish <mã run>` ở máy nói vậy; Linh chuyển tệp đó ra khỏi thư mục sổ để mở lại. Cái giá: gateway quên run đó (không bao giờ chốt, worktree và nhánh `agent/` của nó không còn ai theo dõi), nên xem tay tệp, worktree và nhánh trước khi chuyển | Người làm ghi được sổ, nên nó cũng tự gỡ được chặn này |
+| Run cần xem chặn run kế tiếp | Run đã chốt có repo thật đổi, cảnh báo (gồm hai vi phạm gộp và push nhánh chính), khoá cấu hình git chung đổi, bảng đầu nhánh không đọc được, hay ở mức `branch` ref trên origin đổi hoặc không so được: run `host` kế tiếp của workspace đó, và của mọi workspace khác có chung một thư mục nguồn (so đường dẫn thật, kể cả khi workspace cũ đã bỏ khỏi `gateway.json`), bị từ chối tới khi người vận hành chạy `finish <mã run>` ở máy | Chỉ so thư mục nguồn: hai bản clone của cùng một repo GitHub là hai repo khác nhau ở đây, nên thứ run trước đổi trên origin không giữ run ở bản kia |
+| Cấu hình git của repo thật | Gateway fetch `origin/main` trước mỗi run mới, bằng quyền của Linh. Khoá cấu hình git của repo có thể chạy chương trình hay đổi hướng remote (`core.gitProxy`, `core.askPass`, `core.alternateRefsCommand`, `url.*` kể cả `url.*.insteadOf`, `credential.*`, `http.*`, `protocol.*`, `remote.origin.{vcs,proxy,proxyAuthMethod,receivepack}`) làm fetch từ chối tới khi Linh gỡ khoá đó. Mọi lệnh tới origin ghim upload-pack, `core.sshCommand=/usr/bin/ssh` và tắt `ext::`; git chạy từ `/usr/bin` với `PATH=/usr/bin:/bin` | Khoá cấu hình git **chung** (`~/.gitconfig` và tệp include) đổi trong lúc run chỉ được nêu tên ở `finish`, không bị từ chối, và cần Linh xác nhận (`finish`) trước run kế tiếp. `remote.origin.url` bị đổi hướng chỉ được báo. Không che `~/.ssh/config` hay cấu hình hệ thống |
+| Tệp chỉ dẫn agent | Tệp agent bị `.gitignore` (`.claude/settings.local.json`, …) trong worktree được liệt kê trên kế hoạch và ghim cho lượt nối tiếp: đổi sau khi duyệt thì phải duyệt lại | Không ghim (khe đã biết): tệp chỉ dẫn agent đã commit nhưng bị đặt `skip-worktree` hay `assume-unchanged`, và `CLAUDE*.md` nằm trong thư mục run (ngoài worktree). Đổi `~/.claude/CLAUDE.md` hay `~/.claude/settings.json` không được báo. Thư mục run không hiện hộp hỏi tin thư mục (đo M3), nên hook và cài đặt `.claude/` **đã commit** trong repo được nạp mà không ai thấy, chạy bằng quyền của Linh |
+
+The sample has two repositories; up to 8 are allowed. `primary` is the directory the executor starts in, and the one
+whose `CLAUDE.md` and `.claude/` settings load by themselves (without the key, the first repository listed). Nothing is
+special about the primary at check or close time: each repository may have its own `check_cmd` (run only if that
+repository got new commits), and every repository is looked at when the run closes.
+
+Optional, off by default: `"advice": true` next to `mode` lets the executor end one step of a run with one technical
+question. The reviewing agent answers it read-only from the committed code, in place of one review, and a new executor
+session continues in the same worktree with the stored answer. The advice is never a verdict or an approval; the final
+review and the checks still decide. It adds 60 seconds to the longest run and needs at least 2 rounds. Tested with fakes
+only, not yet on a live CAO. Details: `docs/architecture.md`, AB-QA2A.
+
+`max_rounds` here is the default when ChatGPT does not choose, not a ceiling (the limits stay 1–5 rounds and 8,400
+2027-01-01-ab-qa2a-r1-check.py
+2027-01-01-ab-qa2a-r1.md
+2027-01-01-ab-qa2a-r1.out
+2027-01-01-ab-qa2a-r2-check.py
+2027-01-01-ab-qa2a-r2-runs.log
+2027-01-01-ab-qa2a-r2.md
+2027-01-01-ab-qa2a-r2.out
+2027-01-01-ab-qa2a.md
+# AB-QA2A-R2: dấu bước phải bền trước khi có phiên người làm (2027-01-01)
+
+Nền: `main` = `4b2aaf13279c9407efa34116d683bfa2b6abd88a`. Bảy commit R1 (PR #20) được giữ nguyên SHA bằng
+`git merge --ff-only e3d5507f9eb730b2a63b4e9bb33866c2dddd6b2f`. Trước khi sửa: HEAD = `e3d5507…`, tree
+`dbcbb47d193c6c26a3d24cbd04c4c6173f2c1536` (bằng tree của `e3d5507`), `git diff --exit-code e3d5507 HEAD` rỗng, và bảy
+SHA theo thứ tự là `c9b75f3`, `3463d68`, `cb3419d`, `939e785`, `fe42f19`, `be1e55f`, `e3d5507` (lượt đo in đủ).
+
+Mã được đo: `5026d9760e13119df5f06a8779ccf6cc2f1596e7`. Commit sau đó chỉ thêm tệp này và đầu ra thô.
+
+| Tệp đổi so với `e3d5507` | Blob ở `5026d97` |
+| --- | --- |
+| `src/agent_bridge/hostexec.py` | `e2110cf72a3c62be82a898424252982715f3f4e2` |
+| `tests/test_hostexec.py` | `f401724376fa898dcac9f912fca8f0b60c2be9df` |
+| `tests/test_advisory.py` | `90ead33a9af31ca65ff8131184a54624d29c9997` |
+| `docs/evidence/2027-01-01-ab-qa2a-r2-check.py` | `f5395dd49f84c3070c279dd23d023141c01f70e3` |
+
+## Lỗi và cách sửa
+
+`_claim_step` tạo `step-*.claimed` bằng O_EXCL mà không fsync, nên mất điện giữa phiên có thể làm mất dấu và bước đã ghi
+chạy lại được. Nay, vẫn trong khoá chuỗi và sau khi đã nhận run:
+
+1. đi từ STATE xuống `run/hostexec/<run>.d`, O_NOFOLLOW từng cấp, giữ fd;
+2. tạo dấu O_EXCL, 0600; fsync tệp, `<run>.d`, `hostexec`, `run`, STATE (gốc tin cậy, dừng ở đó);
+3. mọi tên trên đường vẫn trỏ đúng inode đã fsync, và dấu là tệp thường, đúng chủ, một liên kết, không quyền cho người khác;
+4. lỗi nào cũng là `the step claim is not durable; no session was started`: không `resume`, không `_relay`, không xoá dấu,
+   không thử lại;
+5. sau khi dấu bền, đọc lại sổ run lần nữa: `finalized_at` ghi trong lúc fsync thì không mở phiên. Đây là siết thêm; các
+   rào cũ (O_EXCL, khoá chuỗi, rào `finalize` của R1, quét cgroup) không đổi.
+
+Run không bật `advice` cũng đi đường này. Không đổi config, policy, provider, `advisory.py`, `finalize.py`,
+`review_loop.py` hay hộp. Không thêm dependency.
+
+## Test chứng minh gì
+
+- EIO ở fsync của tệp dấu và từng thư mục tới STATE, tên bị đổi sang tệp khác, dấu bị mở quyền: không gọi `_relay`, không
+  khung `X`, dấu còn thấy được, gọi lại sau khi đĩa hết lỗi vẫn bị từ chối.
+- Đúng năm fsync (tệp rồi bốn thư mục) xong trước `_relay`. `finalized_at` ghi lúc fsync dấu: không mở phiên.
+- Sập ngay sau dấu bền: `claude` giả chưa chạy, bước không chạy lại (có `advice` thì bị chặn sớm hơn, `not_settled`).
+- Sau một bước có commit thật, xoá biên nhận, sổ checkpoint hay tất cả tệp ghi sau dấu, `advice` bật và tắt: bước trùng
+  không mở lại, số phiên và HEAD không đổi.
+- Happy path và các test R1 (lỗi kéo dài, lỗi thoáng qua sau `replace`, race `finalize`) vẫn qua.
+
+## Lượt đo
+
+```
+TMPDIR=/var/tmp timeout -k 5 100 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python docs/evidence/2027-01-01-ab-qa2a-r2-check.py
+```
+
+**Exit 0, 43,7 giây.** Đầu ra thô: `docs/evidence/2027-01-01-ab-qa2a-r2.out`, có nguyên văn từng lệnh con, `timeout`, mã
+thoát và số giây.
+
+| Phần | Hạn | Kết quả |
+| --- | --- | --- |
+| `git diff --check 4b2aaf1… HEAD` (ở `5026d97`) | 20 s | exit 0, không in gì |
+| node mới trong `test_hostexec.py`, `test_advisory.py` | 60 s | 17 passed, exit 0 |
+| node cũ được chọn trong hai tệp đó | 60 s | 30 passed, exit 0 |
+| 5 bản gỡ một rào mới | 30 s | exit 1 cả năm, đúng ở test canh rào đó |
+
+Mọi lần chạy pytest của lượt này, trước và sau khi sửa. **Lệnh nguyên văn, giờ gọi/trả, mã thoát, thời gian và số test
+của từng lần** nằm ở `docs/evidence/2027-01-01-ab-qa2a-r2-runs.log` (mục `lần N` ứng với dòng N của bảng), trích máy từ
+
+===== lần 7 | gọi 2026-12-31T19:41:16.202Z | trả 2026-12-31T19:41:28.348Z
+--- lệnh
+cd ~/Documents/chalicelab-runs/wf-20261231-192319-c819/chalicelab-agent-bridge && python3 - <<'EOF'
+from pathlib import Path
+def edit(f,*prs):
+    p=Path(f); s=p.read_text()
+    for a,b in prs:
+        assert s.count(a)==1,(f,s.count(a),a[:70]); s=s.replace(a,b)
+    p.write_text(s)
+edit("docs/architecture.md",("sáu việc `claude`, `snapshot`, `check`, `finish`, `ask`, `advise` |","bảy việc `claude`, `snapshot`, `check`, `finish`, `ask`, `advise`, `recover` |"))
+edit("README.md",("the commits are kept, start a new run).","the commits are kept, and `advice_resume` in\n`get_workflow_status` says whether the stored turn can be continued)."))
+edit("README.vi.md",("`docs/architecture.md`, mục AB-QA2A.\n","""`docs/architecture.md`, mục AB-QA2A.
+
+Run bị ngắt quanh câu hỏi đó: `advice_resume` trong `get_workflow_status` nói có đi tiếp được không. Khi được, gọi
+`start_workflow` với `continue_run` và `resume_advice` để có một kế hoạch mới cho bạn duyệt. Đã có lời khuyên thì một phiên
+người làm mới đi tiếp ở worktree cũ; chưa có thì chỉ hỏi lại người soát, rồi một kế hoạch thứ hai cho bạn xem lời khuyên.
+Phiên người làm đã bắt đầu thì không bao giờ chạy lại. Khi cập nhật, cài lại workflow `review_loop` trong CAO. Chi tiết:
+mục AB-QA2B.
+"""),("Worktree và commit còn nguyên; không nối tiếp được, tạo run mới |","Worktree và commit còn nguyên; `advice_resume` trong `get_workflow_status` nói lượt hỏi có khôi phục được không, và vì sao |"))
+EOF
+sed -n 66,80p docs/cao-integration.md
+git diff --check && git add -A && git commit -qm "docs: AB-QA2B — khôi phục lượt hỏi, giới hạn; test so lượt hỏi đã duyệt trong khoá chuỗi
+
+Trạng thái chờ khoá một giây: cổng trả lời trước khi nhả khoá. Test cũ của QA2A thử khoá không
+chờ nên đua với chính điều đó; nay chờ tối đa 5 giây.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
+cat > docs/evidence/2027-01-01-ab-qa2b-check.sh <<'EOF'
+#!/usr/bin/env bash
+# Lượt đo của AB-QA2B: các nhóm test liên quan, chạy cùng lúc, scratch riêng. Chạy từ gốc repo; $PY là python có pytest.
+set -u
+T=$(mktemp -d /var/tmp/ab-qa2b-XXXXXX); trap 'rm -rf "$T"' EXIT
+export TMPDIR=$T PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=$PWD/src
+S=$(date +%s.%N); since() { printf %.1f "$(echo "$(date +%s.%N) - $1" | bc)"; }
+run() {
+  local n=$1 s; shift; s=$(date +%s.%N)
+  timeout -k 5 60 "$PY" -m pytest -q -p no:cacheprovider --basetemp="$T/$n" "$@" > "$T/$n.log" 2>&1
+  local rc=$?
+  { printf '$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/%s' "$n"; printf ' %q' "$@"
+    printf '\n'; cat "$T/$n.log"; echo "exit=$rc wall=$(since "$s")s"; echo; } > "$T/$n.out"
+  return $rc
+}
+echo "commit $(git rev-parse HEAD)"; echo "status: $(git status --porcelain --untracked-files=no | wc -l) tệp đã theo dõi bị đổi"
+echo "\$ git diff --check 0e4d0d6cb3be729cdf6c204f8f26e83684e108e5 HEAD"
+git diff --check 0e4d0d6cb3be729cdf6c204f8f26e83684e108e5 HEAD; echo "exit=$?"; echo
+R=tests/test_advice_recovery.py; pids=()
+run r1 $R -k "stored_advice or unanswered" & pids+=($!)
+run r2 $R -k "dies or final_review or nothing_runs or read_again or unknown_origin or exact_authorization" & pids+=($!)
+run r3 $R -k "unproven or every_reason or two_ledgers" & pids+=($!)
+run r4 $R -k "not (stored_advice or unanswered or dies or final_review or nothing_runs or read_again or unknown_origin or exact_authorization or unproven or every_reason or two_ledgers)" & pids+=($!)
+run qa2a tests/test_advisory.py -k "technical_question_is_answered or never_replaces or without_advice" & pids+=($!)
+run script tests/test_review_loop.py tests/test_question_router.py -k "gate or host_inputs or wrong or authorization" & pids+=($!)
+run gw tests/test_gateway.py -k "tools_are_fifteen or tool_surface or approve_ref or one_approval or host_continuation or advice or docstrings" & pids+=($!)
+bad=0; for p in "${pids[@]}"; do wait "$p" || bad=1; done
+cat "$T"/*.out; echo "total exit=$bad wall=$(since "$S")s"; exit $bad
+EOF
+PY=$HOME/Documents/chalicelab-agent-bridge/.venv/bin/python timeout -k 5 90 bash docs/evidence/2027-01-01-ab-qa2b-check.sh > /tmp/claude-1000/s/520753091122/scratchpad/final.out 2>&1; echo "exit=$?"; cat /tmp/claude-1000/s/520753091122/scratchpad/final.out; git status --short; ls -d /var/tmp/ab-qa2b-* 2>/dev/null
+--- đầu ra
+Exit code 2
+  các bước; thứ nối các bước là repo và phần chữ kịch bản chuyển tiếp.
+- Nộp chạy không chờ: `POST /workflows/runs:submit` trả `run_id` ngay. Theo dõi: `GET /workflows/runs/{id}`,
+  `…/result`, `…/events`; màn hình và bản ghi từng bước: `…/steps/{step}/screen`, `…/transcript`
+  (đã che bí mật, 256 KiB cuối). Huỷ: `POST …/cancel`. Chạy tiếp sau sự cố: `POST …/resume`.
+- **Kết quả cấp run (`emit_output`) không được ghi sổ**; chỉ câu trả lời từng bước được giữ. Kịch bản của
+  ta tự ghi `~/results/<run_id>.json`.
+- Kịch bản phải tất định (không đồng hồ, không số ngẫu nhiên) vì chạy tiếp là chạy lại kịch bản từ đầu.
+  Lời gọi đã xong không chắc được phát lại từ sổ: resume của CAO chạy lại cả những lời gọi đã hoàn tất
+  (`workflow_journal.py:1376-1379`), tức chạy lại bước người làm dưới cùng một lần duyệt. Vì vậy **không bao giờ
+  `resume` một run `host`**: huỷ run rồi tạo run mới. Cổng cũng từ chối phiên người làm cho một bước đã chạy của run
+  đó. `review_loop.py` qua bước kiểm (`validate`: pass, không cảnh báo).
+
+**Authentication** (`src/…/security/auth.py`). API **tắt xác thực theo mặc định**. Có hai chế độ bật:
+IdP (JWKS, có ba phạm vi `cao:read`/`cao:write`/`cao:admin`) và token cục bộ `CAO_AUTH_LOCAL_TOKEN`
+(một token, toàn quyền). Biến `CAO_*` được chuyển vào mọi pane, nên token cục bộ không tách được agent
+exit=0
+commit 50720615f81007bad7fc046a682d90115c319e91
+status: 0 tệp đã theo dõi bị đổi
+$ git diff --check 0e4d0d6cb3be729cdf6c204f8f26e83684e108e5 HEAD
+exit=0
+
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/gw tests/test_gateway.py -k tools_are_fifteen\ or\ tool_surface\ or\ approve_ref\ or\ one_approval\ or\ host_continuation\ or\ advice\ or\ docstrings
+................                                                         [100%]
+16 passed, 613 deselected in 3.79s
+exit=0 wall=4.6s
+
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/qa2a tests/test_advisory.py -k technical_question_is_answered\ or\ never_replaces\ or\ without_advice
+....                                                                     [100%]
+4 passed, 79 deselected in 2.56s
+exit=0 wall=3.3s
+
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/r1 tests/test_advice_recovery.py -k stored_advice\ or\ unanswered
+....                                                                     [100%]
+4 passed, 31 deselected in 6.94s
+exit=0 wall=7.7s
+
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/r2 tests/test_advice_recovery.py -k dies\ or\ final_review\ or\ nothing_runs\ or\ read_again\ or\ unknown_origin\ or\ exact_authorization
+..........                                                               [100%]
+10 passed, 25 deselected in 11.11s
+exit=0 wall=11.8s
+
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/r3 tests/test_advice_recovery.py -k unproven\ or\ every_reason\ or\ two_ledgers
+..........                                                               [100%]
+10 passed, 25 deselected in 9.12s
+exit=0 wall=9.8s
+
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/r4 tests/test_advice_recovery.py -k not\ \(stored_advice\ or\ unanswered\ or\ dies\ or\ final_review\ or\ nothing_runs\ or\ read_again\ or\ unknown_origin\ or\ exact_authorization\ or\ unproven\ or\ every_reason\ or\ two_ledgers\)
+...........                                                              [100%]
+11 passed, 24 deselected in 6.53s
+exit=0 wall=7.6s
+
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/script tests/test_review_loop.py tests/test_question_router.py -k gate\ or\ host_inputs\ or\ wrong\ or\ authorization
+........................................................................ [ 86%]
+...........                                                              [100%]
+83 passed, 529 deselected in 3.63s
+exit=0 wall=4.4s
+
+total exit=0 wall=11.9s
+?? docs/evidence/2027-01-01-ab-qa2b-check.sh
+
+===== lần 8 | gọi 2026-12-31T19:41:36.263Z | trả 2026-12-31T19:41:50.585Z
+--- lệnh
+cd ~/Documents/chalicelab-runs/wf-20261231-192319-c819/chalicelab-agent-bridge && . /tmp/claude-1000/s/520753091122/scratchpad/env.sh
+grep -nE "\"(README[^\"]*|architecture\.md|threat-model\.md)\"|docs\" */|/ \"docs|docs/(arch|threat)" tests/test_{gateway,hostexec,finalize,telegram,approver,registry_update,rundir,checkpoint}.py | head
+$PY - <<'EOF' > /var/tmp/abqa2b/names
+import ast,glob
+for f in sorted(glob.glob("tests/test_*.py")):
+    src=open(f).read()
+    for n in ast.parse(src).body:
+        if isinstance(n,ast.FunctionDef) and n.name.startswith("test_"):
+            seg=ast.get_source_segment(src,n)
+            if any(x in seg for x in ('README','architecture.md','threat-model.md')) and 'read_text' in seg: print(f"{f}::{n.name}")
+EOF
+cat /var/tmp/abqa2b/names; [ -s /var/tmp/abqa2b/names ] && run docs $(cat /var/tmp/abqa2b/names)
+--- đầu ra
+tests/test_gateway.py:2013:    first = put(seed, {"AGENTS.md": "rules\n", "README.md": "hello\n", ".gitignore": ".env\n"}, "base")
+tests/test_gateway.py:2019:    (source / "README.md").write_text("hello, work in progress\n")
+tests/test_gateway.py:2086:            base = put(source, {"README.md": f"{name}\n"}, "base")
+tests/test_gateway.py:2272:    assert sh(hs.source, "symbolic-ref", "HEAD") == "refs/heads/feat/x" and "README.md" in sh(hs.source, "status", "--porcelain")
+tests/test_gateway.py:2548:            gateway.read_workspace_file(workspace="cl", repo=WS, ref=ref, path="README.md")
+tests/test_gateway.py:2784:    put(source, {"README.md": "q\n"}, "base")
+tests/test_gateway.py:5148:        out = gateway.read_workspace_file(workspace="cl", repo=two, path="README.md", **kw)
+tests/test_gateway.py:5152:    assert "note" not in gateway.read_workspace_file(workspace="cl", repo=two, ref=base, path="README.md")
+tests/test_gateway.py:5156:                     lambda: gateway.read_workspace_file(workspace="cl", repo=two, ref=run.branch, path="README.md")):
+tests/test_hostexec.py:119:    base = commit(seed, {"README.md": "hello\n", "src/app.py": "print(1)\n"}, "base")
+tests/test_rundir.py::test_create_puts_a_worktree_on_a_new_branch_from_base
+tests/test_rundir.py::test_replace_refs_do_not_change_what_is_shown
+tests/test_telegram.py::test_no_token_shaped_string_in_the_repo
+[docs] exit=0 wall=1.065627864 :: 3 passed in 0.49s
+
+===== lượt sửa sau soát (mất bằng chứng đã ghim); $T là scratch riêng của mỗi lần, $PY như ở lượt đo cuối
+### 1. Test mới, mã nguồn còn ở ed9adf1 (phải đỏ)
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/b tests/test_advice_recovery.py --tb=line -k evidence\ or\ claim_is_gone
+FFFFF.F                                                                  [100%]
+=================================== FAILURES ===================================
+E   AttributeError: 'NoneType' object has no attribute 'endswith'
+/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-192319-c819/chalicelab-agent-bridge/tests/test_advice_recovery.py:526: AttributeError: 'NoneType' object has no attribute 'endswith'
+E   AttributeError: 'NoneType' object has no attribute 'endswith'
+/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-192319-c819/chalicelab-agent-bridge/tests/test_advice_recovery.py:526: AttributeError: 'NoneType' object has no attribute 'endswith'
+E   AttributeError: 'NoneType' object has no attribute 'endswith'
+/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-192319-c819/chalicelab-agent-bridge/tests/test_advice_recovery.py:526: AttributeError: 'NoneType' object has no attribute 'endswith'
+E   AssertionError: assert ('approved' == 'escalated:advice_parked'
+
+      - escalated:advice_parked
+      + approved)
+/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-192319-c819/chalicelab-agent-bridge/tests/test_advice_recovery.py:549: AssertionError: assert ('approved' == 'escalated:advice_parked'
+E   AssertionError: assert ('approved' == 'escalated:advice_parked'
+
+      - escalated:advice_parked
+      + approved)
+/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-192319-c819/chalicelab-agent-bridge/tests/test_advice_recovery.py:549: AssertionError: assert ('approved' == 'escalated:advice_parked'
+E   AttributeError: 'NoneType' object has no attribute 'endswith'
+/home/linhnt2611/Documents/chalicelab-runs/wf-20261231-192319-c819/chalicelab-agent-bridge/tests/test_advice_recovery.py:571: AttributeError: 'NoneType' object has no attribute 'endswith'
+=========================== short test summary info ============================
+FAILED tests/test_advice_recovery.py::test_a_recovery_whose_evidence_is_gone_opens_no_session[both-ledgers]
+FAILED tests/test_advice_recovery.py::test_a_recovery_whose_evidence_is_gone_opens_no_session[chain-folder]
+FAILED tests/test_advice_recovery.py::test_a_recovery_whose_evidence_is_gone_opens_no_session[empty-ledger]
+FAILED tests/test_advice_recovery.py::test_a_recovery_that_loses_its_evidence_is_parked_with_its_worktree[before-the-writer]
+FAILED tests/test_advice_recovery.py::test_a_recovery_that_loses_its_evidence_is_parked_with_its_worktree[during-the-writer]
+FAILED tests/test_advice_recovery.py::test_a_finished_recovery_is_not_run_again_when_only_its_claim_is_gone
+6 failed, 1 passed, 35 deselected in 11.66s
+exit=1 wall=12.3s
+
+### 1b. Gỡ lỗi: in kết quả chốt (assert 0 tạm, không commit)
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/b tests/test_advice_recovery.py --tb=short -k killed_recovery_without
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_ test_a_killed_recovery_without_evidence_keeps_a_worktree_that_has_no_commit __
+tests/test_advice_recovery.py:561: in test_a_killed_recovery_without_evidence_keeps_a_worktree_that_has_no_commit
+    assert 0, (b.wt.is_dir(), runs.book_read(gateway.BOOK, r2)["host"]["final"], b.hs.telegram[-1])
+E   AssertionError: (True, {'repos': {'chalicelab-workspace': {'base': 'e6688c427559a3d4f77d2dd85f29f9dfe240829f', 'head': 'e6688c427559a3...iây: cả run dài nhất khoảng 105 phút
+E     Nối tiếp run wf-20261231-194608-5e22
+E
+E     Mục tiêu:
+E     O
+E
+E     Tiêu chí nghiệm thu:
+E     C')
+E   assert 0
+=========================== short test summary info ============================
+FAILED tests/test_advice_recovery.py::test_a_killed_recovery_without_evidence_keeps_a_worktree_that_has_no_commit
+1 failed, 41 deselected in 3.11s
+exit=1 wall=3.7s
+
+### 2. Cùng các test đó, sau khi sửa advisory.pending
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/b tests/test_advice_recovery.py --tb=short -k evidence\ or\ claim_is_gone
+...F..                                                                   [100%]
+=================================== FAILURES ===================================
+_ test_a_recovery_that_loses_its_evidence_is_parked_with_its_worktree[before-the-writer] _
+tests/test_advice_recovery.py:547: in test_a_recovery_that_loses_its_evidence_is_parked_with_its_worktree
+    r = b.play(r2, does={"implement-2": does})
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_advice_recovery.py:142: in play
+    wf.main()
+deploy/box/workflows/review_loop.py:543: in main
+    host_main(i)
+deploy/box/workflows/review_loop.py:1091: in host_main
+    impl = run_step(*executor, prompt + tests_rule + ASK_RULE + (TECH_RULE if can_ask else "") + conflict_rule,
+deploy/box/workflows/review_loop.py:443: in run_step
+    raise e from None
+deploy/box/workflows/review_loop.py:436: in run_step
+    return step(*args, **kw)
+           ^^^^^^^^^^^^^^^^^
+tests/test_advice_recovery.py:126: in step
+    raise wf.ShimHTTPError(500, error)
+E   test_review_loop.wf.<locals>.ShimHTTPError: (500, 'the advice turn was refused (evidence_lost)')
+=========================== short test summary info ============================
+FAILED tests/test_advice_recovery.py::test_a_recovery_that_loses_its_evidence_is_parked_with_its_worktree[before-the-writer]
+1 failed, 5 passed, 35 deselected in 10.02s
+exit=1 wall=10.7s
+
+### 3. Sửa mong đợi của trường hợp before-the-writer; lý do evidence_lost ở status
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/b tests/test_advice_recovery.py --tb=short -k evidence\ or\ claim_is_gone\ or\ every_reason
+.......                                                                  [100%]
+7 passed, 34 deselected in 13.51s
+exit=0 wall=14.1s
+
+### 4. Cả tệp test_advisory.py (QA2A), commit 1b10069e29ebc64edac79dd2b63faade14bf0c82
+$ timeout -k 5 80 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/b tests/test_advisory.py
+........................................................................ [ 86%]
+...........                                                              [100%]
+83 passed in 64.41s (0:01:04)
+exit=0 wall=65.1s
+
+### 5. Lượt đo đầu ở 1b10069: ĐỎ 1 test (chữ từ chối đổi vì phép kiểm mới đứng trước dấu bước; phiên vẫn bị từ chối)
+commit 1b10069e29ebc64edac79dd2b63faade14bf0c82
+status: 0 tệp đã theo dõi bị đổi
+$ git diff --check 0e4d0d6cb3be729cdf6c204f8f26e83684e108e5 HEAD
+exit=0
+
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/gw tests/test_gateway.py -k tools_are_fifteen\ or\ tool_surface\ or\ approve_ref\ or\ one_approval\ or\ host_continuation\ or\ advice\ or\ docstrings
+................                                                         [100%]
+16 passed, 613 deselected in 3.93s
+exit=0 wall=5.1s
+
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/qa2a tests/test_advisory.py -k technical_question_is_answered\ or\ never_replaces\ or\ without_advice
+....                                                                     [100%]
+4 passed, 79 deselected in 2.67s
+exit=0 wall=3.4s
+
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/r1 tests/test_advice_recovery.py -k stored_advice\ or\ unanswered
+....                                                                     [100%]
+4 passed, 37 deselected in 7.16s
+exit=0 wall=7.9s
+
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/r2 tests/test_advice_recovery.py -k dies\ or\ final_review\ or\ nothing_runs\ or\ read_again\ or\ unknown_origin\ or\ exact_authorization
+..........                                                               [100%]
+10 passed, 31 deselected in 9.99s
+exit=0 wall=10.7s
+
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/r3 tests/test_advice_recovery.py -k unproven\ or\ every_reason\ or\ two_ledgers
+..........                                                               [100%]
+10 passed, 31 deselected in 9.35s
+exit=0 wall=10.1s
+
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/r4 tests/test_advice_recovery.py -k not\ \(stored_advice\ or\ unanswered\ or\ dies\ or\ final_review\ or\ nothing_runs\ or\ read_again\ or\ unknown_origin\ or\ exact_authorization\ or\ unproven\ or\ every_reason\ or\ two_ledgers\)
+.F...............                                                        [100%]
+=================================== FAILURES ===================================
+___________ test_a_completed_step_is_never_run_again_by_the_recovery ___________
+
+b = namespace(hs=namespace(c=namespace(approved={'plan-v2:dda0156909a7df76bc2285cdd71d4361a6e510eb1208d066178d787c7e86b9cd...r=PosixPath('/var/tmp/ab-qa2b-NIzYkz/r4/test_a_completed_step_is_never0/state/run/hostexec/wf-20261231-194825-d89b.d'))
+
+    def test_a_completed_step_is_never_run_again_by_the_recovery(b):
+        r2, ran = b.go(continue_run=b.interrupted("advise"), **RESUME), b.ran()
+        assert b.job("recover", r2) == b.job("recover", r2)          # câu trả lời đã lưu: chỉ đọc, gọi lại ra y hệt
+        for step in ("propose", "implement-1"):
+            assert b.session(r2, step).endswith("(advice_open)")
+        assert b.session(r2, "implement-2", work("rest")) is None
+        for step in ("propose", "implement-1", "implement-2"):
+>           assert b.session(r2, step, work("again")) == "this step already had an executor session"
+E           AssertionError: assert 'the advice t...fused (stale)' == 'this step al...cutor session'
+E
+E             - this step already had an executor session
+E             + the advice turn was refused (stale)
+
+tests/test_advice_recovery.py:471: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_advice_recovery.py::test_a_completed_step_is_never_run_again_by_the_recovery
+1 failed, 16 passed, 24 deselected in 11.44s
+exit=1 wall=12.2s
+
+$ timeout -k 5 60 $PY -m pytest -q -p no:cacheprovider --basetemp=$T/script tests/test_review_loop.py tests/test_question_router.py -k gate\ or\ host_inputs\ or\ wrong\ or\ authorization
+........................................................................ [ 86%]
+...........                                                              [100%]
+83 passed, 529 deselected in 3.69s
+exit=0 wall=4.5s
+
+total exit=1 wall=12.2s
+
+### 6. Lượt đo cuối ở 54358d0: xem 2027-01-01-ab-qa2b.out

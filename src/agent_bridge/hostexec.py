@@ -1,7 +1,7 @@
 """Cổng chạy lệnh ngoài hộp (chặng 2, workspace `host`). Một socket systemd --user, `Accept=yes`: mỗi kết nối là một
 tiến trình `python -m agent_bridge.hostexec` với kết nối ở fd 0.
 
-Hộp (CAO, người soát, kịch bản) chỉ chạm tới máy qua sáu việc cố định của cổng này, và chỉ cho một run `host` đã
+Hộp (CAO, người soát, kịch bản) chỉ chạm tới máy qua bảy việc cố định của cổng này, và chỉ cho một run `host` đã
 duyệt còn đang chạy (dòng sổ của gateway, `runs.book_running`):
 - `claude`: phiên người làm. Cổng dựng lại argv từ danh sách cho phép (`--model`/`--effort` chỉ nhận đúng giá trị đã
   duyệt), chép tệp lời nhắc không theo symlink, dựng môi trường từ môi trường của chính nó (không lấy biến nào của hộp),
@@ -16,6 +16,7 @@ duyệt còn đang chạy (dòng sổ của gateway, `runs.book_running`):
 - `ask`, `advise` (AB-QA2A, `advisory.py`): chỉ cho run được duyệt với `advice`. `ask` ghi câu hỏi kỹ thuật của phiên
   người làm vừa kết thúc và xuất bản để soát; `advise` lưu lời khuyên và trả lại bản đã lưu. Cả hai cần biên nhận rằng
   phiên hỏi đã dừng thật (`run_claude`), và không việc nào cho ra VERDICT, chấp thuận hay quyền.
+- `recover` (AB-QA2B): việc đầu tiên của run khôi phục một lượt hỏi bị ngắt, đúng bản ghim đã duyệt trong sổ run.
 
 Phần không bị giới hạn của hộp (máy chủ CAO, tmux, kịch bản `review_loop`, phía khách của cổng) được tin cho một run
 `host`: nó chọn lúc gọi các việc trên. Cổng chỉ giới hạn số phiên, bước, model và mức suy luận; nó không phân biệt
@@ -27,7 +28,7 @@ chỉ ghi tên lớp lỗi.
 
 Khoá (Quyết định R40). Không bao giờ chờ khoá chuỗi trong lúc giữ khoá sổ (`runs.lock`): `finalize` giữ khoá chuỗi rồi
 lấy khoá sổ. Cổng không bao giờ lấy khoá sổ khi đang giữ khoá chuỗi (đọc sổ không cần khoá: ghi bằng `os.replace`).
-- `claude`, `snapshot`, `check`, `ask`, `advise` giữ khoá chuỗi (`finalize.chain_lock`, chờ tối đa `CLAIM_WAIT`)
+- `claude`, `snapshot`, `check`, `ask`, `advise`, `recover` giữ khoá chuỗi (`finalize.chain_lock`, chờ tối đa `CLAIM_WAIT`)
   trong lúc làm việc, rồi
   đọc lại sổ sau khi giành được khoá: `finalize` ghi `finalized_at` trước rồi chờ khoá chuỗi, nên nó chờ việc đang chạy
   xong, và việc nào giành khoá sau đó thấy run đã chốt. `snapshot` giữ khoá để không xuất khi phiên người làm của bước
@@ -94,7 +95,7 @@ EXECUTOR_STEP = re.compile(r"propose|implement-[0-9]{1,2}")
 TERMINAL = re.compile(r"[0-9a-f]{8}")
 STEP = re.compile(r"[a-z0-9-]{1,40}")       # tên bước chỉ để ghi sổ, như gateway.STEP
 TERMS = {"tmux-256color", "screen-256color", "xterm-256color"}
-JOBS = ("claude", "snapshot", "check", "finish", "ask", "advise")
+JOBS = ("claude", "snapshot", "check", "finish", "ask", "advise", "recover")
 # M7: chín tên đủ cho gh, git, kubectl, aws, docker dưới systemd --user. Giá trị lấy từ môi trường của cổng.
 ENV_NAMES = ("HOME", "USER", "LOGNAME", "LANG", "PATH", "SHELL", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
              "SSH_AUTH_SOCK")
@@ -967,8 +968,12 @@ def _advice(work: Callable[[], object]) -> object:
 
 
 def advice_job(entry: dict, header: dict, ws_dir: Path) -> dict:
-    """Việc `ask` hay `advise`. Header chỉ có bước và chữ: vai, attempt, chuỗi, generation, digest đều do cổng đặt, nên
-    khoá lạ (một vai hay quyền tự khai) làm cả yêu cầu bị từ chối."""
+    """Việc `ask`, `advise` hay `recover`. Header chỉ có bước và chữ (`recover`: chỉ bước): vai, attempt, chuỗi,
+    generation, digest đều do cổng đặt, nên khoá lạ (một vai hay quyền tự khai) làm cả yêu cầu bị từ chối."""
+    if header["job"] == "recover":
+        if header.keys() != {"v", "job", "run_id", "step"}:
+            raise Refused("bad request")
+        return _advice(lambda: advisory.recover(PRIVATE, entry, header["step"], lambda: snapshot(entry, ws_dir)))
     key = "question" if header["job"] == "ask" else "text"
     if header.keys() != {"v", "job", "run_id", "step", key} or not isinstance(header[key], str):
         raise Refused("bad request")
@@ -982,6 +987,7 @@ def _claim_step(run_id: str, step: str, entry: dict) -> None:
     Hộp (không bị giới hạn khi run là `host`) gõ được mọi thứ vào phiên người làm thay Linh, nên số phiên nó mở được
     phải là số bước Linh đã duyệt. Bước được ghi bằng một tệp tạo O_EXCL trong `PRIVATE/<run>.d` (hộp không thấy),
     trong khoá chuỗi, ngay trước khi phiên chạy: không đua, và không đọc sổ của cổng (sổ chỉ ghi sau khi nhả khoá).
+    Run khôi phục một lượt hỏi (AB-QA2B) để dấu ở thư mục của CHUỖI, nơi run đầu đã để: mỗi bước một phiên trên cả chuỗi.
 
     Chỉ trả về khi dấu đã bền (AB-QA2A-R2): fsync tệp, thư mục của nó và mọi thư mục cha tới STATE (gốc tin cậy), rồi
     mọi tên trên đường đó vẫn trỏ đúng thứ đã fsync. Hỏng thì từ chối và không mở phiên; dấu đã tạo thì để nguyên, không
@@ -991,8 +997,9 @@ def _claim_step(run_id: str, step: str, entry: dict) -> None:
     allowed = {"propose"} | ({f"implement-{n}" for n in range(1, rounds + 1)} if type(rounds) is int else set())
     if step not in allowed:
         raise Refused("step is outside the approved rounds")
-    os.close(_run_private(run_id))                              # tạo các thư mục khi chưa có
-    names = (*(PRIVATE / f"{run_id}.d").relative_to(STATE).parts, f"step-{step}.claimed")
+    home = entry["chain"] if advisory.enabled(entry) else run_id        # run đầu của chuỗi: hai mã là một
+    os.close(_run_private(home))                                # tạo các thư mục khi chưa có
+    names = (*(PRIVATE / f"{home}.d").relative_to(STATE).parts, f"step-{step}.claimed")
     fds: list[int] = []                                         # STATE, từng thư mục dưới nó, rồi tệp dấu
     try:
         fds.append(_open_owned(STATE))
@@ -1057,7 +1064,7 @@ def run_claude(conn: socket.socket, header: dict, entry: dict, *, now: Callable[
         answered = _advice(lambda: advisory.pending(PRIVATE, entry, step))
         _claim_step(run_id, step, entry)
         entry = authorise(run_id, "claude", now())      # fsync dấu có thể lâu: `finish` chen vào thì không mở phiên
-        attempt = f"{step}-{secrets.token_hex(8)}"
+        attempt = _advice(lambda: advisory.attempt_id(entry, step)) or f"{step}-{secrets.token_hex(8)}"
         owner = _advice(lambda: advisory.resume(PRIVATE, entry, step, answered, attempt)) if answered else None
         env = claude_env(os.environ, term, deliver_level(entry))    # dòng sổ vừa đọc lại trong khoá chuỗi
         sid = full[full.index("--session-id") + 1]
@@ -1159,7 +1166,7 @@ def _with_chain(entry: dict, job: str, now: Callable[[], float], work: Callable[
     """`work(dòng sổ đọc lại)` trong khoá chuỗi; không giành được trong `CLAIM_WAIT` thì từ chối. Như phiên người làm,
     khoá chỉ nhả khi cgroup của unit chỉ còn cổng (`_sweep_cgroup`): con tự tách phiên của lệnh kiểm sống qua killpg.
     `work` tự gửi câu trả lời, nên client không chờ việc quét. `snapshot` và `check` chỉ chạy khi mọi phiên trước đó của
-    run `advice` được chứng minh là đã dừng (`ask`, `advise` tự kiểm phần của chúng)."""
+    run `advice` được chứng minh là đã dừng (`ask`, `advise`, `recover` tự kiểm phần của chúng)."""
     with finalize.chain_lock(entry["chain"], CLAIM_WAIT) as got:
         if not got:
             raise Refused("an executor session of this run is still running")
@@ -1211,7 +1218,7 @@ def serve(conn: socket.socket, *, now: Callable[[], float] = time.time) -> int:
                 _with_chain(entry, job, now, lambda e: answer(snapshot(e, STATE / "workspaces" / e["workspace"])),
                             info=extra, late=log_once)
                 exit_code = 0
-            elif job in ("ask", "advise"):
+            elif job in ("ask", "advise", "recover"):
                 _with_chain(entry, job, now, lambda e: answer(
                     advice_job(e, header, STATE / "workspaces" / e["workspace"])), info=extra, late=log_once)
                 exit_code = 0
