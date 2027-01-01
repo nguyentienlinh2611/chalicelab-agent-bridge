@@ -467,7 +467,7 @@ sổ run, dù giá trị cuối có khớp grant. Mọi thứ còn lại đọc 
 | Repo, run mới | `git ls-remote origin`: `main` phải còn đúng commit gốc của kế hoạch. Không fetch | `repo_state_unknown`, `repo_state_changed` |
 | Repo, nối tiếp | worktree của chuỗi, đọc lại và so với `state_pin` như `start_workflow` làm | như trên |
 | Vân tay | `profiles` (kho agent-store), `tools` (phần đầu hai profile sẽ dùng), `workflow` (kịch bản đã cài), `capabilities` (cấu hình workspace) | `fingerprint_unknown`, `fingerprint_mismatch` |
-| Mức đã dùng | sổ run: cùng chuỗi, hay cùng nguyên văn mục tiêu và tiêu chí; mỗi run tính ở mức dài nhất. Mỗi dòng `host` của workspace được kiểm kiểu và khoảng trước khi cộng; một dòng sai dạng là không biết đã dùng bao nhiêu. Dòng chỉ được bỏ qua như run của box khi không có payload `host`, mọi `mode` đang có là `box` và `inputs` không có khoá riêng của host | `usage_unknown`, `budget_exceeded` |
+| Mức đã dùng | sổ run: cùng chuỗi, hay cùng nguyên văn mục tiêu và tiêu chí; mỗi run tính ở mức dài nhất. Mỗi dòng `host` của workspace được kiểm kiểu và khoảng trước khi cộng; một dòng sai dạng là không biết đã dùng bao nhiêu. Dòng chỉ được bỏ qua như run của box khi không có payload `host`, mọi `mode` đang có là `box` và mọi khoá của `inputs` là khoá một run box ghi (danh sách đóng; khoá host hay khoá lạ thì không bỏ qua) | `usage_unknown`, `budget_exceeded` |
 
 **Hành động gắn vào kế hoạch thế nào.** Input của kế hoạch chỉ có kiểu ở vài chỗ:
 

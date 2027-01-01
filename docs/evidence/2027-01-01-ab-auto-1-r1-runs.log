@@ -27,3 +27,45 @@ $ PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 $HOME/Documents/
 ...............................................                          [100%]
 119 passed in 5.17s
 exit=0 seconds=5.843017917
+=== turn 4 | HEAD 1dd2eaf | dirty files: 1
+$ PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=var/ab-auto-1-r1/t4 --tb=short tests/test_policy.py
+........................................................................ [ 60%]
+..............................................F                          [100%]
+=================================== FAILURES ===================================
+____ test_a_past_host_row_that_lost_its_mode_is_never_skipped_as_a_box_run _____
+tests/test_policy.py:567: in test_a_past_host_row_that_lost_its_mode_is_never_skipped_as_a_box_run
+    assert preview(change) == ["usage_unknown"], n
+           ^^^^^^^^^^^^^^^
+tests/test_policy.py:547: in preview
+    change(d)
+tests/test_policy.py:564: in <lambda>
+    bad += [lambda d, k=k: (legacy(d), d["inputs"].update({k: "x"}))
+                            ^^^^^^
+E   NameError: cannot access free variable 'legacy' where it is not associated with a value in enclosing scope
+=========================== short test summary info ============================
+FAILED tests/test_policy.py::test_a_past_host_row_that_lost_its_mode_is_never_skipped_as_a_box_run
+1 failed, 118 passed in 4.78s
+exit=1 seconds=5.438399600
+=== turn 5 | HEAD 1dd2eaf | dirty files: 1
+$ PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=var/ab-auto-1-r1/t5 --tb=short tests/test_policy.py
+........................................................................ [ 60%]
+..............................................F                          [100%]
+=================================== FAILURES ===================================
+____ test_a_past_host_row_that_lost_its_mode_is_never_skipped_as_a_box_run _____
+tests/test_policy.py:572: in test_a_past_host_row_that_lost_its_mode_is_never_skipped_as_a_box_run
+    assert preview(change) == ["usage_unknown"], n
+E   AssertionError: 12
+E   assert ['within_grant'] == ['usage_unknown']
+E
+E     At index 0 diff: 'within_grant' != 'usage_unknown'
+E     Use -v to get more diff
+=========================== short test summary info ============================
+FAILED tests/test_policy.py::test_a_past_host_row_that_lost_its_mode_is_never_skipped_as_a_box_run
+1 failed, 118 passed in 4.90s
+exit=1 seconds=5.565157595
+=== turn 6 | HEAD 1dd2eaf | dirty files: 2
+$ PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=var/ab-auto-1-r1/t6 --tb=short tests/test_policy.py
+........................................................................ [ 60%]
+...............................................                          [100%]
+119 passed in 4.48s
+exit=0 seconds=5.144426361

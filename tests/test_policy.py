@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from local_push import local_push
 from test_gateway import (  # noqa: F401 (clock, state, host_state là fixture)
-    RUN_OPTIONS, WS, asked_host_run, clock, configure, host_state, hstart, put, set_workspaces, state,
+    RUN_OPTIONS, WS, asked_host_run, clock, configure, host_state, hstart, put, set_workspaces, start, state,
 )
 
 from agent_bridge import cao, gateway, policy, runs, telegram
@@ -552,6 +552,11 @@ def test_a_past_host_row_that_lost_its_mode_is_never_skipped_as_a_box_run(bridge
     def modeless(d):
         del d["mode"], d["inputs"]["mode"]
 
+    def legacy(d):      # dòng box cũ: không mode, không host, input của box
+        del d["mode"], d["host"]
+        for k in ("mode", "primary", "repos", "deliver", "checks"):
+            del d["inputs"][k]
+
     assert preview(lambda d: None) == ["budget_exceeded:runs"]          # dòng host hợp lệ được cộng
     assert preview(modeless) == ["usage_unknown"]                       # lỗi cũ: within_grant
     bad = [lambda d: d.pop("mode"), lambda d: d["inputs"].pop("mode"), lambda d: d.update(mode="box"),
@@ -560,14 +565,17 @@ def test_a_past_host_row_that_lost_its_mode_is_never_skipped_as_a_box_run(bridge
     bad += [lambda d, k=k: (modeless(d), d.pop("host"),                 # chỉ còn một khoá riêng của host trong inputs
                             [d["inputs"].pop(o) for o in ("primary", "repos", "deliver", "checks") if o != k])
             for k in ("primary", "repos", "deliver", "checks")]
+    # mất cả hai mode, payload và bốn khoá trên: khoá host khác (hay khoá lạ) còn lại vẫn không phải run của box
+    bad += [lambda d, k=k: (legacy(d), d["inputs"].update({k: "x"}))
+            for k in ("state_pin", "branch", "advice", "advice_resume", "sources")]
     for n, change in enumerate(bad):
         assert preview(change) == ["usage_unknown"], n
-
-    def legacy(d):      # dòng box cũ: không mode, không host, input của box
-        del d["mode"], d["host"]
-        for k in ("mode", "primary", "repos", "deliver", "checks"):
-            del d["inputs"][k]
 
     for change in (legacy, lambda d: (legacy(d), d.update(mode="box")),
                    lambda d: (legacy(d), d["inputs"].update(mode="box"))):
         assert preview(change) == ["within_grant"]
+    assert start()["status"] == "approval_required"                     # input thật của một kế hoạch box
+    box = [json.loads(f.read_text())["inputs"] for f in gateway.PENDING.glob("*.json")]
+    box, = (b for b in box if b.get("mode") != "host")
+    assert preview(lambda d: (legacy(d), d.update(inputs={k: v for k, v in box.items() if k != "nonce"}))) == [
+        "within_grant"]

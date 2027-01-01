@@ -3613,6 +3613,12 @@ def _policy_scope(plan: dict) -> policy.Scope:
         states={n: v[1] for n, v in got.items()}, fingerprints=_policy_fingerprints(cfg, plan))
 
 
+# Mọi khoá input một run box từng ghi (cộng "mode", giá trị kiểm riêng). ponytail: danh sách đóng, run box thêm khoá
+# thì dòng của nó thành usage_unknown; thêm khoá đó vào đây.
+_BOX_INPUTS = frozenset({"objective", "criteria", "check_cmd", "max_rounds", *_PICKS, "step_timeout", "base",
+                         "decisions", "continue_of", "mode"})
+
+
 def _policy_usage(plan: dict, chain: str | None) -> policy.Usage | None:
     """Mức đã dùng của cùng việc trên workspace này: mọi run cùng chuỗi, hay cùng nguyên văn mục tiêu và tiêu chí, mỗi run ở
     mức dài nhất. Sổ có một dòng không đọc được hay lặp khoá, hay workspace này có một dòng `host` sai dạng (kể cả của
@@ -3623,9 +3629,9 @@ def _policy_usage(plan: dict, chain: str | None) -> policy.Usage | None:
         policy.loads(_bytes(f) or b"")      # `runs._load` lấy giá trị cuối của khoá lặp
     total = [0, 0, 0, 0]
     for e in runs.book_of(BOOK, plan["workspace"]):
-        # Chỉ bỏ qua dòng chắc chắn là của box. Có bất kỳ dấu `host` nào thì `past_cost` đòi dòng host trọn vẹn.
+        # Chỉ bỏ qua dòng chắc chắn là của box. Có dấu `host` hay khoá input lạ thì `past_cost` đòi dòng host trọn vẹn.
         if ("host" not in e and all(d.get("mode", "box") == "box" for d in (e, e["inputs"]))
-                and not e["inputs"].keys() & {"primary", "repos", "deliver", "checks"}):
+                and e["inputs"].keys() <= _BOX_INPUTS):
             continue
         c = policy.past_cost(e)
         if e["chain"] == chain or all(e["inputs"][k] == plan[k] for k in ("objective", "criteria")):
