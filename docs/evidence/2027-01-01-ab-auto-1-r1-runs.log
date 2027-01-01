@@ -69,3 +69,9 @@ $ PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 $HOME/Documents/
 ...............................................                          [100%]
 119 passed in 4.48s
 exit=0 seconds=5.144426361
+=== turn 7 | HEAD 8e2afc6 | dirty files: 0
+$ PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=var/ab-auto-1-r1/t7 --tb=short tests/test_policy.py
+........................................................................ [ 60%]
+...............................................                          [100%]
+119 passed in 5.05s
+exit=0 seconds=5.705910534
