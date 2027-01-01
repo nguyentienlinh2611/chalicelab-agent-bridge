@@ -332,6 +332,17 @@ nhưng mọi dòng dựa vào hộp thì không đúng với người làm `host
 Sau khi gateway khởi động lại, kết nối của ChatGPT tới nó phải được làm mới để thấy đủ công cụ; trong lúc chưa làm,
 ChatGPT có thể vẫn gọi theo danh sách công cụ cũ (xem `docs/tunnel-setup.md`).
 
+## Xem trước chính sách (AB-AUTO-1, 01/01/2027)
+
+Lệnh `policy-preview` không mở đường mới nào: không có công cụ MCP, không duyệt, không chạy, không ghi tệp. Rủi ro là ở cách
+người ta đọc nó.
+
+- **Grant không được xác thực.** Người làm `host` ghi được tệp bằng tài khoản của chủ máy, nên viết được một grant đẹp kèm
+  `classification` sai. Vì vậy kết quả luôn mang `provenance_verified: false` và `authorizes_run: false`, và không được nối
+  vào bất kỳ đường duyệt nào trước khi có phần cưỡng chế riêng (`docs/implementation-plan.md`).
+- **"Đủ điều kiện" không phải "an toàn".** Nó nói kế hoạch khớp giấy tờ, không giới hạn người làm.
+- **Lời gọi ra ngoài duy nhất** là `git ls-remote origin` cho run mới, với chương trình đã ghim như lúc tạo run.
+
 ## Mặt đăng ký workspace qua MCP (29/12/2026)
 
 ChatGPT xin thêm được một repo GitHub làm workspace. Đây là lần đầu danh sách workspace đổi mà Linh không tự sửa tệp.

@@ -161,6 +161,7 @@ approver (ngoài hộp, cạnh gateway)
 | `src/agent_bridge/merge.py` | Luật của nút Gộp, đọc PR, lần ghi GitHub duy nhất, bản ghi từng PR, lượt xem lại và lần bấm | có kiểm thử với GitHub giả; đã gộp một PR thật bằng nút (25/12/2026) |
 | `src/agent_bridge/hostexec.py` | Cổng chạy lệnh của workspace `host`: bảy việc `claude`, `snapshot`, `check`, `finish`, `ask`, `advise`, `recover` | có kiểm thử; run thật ở mức `branch` từ 15/12 và một run mức `pr` ngày 19/12; run thật trên hai và tám repo từ 23/12 |
 | `src/agent_bridge/advisory.py` | Một lượt hỏi kỹ thuật của run `host` (AB-QA2A): biên nhận phiên đã dừng, thứ tự ghi hai sổ `question_router` và `checkpoint`; cổng gọi, trong khoá chuỗi | có kiểm thử với CAO, chương trình `claude` và cây cgroup giả; **chưa chạy trên CAO, Codex hay hộp thật** |
+| `src/agent_bridge/policy.py` | Xem trước chính sách phê duyệt (AB-AUTO-1): hàm thuần, chỉ trả lời, không duyệt hay chạy gì | có kiểm thử với CAO, origin và máy giả; chưa dùng trên gateway đang chạy |
 | `src/agent_bridge/rundir.py` | Lớp git của thư mục run, làm trên từng repo của run: fetch `origin/main`, tạo và gỡ worktree, ghim trạng thái cho lượt nối tiếp, bảng đầu nhánh, xuất một commit cho người soát | có kiểm thử |
 | `src/agent_bridge/finalize.py` | Chốt một run `host` đúng một lần (`host.final` trong sổ run) và lệnh `clean` ở máy. Ghi theo từng repo: ref trên origin đổi, nhánh run trên origin, hai phép tìm vi phạm, `prs` (PR của nhánh run kèm CI của commit đầu) và `github_writes_seen` (GitHub chỉ lời gọi GET); `truncated` nêu danh sách bị cắt | có kiểm thử với GitHub giả; 23/12/2026 đã đọc câu trả lời thật cho PR và check run (`docs/evidence/2026-12-22-stage3-measurements.md`); run thật trên hai và tám repo từ 23/12 |
 | `src/agent_bridge/parallel.py` | Chạy cùng một việc cho mọi repo của run, cùng lúc, dưới một hạn chung; repo hỏng hay quá hạn không làm hỏng repo khác | có kiểm thử |
@@ -441,6 +442,59 @@ Luật của lớp này:
 
 Đã biết: `ask_agent` chỉ có Codex (Claude chưa có profile chỉ đọc), và profile reviewer luôn thêm một dòng
 `VERDICT` vào cuối câu trả lời, kể cả khi chỉ được hỏi một câu.
+
+## Xem trước chính sách phê duyệt (`src/agent_bridge/policy.py`, AB-AUTO-1)
+
+`python -m agent_bridge.gateway policy-preview <plan_ref> <grant.json>` trả lời một câu: kế hoạch đang chờ này có nằm trọn
+trong phạm vi mà grant nêu không. Nó **không duyệt và không chạy gì**: không mã nào của `start_workflow`, `approve_ref` hay
+approver đọc kết quả. Chỉ người ở máy gọi được; không có công cụ MCP mới.
+
+**Một lượt duyệt hiện đã gồm những gì.** Duyệt một kế hoạch là duyệt mọi bước của đúng kế hoạch đó: `propose`,
+`review-proposal`, mọi cặp `implement-n`/`review-n` tới `max_rounds`, lệnh kiểm cuối. Các vòng sửa không hỏi lại. Việc hỏi
+lặp chỉ có khi nộp kế hoạch **mới**: nối tiếp, chạy lại, hay kế hoạch hết hạn 30 phút. Preview nhắm vào chỗ đó, nhưng ở bước
+này chỉ nói, chưa bớt lượt duyệt nào.
+
+**Đầu vào.** Grant là tệp JSON người gọi đưa (khuôn: `policy.check_grant`; thừa, thiếu hay lặp khoá là hỏng): `version`,
+`revision`, `digest`, nguồn gốc chủ sở hữu, hạn, `revoked_at`; việc (`id`, digest mục tiêu, tiêu chí, các quyết định,
+chuỗi); workspace; từng repo (đường dẫn, digest URL origin, commit gốc); mức giao, hành động, `classification`; bốn vân
+tay; các cặp [model, mức] của người làm và người soát; ngân sách cộng dồn. Không có kho grant và không lệnh nào tạo grant.
+Khoá lặp và NaN cũng là hỏng ở tệp chờ, ở chữ JSON nằm trong input (`repos`, `checks`, `decisions`, `state_pin`) và ở dòng
+sổ run, dù giá trị cuối có khớp grant. Mọi thứ còn lại đọc từ máy ngay lúc gọi:
+
+| Thứ | Nguồn | Không đọc được hay khác thì |
+| --- | --- | --- |
+| Kế hoạch | tệp chờ của gateway; input lạ là hỏng | `plan_malformed`, `plan_unsupported`, `plan_expired` |
+| Repo, run mới | `git ls-remote origin`: `main` phải còn đúng commit gốc của kế hoạch. Không fetch | `repo_state_unknown`, `repo_state_changed` |
+| Repo, nối tiếp | worktree của chuỗi, đọc lại và so với `state_pin` như `start_workflow` làm | như trên |
+| Vân tay | `profiles` (kho agent-store), `tools` (phần đầu hai profile sẽ dùng), `workflow` (kịch bản đã cài), `capabilities` (cấu hình workspace) | `fingerprint_unknown`, `fingerprint_mismatch` |
+| Mức đã dùng | sổ run: cùng chuỗi, hay cùng nguyên văn mục tiêu và tiêu chí; mỗi run tính ở mức dài nhất. Mỗi dòng `host` của workspace được kiểm kiểu và khoảng trước khi cộng; một dòng sai dạng là không biết đã dùng bao nhiêu. Dòng chỉ được bỏ qua như run của box khi không có payload `host`, mọi `mode` đang có là `box` và mọi khoá của `inputs` là khoá một run box ghi (danh sách đóng; khoá host hay khoá lạ thì không bỏ qua) | `usage_unknown`, `budget_exceeded` |
+
+**Hành động gắn vào kế hoạch thế nào.** Input của kế hoạch chỉ có kiểu ở vài chỗ:
+
+- `deliver`, `checks`, `continue_of`, `advice` cho ra hành động có kiểu. Mọi quyền mà mức giao mở (`pr`: push nhánh run, PR,
+  bình luận, issue, bảng dự án) đều phải có trong `actions` của grant, dù kế hoạch có dùng hay không.
+- Chữ của mục tiêu, tiêu chí, quyết định và lệnh kiểm có thể đòi bất cứ gì. Không suy được, và không dò từ khoá (`plan_hint`
+  không tham gia). Chúng là **chưa xác định** (`action_scope_undetermined`), trừ khi grant mang `classification`: danh sách đủ
+  mọi hành động của đúng đoạn chữ đó, gắn bằng `effects_digest`. `actions` lành tính không thay được phép phân loại này; đổi
+  một chữ hay một lệnh kiểm là lại chưa xác định.
+- `merge`, push nhánh mặc định, deploy, release, production, cloud, bí mật, giao dịch thật, đổi quyền, duyệt kế hoạch, và mức
+  giao `merge` luôn bị từ chối, kể cả khi grant liệt kê.
+
+**Kết quả** là JSON: `eligible_for_policy`; mọi `reasons` (`code`, `detail`) theo thứ tự cố định; `revision` và digest của
+grant; số đo thật (`observed`); ngân sách. Luôn có `provenance_verified: false`, `requires_existing_approval: true`,
+`authorizes_run: false`. Không in nonce hay mã kế hoạch của CAO. Mã thoát 0 nghĩa là "đã tính xong", kể cả khi không đủ điều
+kiện; đừng nối nó vào lệnh duyệt.
+
+**Không làm được.**
+
+- Không xác thực grant: ai ghi được tệp thì viết được grant, `classification` cũng vậy. Kết quả chỉ đúng bằng tệp đó.
+- Không biết người làm sẽ thật sự làm gì. Ở `host` nó có mọi công cụ bằng tài khoản của chủ máy (`docs/threat-model.md`).
+- Không đo được test người làm tự chạy; `test_seconds` chỉ là hạn các lệnh kiểm đã cấu hình.
+- `profiles` hẹp hơn digest của CAO (CAO gồm cả profile có sẵn và tệp nó cài cho từng CLI). Lượt duyệt của CAO vẫn bắt phần đó.
+- Là ảnh chụp một lúc: máy đổi ngay sau đó thì không hay. Không xét run đang chạy, khoảng nghỉ hay `finish` còn nợ;
+  `start_workflow` vẫn tự kiểm những thứ đó.
+- Chỉ `host`. Box, kế hoạch đăng ký hay sửa workspace, và `advice_resume` (chủ sở hữu phải đọc đúng lời khuyên) luôn bị từ
+  chối.
 
 ## Những gì cố ý không làm
 

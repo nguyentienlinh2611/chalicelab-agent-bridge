@@ -8,6 +8,8 @@
     python -m agent_bridge.gateway finish RUN  (người, trên máy) chốt một run `host` nếu chưa chốt, in bảng đã chốt, ghi đã xem
     python -m agent_bridge.gateway clean RUN|--all  (người, trên máy) dọn worktree và nhánh; hỏi 'xoa' trước khi xoá
     python -m agent_bridge.gateway screen RUN STEP  (người, trên máy) 40 dòng cuối màn hình một bước
+    python -m agent_bridge.gateway policy-preview ID GRANT.json  (người, trên máy) kế hoạch chờ ID có trong phạm vi grant
+                                               không; chỉ đọc, không duyệt, không chạy gì (agent_bridge.policy)
 
 Luật của lớp này (đầu vào từ ChatGPT là dữ liệu lạ; nội dung repo và lời agent cũng vậy):
   - chỉ workspace có tên trong STATE/gateway.json, hay trong sổ đăng ký (agent_bridge.registry) mà người đã duyệt từng
@@ -43,7 +45,8 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from agent_bridge import advisory, cao, finalize, ledger, merge, options, parallel, registry, rundir, runs, telegram
+from agent_bridge import (advisory, cao, finalize, ledger, merge, options, parallel, policy, registry, rundir, runs,
+                          telegram)
 from agent_bridge.redact import redact
 
 STATE = cao.STATE
@@ -3542,6 +3545,119 @@ def _final_lines(e: dict) -> list[str]:
     return out + _merge_lines(e)
 
 
+# ---------------------------------------------------------------- xem trước chính sách (AB-AUTO-1), chỉ đọc
+
+def _bytes(path: Path) -> bytes | None:
+    """Nội dung một tệp thường, có trần, không đi theo liên kết; None khi không đọc được trọn."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            data = f.read(runs._MAX_FILE + 1) if stat.S_ISREG(os.fstat(fd).st_mode) else None
+    except OSError:
+        return None
+    return data if data is not None and len(data) <= runs._MAX_FILE else None
+
+
+def _policy_fingerprints(cfg: dict, plan: dict) -> dict:
+    """Digest của thứ đang cài, None khi thiếu tệp. `profiles`: mọi profile trong kho agent-store của CAO. `tools`: phần đầu
+    tệp (công cụ, chế độ quyền, sandbox) của hai profile mà kế hoạch này sẽ dùng."""
+    store = STATE / "home" / ".aws" / "cli-agent-orchestrator"
+    files = {f.name: _bytes(f) for f in sorted((store / "agent-store").glob("*.md"))}
+    used = [f"{base}_{plan[f'{role}_effort']}.md" if plan[f"{role}_effort"] else f"{base}.md"
+            for role, base in (("executor", options.HOST_BASE["executor"]), ("reviewer", options.BASE["reviewer"]))]
+    heads = [(files.get(n) or b"").split(b"\n---\n")[0] for n in used]
+    script = _bytes(store / "workflows" / f"{WORKFLOW}.py")
+    return {"profiles": policy.digest({n: hashlib.sha256(b).hexdigest() for n, b in files.items()})
+            if files and None not in files.values() else None,
+            "tools": policy.digest([[n, h.decode(errors="backslashreplace")] for n, h in zip(used, heads)])
+            if all(heads) else None,
+            "workflow": None if script is None else "sha256:" + hashlib.sha256(script).hexdigest(),
+            "capabilities": policy.digest(cfg)}
+
+
+def _policy_scope(plan: dict) -> policy.Scope:
+    """Phạm vi hiện hành của workspace trong kế hoạch. Repo được đọc lại ngay lúc này, không ghi gì vào repo: run mới hỏi
+    origin đầu main (`ls-remote`, không fetch), lượt nối tiếp đọc lại worktree của chuỗi như `_start_host` làm trước khi
+    chạy. Không hỏi được thì trạng thái là None, và policy từ chối."""
+    name = plan["workspace"]
+    _, cfg = _ws_runs(name)
+    h = _hcfg(name, cfg)
+    sources = {n: r["source"] for n, r in h["repos"].items()}
+    try:
+        _options(name, cfg, **{k: plan[k] for k in _PICKS}, step_timeout_seconds=plan["step_timeout"])
+        enabled = True
+    except Refused:
+        enabled = False
+    row = runs.book_read(BOOK, plan["continue_of"]) if plan["continue_of"] else None
+    chain = row["chain"] if row and row["workspace"] == name and row.get("mode") == "host" else None
+
+    def one(n: str) -> tuple[str | None, object]:
+        urls = (rundir._local_config(sources[n]) or {}).get(b"remote.origin.url")
+        origin = policy.digest([u.decode(errors="backslashreplace") for u in urls]) if urls else None
+        if not plan["continue_of"]:
+            view = rundir.remote_view(sources[n], timeout=finalize.REMOTE_REFS_TIMEOUT)
+            return origin, view["heads"].get(finalize.DEFAULT_REF) if view else None
+        tree = runs.RUNS_ROOT / chain / n if chain and n in plan["repos"] else None
+        if tree is None or tree.parent.is_symlink() or tree.is_symlink():
+            return origin, None
+        try:
+            return origin, _pin3({n: rundir.state(tree, plan["repos"][n])})[n]
+        except rundir.RunDirError:
+            return origin, None
+    got = parallel.each(sources, one, deadline=time.monotonic() + finalize.REMOTE_REFS_TIMEOUT + 5)
+    got = {n: (None, None) if isinstance(v, BaseException) else v for n, v in got.items()}
+    return policy.Scope(
+        workspace=name, max_deliver=h["max_deliver"], options_enabled=enabled, chain=chain,
+        checks={n: [r["check_cmd"], r["check_timeout"]] for n, r in h["repos"].items() if r["check_cmd"]},
+        sources={n: str(p) for n, p in sources.items()}, origins={n: v[0] for n, v in got.items()},
+        states={n: v[1] for n, v in got.items()}, fingerprints=_policy_fingerprints(cfg, plan))
+
+
+# Mọi khoá input một run box từng ghi (cộng "mode", giá trị kiểm riêng). ponytail: danh sách đóng, run box thêm khoá
+# thì dòng của nó thành usage_unknown; thêm khoá đó vào đây.
+_BOX_INPUTS = frozenset({"objective", "criteria", "check_cmd", "max_rounds", *_PICKS, "step_timeout", "base",
+                         "decisions", "continue_of", "mode"})
+
+
+def _policy_usage(plan: dict, chain: str | None) -> policy.Usage | None:
+    """Mức đã dùng của cùng việc trên workspace này: mọi run cùng chuỗi, hay cùng nguyên văn mục tiêu và tiêu chí, mỗi run ở
+    mức dài nhất. Sổ có một dòng không đọc được hay lặp khoá, hay workspace này có một dòng `host` sai dạng (kể cả của
+    việc khác: chữ hỏng thì không biết là việc nào), thì None hoặc ValueError: không biết dòng đó đã dùng bao nhiêu."""
+    if _unreadable_rows():
+        return None
+    for f in BOOK.glob("*.json"):
+        policy.loads(_bytes(f) or b"")      # `runs._load` lấy giá trị cuối của khoá lặp
+    total = [0, 0, 0, 0]
+    for e in runs.book_of(BOOK, plan["workspace"]):
+        # Chỉ bỏ qua dòng chắc chắn là của box. Có dấu `host` hay khoá input lạ thì `past_cost` đòi dòng host trọn vẹn.
+        if ("host" not in e and all(d.get("mode", "box") == "box" for d in (e, e["inputs"]))
+                and e["inputs"].keys() <= _BOX_INPUTS):
+            continue
+        c = policy.past_cost(e)
+        if e["chain"] == chain or all(e["inputs"][k] == plan[k] for k in ("objective", "criteria")):
+            total = [a + b for a, b in zip(total, (c.runs, c.rounds, c.seconds, c.test_seconds))]
+    return policy.Usage(*total)
+
+
+def _policy_preview(ref: str, grant_file: Path) -> dict:
+    """Chỉ đọc: không khoá (khoá tạo tệp), không `pending_load` (nó xoá tệp hết hạn), không gọi CAO, không tin Telegram,
+    không dòng sổ nào. Không dùng kết quả này để duyệt hay chạy."""
+    path = runs._file(PENDING, ref)
+    pending = grant = scope = used = None
+    with contextlib.suppress(ValueError, RecursionError):   # khoá lặp: `runs._read` lấy giá trị cuối, ở đây là hỏng
+        read = runs._read(path) if path else None
+        pending = read if read is not None and policy.loads(_bytes(path) or b"") == read else None
+    with contextlib.suppress(ValueError, RecursionError):
+        grant = policy.loads(_bytes(grant_file) or b"")
+    try:
+        plan = policy.read_plan(pending)
+        scope = _policy_scope(plan)
+        used = _policy_usage(plan, scope.chain)
+    except Exception:  # noqa: BLE001 — cái gì không đọc được thì thành None, và policy từ chối với lý do của nó
+        pass
+    return {"plan_ref": ref, **policy.preview(grant, pending, scope, used, _now())}
+
+
 def _clean_ask(target: str):
     def ask(question: str) -> bool:
         t0 = time.time()
@@ -3596,6 +3712,13 @@ def _human(argv: list[str]) -> int:
             print("Không đọc được màn hình hay bản ghi của bước này.", file=sys.stderr)
             return 1
         print(_plain(tail["screen_tail"]))
+        return 0
+    if argv[0] == "policy-preview":
+        if len(argv) != 3:
+            print("Dùng: policy-preview <plan_ref> <grant.json>", file=sys.stderr)
+            return 2
+        # Mã thoát 0 là "đã tính xong", kể cả khi không đủ điều kiện: không để ai nối lệnh này vào lệnh duyệt bằng &&.
+        print(_plain(json.dumps(_policy_preview(_name(argv[1], "plan ref"), Path(argv[2])), ensure_ascii=False, indent=1)))
         return 0
     if argv[0] == "clean":
         target = argv[1] if argv[1] == "--all" else _name(argv[1], "run id")
@@ -3688,7 +3811,8 @@ def _serve(path: Path) -> None:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] and sys.argv[1] in ("pending", "approve", "telegram-enroll", "finish", "clean", "screen"):  # lệnh của người
+    if sys.argv[1:2] and sys.argv[1] in ("pending", "approve", "telegram-enroll", "finish", "clean", "screen",
+                                               "policy-preview"):  # lệnh của người
         sys.exit(_human(sys.argv[1:]))
     _check_config()  # cả hai lối khởi động (serve và stdio)
     sys.exit(_serve(Path(sys.argv[2])) if sys.argv[1:2] == ["serve"] else mcp.run())

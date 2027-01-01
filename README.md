@@ -720,6 +720,7 @@ uv run python -m agent_bridge.gateway              # speak MCP over stdio, for a
 uv run python -m agent_bridge.gateway telegram-enroll  # once: enrol your own Telegram bot for the buttons (below)
 uv run python -m agent_bridge.gateway pending      # plans waiting for a human
 uv run python -m agent_bridge.gateway approve <plan_ref>   # approve at the terminal instead of in Telegram
+uv run python -m agent_bridge.gateway policy-preview <plan_ref> <grant.json>  # read-only: is this plan inside the scope of that grant? approves and starts nothing (docs/architecture.md)
 tail ~/.local/share/chalicelab-agent-bridge/gateway/audit.log
 ```
 
