@@ -473,6 +473,11 @@ Tuỳ chọn, mặc định tắt: khoá gốc `check_scratch` trong `gateway.js
 không chạy lệnh khi phân vùng thiếu byte hay inode. Gateway đọc khoá lúc lập kế hoạch và ghim vào kế hoạch cùng sổ run: đổi khoá chỉ áp cho kế hoạch mới, run đã nhận giữ nguyên (bật hay tắt). Cầu nối không bao giờ tự xoá các thư mục đó. Cách bật, lệnh nào bị từ chối và cách tự xoá:
 `README.md`, mục "Setting up a host workspace". Thiết kế: `docs/architecture.md`, mục AB-PAR-0.
 
+Tuỳ chọn, mặc định tắt: `"repo_identity": true` ở gốc `gateway.json` (rồi khởi động lại gateway) ghim ID GitHub của từng repo vào
+kế hoạch `host` và đọc lại ngay trước khi dùng lượt duyệt. Khác ID, đổi tên, đổi origin hay main có commit mới thì phải duyệt kế
+hoạch mới; không đọc được GitHub thì không chạy gì và lượt duyệt còn dùng được trong hạn 30 phút. Không phải cài lại workflow. Vẫn
+một run một lúc. Chi tiết: `docs/architecture.md`, mục AB-PAR-2A.
+
 `max_rounds` ở đây là số vòng mặc định khi ChatGPT không chọn (trần vẫn 1–5 và 8.400 giây). `check_cmd` để trống thì
 không chạy lệnh kiểm. Lệnh kiểm chạy ngoài hộp bằng quyền của Linh, nên kế hoạch chờ duyệt (terminal và Telegram) hiện
 lệnh kiểm và hạn của từng repo. Rồi: khởi động lại hộp (ghim `.codex`/`.agents` của workspace mới, gắn `/run/bridge/exec`),

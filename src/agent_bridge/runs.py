@@ -229,6 +229,10 @@ def _book_ok(d: object, stem: str) -> bool:
     return d["mode"] == "host" and _host_ok(d.get("host"), d["chain"])
 
 
+PIN = "identity_pin"        # dấu của run đã ghim ID repo, ngoài `host`: mất một trong hai bản thì còn bản kia (identity.py)
+_PINNED_NONCE = re.compile(r"[0-9a-f]{32}(\.[0-9a-f]{64})")   # đuôi là băm bản ghim đã duyệt; phần ngẫu nhiên không lưu
+
+
 def book_write(root: Path, run_id: str, *, workspace: str, inputs: dict, chain: str, now: float,
                host: dict | None = None) -> None:
     """Một dòng sổ cho một run đã nộp: workspace, giờ nộp, chuỗi (mã run đầu; run thường là chính nó) và input đã nộp.
@@ -240,6 +244,8 @@ def book_write(root: Path, run_id: str, *, workspace: str, inputs: dict, chain: 
     d = {"run_id": run_id, "workspace": workspace, "submitted_at": now, "chain": chain,
          "inputs": {k: v for k, v in inputs.items() if k != "nonce"}}
     if host is not None:
+        if pinned := _PINNED_NONCE.fullmatch(str(inputs.get("nonce"))):
+            d[PIN] = pinned[1]
         d["mode"] = "host"
         d["host"] = {"containers_before": None, "source_before": {}, **host, "started_at": now,
                      "running_until": now + options.CAO_KILL_SECONDS, "finalized_at": None, "final": None}

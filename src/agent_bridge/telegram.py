@@ -104,10 +104,18 @@ def host_lines(show: dict) -> list[str]:
                    + (f", đầu nhánh {str(r['head'])[:12]}, {r['uncommitted']} tệp chưa commit" if r["head"] else "")
                    + (f"; tệp chỉ dẫn agent bị .gitignore: {', '.join(r['ignored_agent_files'])}"
                       if r.get("ignored_agent_files") else ""))
+        if got := (show.get("repo_identity") or {}).get(r["name"]):     # AB-PAR-2A, chỉ khi khoá được bật
+            was = [f"origin ghi {got['origin']}"] if got["origin"] != got["canonical"] else []
+            was += [f"trước đây chuỗi này ghim {old}" for old in dict.fromkeys(
+                got[k] for k in ("previous_canonical", "previous_origin") if k in got)]
+            out.append(f"GitHub của {r['name']}: {got['canonical']}, ID {got['repository_id']}"
+                       + (f" (tên đã đổi: {'; '.join(was)})" if was else ""))
         if r.get("check"):      # mục 7: lệnh kiểm chạy ngoài hộp bằng quyền của Linh, nên là thứ được duyệt
             cmd, limit = r["check"]
             out.append(f"Lệnh kiểm của {r['name']} (chạy ngoài hộp, bằng quyền của Linh): "
                        f"{runs.plain_line(str(cmd))[:200]}, hạn {limit} giây")
+    if show.get("repo_identity_from_now"):
+        out.append("Chuỗi này bắt đầu khi chưa ghim ID GitHub: ID ở trên chỉ được xác thực từ run này")
     return out
 
 

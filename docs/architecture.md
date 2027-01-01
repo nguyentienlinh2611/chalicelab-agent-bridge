@@ -163,6 +163,7 @@ approver (ngoài hộp, cạnh gateway)
 | `src/agent_bridge/advisory.py` | Một lượt hỏi kỹ thuật của run `host` (AB-QA2A): biên nhận phiên đã dừng, thứ tự ghi hai sổ `question_router` và `checkpoint`; cổng gọi, trong khoá chuỗi | có kiểm thử với CAO, chương trình `claude` và cây cgroup giả; **chưa chạy trên CAO, Codex hay hộp thật** |
 | `src/agent_bridge/policy.py` | Xem trước chính sách phê duyệt (AB-AUTO-1): hàm thuần, chỉ trả lời, không duyệt hay chạy gì | có kiểm thử với CAO, origin và máy giả; chưa dùng trên gateway đang chạy |
 | `src/agent_bridge/admission.py` | Sổ giữ chỗ và hàng chờ nhận nhiều workflow (AB-PAR-1) | có kiểm thử với số đo và bằng chứng giả; **chưa module nào gọi**, gateway vẫn một run một lúc |
+| `src/agent_bridge/identity.py` | ID ổn định của repo GitHub, ghim vào kế hoạch `host` (`repo_identity`, AB-PAR-2A) | có kiểm thử với GitHub và CAO giả; mặc định tắt, chưa bật trên gateway thật |
 | `src/agent_bridge/rundir.py` | Lớp git của thư mục run, làm trên từng repo của run: fetch `origin/main`, tạo và gỡ worktree, ghim trạng thái cho lượt nối tiếp, bảng đầu nhánh, xuất một commit cho người soát | có kiểm thử |
 | `src/agent_bridge/finalize.py` | Chốt một run `host` đúng một lần (`host.final` trong sổ run) và lệnh `clean` ở máy. Ghi theo từng repo: ref trên origin đổi, nhánh run trên origin, hai phép tìm vi phạm, `prs` (PR của nhánh run kèm CI của commit đầu) và `github_writes_seen` (GitHub chỉ lời gọi GET); `truncated` nêu danh sách bị cắt | có kiểm thử với GitHub giả; 23/12/2026 đã đọc câu trả lời thật cho PR và check run (`docs/evidence/2026-12-22-stage3-measurements.md`); run thật trên hai và tám repo từ 23/12 |
 | `src/agent_bridge/parallel.py` | Chạy cùng một việc cho mọi repo của run, cùng lúc, dưới một hạn chung; repo hỏng hay quá hạn không làm hỏng repo khác | có kiểm thử |
@@ -696,7 +697,7 @@ chặn gửi trùng, nên trần 16 MB chặn tổng lịch sử chứ không ch
 
 ### PAR-2 nối vào thế nào, theo thứ tự
 
-1. **ID repo thật.** Lúc lập kế hoạch, gateway hỏi GitHub (`GET /repos/<chủ>/<tên>`, chỉ đọc, theo chuyển hướng) lấy `id` và
+1. **ID repo thật** (phần ghim và đọc lại đã có, xem AB-PAR-2A; chưa xếp hàng gì). Lúc lập kế hoạch, gateway hỏi GitHub (`GET /repos/<chủ>/<tên>`, chỉ đọc, theo chuyển hướng) lấy `id` và
    `full_name` cho từng repo, đưa vào thứ được duyệt; không hỏi được thì không xếp hàng. Trước khi nộp thì hỏi lại.
 2. **Bản soát riêng.** `hostexec.snapshot` ghi vào thư mục của từng run thay cho `review/` chung, và người soát chỉ đọc thư mục
    đó. Trước khi xong, workspace vẫn là khoá độc quyền.
@@ -711,3 +712,49 @@ chặn gửi trùng, nên trần 16 MB chặn tổng lịch sử chứ không ch
    thay ở bước này, sau một cờ của người vận hành, mặc định tắt.
 6. **Thử theo nấc, rồi mới bật.** Hai run rời nhau trên CAO thật; rồi cùng repo khác tên; rồi giết gateway quanh lúc nộp; rồi
    thiếu inode. Mỗi nấc cần người vận hành cho phép. Trước đó cờ luôn tắt.
+
+## ID GitHub ghim vào kế hoạch (`src/agent_bridge/identity.py`, AB-PAR-2A)
+
+Tên repo trên GitHub đổi được và người khác dùng lại được; `id` thì không. Bước này gắn `id` vào đúng kế hoạch được duyệt, để
+sổ nhận run sau này phân biệt tên cũ, đổi tên và tên dùng lại. **Không mở chạy song song**: không gọi `admission`, `_busy_in_lock`
+và `_cooldown` giữ nguyên.
+
+**Bật.** Khoá gốc `"repo_identity": true` của `gateway.json`. Thiếu hay `false`: không lời gọi GitHub nào thêm, không khoá nào
+thêm trong input, `request`, `show` hay sổ run. Kiểu khác thì gateway không khởi động và kế hoạch `host` bị từ chối. Run `box`
+không liên quan.
+
+**Nguồn.** Tên lấy từ `origin` của checkout đã cấu hình (`rundir.origin_target`: `git remote get-url --all` và `--push --all`
+phải cho đúng một địa chỉ fetch và đúng một địa chỉ push, cùng một repo GitHub, không thì không có kế hoạch; git không trả lời
+thì là chưa biết; không có khoá cấu hình nguy hiểm, đường dẫn thật không symlink), không bao giờ từ tham số hay agent. Workspace đăng ký chỉ được dùng đúng repo đã duyệt lúc đăng ký. Đọc
+bằng `finalize._gh_get` sẵn có: `gh api -X GET repos/<chủ>/<tên>`, 10 giây mỗi lời gọi, 25 giây cho mọi repo. `id` phải là số
+nguyên dương, không phải boolean. `full_name` khác `origin` thì hỏi lại bằng tên mới, phải ra đúng ID và tên đó. Hai repo của
+một kế hoạch trùng ID, trùng tên hay lồng thư mục thì từ chối.
+
+**Gắn vào `plan_id` mà không đổi kịch bản.** `plan_id` của CAO băm mã `review_loop.py` và mọi input, và CAO từ chối input không
+khai. Thêm một input nghĩa là sửa tệp đó, tức huỷ mọi lượt duyệt đang chờ kể cả khi khoá tắt. Vì vậy bản ghim nằm ở máy chủ
+(`show.repo_identity`, cùng đường dẫn ở `request.sources` và gốc ở `inputs.repos`), còn băm của nó nối vào `nonce`:
+`<32 hex ngẫu nhiên>.<sha256>`. `nonce` là chữ tự do đã khai từ trước, nằm trong `plan_id`, và không gì trong hộp đọc nó. Trước khi
+chạy, gateway dựng lại bản ghim từ thứ người duyệt đã thấy và so với đuôi đó. Không phải cài lại `review_loop`.
+
+**Trước khi tiêu lượt duyệt.** GitHub và đầu main trên origin được đọc ngoài khoá; trong khoá chỉ so kết quả (không cũ quá 60 giây)
+và đọc lại đường dẫn cùng `origin` trên máy. Mọi dòng dưới đây: không nộp, không worktree, không dòng sổ.
+
+| Kết quả | Lượt duyệt |
+| --- | --- |
+| GitHub không đọc được, trả lời sai dạng hay mâu thuẫn; đầu main không đọc được; cấu hình git không an toàn; chưa đọc kịp hay đã cũ | giữ, gọi lại trong hạn 30 phút |
+| khác ID (tên bị dùng lại); cùng ID mà đổi tên; `origin`, đường dẫn hay đầu main đổi; bản ghim đã lưu hỏng | bỏ, phải duyệt kế hoạch mới |
+
+**Lượt nối tiếp.** Chuỗi đã ghim vẫn được kiểm khi khoá đã tắt; khác ID thì từ chối hẳn, cùng ID mà tên mới thì kế hoạch mới nêu
+tên cũ. Chuỗi mở trước khi bật: ghim từ run này và tin duyệt nói run đầu chưa được xác thực (`repo_identity_from_now`). Gốc là gốc
+của chuỗi, nên main đi tiếp không làm nó hết hiệu lực. Lượt hỏi kỹ thuật, mức giao và model giữ nguyên. Dòng sổ giữ
+`host.repo_identity` = `{repos, mark, verified_at}` và, ngoài `host`, dấu `identity_pin` = `mark` (phần băm đã duyệt ở đuôi
+`nonce`). Hai bản phải cùng có và khớp; dòng không có cả hai chỉ hợp lệ trước run ghim đầu tiên của chuỗi. Thiếu, hỏng hay
+lệch thì chuỗi không nối tiếp được, kể cả khi khoá đã tắt. Dòng sổ được đọc lại trong khoá trước khi tiêu lượt duyệt.
+
+**Giới hạn.** Lượt đọc cũ tối đa 60 giây, nên một lần đổi tên trong khoảng đó không thấy được. Chỉ remote `origin` được xét:
+`remote.pushDefault` và `branch.*.pushRemote` có thể hướng một lệnh push không nêu remote đi nơi khác. Cấu hình được đọc trước
+khi chạy, không được giữ nguyên trong lúc run chạy. Nếu dòng ghim duy nhất của chuỗi mất cả hai bản, hay tệp của run ghim mới
+nhất bị xoá, thì không còn bằng chứng nào (dòng hỏng tới mức không đọc được thì chặn mọi run `host`). Dòng ghi bởi bản trước
+khi có dấu (có `repo_identity`, không có `identity_pin`) bị từ chối. ID chứng minh "cùng repo", không chứng minh repo an toàn. 404, mất mạng và hết hạn mức đều là "không đọc được". Ai ghi được
+thư mục trạng thái thì sửa được sổ. Kế hoạch có bản ghim không đủ điều kiện ở `policy-preview`. Trùng repo giữa hai workspace là
+việc của `admission`, chưa nối.

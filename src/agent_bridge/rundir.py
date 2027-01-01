@@ -756,7 +756,28 @@ def origin_github(source: Path, env: Mapping | None = None) -> tuple[str, str] |
     if not _ok(p):
         return None
     lines = p.stdout.decode(errors="replace").splitlines()
-    m = _GITHUB_URL.fullmatch(lines[0]) if len(lines) == 1 else None
+    return _github_repo(lines[0]) if len(lines) == 1 else None
+
+
+def origin_target(source: Path, env: Mapping | None = None) -> str | None:
+    """"chủ/tên" chữ thường khi `origin` có đúng một địa chỉ fetch VÀ đúng một địa chỉ push (địa chỉ git thật sự dùng,
+    sau insteadOf và pushInsteadOf, không gọi mạng), cả hai là cùng một repo GitHub theo dạng của `origin_github`.
+    "" khi không phải vậy. None khi git không trả lời: chưa biết. Không trả địa chỉ nào ra ngoài."""
+    names = set()
+    for push in ((), ("--push",)):
+        p = _git(source, "remote", "get-url", *push, "--all", "origin", env=env)
+        if not _ok(p):
+            return None
+        # cả đầu ra là một địa chỉ: dòng thứ hai làm `fullmatch` trượt
+        got = _github_repo(p.stdout.decode(errors="replace").removesuffix("\n"))
+        if got is None:
+            return ""
+        names.add("/".join(got).lower())
+    return names.pop() if len(names) == 1 else ""
+
+
+def _github_repo(url: str) -> tuple[str, str] | None:
+    m = _GITHUB_URL.fullmatch(url)
     if m is None:
         return None
     owner, name = m.group(1), m.group(2)

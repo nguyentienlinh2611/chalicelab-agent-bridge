@@ -351,6 +351,13 @@ có thể bỏ qua `TMPDIR`. Root và mọi con số chỉ đến từ `gateway.
 vào input đã duyệt và sổ run; vì vậy đường dẫn root đi cùng input tới CAO trong hộp. Phần của cầu nối (tạo, đo) không theo symlink và
 không xoá gì: việc lệnh giao cho docker hay systemd có thể còn dùng thư mục. Chưa chạy trên cổng thật.
 
+## ID GitHub của repo (AB-PAR-2A, 01/01/2027)
+
+Chỉ khi người vận hành đặt `repo_identity`. Nó chặn việc chạy một lượt duyệt trên repo khác mang lại tên cũ. Không thêm quyền: chỉ
+`gh api -X GET` sẵn có, với đăng nhập GitHub của người vận hành; không URL hay tên nào từ agent, và chữ của GitHub không đi vào lời
+từ chối. Tên và ID repo hiện trong kế hoạch, nên ChatGPT và Telegram thấy chúng. Người làm `host` chạy bằng cùng tài khoản nên vẫn
+sửa được sổ và cấu hình git; phần này không chống điều đó.
+
 ## Mặt đăng ký workspace qua MCP (29/12/2026)
 
 ChatGPT xin thêm được một repo GitHub làm workspace. Đây là lần đầu danh sách workspace đổi mà Linh không tự sửa tệp.
