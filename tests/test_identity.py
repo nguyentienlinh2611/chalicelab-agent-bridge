@@ -185,7 +185,7 @@ def test_the_pin_fits_the_admission_contract():
     assert [identity._is_name(n) for n in names] == [bool(admission._repo_name(n)) for n in names]
     for v in (1, 0, -1, True, 1.0, "1", None, 2**63 - 1, 2**63):
         assert identity._is_id(v) == bool(admission._UPSTREAM["repository_id"](v))
-    assert "admission" not in (SRC / "agent_bridge/identity.py").read_text().replace("admission._repo_name", "")
+    assert "admission" not in (SRC / "agent_bridge/identity.py").read_text()
 
 
 # ---------------------------------------------------------------- tắt: như cũ, kể cả lượt duyệt đang chờ

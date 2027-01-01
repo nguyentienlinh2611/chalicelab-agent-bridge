@@ -26,7 +26,7 @@ KEY = "repo_identity"
 HOST = "github.com"
 NONCE_RANDOM = 32       # số ký tự ngẫu nhiên ở đầu `nonce`; phần sau đó là `mark`
 MAX_AGE = 60            # giây từ lúc bắt đầu đọc tới lúc tiêu lượt duyệt
-# Như admission._repo_name (test giữ khớp; module đó chưa được phép nhập): chữ thường, không `.git`.
+# Cùng luật tên repo với sổ giữ chỗ của AB-PAR-1 (test_identity giữ khớp; module đó chưa được nhập): chữ thường, không `.git`.
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]*/(?!\.{1,2}$)(?![a-z0-9._-]*\.git$)[a-z0-9._-]{1,100}")
 _SHOWN = ("host", "repository_id", "origin", "canonical")   # phần người duyệt thấy; `path` ở `request.sources`
 
