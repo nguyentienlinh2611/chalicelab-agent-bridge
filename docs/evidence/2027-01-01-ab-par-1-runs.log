@@ -1,0 +1,84 @@
+=== HEAD 273b7b6 | dirty: 2
+$ TMPDIR=/var/tmp/ab-par-1.3AC2AE timeout -k 5 50 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-1.3AC2AE/b --tb=short tests/test_admission.py
+........................................................................ [ 92%]
+......                                                                   [100%]
+78 passed in 3.00s
+exit=0 seconds=3.7
+=== mutant: no repository id lock (copy of src with: return {f"repo-id:{up['host']}/{up['repository_id']}",   ->  return {)
+$ TMPDIR=/var/tmp/ab-par-1.67wM5x timeout -k 5 20 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider -o pythonpath=/var/tmp/ab-par-1.67wM5x/src --basetemp=/var/tmp/ab-par-1.67wM5x/b --tb=no tests/test_admission.py -k 'renamed_repository'
+..F                                                                      [100%]
+=========================== short test summary info ============================
+FAILED tests/test_admission.py::test_a_renamed_repository_in_a_second_clone_never_gets_a_second_reservation[unrelated name]
+1 failed, 2 passed, 75 deselected in 0.17s
+exit=1 seconds=0.8
+=== mutant: old snapshot accepted after a release (copy of src with:  or snapshot["ledger_seq"] < doc["released_seq"]  ->  )
+$ TMPDIR=/var/tmp/ab-par-1.ioTIv2 timeout -k 5 20 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider -o pythonpath=/var/tmp/ab-par-1.ioTIv2/src --basetemp=/var/tmp/ab-par-1.ioTIv2/b --tb=no tests/test_admission.py -k 'freed_by'
+F                                                                        [100%]
+=========================== short test summary info ============================
+FAILED tests/test_admission.py::test_space_freed_by_a_finished_run_needs_a_measurement_taken_after_it
+1 failed, 77 deselected in 0.10s
+exit=1 seconds=0.7
+=== mutant: inodes not demanded (copy of src with: , f"disk:{fs}:inodes": d["inodes"]})  ->  }))
+$ TMPDIR=/var/tmp/ab-par-1.I5D8jC timeout -k 5 20 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider -o pythonpath=/var/tmp/ab-par-1.I5D8jC/src --basetemp=/var/tmp/ab-par-1.I5D8jC/b --tb=no tests/test_admission.py -k 'inodes_block'
+F                                                                        [100%]
+=========================== short test summary info ============================
+FAILED tests/test_admission.py::test_inodes_block_even_when_bytes_are_plenty
+1 failed, 77 deselected in 0.10s
+exit=1 seconds=0.7
+=== mutant: passing bound only between passes (copy of src with: if older["passed"] == max_passes:  ->  if False:)
+$ TMPDIR=/var/tmp/ab-par-1.vU17eQ timeout -k 5 20 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider -o pythonpath=/var/tmp/ab-par-1.vU17eQ/src --basetemp=/var/tmp/ab-par-1.vU17eQ/b --tb=no tests/test_admission.py -k 'bounded_number'
+F                                                                        [100%]
+=========================== short test summary info ============================
+FAILED tests/test_admission.py::test_a_large_waiting_plan_is_passed_a_bounded_number_of_times
+1 failed, 77 deselected in 0.13s
+exit=1 seconds=0.8
+=== mutant: takeover leaves submitting (copy of src with: e["state"] = "uncertain"
+        return True
+    _change  ->  pass
+        return True
+    _change)
+$ TMPDIR=/var/tmp/ab-par-1.jwura6 timeout -k 5 20 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider -o pythonpath=/var/tmp/ab-par-1.jwura6/src --basetemp=/var/tmp/ab-par-1.jwura6/b --tb=no tests/test_admission.py -k 'crash_around'
+.F                                                                       [100%]
+=========================== short test summary info ============================
+FAILED tests/test_admission.py::test_a_crash_around_the_submit_record_never_allows_a_second_submit[after-submitting]
+1 failed, 1 passed, 76 deselected in 0.25s
+exit=1 seconds=0.9
+=== mutant: absent releases submitting (copy of src with: "submitting": ("rejected",)  ->  "submitting": ("rejected", "absent"))
+$ TMPDIR=/var/tmp/ab-par-1.GVYem8 timeout -k 5 20 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider -o pythonpath=/var/tmp/ab-par-1.GVYem8/src --basetemp=/var/tmp/ab-par-1.GVYem8/b --tb=no tests/test_admission.py -k 'holds_everything'
+F                                                                        [100%]
+=========================== short test summary info ============================
+FAILED tests/test_admission.py::test_an_uncertain_submit_holds_everything_until_there_is_proof
+1 failed, 77 deselected in 0.09s
+exit=1 seconds=0.7
+=== mutant: uncertain hold treated as returning (copy of src with: (unsure if h["state"] == "uncertain" else returning)  ->  returning)
+$ TMPDIR=/var/tmp/ab-par-1.04M4FN timeout -k 5 20 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider -o pythonpath=/var/tmp/ab-par-1.04M4FN/src --basetemp=/var/tmp/ab-par-1.04M4FN/b --tb=no tests/test_admission.py -k 'not_the_queue'
+F                                                                        [100%]
+=========================== short test summary info ============================
+FAILED tests/test_admission.py::test_an_uncertain_run_blocks_its_own_repository_but_not_the_queue
+1 failed, 77 deselected in 0.11s
+exit=1 seconds=0.8
+=== mutant: no repository id lock (fixture fixed) (copy of src with: return {f"repo-id:{up['host']}/{up['repository_id']}",   ->  return {)
+$ TMPDIR=/var/tmp/ab-par-1.hP4y6e timeout -k 5 20 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider -o pythonpath=/var/tmp/ab-par-1.hP4y6e/src --basetemp=/var/tmp/ab-par-1.hP4y6e/b --tb=no tests/test_admission.py -k 'renamed_repository'
+F.F                                                                      [100%]
+=========================== short test summary info ============================
+FAILED tests/test_admission.py::test_a_renamed_repository_in_a_second_clone_never_gets_a_second_reservation[names share nothing]
+FAILED tests/test_admission.py::test_a_renamed_repository_in_a_second_clone_never_gets_a_second_reservation[transferred]
+2 failed, 1 passed, 75 deselected in 0.14s
+exit=1 seconds=0.8
+=== HEAD 273b7b6 | dirty: 2
+$ TMPDIR=/var/tmp/ab-par-1.0q2mB7 timeout -k 5 50 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-1.0q2mB7/b --tb=short tests/test_admission.py
+........................................................................ [ 92%]
+......                                                                   [100%]
+78 passed in 2.96s
+exit=0 seconds=3.6
+=== HEAD 8a93ad7 | dirty: 0
+$ TMPDIR=/var/tmp/ab-par-1.NNM2MS timeout -k 5 50 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-1.NNM2MS/b --tb=short tests/test_admission.py
+........................................................................ [ 92%]
+......                                                                   [100%]
+78 passed in 3.01s
+exit=0 seconds=3.7
+=== HEAD 8a93ad7
+$ git diff --check 273b7b6 HEAD
+exit=0
+$ git diff --quiet 273b7b6 HEAD -- src/agent_bridge/gateway.py src/agent_bridge/hostexec.py src/agent_bridge/cao.py src/agent_bridge/runs.py deploy
+exit=0
