@@ -174,7 +174,7 @@ commit: dc50b5240e8719e1517ee333728de4bc652c87af uncommitted: none
 42 passed in 50.42s
 exit: 0  wall: 51.106901657s
 
-$ PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q tests/test_advisory.py -k technical_question_is_answered or never_replaces or without_advice
+$ PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -p no:cacheprovider -q tests/test_advisory.py -k "technical_question_is_answered or never_replaces or without_advice"
 commit: dc50b5240e8719e1517ee333728de4bc652c87af uncommitted: none
 ....                                                                     [100%]
 4 passed, 79 deselected in 3.29s
