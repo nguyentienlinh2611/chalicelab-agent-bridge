@@ -10,7 +10,8 @@ duyệt còn đang chạy (dòng sổ của gateway, `runs.book_running`):
 - `snapshot`: xuất đúng nội dung đã commit ở đầu nhánh run vào `review/` của workspace cho người soát chỉ đọc; tệp
   không thuộc git chỉ được liệt kê tên.
 - `check`: chạy lệnh kiểm đã duyệt, lấy từ sổ run (`host.checks`), không bao giờ từ hộp; trả kèm đầu nhánh ngay trước
-  và ngay sau lệnh, để kịch bản biết lệnh chạy đúng trên commit đã soát.
+  và ngay sau lệnh, để kịch bản biết lệnh chạy đúng trên commit đã soát. Khi run được nhận lúc `gateway.json` có
+  `check_scratch` (bản ghim trong sổ run), mỗi lần chạy có thư mục tạm riêng trên đĩa và chỉ bắt đầu khi còn đủ byte và inode (`scratch.py`, AB-PAR-0).
 - `finish`: gọi `finalize.finalize` (vẫn phục vụ sau khi dấu "đang chạy" quá hạn, Quyết định R12), rồi, khi đã trả lời
   hộp, gửi các tin Telegram của bảng chốt (`gateway._warn_github`: vi phạm, lần ghi GitHub).
 - `ask`, `advise` (AB-QA2A, `advisory.py`): chỉ cho run được duyệt với `advice`. `ask` ghi câu hỏi kỹ thuật của phiên
@@ -73,7 +74,7 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
-from agent_bridge import advisory, cao, finalize, gateway, options, rundir, runs
+from agent_bridge import advisory, cao, finalize, gateway, options, rundir, runs, scratch
 from agent_bridge.checkpoint import CheckpointError
 from agent_bridge.question_router import QuestionError
 
@@ -570,13 +571,59 @@ def _checked_head(worktree: Path, branch: str) -> str | None:
     return shas[0] if len(shas) == 2 and shas[0] == shas[1] and rundir._HEX40.fullmatch(shas[0]) else None
 
 
-def check(entry: dict, repo: str, still: Callable[[], bool] = lambda: True) -> dict:
+def _new_scratch(entry: dict, cmd: str) -> scratch.Scratch | None:
+    """Thư mục tạm riêng của lần chạy này, None khi run được nhận lúc `check_scratch` tắt (hay trước AB-PAR-0), hay
+    `scratch.Refusal`. Chính sách chỉ đến từ bản ghim lúc nhận run, không bao giờ từ gateway.json lúc này: input đã duyệt
+    và `host` của dòng sổ phải cùng có, giống hệt và hợp lệ; chỉ một bản hay lệch là từ chối, không về mặc định. Dòng sổ
+    ghi ngay khi tạo, để cổng chết giữa chừng vẫn có dấu vết của thư mục bị bỏ lại."""
+    pins = [d["check_scratch"] for d in (entry["inputs"], entry["host"]) if "check_scratch" in d]
+    if not pins:
+        return None
+    try:
+        if len(pins) != 2 or pins[0] != pins[1] or not isinstance(pins[0], str):
+            raise ValueError
+        p = scratch.policy({"check_scratch": json.loads(pins[0])})
+    except (ValueError, RecursionError):
+        raise scratch.Refusal("scratch_refused", "the check_scratch pinned for this run is not valid") from None
+    s = scratch.allocate(p, cmd, (STATE, runs.RUNS_ROOT))
+    log_job("scratch", entry["run_id"], "", None, 0.0, scratch=s.name, state="allocated", free=s.before)
+    return s
+
+
+def _keep_scratch(s: scratch.Scratch, run_id: str, step: str) -> None:
+    """Ghi sổ vì sao thư mục tạm của lần chạy này còn lại, rồi đóng fd. Cổng KHÔNG BAO GIỜ xoá nó, kể cả khi lệnh trả 0 và
+    cgroup của unit đã trống: lệnh kiểm gọi được docker và `systemd-run` (qua một script thì chữ của lệnh không lộ ra), và
+    việc đã giao ra đó chạy ngoài nhóm lẫn cgroup của cổng, nên không phép đo nào ở đây chứng minh được nó đã dừng. Người
+    vận hành xoá (README)."""
+    try:
+        here = s.in_place()
+    except OSError:
+        here = False
+    finally:
+        s.close()
+    why = "directory_replaced" if not here else "outside_work_not_ruled_out" if s.passed else "check_not_passed"
+    log_job("scratch", run_id, step, None, 0.0, scratch=s.name, state="kept", reason=why)
+
+
+def _free(s: scratch.Scratch) -> dict | None:
+    try:
+        return scratch.free(s.fd)
+    except (OSError, ValueError):
+        return None
+
+
+def check(entry: dict, repo: str, still: Callable[[], bool] = lambda: True,
+          held: list[scratch.Scratch] | None = None) -> dict:
     """Chạy lệnh kiểm đã duyệt của `repo` (sổ run, `host.checks`, Quyết định R14) bằng `/bin/sh -c` trong worktree,
     nhóm tiến trình riêng, env `claude_env` theo mức giao của run (`deliver_level`). Quá hạn: SIGTERM cả nhóm, SIGKILL
     sau `KILL_GRACE`. Như `_relay`, mỗi `WATCH_EVERY` giây hỏi `still()` (run còn chạy, client còn nối); sai thì dừng
     nhóm như quá hạn và trả `ended: True`, để `finalize` (đang chờ khoá chuỗi) không chốt khi lệnh còn chạy. Xong (hay quá hạn) thì mọi tiến trình còn lại của nhóm cũng bị dừng như vậy; tiến trình tự tách
     nhóm chỉ được chờ thêm một giây để lấy đầu ra. Đầu ra qua `runs.plain` (giữ xuống dòng) trước khi về hộp.
-    `head_before`, `head_after`: `_checked_head` ngay trước và ngay sau lệnh, dưới cùng khoá chuỗi."""
+    `head_before`, `head_after`: `_checked_head` ngay trước và ngay sau lệnh, dưới cùng khoá chuỗi.
+
+    Khi `check_scratch` được bật, lệnh chạy với TMPDIR, TEMP, TMP là thư mục riêng, và trả lời có thêm `scratch` (chỗ cần,
+    chỗ trống trước và sau; hiệu hai số không phải đỉnh đã dùng). Không đủ chỗ hay không hợp lệ thì lệnh KHÔNG chạy: trả
+    lời có `refused` và `exit_code` null. Thư mục được đưa vào `held` cho người gọi ghi sổ (`_keep_scratch`)."""
     host = entry["host"]
     if not isinstance(repo, str) or repo not in host["repos"]:
         raise Refused("unknown repository")
@@ -586,8 +633,19 @@ def check(entry: dict, repo: str, still: Callable[[], bool] = lambda: True) -> d
     worktree = Path(host["run_dir"]) / repo
     head_before = _checked_head(worktree, host["branch"])
     t0 = time.monotonic()
-    p = subprocess.Popen(["/bin/sh", "-c", cmd], cwd=worktree,
-                         env=claude_env(os.environ, None, deliver_level(entry)), stdin=subprocess.DEVNULL,
+    env = claude_env(os.environ, None, deliver_level(entry))
+    try:
+        own = _new_scratch(entry, cmd)
+    except scratch.Refusal as e:
+        return {"exit_code": None, "output": f"{e}; the check did not start", "seconds": round(time.monotonic() - t0, 3),
+                "timed_out": False, "ended": False, "head_before": head_before,
+                "head_after": _checked_head(worktree, host["branch"]), "refused": e.code, "scratch": e.figures}
+    if own is not None:
+        env.update(dict.fromkeys(scratch.ENV, own.path))
+        if held is not None:
+            held.append(own)
+        t0 = time.monotonic()                   # hạn của lệnh không trả cho phép đo
+    p = subprocess.Popen(["/bin/sh", "-c", cmd], cwd=worktree, env=env, stdin=subprocess.DEVNULL,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     fd = p.stdout.fileno()
     os.set_blocking(fd, False)
@@ -624,9 +682,13 @@ def check(entry: dict, repo: str, still: Callable[[], bool] = lambda: True) -> d
             _signal_group(p.pid, signal.SIGKILL)
             p.wait()
     output = runs.plain(tail.decode("utf-8", "replace"))[-OUTPUT_TAIL:]   # ESC, BEL, đảo chiều chữ hiện thành \\uXXXX
-    return {"exit_code": None if timed_out or ended else code, "output": output,
-            "seconds": round(time.monotonic() - t0, 3), "timed_out": timed_out, "ended": ended,
-            "head_before": head_before, "head_after": _checked_head(worktree, host["branch"])}
+    reply = {"exit_code": None if timed_out or ended else code, "output": output,
+             "seconds": round(time.monotonic() - t0, 3), "timed_out": timed_out, "ended": ended,
+             "head_before": head_before, "head_after": _checked_head(worktree, host["branch"])}
+    if own is not None:
+        own.passed = reply["exit_code"] == 0
+        reply["scratch"] = {"name": own.name, "need": own.need, "before": own.before, "after": _free(own)}
+    return reply
 
 
 # ---------------------------------------------------------------- finish, claude
@@ -1230,11 +1292,19 @@ def serve(conn: socket.socket, *, now: Callable[[], float] = time.time) -> int:
                         return False
                     return not _closed(conn)
 
-                reply = _with_chain(entry, job, now, lambda e: answer(check(e, header.get("repo"), still)),
-                                    info=extra, late=log_once)
+                held: list[scratch.Scratch] = []
+                try:
+                    reply = _with_chain(entry, job, now,
+                                        lambda e: answer(check(e, header.get("repo"), still, held)),
+                                        info=extra, late=log_once)
+                finally:
+                    for s in held:
+                        _keep_scratch(s, run_id, step)
                 exit_code = reply["exit_code"]
                 if reply["ended"]:
                     extra["ended"] = True
+                if "refused" in reply:
+                    extra["refused"] = reply["refused"]
             else:
                 keep, question = finish_args(header)
                 answer(finish(entry, keep, now(), question))

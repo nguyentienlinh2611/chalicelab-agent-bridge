@@ -1838,6 +1838,18 @@ def test_host_check_without_full_proof_never_approves(wf, monkeypatch, patch, st
     assert jobs(wf)[-2:] == ["check", "finish"]
 
 
+@pytest.mark.parametrize("code, state", [("resource_wait", "resource_wait"), ("scratch_refused", "scratch_refused"),
+                                         ("other", "unknown"), ([], "unknown"), (False, "unknown")])
+@pytest.mark.parametrize("exit_code", [None, 0])
+def test_a_check_the_gate_refused_to_start_never_approves(wf, monkeypatch, code, state, exit_code):
+    """AB-PAR-0: kể cả khi trả lời kèm mã 0 và đúng đầu nhánh. Số đo đi vào kết quả của run."""
+    figures = {"need": {"bytes": 2, "inodes": 2}, "before": {"bytes": 9, "inodes": 1}}
+    out, _ = run(wf, monkeypatch, OK2, inputs=HOST, gate=patched({"refused": code, "scratch": figures, "exit_code": exit_code}))
+    assert (out["status"], out["check_state"], out["review_verdict"]) == ("escalated:check_failed", {WS: state}, "APPROVE")
+    assert (out["repos"][WS]["check"]["refused"], out["repos"][WS]["check"]["scratch"]) == (code, figures)
+    assert jobs(wf)[-2:] == ["check", "finish"]
+
+
 @pytest.mark.parametrize("key", ["exit_code", "output", "seconds", "timed_out", "ended", "head_before", "head_after"])
 def test_host_check_reply_missing_a_field_is_unknown(wf, monkeypatch, key):
     out, _ = run(wf, monkeypatch, OK2, inputs=HOST, gate=patched({}, drop=(key,)))

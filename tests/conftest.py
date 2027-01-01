@@ -23,7 +23,7 @@ def _never_reach_the_real_bridge(tmp_path, monkeypatch):
     """Không test nào nói với CAO thật hay chạm sổ, tệp chờ duyệt, kết quả của máy (mặc định nằm dưới STATE thật):
     một lời gọi CAO chưa được giả thì gặp socket không có. Test tự đặt các đường dẫn của nó sau fixture này."""
     monkeypatch.setattr(cao, "SOCK", tmp_path / "no-cao" / "cao.sock")
-    for name in ("BOOK", "PENDING", "MERGES", "RESULTS", "AUDIT", "REGISTRY", "LOADED", "EXEC_SOCK"):
+    for name in ("BOOK", "PENDING", "MERGES", "RESULTS", "AUDIT", "REGISTRY", "LOADED", "EXEC_SOCK", "CONFIG"):
         monkeypatch.setattr(gateway, name, tmp_path / "no-real-state" / name.lower())
 
 

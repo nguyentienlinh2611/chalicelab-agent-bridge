@@ -46,7 +46,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from agent_bridge import (advisory, cao, finalize, ledger, merge, options, parallel, policy, registry, rundir, runs,
-                          telegram)
+                          scratch, telegram)
 from agent_bridge.redact import redact
 
 STATE = cao.STATE
@@ -56,6 +56,7 @@ RESULTS = STATE / "home" / "results"  # review_loop.py tự lưu kết quả c�
 #  "run_options": {"executor": {"models": [...], "efforts": [...]}, "reviewer": {"models": [...], "efforts": [...]}}}
 # Thiếu run_options thì ChatGPT không chọn được model hay mức suy luận; thiếu step_timeout_max thì nó chỉ rút ngắn
 # được hạn bước. Trước khi thêm một giá trị vào run_options: python3 deploy/check_options.py
+# Khoá gốc "check_scratch" (tuỳ chọn, thiếu là tắt): thư mục tạm riêng cho mỗi lệnh kiểm, xem scratch.py và README.
 CONFIG = STATE / "gateway.json"
 AUDIT = STATE / "gateway" / "audit.log"
 PENDING = STATE / "gateway" / "pending"  # tệp chờ duyệt (agent_bridge.runs): giữ nonce và mã kế hoạch của CAO
@@ -462,6 +463,12 @@ def _check_config() -> None:
         registry.profiles(_raw_config().get("register_profiles"))
     except ValueError as e:
         sys.exit(f"register_profiles: {e}")
+    try:        # như lúc kiểm: sai ở đây thì mọi lệnh kiểm sẽ bị từ chối, sau khi run đã làm xong
+        space = scratch.policy(_raw_config())
+        if space:
+            os.close(scratch.open_root(space["root"], (STATE, runs.RUNS_ROOT)))
+    except (OSError, ValueError, RuntimeError) as e:
+        sys.exit(f"check_scratch: {e}")
     # chỉ mục của Linh: một mục đăng ký hỏng về sau chỉ làm chính nó `unavailable`, không làm gateway thôi khởi động
     cfgs, hosts = _operator_config(), 0
     for name, cfg in cfgs.items():
@@ -475,6 +482,9 @@ def _check_config() -> None:
                 h = _host_config(name, cfg)
             except ValueError as e:
                 sys.exit(f"workspace {name!r}: {e}")
+            for rname, r in h["repos"].items() if space else ():
+                if why := scratch.own_temp(r["check_cmd"]):
+                    sys.exit(f"workspace {name!r}: repo {rname}: {why}; check_scratch refuses it")
             checks = [r["check_timeout"] for r in h["repos"].values() if r["check_cmd"]]
             worst = options.worst_case_host(h["default_rounds"], t, checks, advice=h.get("advice", False))
             if worst > options.RUN_CEILING_SECONDS:
@@ -2198,6 +2208,8 @@ def _make_host_run(workspace: str, run_id: str, inputs: dict, ctx: dict, pre: di
         host = {"repos": made["repos"], "primary": inputs["primary"], "run_dir": str(made["run_dir"]),
                 "branch": made["branch"], "checks": json.loads(inputs["checks"]), "source_before": source_before,
                 **({"advice_authorization": ctx["authorization"]} if ctx.get("authorization") else {}), **pre}
+        if "check_scratch" in inputs:       # cổng kiểm đòi hai bản giống hệt: input đã duyệt và dòng sổ (AB-PAR-0)
+            host["check_scratch"] = inputs["check_scratch"]
         with runs.lock(BOOK):
             runs.book_write(BOOK, run_id, workspace=workspace, inputs=inputs,
                             chain=run_id if cont is None else cont["chain"], now=_now(), host=host)
@@ -2234,6 +2246,11 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
     checks = {n: [h["repos"][n]["check_cmd"], h["repos"][n]["check_timeout"]] for n in names if h["repos"][n]["check_cmd"]}
     advice = h.get("advice", False) and not cont        # một lượt hỏi mỗi chuỗi, chỉ ở run đầu (AB-QA2A)
     rounds = _rounds(max_rounds, opts["step_timeout"], [c[1] for c in checks.values()], h["default_rounds"], advice)
+    # Chính sách scratch ghim vào kế hoạch: cổng kiểm không đọc lại gateway.json, và đổi nó trước khi duyệt là kế hoạch mới.
+    try:
+        space = scratch.policy(_raw_config())
+    except (OSError, ValueError, RecursionError) as e:
+        raise Refused("check_scratch in the server configuration is not valid", detail=type(e).__name__) from None
     advice = advice and rounds > 1                      # một vòng thì không còn lượt làm nào sau câu trả lời
     listed = cao.call("GET", "/workflows/runs")
     _finalize_dead(listed)
@@ -2252,7 +2269,8 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
     common = {"objective": objective, "criteria": criteria, "check_cmd": "", "max_rounds": rounds, **opts,
               "decisions": json.dumps(decided, ensure_ascii=False) if decided else "", "continue_of": continue_run if cont else "", "mode": "host", "primary": primary,
               "deliver": level, "checks": json.dumps(checks), **({"branch": cont["branch"]} if cont else {}),
-              **({"advice": "true"} if advice else {})}
+              **({"advice": "true"} if advice else {}),
+              **({"check_scratch": json.dumps(space, sort_keys=True)} if space else {})}
     request = {"workspace": workspace, **common, "sources": {n: str(p) for n, p in sources.items()},
                **({"advice_turn": turn["facts"]} if turn else {})}
     worst = math.ceil(options.worst_case_host(rounds, opts["step_timeout"], [c[1] for c in checks.values()],
