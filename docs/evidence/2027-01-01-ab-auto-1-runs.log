@@ -58,3 +58,104 @@ $ BRIDGE_STATE=$PWD/var/ab-auto-1/t4-state PYTHONPATH=$PWD/src PYTHONDONTWRITEBY
 }
 1
 exit=0 seconds=.469896751
+=== turn 5 | HEAD 75ceee5 | dirty files: 1
+$ PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=var/ab-auto-1/t5 --tb=line tests/test_policy.py
+........................................................................ [ 61%]
+.....................FFFFF.............F...FF.                           [100%]
+=================================== FAILURES ===================================
+E   AssertionError: assert ['within_grant'] == ['plan_malformed:repos']
+
+      At index 0 diff: 'within_grant' != 'plan_malformed:repos'
+      Use -v to get more diff
+/home/linhnt2611/Documents/chalicelab-runs/wf-20270101-054207-9862/chalicelab-agent-bridge/tests/test_policy.py:273: AssertionError: assert ['within_grant'] == ['plan_malformed:repos']
+E   AssertionError: assert ['within_grant'] == ['plan_malformed:checks']
+
+      At index 0 diff: 'within_grant' != 'plan_malformed:checks'
+      Use -v to get more diff
+/home/linhnt2611/Documents/chalicelab-runs/wf-20270101-054207-9862/chalicelab-agent-bridge/tests/test_policy.py:273: AssertionError: assert ['within_grant'] == ['plan_malformed:checks']
+E   AssertionError: assert ['within_grant'] == ['plan_malformed:state_pin']
+
+      At index 0 diff: 'within_grant' != 'plan_malformed:state_pin'
+      Use -v to get more diff
+/home/linhnt2611/Documents/chalicelab-runs/wf-20270101-054207-9862/chalicelab-agent-bridge/tests/test_policy.py:273: AssertionError: assert ['within_grant'] == ['plan_malformed:state_pin']
+E   AssertionError: assert ['within_grant'] == ['plan_malformed:state_pin']
+
+      At index 0 diff: 'within_grant' != 'plan_malformed:state_pin'
+      Use -v to get more diff
+/home/linhnt2611/Documents/chalicelab-runs/wf-20270101-054207-9862/chalicelab-agent-bridge/tests/test_policy.py:273: AssertionError: assert ['within_grant'] == ['plan_malformed:state_pin']
+E   AssertionError: assert ['repo_state_changed:app'] == ['plan_malformed:state_pin']
+
+      At index 0 diff: 'repo_state_changed:app' != 'plan_malformed:state_pin'
+      Use -v to get more diff
+/home/linhnt2611/Documents/chalicelab-runs/wf-20270101-054207-9862/chalicelab-agent-bridge/tests/test_policy.py:273: AssertionError: assert ['repo_state_changed:app'] == ['plan_malformed:state_pin']
+E   AssertionError: assert ['within_grant'] == ['usage_unknown']
+
+      At index 0 diff: 'within_grant' != 'usage_unknown'
+      Use -v to get more diff
+/home/linhnt2611/Documents/chalicelab-runs/wf-20270101-054207-9862/chalicelab-agent-bridge/tests/test_policy.py:329: AssertionError: assert ['within_grant'] == ['usage_unknown']
+E   AssertionError: {"run_id": "wf-20270101-055610-b986", "workspace": "cl", "submitted_at": 1111111110.0, "chain": "wf-20270101-055610-b986", "inputs": {"objec [... cắt]
+    assert (['within_gra...econds': 300}) == (['usage_unknown'], None)
+
+      At index 0 diff: ['within_grant'] != ['usage_unknown']
+      Use -v to get more diff
+/home/linhnt2611/Documents/chalicelab-runs/wf-20270101-054207-9862/chalicelab-agent-bridge/tests/test_policy.py:480: AssertionError: {"run_id": "wf-20270101-055 [... cắt]
+E   AssertionError: assert ['within_grant'] == ['plan_malformed:plan']
+
+      At index 0 diff: 'within_grant' != 'plan_malformed:plan'
+      Use -v to get more diff
+/home/linhnt2611/Documents/chalicelab-runs/wf-20270101-054207-9862/chalicelab-agent-bridge/tests/test_policy.py:492: AssertionError: assert ['within_grant'] == ['plan_malformed:plan']
+=========================== short test summary info ============================
+FAILED tests/test_policy.py::test_an_ambiguous_json_text_inside_the_plan_is_refused[repos-text0]
+FAILED tests/test_policy.py::test_an_ambiguous_json_text_inside_the_plan_is_refused[checks-{"app": ["make ship", 300], "app": ["pytest -q", 300]}]
+FAILED tests/test_policy.py::test_an_ambiguous_json_text_inside_the_plan_is_refused[state_pin-text2]
+FAILED tests/test_policy.py::test_an_ambiguous_json_text_inside_the_plan_is_refused[state_pin-text3]
+FAILED tests/test_policy.py::test_an_ambiguous_json_text_inside_the_plan_is_refused[state_pin-{"app": NaN}]
+FAILED tests/test_policy.py::test_what_cannot_be_read_is_refused - AssertionE...
+FAILED tests/test_policy.py::test_a_bad_run_book_row_never_lowers_what_was_used
+FAILED tests/test_policy.py::test_a_pending_file_with_a_repeated_key_is_refused
+8 failed, 110 passed in 3.41s
+exit=1 seconds=4.035826456
+=== turn 6 | HEAD 75ceee5 | dirty files: 3
+$ PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=var/ab-auto-1/t6 --tb=short tests/test_policy.py
+........................................................................ [ 61%]
+............................................F.                           [100%]
+=================================== FAILURES ===================================
+______________ test_a_pending_file_with_a_repeated_key_is_refused ______________
+tests/test_policy.py:500: in test_a_pending_file_with_a_repeated_key_is_refused
+    assert reasons(show(hs, ref, capsys)[0]) == ["plan_malformed:plan"]
+E   AssertionError: assert ['plan_malfor...cope_unknown'] == ['plan_malformed:plan']
+E
+E     Left contains one more item: 'scope_unknown'
+E     Use -v to get more diff
+=========================== short test summary info ============================
+FAILED tests/test_policy.py::test_a_pending_file_with_a_repeated_key_is_refused
+1 failed, 117 passed in 4.04s
+exit=1 seconds=4.666062231
+=== turn 7 | HEAD 75ceee5 | dirty files: 3
+$ PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=var/ab-auto-1/t7 --tb=short tests/test_policy.py
+........................................................................ [ 61%]
+...........................................F..                           [100%]
+=================================== FAILURES ===================================
+______________ test_a_bad_run_book_row_never_lowers_what_was_used ______________
+tests/test_policy.py:485: in test_a_bad_run_book_row_never_lowers_what_was_used
+    assert (reasons(out), out["budget"]["used"]) == (["usage_unknown"], None), n
+E   AssertionError: 22
+E   assert (['chain_unkn...known'], None) == (['usage_unknown'], None)
+E
+E     At index 0 diff: ['chain_unknown', 'repo_state_unknown:chalicelab-workspace', 'usage_unknown'] != ['usage_unknown']
+E     Use -v to get more diff
+=========================== short test summary info ============================
+FAILED tests/test_policy.py::test_a_bad_run_book_row_never_lowers_what_was_used
+1 failed, 117 passed in 4.07s
+exit=1 seconds=4.708863449
+=== turn 8 | HEAD 4463992 | dirty files: 0
+$ PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=var/ab-auto-1/t8 --tb=short tests/test_policy.py
+........................................................................ [ 61%]
+..............................................                           [100%]
+118 passed in 4.22s
+exit=0 seconds=4.849695214
+=== turn 9 | HEAD 4463992 | dirty files: 0
+$ PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=var/ab-auto-1/t9 --tb=short tests/test_gateway.py -k tool_surface_over_stdio\ or\ terminal_approve_prints\ or\ one_approval_buys_one_run\ or\ pins_run_dir_state\ or\ human_screen
+......                                                                   [100%]
+6 passed, 623 deselected in 3.37s
+exit=0 seconds=3.998622742
