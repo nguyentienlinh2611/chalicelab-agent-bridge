@@ -3623,8 +3623,10 @@ def _policy_usage(plan: dict, chain: str | None) -> policy.Usage | None:
         policy.loads(_bytes(f) or b"")      # `runs._load` lấy giá trị cuối của khoá lặp
     total = [0, 0, 0, 0]
     for e in runs.book_of(BOOK, plan["workspace"]):
-        if "host" not in (e.get("mode"), e["inputs"].get("mode")):
-            continue                        # run của box; chỉ một trong hai chỗ nói "host" là dòng hỏng
+        # Chỉ bỏ qua dòng chắc chắn là của box. Có bất kỳ dấu `host` nào thì `past_cost` đòi dòng host trọn vẹn.
+        if ("host" not in e and all(d.get("mode", "box") == "box" for d in (e, e["inputs"]))
+                and not e["inputs"].keys() & {"primary", "repos", "deliver", "checks"}):
+            continue
         c = policy.past_cost(e)
         if e["chain"] == chain or all(e["inputs"][k] == plan[k] for k in ("objective", "criteria")):
             total = [a + b for a, b in zip(total, (c.runs, c.rounds, c.seconds, c.test_seconds))]

@@ -524,3 +524,50 @@ def test_installed_profile_config_and_expiry_are_read_now(bridge, state, capsys)
     hs.grant.unlink()
     assert "grant_malformed:grant" in reasons(show(hs, "0" * 16, capsys)[0])
     assert gateway._human(["policy-preview", ref]) == 2
+
+
+def test_a_past_host_row_that_lost_its_mode_is_never_skipped_as_a_box_run(bridge, capsys):
+    """AB-AUTO-1-R1: dòng `host` của cùng việc đã tiêu hết ngân sách; mất mode không được làm mức đã dùng về 0."""
+    hs = bridge
+    ref = hstart(**PICKS)["plan_ref"]
+    write_grant(hs, ref, capsys)
+    g = json.loads(hs.grant.read_text())
+    g["budget"]["runs"] = 1
+    hs.grant.write_text(json.dumps(sign(g)))
+    i = json.loads((gateway.PENDING / f"{ref}.json").read_text())["inputs"]
+    runs.book_write(gateway.BOOK, "wf-past", workspace="cl", inputs=i, chain="wf-past", now=hs.clock.now,
+                    host={"repos": {WS: {"source": str(hs.source), "base": i["base"]}}, "primary": WS,
+                          "run_dir": str(runs.RUNS_ROOT / "wf-past"), "branch": "agent/wf-past",
+                          "checks": json.loads(i["checks"])})
+    row = gateway.BOOK / "wf-past.json"
+    good = json.loads(row.read_text())
+
+    def preview(change):
+        d = copy.deepcopy(good)
+        change(d)
+        row.write_text(json.dumps(d))
+        assert runs.book_read(gateway.BOOK, "wf-past") is not None     # sổ vẫn nhận: chỉ preview phân loại
+        return reasons(show(hs, ref, capsys)[0])
+
+    def modeless(d):
+        del d["mode"], d["inputs"]["mode"]
+
+    assert preview(lambda d: None) == ["budget_exceeded:runs"]          # dòng host hợp lệ được cộng
+    assert preview(modeless) == ["usage_unknown"]                       # lỗi cũ: within_grant
+    bad = [lambda d: d.pop("mode"), lambda d: d["inputs"].pop("mode"), lambda d: d.update(mode="box"),
+           lambda d: d["inputs"].update(mode="box"), lambda d: d["inputs"].update(mode="HOST")]
+    bad += [lambda d, v=v: (modeless(d), d.update(host=v)) for v in (None, {}, "x")]     # dấu host hỏng
+    bad += [lambda d, k=k: (modeless(d), d.pop("host"),                 # chỉ còn một khoá riêng của host trong inputs
+                            [d["inputs"].pop(o) for o in ("primary", "repos", "deliver", "checks") if o != k])
+            for k in ("primary", "repos", "deliver", "checks")]
+    for n, change in enumerate(bad):
+        assert preview(change) == ["usage_unknown"], n
+
+    def legacy(d):      # dòng box cũ: không mode, không host, input của box
+        del d["mode"], d["host"]
+        for k in ("mode", "primary", "repos", "deliver", "checks"):
+            del d["inputs"][k]
+
+    for change in (legacy, lambda d: (legacy(d), d.update(mode="box")),
+                   lambda d: (legacy(d), d["inputs"].update(mode="box"))):
+        assert preview(change) == ["within_grant"]
