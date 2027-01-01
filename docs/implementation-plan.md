@@ -80,3 +80,21 @@ trước có bằng chứng trong `docs/poc-results.md`.
 
 Kỹ thuật phần mềm, nghiên cứu kiến trúc, review mã, nghiên cứu định lượng, kỹ thuật dữ liệu. Mỗi cái là một
 kịch bản cùng khuôn với `review_loop.py`, thêm profile nếu cần. Chưa bắt đầu.
+
+## Phê duyệt theo phạm vi — mới có phần xem trước (AB-AUTO-1, 01/01/2027)
+
+- [x] Preview chỉ đọc, mặc định từ chối: `policy-preview` (`docs/architecture.md`, "Xem trước chính sách phê duyệt"). Mọi kế
+      hoạch vẫn cần đúng lượt duyệt như trước; số lần bấm Duyệt chưa giảm.
+
+Phần cưỡng chế là việc riêng, chưa bắt đầu và chưa hứa. Mỗi bước cần chủ sở hữu quyết riêng, theo thứ tự:
+
+1. **Grant thật của chủ sở hữu.** Cách ghi grant mà người làm `host` không giả được (nó chạy cùng tài khoản, nên tệp trong
+   `STATE` không đủ), ai phân loại chữ của kế hoạch, kho grant, số `revision` hiện hành, thu hồi có hiệu lực ngay.
+2. **Chạy bóng.** Ghi kết quả preview cạnh lượt duyệt thật của người, so hai bên một thời gian. Không đổi luồng nào.
+3. **Đường được hỗ trợ tới CAO.** Kiểm chứng CAO có cách chính thức cho một chính sách của chủ sở hữu hay không. Mỗi kế hoạch
+   vẫn cần lượt duyệt của chính nó. Không có cách đó thì dừng ở bước 2; không đi vòng cổng duyệt, không dùng lại lượt duyệt
+   của kế hoạch khác.
+4. **Cưỡng chế và bật.** Kiểm lại mọi điều kiện trong khoá ngay trước lúc nộp, trừ ngân sách nguyên tử, báo Telegram mỗi lần
+   dùng, công tắc tắt. Mặc định tắt.
+
+Thao tác được bảo vệ (gộp, deploy, production, bí mật, giao dịch thật) luôn hỏi lại ở mọi bước trên.

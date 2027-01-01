@@ -117,6 +117,23 @@ Hai điều cần biết:
    token GitHub, không đường mạng tới GitHub hay mạng nội bộ. Điều đó không áp cho người làm ở workspace `host`: nó
    chạy ngoài hộp với đăng nhập GitHub của người vận hành, và không gì chặn cứng nó (`docs/threat-model.md`).
 
+### Đối chiếu lại với bản đang ghim, v2.8.0 (01/01/2027)
+
+`deploy/setup.sh` nay ghim commit `7ca9a6dc01862519d0abd9a24cd9ca8d8e02caf6` (v2.8.0). Phần còn lại của tệp này vẫn là bản
+đọc v2.6.0; mục này chỉ đọc lại phần phê duyệt, trong mã nguồn ở đúng commit đó (`src/cli_agent_orchestrator/…`), không đo
+trên CAO đang chạy.
+
+- **Lượt duyệt gắn với gì.** `plan_id` (`plan-v2:`, `services/plan_identifier.py`) băm mã kịch bản, input đã phân giải,
+  trạng thái thư mục làm việc và digest **toàn bộ** tập profile (`services/manifest_freeze.py:204-219`). Ở `host`, thư mục đó
+  là `/workspace/<tên>` chứ không phải repo thật; repo thật chỉ nằm trong `plan_id` qua input `base`, `repos`, `state_pin`.
+- **Không có thu hồi.** `services/approval_store.py:80-90` chỉ `INSERT OR IGNORE`; không có cập nhật, xoá hay hạn dùng. Lời
+  dẫn của `cao workflow approve` ghi rõ "THERE IS NO WAY TO REVOKE AN APPROVAL".
+- **"Một lượt duyệt, một run" là của gateway**, không phải của CAO: nonce mới cho mỗi kế hoạch và tệp chờ 30 phút. CAO tự nó
+  cho kế hoạch đã duyệt chạy lại. `resume` của CAO dùng lại `plan_id` đã đóng băng; `host` không bao giờ dùng `resume`.
+- **Không dùng lại được cho kế hoạch khác.** Đổi một input, profile hay kịch bản là `plan_id` khác, không có lượt duyệt. Không
+  thấy đường được hỗ trợ nào để khởi chạy một kế hoạch chưa duyệt theo phạm vi; coi là **chưa kiểm chứng**, và không phần nào
+  của repo này dựa vào nó.
+
 ## 4. Ranh giới (CAO không cung cấp, ta tự dựng)
 
 Ở workspace `host` (chặng 2) người làm **không** chạy trong hộp: lớp bọc `claude` chuyển bước của nó sang cổng chạy

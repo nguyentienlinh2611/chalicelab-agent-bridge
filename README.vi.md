@@ -89,6 +89,7 @@ uv run python -m agent_bridge.gateway              # nói MCP qua stdio (hộp C
 uv run python -m agent_bridge.gateway telegram-enroll  # một lần: ghi danh bot Telegram để duyệt bằng nút (xem dưới)
 uv run python -m agent_bridge.gateway pending      # kế hoạch đang chờ người duyệt
 uv run python -m agent_bridge.gateway approve <plan_ref> # duyệt ở terminal: in input sẽ chạy, gõ "duyet" để đồng ý
+uv run python -m agent_bridge.gateway policy-preview <plan_ref> <grant.json> # chỉ đọc: kế hoạch có trong phạm vi grant không; không duyệt
 tail ~/.local/share/chalicelab-agent-bridge/gateway/audit.log   # mỗi lời gọi công cụ một dòng
 ```
 
