@@ -1,0 +1,184 @@
+=== turn 1 | HEAD babd13d | dirty files: 7
+$ TMPDIR=/var/tmp/ab-par-0-EQE3Wj PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 45 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-0-EQE3Wj/b --tb=short -x --maxfail=8 tests/test_scratch.py
+......................................................................   [100%]
+70 passed in 13.56s
+exit=0 seconds=14.2
+=== turn 2 | HEAD babd13d | dirty files: 7
+$ TMPDIR=/var/tmp/ab-par-0-WmeVQ8 PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 40 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-0-WmeVQ8/b --tb=short tests/test_scratch.py tests/test_review_loop.py -k unsafe_root\ or\ refused_to_start\ or\ real_gate_reply\ or\ full_proof\ or\ missing_a_field
+......F................................................................. [ 98%]
+.                                                                        [100%]
+=================================== FAILURES ===================================
+_ test_an_unsafe_root_or_config_is_refused_before_the_command[too long-section is not valid] _
+tests/test_scratch.py:135: in test_an_unsafe_root_or_config_is_refused_before_the_command
+    assert r["refused"] == "scratch_refused" and r["exit_code"] is None and on.ran == [] and on.names() == before
+           ^^^^^^^^^^^^
+E   KeyError: 'refused'
+=========================== short test summary info ============================
+FAILED tests/test_scratch.py::test_an_unsafe_root_or_config_is_refused_before_the_command[too long-section is not valid]
+1 failed, 72 passed, 407 deselected in 5.55s
+exit=1 seconds=6.2
+=== turn 3 | HEAD babd13d | dirty files: 7
+$ TMPDIR=/var/tmp/ab-par-0-97uZiE PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 50 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-0-97uZiE/b --tb=short tests/test_hostexec.py -k check\ or\ finish\ or\ log\ or\ internal\ or\ snapshot_and
+......................................................                   [100%]
+54 passed, 191 deselected in 21.37s
+exit=0 seconds=22.0
+=== turn 4 | HEAD babd13d | dirty files: 7
+$ TMPDIR=/var/tmp/ab-par-0-62Nsc4 PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 40 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-0-62Nsc4/b --tb=short tests/test_scratch.py -k unsafe_root
+...........................                                              [100%]
+27 passed, 43 deselected in 2.53s
+exit=0 seconds=3.3
+=== turn 5 | HEAD babd13d | dirty files: 7
+$ TMPDIR=/var/tmp/ab-par-0-vzRwft PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 40 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-0-vzRwft/b --tb=short tests/test_gateway.py -k config_is_checked\ or\ over_the_ceiling\ or\ checked_values\ or\ host_config_merge\ or\ tool_surface\ or\ get_execution_evidence
+..................                                                       [100%]
+18 passed, 611 deselected in 2.71s
+exit=0 seconds=3.5
+=== turn 6 | HEAD babd13d | dirty files: 7
+$ TMPDIR=/var/tmp/ab-par-0-7ntU7U PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 40 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-0-7ntU7U/b --tb=short tests/test_hostexec.py -k cgroup\ or\ unit\ or\ sweep\ or\ swept\ or\ snapshot
+......................                                                   [100%]
+22 passed, 223 deselected in 6.24s
+exit=0 seconds=7.0
+=== turn 7 | HEAD babd13d | dirty files: 7
+$ TMPDIR=/var/tmp/ab-par-0-PlWrF5 PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 40 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-0-PlWrF5/b --tb=short tests/test_advisory.py -k technical_question_is_answered\ or\ never_replaces\ or\ without_advice\ or\ settled
+................                                                         [100%]
+16 passed, 67 deselected in 10.52s
+exit=0 seconds=11.3
+=== turn 8 | HEAD ba3ed69, bản gỡ rào 'refused' trong deploy/box/workflows/review_loop.py (đỏ có chủ ý)
+- if r.get("refused") is not None:
++ if False:
+$ cd <bản sao> && timeout -k 5 30 <venv>/python -m pytest -q -p no:cacheprovider --basetemp=<bản sao>/b --tb=line tests/test_review_loop.py -k refused_to_start
+FF...FFFFF                                                               [100%]
+=================================== FAILURES ===================================
+E   AssertionError: assert ('escalated:c...'}, 'APPROVE') == ('escalated:c...'}, 'APPROVE')
+
+      At index 1 diff: {'chalicelab-workspace': 'unknown'} != {'chalicelab-workspace': 'resource_wait'}
+      Use -v to get more diff
+<M>/refused/tests/test_review_loop.py:1848: AssertionError: assert ('escalated:c...'}, 'APPROVE') == ('escalated:c...'}, 'APPROVE')
+E   AssertionError: assert ('escalated:c...'}, 'APPROVE') == ('escalated:c...'}, 'APPROVE')
+
+      At index 1 diff: {'chalicelab-workspace': 'unknown'} != {'chalicelab-workspace': 'scratch_refused'}
+      Use -v to get more diff
+<M>/refused/tests/test_review_loop.py:1848: AssertionError: assert ('escalated:c...'}, 'APPROVE') == ('escalated:c...'}, 'APPROVE')
+E   AssertionError: assert ('approved', ...'}, 'APPROVE') == ('escalated:c...'}, 'APPROVE')
+
+      At index 0 diff: 'approved' != 'escalated:check_failed'
+      Use -v to get more diff
+<M>/refused/tests/test_review_loop.py:1848: AssertionError: assert ('approved', ...'}, 'APPROVE') == ('escalated:c...'}, 'APPROVE')
+E   AssertionError: assert ('approved', ...'}, 'APPROVE') == ('escalated:c...'}, 'APPROVE')
+
+      At index 0 diff: 'approved' != 'escalated:check_failed'
+      Use -v to get more diff
+<M>/refused/tests/test_review_loop.py:1848: AssertionError: assert ('approved', ...'}, 'APPROVE') == ('escalated:c...'}, 'APPROVE')
+E   AssertionError: assert ('approved', ...'}, 'APPROVE') == ('escalated:c...'}, 'APPROVE')
+
+      At index 0 diff: 'approved' != 'escalated:check_failed'
+      Use -v to get more diff
+<M>/refused/tests/test_review_loop.py:1848: AssertionError: assert ('approved', ...'}, 'APPROVE') == ('escalated:c...'}, 'APPROVE')
+E   AssertionError: assert ('approved', ...'}, 'APPROVE') == ('escalated:c...'}, 'APPROVE')
+
+      At index 0 diff: 'approved' != 'escalated:check_failed'
+      Use -v to get more diff
+<M>/refused/tests/test_review_loop.py:1848: AssertionError: assert ('approved', ...'}, 'APPROVE') == ('escalated:c...'}, 'APPROVE')
+E   AssertionError: assert ('approved', ...'}, 'APPROVE') == ('escalated:c...'}, 'APPROVE')
+
+      At index 0 diff: 'approved' != 'escalated:check_failed'
+      Use -v to get more diff
+<M>/refused/tests/test_review_loop.py:1848: AssertionError: assert ('approved', ...'}, 'APPROVE') == ('escalated:c...'}, 'APPROVE')
+=========================== short test summary info ============================
+FAILED tests/test_review_loop.py::test_a_check_the_gate_refused_to_start_never_approves[None-resource_wait-resource_wait]
+FAILED tests/test_review_loop.py::test_a_check_the_gate_refused_to_start_never_approves[None-scratch_refused-scratch_refused]
+FAILED tests/test_review_loop.py::test_a_check_the_gate_refused_to_start_never_approves[0-resource_wait-resource_wait]
+FAILED tests/test_review_loop.py::test_a_check_the_gate_refused_to_start_never_approves[0-scratch_refused-scratch_refused]
+FAILED tests/test_review_loop.py::test_a_check_the_gate_refused_to_start_never_approves[0-other-unknown]
+FAILED tests/test_review_loop.py::test_a_check_the_gate_refused_to_start_never_approves[0-code3-unknown]
+FAILED tests/test_review_loop.py::test_a_check_the_gate_refused_to_start_never_approves[0-False-unknown]
+7 failed, 3 passed, 400 deselected in 0.34s
+exit=1 seconds=1.1
+=== turn 9 | HEAD ba3ed69, bản gỡ rào 'inode' trong src/agent_bridge/scratch.py (đỏ có chủ ý)
+- if short := [k for k in need if
++ if short := [k for k in ["bytes"] if
+$ cd <bản sao> && timeout -k 5 30 <venv>/python -m pytest -q -p no:cacheprovider --basetemp=<bản sao>/b --tb=line tests/test_scratch.py -k too_little
+FF                                                                       [100%]
+=================================== FAILURES ===================================
+E   AssertionError: assert ('scratch_refused' == 'resource_wait'
+
+      - resource_wait
+      + scratch_refused)
+<M>/inode/tests/test_scratch.py:67: AssertionError: assert ('scratch_refused' == 'resource_wait'
+E   AssertionError: assert ('scratch_refused' == 'resource_wait'
+
+      - resource_wait
+      + scratch_refused)
+<M>/inode/tests/test_scratch.py:67: AssertionError: assert ('scratch_refused' == 'resource_wait'
+=========================== short test summary info ============================
+FAILED tests/test_scratch.py::test_too_little_space_starts_nothing[patch0-inodes]
+FAILED tests/test_scratch.py::test_too_little_space_starts_nothing[patch1-bytes]
+2 failed, 68 deselected in 0.61s
+exit=1 seconds=1.3
+=== turn 10 | HEAD ba3ed69, bản gỡ rào 'swept' trong src/agent_bridge/hostexec.py (đỏ có chủ ý)
+- elif not swept or not _group_gone(s.pid):
++ elif not _group_gone(s.pid):
+$ cd <bản sao> && timeout -k 5 30 <venv>/python -m pytest -q -p no:cacheprovider --basetemp=<bản sao>/b --tb=line tests/test_scratch.py -k anything_less
+FFFF                                                                     [100%]
+=================================== FAILURES ===================================
+E   IndexError: list index out of range
+<M>/swept/tests/test_scratch.py:232: IndexError: list index out of range
+E   IndexError: list index out of range
+<M>/swept/tests/test_scratch.py:232: IndexError: list index out of range
+E   IndexError: list index out of range
+<M>/swept/tests/test_scratch.py:232: IndexError: list index out of range
+E   IndexError: list index out of range
+<M>/swept/tests/test_scratch.py:232: IndexError: list index out of range
+=========================== short test summary info ============================
+FAILED tests/test_scratch.py::test_anything_less_keeps_the_directory[exit 3-30-True-check_not_passed]
+FAILED tests/test_scratch.py::test_anything_less_keeps_the_directory[sleep 30-1-True-check_not_passed]
+FAILED tests/test_scratch.py::test_anything_less_keeps_the_directory[true-30-False-processes_not_proven_gone]
+FAILED tests/test_scratch.py::test_anything_less_keeps_the_directory[mv "$TMPDIR" "$TMPDIR/../c-00000000000b"; mkdir "$TMPDIR"-30-True-directory_replaced]
+4 failed, 66 deselected in 0.80s
+exit=1 seconds=1.5
+=== turn 11 | HEAD ba3ed69, bản gỡ rào 'inode' trong src/agent_bridge/scratch.py (đỏ có chủ ý; bản sao 0700)
+- if short := [k for k in need if
++ if short := [k for k in ["bytes"] if
+$ cd <bản sao> && timeout -k 5 30 <venv>/python -m pytest -q -p no:cacheprovider --basetemp=<bản sao>/b --tb=short tests/test_scratch.py -k too_little
+F.                                                                       [100%]
+=================================== FAILURES ===================================
+_____________ test_too_little_space_starts_nothing[patch0-inodes] ______________
+tests/test_scratch.py:66: in test_too_little_space_starts_nothing
+    assert on.ran == [] and on.names() == [] and scratch_log(gate) == []
+E   AssertionError: assert ([(['/bin/sh',...t': -1, ...})] == []
+E
+E     Left contains one more item: (['/bin/sh', '-c', 'true'], {'cwd': PosixPath('<M>/inode/b/test_too_little_space_starts_n0/ru..._n0/home', 'USER': 'linhnt2611', 'LOGNAME': 'linhnt2611', 'LANG': 'en_US.UTF-8', ...}, 'stdin': -3, 'stdout': -1, ...})
+E     Use -v to get more diff)
+=========================== short test summary info ============================
+FAILED tests/test_scratch.py::test_too_little_space_starts_nothing[patch0-inodes]
+1 failed, 1 passed, 68 deselected in 0.60s
+exit=1 seconds=1.3
+=== turn 12 | HEAD ba3ed69, bản gỡ rào 'swept' trong src/agent_bridge/hostexec.py (đỏ có chủ ý; bản sao 0700)
+- elif not swept or not _group_gone(s.pid):
++ elif not _group_gone(s.pid):
+$ cd <bản sao> && timeout -k 5 30 <venv>/python -m pytest -q -p no:cacheprovider --basetemp=<bản sao>/b --tb=short tests/test_scratch.py -k anything_less
+..F.                                                                     [100%]
+=================================== FAILURES ===================================
+_ test_anything_less_keeps_the_directory[true-30-False-processes_not_proven_gone] _
+tests/test_scratch.py:232: in test_anything_less_keeps_the_directory
+    assert (scratch_log(gate)[-1]["state"], scratch_log(gate)[-1]["reason"]) == ("kept", reason)
+                                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   KeyError: 'reason'
+=========================== short test summary info ============================
+FAILED tests/test_scratch.py::test_anything_less_keeps_the_directory[true-30-False-processes_not_proven_gone]
+1 failed, 3 passed, 66 deselected in 2.09s
+exit=1 seconds=2.8
+=== turn 13 | HEAD ba3ed69 | dirty files: 0
+$ TMPDIR=/var/tmp/ab-par-0-ZNQXE4 PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 40 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-0-ZNQXE4/b --tb=short tests/test_review_loop.py -k refused_to_start\ or\ real_gate_reply\ or\ full_proof\ or\ missing_a_field\ or\ checks_once
+................................................                         [100%]
+48 passed, 362 deselected in 0.66s
+exit=0 seconds=1.3
+=== turn 14 | HEAD ba3ed69 | dirty files: 0
+$ TMPDIR=/var/tmp/ab-par-0-Q0rqGR PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 40 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-0-Q0rqGR/b --tb=short tests/test_scratch.py -k not\ \(unsafe_root\ or\ startup\ or\ own_temp\ or\ left_alone\ or\ three_temp\)
+...............                                                          [100%]
+15 passed, 55 deselected in 3.05s
+exit=0 seconds=3.7
+=== turn 15 | HEAD ba3ed69 | dirty files: 0
+$ TMPDIR=/var/tmp/ab-par-0-6LuLiF PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 40 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-0-6LuLiF/b --tb=short tests/test_scratch.py -k unsafe_root\ or\ startup\ or\ own_temp\ or\ left_alone\ or\ three_temp
+.......................................................                  [100%]
+55 passed, 15 deselected in 7.19s
+exit=0 seconds=7.8
