@@ -182,3 +182,55 @@ $ TMPDIR=/var/tmp/ab-par-0-6LuLiF PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 
 .......................................................                  [100%]
 55 passed, 15 deselected in 7.19s
 exit=0 seconds=7.8
+=== turn 16 | HEAD 75fe964 | dirty files: 1
+$ TMPDIR=/var/tmp/ab-par-0-mKc4Sw PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 30 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-0-mKc4Sw/b --tb=short tests/test_scratch.py -k handed
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_________ test_work_handed_to_an_outside_service_still_has_its_scratch _________
+tests/test_scratch.py:218: in test_work_handed_to_an_outside_service_still_has_its_scratch
+    service.communicate("go\n", timeout=10)
+../../../../.local/share/uv/python/cpython-3.11.15-linux-x86_64-gnu/lib/python3.11/subprocess.py:1209: in communicate
+    stdout, stderr = self._communicate(input, endtime, timeout)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../../.local/share/uv/python/cpython-3.11.15-linux-x86_64-gnu/lib/python3.11/subprocess.py:2141: in _communicate
+    self.wait(timeout=self._remaining_time(endtime))
+../../../../.local/share/uv/python/cpython-3.11.15-linux-x86_64-gnu/lib/python3.11/subprocess.py:1264: in wait
+    return self._wait(timeout=timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../../.local/share/uv/python/cpython-3.11.15-linux-x86_64-gnu/lib/python3.11/subprocess.py:2045: in _wait
+    raise TimeoutExpired(self.args, timeout)
+E   subprocess.TimeoutExpired: Command '['sh', '-c', 'read -r d < "$0"; read -r go; echo late > "$d/late"', '/var/tmp/ab-par-0-mKc4Sw/b/test_work_handed_to_an_outside0/q']' timed out after 9.999838665011339 seconds
+=========================== short test summary info ============================
+FAILED tests/test_scratch.py::test_work_handed_to_an_outside_service_still_has_its_scratch
+1 failed, 69 deselected in 10.64s
+exit=1 seconds=11.3
+=== turn 17 | HEAD 75fe964 | dirty files: 1
+$ TMPDIR=/var/tmp/ab-par-0-1WPjH9 PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 12 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-0-1WPjH9/b --tb=short tests/test_scratch.py -k handed
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_________ test_work_handed_to_an_outside_service_still_has_its_scratch _________
+tests/test_scratch.py:224: in test_work_handed_to_an_outside_service_still_has_its_scratch
+    assert service.returncode == 0 and (mine / "late").read_text() == "late\n"
+E   assert (2 == 0)
+E    +  where 2 = <Spy: returncode: 2 args: ['sh', '-c', 'read -r d < "$0"; read -r go; echo l...>.returncode
+----------------------------- Captured stderr call -----------------------------
+/var/tmp/ab-par-0-1WPjH9/b/test_work_handed_to_an_outside0/q: 1: cannot create /var/tmp/ab-par-0-1WPjH9/b/test_work_handed_to_an_outside0/s/c-ec09824f54cc/late: Directory nonexistent
+=========================== short test summary info ============================
+FAILED tests/test_scratch.py::test_work_handed_to_an_outside_service_still_has_its_scratch
+1 failed, 69 deselected in 0.63s
+exit=1 seconds=1.2
+=== turn 18 | HEAD 56b4ed0 | dirty files: 0
+$ TMPDIR=/var/tmp/ab-par-0-qE9aii PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 20 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-0-qE9aii/b --tb=short tests/test_scratch.py -k not\ \(unsafe_root\ or\ startup\ or\ own_temp\ or\ left_alone\ or\ three_temp\)
+..............                                                           [100%]
+14 passed, 55 deselected in 2.90s
+exit=0 seconds=3.6
+=== turn 19 | HEAD 56b4ed0 | dirty files: 0
+$ TMPDIR=/var/tmp/ab-par-0-NX0hrK PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 20 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-0-NX0hrK/b --tb=short tests/test_scratch.py -k unsafe_root\ or\ startup\ or\ own_temp\ or\ left_alone\ or\ three_temp
+.......................................................                  [100%]
+55 passed, 14 deselected in 5.86s
+exit=0 seconds=6.5
+=== turn 20 | HEAD 56b4ed0 | dirty files: 0
+$ TMPDIR=/var/tmp/ab-par-0-kQlZLf PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 15 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-0-kQlZLf/b --tb=short tests/test_hostexec.py -k approved_command\ or\ wait_for_the_chain\ or\ a_check_escapee\ or\ refuses_unknown\ or\ head_is_unknown
+.........                                                                [100%]
+9 passed, 236 deselected in 2.95s
+exit=0 seconds=3.6
