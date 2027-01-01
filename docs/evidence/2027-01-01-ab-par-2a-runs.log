@@ -1,0 +1,212 @@
+=== test_identity lần 1 | HEAD 9a7e1ab | dirty 4
+$ PYTHONPATH=src timeout -k 5 100 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-2a/b --tb=short tests/test_identity.py -x --maxfail=8
+..................................................F..................... [ 81%]
+..........F.....                                                         [100%]
+=================================== FAILURES ===================================
+___________________ test_the_pin_needs_no_new_workflow_input ___________________
+tests/test_identity.py:241: in test_the_pin_needs_no_new_workflow_input
+    assert sent.keys() <= wf.INPUTS.keys() and wf.INPUTS["nonce"]["type"] == "string"
+                          ^^^^^^^^^
+E   AttributeError: 'FixtureFunctionDefinition' object has no attribute 'INPUTS'
+_____________________________ test_a_legacy_chain ______________________________
+tests/test_identity.py:461: in test_a_legacy_chain
+    assert "repo_identity" not in plain["plan"] and on.hub.calls == []
+E   AssertionError: assert ('repo_identity' not in {'plan_ref': '3bf3c58daab30f7d', 'workspace': 'cl', 'head': '8519aece7df405890b8c30627b494c4e826c55c5', 'uncommitted_files': 0, ...} and ['repos/Acme/...=100', 'user'] == []
+E
+E     Left contains 2 more items, first extra item: 'repos/Acme/App/pulls?head=Acme:agent/wf-20270101-115826-ae8e&state=all&per_page=100'
+E     Use -v to get more diff)
+=========================== short test summary info ============================
+FAILED tests/test_identity.py::test_the_pin_needs_no_new_workflow_input - Att...
+FAILED tests/test_identity.py::test_a_legacy_chain - AssertionError: assert (...
+2 failed, 86 passed in 15.34s
+exit=1 seconds=16.0
+=== test_identity lần 2: hai test vừa sửa | HEAD 9a7e1ab | dirty 4
+$ timeout -k 5 55 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-2a/r.WDBGxm/b --tb=short tests/test_identity.py -k no_new_workflow_input or legacy_chain
+..                                                                       [100%]
+2 passed, 86 deselected in 1.94s
+exit=0 seconds=2.6
+=== identity | HEAD aaeeb2a | dirty 0
+$ timeout -k 5 55 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-2a/r.187JT4/b --tb=short tests/test_identity.py
+........................................................................ [ 81%]
+................                                                         [100%]
+88 passed in 7.61s
+exit=0 seconds=8.4
+=== gateway A: host | HEAD aaeeb2a | dirty 0
+$ timeout -k 5 55 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-2a/r.C4GRse/b --tb=short tests/test_gateway.py -k test_host_ and not evidence and not result and not read and not diff and not config and not refs and not conversation
+...............................                                          [100%]
+31 passed, 599 deselected in 8.81s
+exit=0 seconds=9.6
+=== hợp đồng import, quét mã, policy, telegram | HEAD aaeeb2a | dirty 0
+$ timeout -k 5 55 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-2a/r.iMNrXg/b --tb=short tests/test_policy.py tests/test_telegram.py tests/test_admission.py::test_nothing_uses_this_module_yet tests/test_merge.py::test_only_merge_module_writes tests/test_merge.py::test_only_a_press_merges tests/test_checkpoint.py::test_the_module_uses_only_the_standard_library_and_only_the_advice_turn_uses_it tests/test_scratch.py
+_ test_an_unsafe_root_or_config_is_refused_before_the_command[a file-(NotADirectoryError)] _
+tests/test_scratch.py:148: in test_an_unsafe_root_or_config_is_refused_before_the_command
+    assert why in r["output"]
+E   AssertionError: assert '(NotADirectoryError)' in 'check_scratch: a parent of root can be changed by another user; the check did not start'
+_ test_an_unsafe_root_or_config_is_refused_before_the_command[readable by others-mode 0700] _
+tests/test_scratch.py:148: in test_an_unsafe_root_or_config_is_refused_before_the_command
+    assert why in r["output"]
+E   AssertionError: assert 'mode 0700' in 'check_scratch: a parent of root can be changed by another user; the check did not start'
+_ test_an_unsafe_root_or_config_is_refused_before_the_command[holds a pytest tree-did not create] _
+tests/test_scratch.py:148: in test_an_unsafe_root_or_config_is_refused_before_the_command
+    assert why in r["output"]
+E   AssertionError: assert 'did not create' in 'check_scratch: a parent of root can be changed by another user; the check did not start'
+_ test_an_unsafe_root_or_config_is_refused_before_the_command[holds a link named like ours-did not create] _
+tests/test_scratch.py:148: in test_an_unsafe_root_or_config_is_refused_before_the_command
+    assert why in r["output"]
+E   AssertionError: assert 'did not create' in 'check_scratch: a parent of root can be changed by another user; the check did not start'
+_ test_an_unsafe_root_or_config_is_refused_before_the_command[tmpfs-disk filesystem] _
+tests/test_scratch.py:148: in test_an_unsafe_root_or_config_is_refused_before_the_command
+    assert why in r["output"]
+E   AssertionError: assert 'disk filesystem' in 'check_scratch: a parent of root can be changed by another user; the check did not start'
+_ test_an_unsafe_root_or_config_is_refused_before_the_command[btrfs-disk filesystem] _
+tests/test_scratch.py:148: in test_an_unsafe_root_or_config_is_refused_before_the_command
+    assert why in r["output"]
+E   AssertionError: assert 'disk filesystem' in 'check_scratch: a parent of root can be changed by another user; the check did not start'
+_ test_an_unsafe_root_or_config_is_refused_before_the_command[git checkout-git checkout] _
+tests/test_scratch.py:148: in test_an_unsafe_root_or_config_is_refused_before_the_command
+    assert why in r["output"]
+E   AssertionError: assert 'git checkout' in 'check_scratch: a parent of root can be changed by another user; the check did not start'
+_ test_an_unsafe_root_or_config_is_refused_before_the_command[no inode count-cannot be measured] _
+tests/test_scratch.py:148: in test_an_unsafe_root_or_config_is_refused_before_the_command
+    assert why in r["output"]
+E   AssertionError: assert 'cannot be measured' in 'check_scratch: a parent of root can be changed by another user; the check did not start'
+_ test_an_unsafe_root_or_config_is_refused_before_the_command[impossible figures-cannot be measured] _
+tests/test_scratch.py:148: in test_an_unsafe_root_or_config_is_refused_before_the_command
+    assert why in r["output"]
+E   AssertionError: assert 'cannot be measured' in 'check_scratch: a parent of root can be changed by another user; the check did not start'
+_ test_an_unsafe_root_or_config_is_refused_before_the_command[read only-cannot be measured] _
+tests/test_scratch.py:148: in test_an_unsafe_root_or_config_is_refused_before_the_command
+    assert why in r["output"]
+E   AssertionError: assert 'cannot be measured' in 'check_scratch: a parent of root can be changed by another user; the check did not start'
+______________ test_only_the_three_temp_variables_change[branch] _______________
+tests/test_scratch.py:174: in test_only_the_three_temp_variables_change
+    path = f"{on.root}/{r['scratch']['name']}"
+                        ^^^^^^^^^^^^^^^^^^^^
+E   KeyError: 'name'
+________________ test_only_the_three_temp_variables_change[pr] _________________
+tests/test_scratch.py:174: in test_only_the_three_temp_variables_change
+    path = f"{on.root}/{r['scratch']['name']}"
+                        ^^^^^^^^^^^^^^^^^^^^
+E   KeyError: 'name'
+_______________ test_the_pinned_policy_outlives_a_config_change ________________
+tests/test_scratch.py:199: in test_the_pinned_policy_outlives_a_config_change
+    assert "scratch" in gate.ask(ASK) and len(on.names()) == 1
+E   AssertionError: assert ('scratch' in {'ok': True, 'exit_code': None, 'output': 'check_scratch: a parent of root can be changed by another user; the check did not start', 'seconds': 0.0, ...} and 0 == 1)
+E    +  where {'ok': True, 'exit_code': None, 'output': 'check_scratch: a parent of root can be changed by another user; the check did not start', 'seconds': 0.0, ...} = <function gate.<locals>.ask at 0x75ea80d2fe20>({'v': 1, 'job': 'check', 'run_id': 'wf-1', 'repo': 'chalicelab-workspace'})
+E    +    where <function gate.<locals>.ask at 0x75ea80d2fe20> = namespace(tmp=PosixPath('/var/tmp/ab-par-2a/r.iMNrXg/b/test_the_pinned_policy_outlive0'), home=PosixPath('/var/tmp/ab-...unction gate.<locals>.plant_symlink at 0x75ea80d2d260>, log_lines=<function gate.<locals>.log_lines at 0x75ea80d2c9a0>).ask
+E    +  and   0 = len([])
+E    +    where [] = <function on.<locals>.<lambda> at 0x75ea80d2d8a0>()
+E    +      where <function on.<locals>.<lambda> at 0x75ea80d2d8a0> = namespace(root=PosixPath('/var/tmp/ab-par-2a/r.iMNrXg/b/test_the_pinned_policy_outlive0/s'), ran=[], fs=<function on.<...d2dc60>, space=<function on.<locals>.space at 0x75ea80d2e2a0>, names=<function on.<locals>.<lambda> at 0x75ea80d2d8a0>).names
+_______________ test_two_checks_at_once_get_their_own_directory ________________
+tests/test_scratch.py:228: in test_two_checks_at_once_get_their_own_directory
+    (a, (x,)), (b, (y,)) = got
+        ^^^^
+E   ValueError: not enough values to unpack (expected 1, got 0)
+_________ test_work_handed_to_an_outside_service_still_has_its_scratch _________
+tests/test_scratch.py:253: in test_work_handed_to_an_outside_service_still_has_its_scratch
+    assert r["exit_code"] == 0
+E   assert None == 0
+___ test_every_directory_is_kept_with_its_reason[exit 3-30-check_not_passed] ___
+tests/test_scratch.py:273: in test_every_directory_is_kept_with_its_reason
+    assert (scratch_log(gate)[-1]["state"], scratch_log(gate)[-1]["reason"]) == ("kept", reason)
+            ^^^^^^^^^^^^^^^^^^^^^
+E   IndexError: list index out of range
+__ test_every_directory_is_kept_with_its_reason[sleep 30-1-check_not_passed] ___
+tests/test_scratch.py:273: in test_every_directory_is_kept_with_its_reason
+    assert (scratch_log(gate)[-1]["state"], scratch_log(gate)[-1]["reason"]) == ("kept", reason)
+            ^^^^^^^^^^^^^^^^^^^^^
+E   IndexError: list index out of range
+_ test_every_directory_is_kept_with_its_reason[true-30-outside_work_not_ruled_out] _
+tests/test_scratch.py:273: in test_every_directory_is_kept_with_its_reason
+    assert (scratch_log(gate)[-1]["state"], scratch_log(gate)[-1]["reason"]) == ("kept", reason)
+            ^^^^^^^^^^^^^^^^^^^^^
+E   IndexError: list index out of range
+_ test_every_directory_is_kept_with_its_reason[mv "$TMPDIR" "$TMPDIR/../c-00000000000b"; mkdir "$TMPDIR"-30-directory_replaced] _
+tests/test_scratch.py:273: in test_every_directory_is_kept_with_its_reason
+    assert (scratch_log(gate)[-1]["state"], scratch_log(gate)[-1]["reason"]) == ("kept", reason)
+            ^^^^^^^^^^^^^^^^^^^^^
+E   IndexError: list index out of range
+__________________ test_a_cancelled_check_keeps_the_directory __________________
+tests/test_scratch.py:282: in test_a_cancelled_check_keeps_the_directory
+    assert r["ended"] is True and r["exit_code"] is None
+E   assert (False is True)
+__________ test_a_command_that_cannot_start_keeps_its_empty_directory __________
+tests/test_scratch.py:296: in test_a_command_that_cannot_start_keeps_its_empty_directory
+    assert gate.ask(ASK) == {"ok": False, "error": hostexec.INTERNAL}
+E   AssertionError: assert {'ok': True, ...ds': 0.0, ...} == {'ok': False,...the gate log'}
+E
+E     Differing items:
+E     {'ok': True} != {'ok': False}
+E     Left contains 9 more items:
+E     {'ended': False,
+E      'exit_code': None,
+E      'head_after': None,...
+E
+E     ...Full output truncated, use '-vv' to show
+________________ test_the_gateway_checks_the_section_at_startup ________________
+src/agent_bridge/gateway.py:482: in _check_config
+    os.close(scratch.open_root(space["root"], (STATE, runs.RUNS_ROOT)))
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src/agent_bridge/scratch.py:126: in open_root
+    raise ValueError("a parent of root can be changed by another user")
+E   ValueError: a parent of root can be changed by another user
+
+During handling of the above exception, another exception occurred:
+tests/test_scratch.py:318: in test_the_gateway_checks_the_section_at_startup
+    gateway._check_config()
+src/agent_bridge/gateway.py:484: in _check_config
+    sys.exit(f"check_scratch: {e}")
+E   SystemExit: check_scratch: a parent of root can be changed by another user
+=========================== short test summary info ============================
+FAILED tests/test_admission.py::test_nothing_uses_this_module_yet - Assertion...
+FAILED tests/test_scratch.py::test_too_little_space_starts_nothing[patch0-inodes]
+FAILED tests/test_scratch.py::test_too_little_space_starts_nothing[patch1-bytes]
+FAILED tests/test_scratch.py::test_exactly_enough_space_starts - assert (None...
+FAILED tests/test_scratch.py::test_an_unsafe_root_or_config_is_refused_before_the_command[symlink root-(NotADirectoryError)]
+FAILED tests/test_scratch.py::test_an_unsafe_root_or_config_is_refused_before_the_command[symlink parent-(NotADirectoryError)]
+FAILED tests/test_scratch.py::test_an_unsafe_root_or_config_is_refused_before_the_command[missing-(FileNotFoundError)]
+FAILED tests/test_scratch.py::test_an_unsafe_root_or_config_is_refused_before_the_command[a file-(NotADirectoryError)]
+FAILED tests/test_scratch.py::test_an_unsafe_root_or_config_is_refused_before_the_command[readable by others-mode 0700]
+FAILED tests/test_scratch.py::test_an_unsafe_root_or_config_is_refused_before_the_command[holds a pytest tree-did not create]
+FAILED tests/test_scratch.py::test_an_unsafe_root_or_config_is_refused_before_the_command[holds a link named like ours-did not create]
+FAILED tests/test_scratch.py::test_an_unsafe_root_or_config_is_refused_before_the_command[tmpfs-disk filesystem]
+FAILED tests/test_scratch.py::test_an_unsafe_root_or_config_is_refused_before_the_command[btrfs-disk filesystem]
+FAILED tests/test_scratch.py::test_an_unsafe_root_or_config_is_refused_before_the_command[git checkout-git checkout]
+FAILED tests/test_scratch.py::test_an_unsafe_root_or_config_is_refused_before_the_command[no inode count-cannot be measured]
+FAILED tests/test_scratch.py::test_an_unsafe_root_or_config_is_refused_before_the_command[impossible figures-cannot be measured]
+FAILED tests/test_scratch.py::test_an_unsafe_root_or_config_is_refused_before_the_command[read only-cannot be measured]
+FAILED tests/test_scratch.py::test_only_the_three_temp_variables_change[branch]
+FAILED tests/test_scratch.py::test_only_the_three_temp_variables_change[pr]
+FAILED tests/test_scratch.py::test_the_pinned_policy_outlives_a_config_change
+FAILED tests/test_scratch.py::test_two_checks_at_once_get_their_own_directory
+FAILED tests/test_scratch.py::test_work_handed_to_an_outside_service_still_has_its_scratch
+FAILED tests/test_scratch.py::test_every_directory_is_kept_with_its_reason[exit 3-30-check_not_passed]
+FAILED tests/test_scratch.py::test_every_directory_is_kept_with_its_reason[sleep 30-1-check_not_passed]
+FAILED tests/test_scratch.py::test_every_directory_is_kept_with_its_reason[true-30-outside_work_not_ruled_out]
+FAILED tests/test_scratch.py::test_every_directory_is_kept_with_its_reason[mv "$TMPDIR" "$TMPDIR/../c-00000000000b"; mkdir "$TMPDIR"-30-directory_replaced]
+FAILED tests/test_scratch.py::test_a_cancelled_check_keeps_the_directory - as...
+FAILED tests/test_scratch.py::test_a_command_that_cannot_start_keeps_its_empty_directory
+FAILED tests/test_scratch.py::test_the_gateway_checks_the_section_at_startup
+29 failed, 215 passed in 12.93s
+exit=1 seconds=13.7
+=== gateway B: nối tiếp, chuỗi, ghim, song song | HEAD aaeeb2a | dirty 0
+$ timeout -k 5 55 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-2a/r.L65fyg/b --tb=short tests/test_gateway.py -k (test_x_ or continuation or chain or scratch or two_ or claimed or box_run or start_merge or same_keys or fetches_eight or untrusted or host_config or ceiling_stops) and not test_host_continuation
+.................................................................        [100%]
+65 passed, 565 deselected in 14.09s
+exit=0 seconds=14.9
+=== kịch bản hộp + khôi phục lượt hỏi | HEAD aaeeb2a | dirty 0
+$ timeout -k 5 55 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-2a/r.cuCktH/b --tb=short tests/test_review_loop.py tests/test_advice_recovery.py -k inputs or nonce or test_host_ or recover or resume or advice
+........................................................................ [ 38%]
+........................................................................ [ 77%]
+..........................................                               [100%]
+186 passed, 266 deselected in 49.40s
+exit=0 seconds=50.2
+=== scratch nửa 1 và nửa 2, chạy song song, thư mục mktemp riêng (0700) | mã aaeeb2a
+$ python -B -m pytest -q -p no:cacheprovider --basetemp=$D/b --tb=short tests/test_scratch.py -k "unsafe_root or three_temp or outlives or two_checks"
+..............................                                           [100%]
+30 passed, 47 deselected in 4.24s
+exit=0 seconds=4.9
+$ … tests/test_scratch.py -k "not (unsafe_root or three_temp or outlives or two_checks)"
+...............................................                          [100%]
+47 passed, 30 deselected in 6.17s
+exit=0 seconds=6.8

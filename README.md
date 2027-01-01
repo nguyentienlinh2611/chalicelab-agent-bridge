@@ -490,6 +490,14 @@ check needs: when it runs short, checks end with `resource_wait` instead of fill
    check is still working. After a reboot only containers and units that start by themselves are left to look at.
 2. Delete the directories by name, for example `rm -rf --one-file-system /var/tmp/ab-check/c-0123456789ab`. Keep the root.
 
+**Optional, off by default: pin the GitHub repository id.** A repository name can be renamed or taken over by another
+repository; its numeric id cannot. With `"repo_identity": true` at the top level of `gateway.json` (restart the gateway), each
+host plan shows the id and current name of every repository, read with your `gh` login (GET only), and the gateway reads them
+again just before it uses your approval. Another id, a rename, a changed origin or a new commit on main voids the approval and
+you get a new plan; if GitHub cannot be read, nothing starts and the approval stays valid for a retry within its 30 minutes. On
+a busy repository expect to approve again when main moves. You do not reinstall the workflow, and approvals already given keep
+working while the key is off. Runs are still one at a time. Details: `docs/architecture.md`, AB-PAR-2A.
+
 Then restart the sandbox (it pins the new workspace's `.codex`/`.agents` and mounts the gate's directory), run
 `sh deploy/setup.sh` (installs `claude_host_executor` and its five effort variants), install the workflow script again
 (`PUT /workflows/review_loop`, see `README.vi.md`), and restart the tunnel; refresh the ChatGPT connection because the
@@ -917,6 +925,7 @@ Installing the workflow script, running a workflow without ChatGPT, keeping the 
 | `src/agent_bridge/telegram.py` | Sends a waiting plan to your Telegram bot with the Approve and Deny buttons; the one-time `telegram-enroll` |
 | `src/agent_bridge/approver.py` | Receives the button presses (long polling, enrolled account only): approves or denies through the same function as the terminal command, handles the Merge buttons, and watches the pull requests of level `merge` |
 | `src/agent_bridge/merge.py` | The Merge button: the rules, reading a pull request, the only two GitHub writes, and the record of each button |
+| `src/agent_bridge/identity.py` | Optional GitHub repository id pinned into each host plan (`repo_identity`) |
 | `src/agent_bridge/scratch.py` | Optional private disk scratch and free-space check before each host check command (`check_scratch`) |
 | `src/agent_bridge/admission.py` | The reservation ledger and queue for running several workflows at once. Not connected yet: the gateway still runs one workflow at a time |
 | `src/agent_bridge/hostexec.py` | The exec gate for host workspaces: four fixed jobs (`claude`, `snapshot`, `check`, `finish`) behind a `systemd --user` socket |
