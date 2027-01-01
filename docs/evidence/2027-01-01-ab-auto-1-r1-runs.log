@@ -1,0 +1,29 @@
+=== turn 1 | HEAD 4e228a1 | dirty files: 1
+$ PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=var/ab-auto-1-r1/t1 --tb=short tests/test_policy.py
+........................................................................ [ 60%]
+..............................................F                          [100%]
+=================================== FAILURES ===================================
+____ test_a_past_host_row_that_lost_its_mode_is_never_skipped_as_a_box_run _____
+tests/test_policy.py:556: in test_a_past_host_row_that_lost_its_mode_is_never_skipped_as_a_box_run
+    assert preview(modeless) == ["usage_unknown"]                       # lỗi cũ: within_grant
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   AssertionError: assert ['within_grant'] == ['usage_unknown']
+E
+E     At index 0 diff: 'within_grant' != 'usage_unknown'
+E     Use -v to get more diff
+=========================== short test summary info ============================
+FAILED tests/test_policy.py::test_a_past_host_row_that_lost_its_mode_is_never_skipped_as_a_box_run
+1 failed, 118 passed in 4.23s
+exit=1 seconds=4.894552467
+=== turn 2 | HEAD 4e228a1 | dirty files: 3
+$ PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=var/ab-auto-1-r1/t2 --tb=short tests/test_policy.py
+........................................................................ [ 60%]
+...............................................                          [100%]
+119 passed in 4.96s
+exit=0 seconds=5.619143450
+=== turn 3 | HEAD f669ab7 | dirty files: 0
+$ PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 $HOME/Documents/chalicelab-agent-bridge/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=var/ab-auto-1-r1/t3 --tb=short tests/test_policy.py
+........................................................................ [ 60%]
+...............................................                          [100%]
+119 passed in 5.17s
+exit=0 seconds=5.843017917
