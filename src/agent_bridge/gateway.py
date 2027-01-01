@@ -46,7 +46,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from agent_bridge import (advisory, cao, finalize, ledger, merge, options, parallel, policy, registry, rundir, runs,
-                          telegram)
+                          scratch, telegram)
 from agent_bridge.redact import redact
 
 STATE = cao.STATE
@@ -56,6 +56,7 @@ RESULTS = STATE / "home" / "results"  # review_loop.py tự lưu kết quả c�
 #  "run_options": {"executor": {"models": [...], "efforts": [...]}, "reviewer": {"models": [...], "efforts": [...]}}}
 # Thiếu run_options thì ChatGPT không chọn được model hay mức suy luận; thiếu step_timeout_max thì nó chỉ rút ngắn
 # được hạn bước. Trước khi thêm một giá trị vào run_options: python3 deploy/check_options.py
+# Khoá gốc "check_scratch" (tuỳ chọn, thiếu là tắt): thư mục tạm riêng cho mỗi lệnh kiểm, xem scratch.py và README.
 CONFIG = STATE / "gateway.json"
 AUDIT = STATE / "gateway" / "audit.log"
 PENDING = STATE / "gateway" / "pending"  # tệp chờ duyệt (agent_bridge.runs): giữ nonce và mã kế hoạch của CAO
@@ -462,6 +463,12 @@ def _check_config() -> None:
         registry.profiles(_raw_config().get("register_profiles"))
     except ValueError as e:
         sys.exit(f"register_profiles: {e}")
+    try:        # như lúc kiểm: sai ở đây thì mọi lệnh kiểm sẽ bị từ chối, sau khi run đã làm xong
+        space = scratch.policy(_raw_config())
+        if space:
+            os.close(scratch.open_root(space["root"], (STATE, runs.RUNS_ROOT)))
+    except (OSError, ValueError, RuntimeError) as e:
+        sys.exit(f"check_scratch: {e}")
     # chỉ mục của Linh: một mục đăng ký hỏng về sau chỉ làm chính nó `unavailable`, không làm gateway thôi khởi động
     cfgs, hosts = _operator_config(), 0
     for name, cfg in cfgs.items():
@@ -475,6 +482,9 @@ def _check_config() -> None:
                 h = _host_config(name, cfg)
             except ValueError as e:
                 sys.exit(f"workspace {name!r}: {e}")
+            for rname, r in h["repos"].items() if space else ():
+                if why := scratch.own_temp(r["check_cmd"]):
+                    sys.exit(f"workspace {name!r}: repo {rname}: {why}; check_scratch refuses it")
             checks = [r["check_timeout"] for r in h["repos"].values() if r["check_cmd"]]
             worst = options.worst_case_host(h["default_rounds"], t, checks, advice=h.get("advice", False))
             if worst > options.RUN_CEILING_SECONDS:

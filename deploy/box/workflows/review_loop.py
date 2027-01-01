@@ -122,6 +122,7 @@ ADVICE_REFUSED = "the advice turn was refused"  # = đầu câu từ chối củ
 KEPT_RUNNING = "executor still running"     # = finalize.KEPT_RUNNING: khoá chuỗi chưa nhả, đầu nhánh có thể còn đổi
 GATE_REPLY_MAX = 8 << 20    # byte tối đa của dòng trả lời
 CHECK_KEYS = ("exit_code", "output", "seconds", "timed_out", "ended", "head_before", "head_after")  # = hostexec.check
+CHECK_REFUSED = ("resource_wait", "scratch_refused")        # = mã của scratch.Refusal: cổng không chạy lệnh
 CHECK_OK = ("passed", "not_configured", "not_applicable")   # trạng thái không chặn duyệt (xem `check_state`)
 REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")          # mã run, tên repo: như runs._REF, rundir._NAME
 BRANCH = re.compile(r"agent/([A-Za-z0-9][A-Za-z0-9._-]{0,79})")  # như rundir._BRANCH
@@ -479,10 +480,13 @@ def role(base: tuple[str, str], model: str, effort: str) -> tuple[tuple[str, str
 def check_state(r: dict, reviewed: str | None) -> tuple[str, bool]:
     """(trạng thái, có phải chỉ hỏng vì đầu nhánh khác commit đã soát không) của một lần chạy lệnh kiểm. Đóng chặt:
     `passed` cần đủ mọi trường đúng kiểu, `exit_code` đúng là số nguyên 0 (không phải False), không quá hạn, không bị
-    dừng giữa chừng, và đầu nhánh trước lẫn sau lệnh đúng là `reviewed`. Thiếu hay sai dạng là `unknown`.
+    dừng giữa chừng, và đầu nhánh trước lẫn sau lệnh đúng là `reviewed`. Thiếu hay sai dạng là `unknown`. Có `refused`
+    (cổng không chạy lệnh, AB-PAR-0) thì không bao giờ là `passed`, dù các trường khác nói gì.
 
     Các trạng thái khác do người gọi đặt: `pending` (chưa chạy), `not_configured` (không có lệnh), `not_applicable` (không
     có commit mới, hoặc run dừng sớm)."""
+    if r.get("refused") is not None:
+        return (r["refused"] if r["refused"] in CHECK_REFUSED else "unknown"), False
     seconds, heads = r.get("seconds"), (r.get("head_before"), r.get("head_after"))
     if (type(r.get("timed_out")) is not bool or type(r.get("ended")) is not bool or not isinstance(r.get("output"), str)
             or not (type(seconds) in (int, float) and seconds >= 0)):
@@ -1126,7 +1130,8 @@ def host_main(i: dict) -> None:
                     checked[n] = dict.fromkeys(CHECK_KEYS)
                     try:
                         r = gate("check", limit + CHECK_EXTRA, repo=n)
-                        checked[n] = {k: r.get(k) for k in CHECK_KEYS}
+                        checked[n] = {k: r.get(k) for k in CHECK_KEYS} | {
+                            k: r[k] for k in ("refused", "scratch") if k in r}      # chỉ có khi `check_scratch` được bật
                     except RuntimeError as e:   # cổng hỏng: không biết lệnh ra sao. Ghi lại thay vì mất cả kết quả run
                         checked[n]["error"] = normalise(str(e), 300)
                         keep = keep_for(None)   # như mọi lỗi giữa run: lượt nối tiếp giữ worktree

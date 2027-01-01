@@ -10,7 +10,8 @@ duyệt còn đang chạy (dòng sổ của gateway, `runs.book_running`):
 - `snapshot`: xuất đúng nội dung đã commit ở đầu nhánh run vào `review/` của workspace cho người soát chỉ đọc; tệp
   không thuộc git chỉ được liệt kê tên.
 - `check`: chạy lệnh kiểm đã duyệt, lấy từ sổ run (`host.checks`), không bao giờ từ hộp; trả kèm đầu nhánh ngay trước
-  và ngay sau lệnh, để kịch bản biết lệnh chạy đúng trên commit đã soát.
+  và ngay sau lệnh, để kịch bản biết lệnh chạy đúng trên commit đã soát. Khi `gateway.json` có `check_scratch`, mỗi lần
+  chạy có thư mục tạm riêng trên đĩa và chỉ bắt đầu khi còn đủ byte và inode (`scratch.py`, AB-PAR-0).
 - `finish`: gọi `finalize.finalize` (vẫn phục vụ sau khi dấu "đang chạy" quá hạn, Quyết định R12), rồi, khi đã trả lời
   hộp, gửi các tin Telegram của bảng chốt (`gateway._warn_github`: vi phạm, lần ghi GitHub).
 - `ask`, `advise` (AB-QA2A, `advisory.py`): chỉ cho run được duyệt với `advice`. `ask` ghi câu hỏi kỹ thuật của phiên
@@ -73,7 +74,7 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
-from agent_bridge import advisory, cao, finalize, gateway, options, rundir, runs
+from agent_bridge import advisory, cao, finalize, gateway, options, rundir, runs, scratch
 from agent_bridge.checkpoint import CheckpointError
 from agent_bridge.question_router import QuestionError
 
@@ -261,11 +262,14 @@ def _walk(root: Path, parts: tuple[str, ...]) -> int:
     return fd
 
 
-def _remove_tree(parent_fd: int, name: str, depth: int = 0) -> bool:
+def _remove_tree(parent_fd: int, name: str, depth: int = 0, dev: int | None = None) -> bool:
     """Xoá `name` dưới `parent_fd`: symlink và tệp bị unlink (không bao giờ đi theo), thư mục mở bằng O_NOFOLLOW. Cây
-    sâu quá `_RM_DEPTH` cấp hay lỗi thì để lại phần còn (trong PRIVATE, hộp không thấy) và trả False."""
+    sâu quá `_RM_DEPTH` cấp hay lỗi thì để lại phần còn (trong PRIVATE, hộp không thấy) và trả False. Có `dev` thì không
+    bước sang phân vùng khác (một chỗ gắn FUSE trong cây là dữ liệu của nơi khác)."""
     try:
         st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        if dev is not None and st.st_dev != dev:
+            return False
         if not stat.S_ISDIR(st.st_mode):
             os.unlink(name, dir_fd=parent_fd)
             return True
@@ -273,7 +277,9 @@ def _remove_tree(parent_fd: int, name: str, depth: int = 0) -> bool:
             return False
         fd = os.open(name, _DIR, dir_fd=parent_fd)
         try:
-            ok = all([_remove_tree(fd, child, depth + 1) for child in os.listdir(fd)])
+            if dev is not None and os.fstat(fd).st_dev != dev:
+                return False
+            ok = all([_remove_tree(fd, child, depth + 1, dev) for child in os.listdir(fd)])
         finally:
             os.close(fd)
         if ok:
@@ -570,13 +576,66 @@ def _checked_head(worktree: Path, branch: str) -> str | None:
     return shas[0] if len(shas) == 2 and shas[0] == shas[1] and rundir._HEX40.fullmatch(shas[0]) else None
 
 
-def check(entry: dict, repo: str, still: Callable[[], bool] = lambda: True) -> dict:
+def _new_scratch(entry: dict, cmd: str) -> scratch.Scratch | None:
+    """Thư mục tạm riêng của lần chạy này, None khi `check_scratch` không được bật, hay `scratch.Refusal`. Cấu hình không
+    đọc được là từ chối: không biết người vận hành có bật hay không. Dòng sổ ghi ngay khi tạo, để cổng chết giữa chừng
+    vẫn có dấu vết của thư mục bị bỏ lại."""
+    try:
+        p = scratch.policy(gateway._raw_config())
+    except (OSError, ValueError, RecursionError):
+        raise scratch.Refusal("scratch_refused", "gateway.json or its check_scratch section is not valid") from None
+    if p is None:
+        return None
+    s = scratch.allocate(p, cmd, (STATE, runs.RUNS_ROOT))
+    log_job("scratch", entry["run_id"], "", None, 0.0, scratch=s.name, state="allocated", free=s.before)
+    return s
+
+
+def _settle_scratch(s: scratch.Scratch, run_id: str, step: str, swept: bool) -> None:
+    """Xoá thư mục tạm của đúng lần chạy này, chỉ khi lệnh trả 0, nhóm của nó đã hết, cgroup của unit được chứng minh là
+    trống (`swept`) và tên vẫn là đúng thư mục đã tạo. Mọi trường hợp khác giữ lại, kèm lý do trong sổ. Chạy SAU khi nhả
+    khoá chuỗi: `finalize` chỉ chờ khoá đó một lúc. Xoá qua fd giữ từ lúc tạo, nên không chạm được thư mục nào khác."""
+    t0, why = time.monotonic(), None
+    try:
+        if not s.passed:
+            why = "check_not_passed"
+        elif not swept or not _group_gone(s.pid):
+            why = "processes_not_proven_gone"
+        elif not s.in_place():
+            why = "directory_replaced"
+        else:
+            dev = os.fstat(s.fd).st_dev
+            if all([_remove_tree(s.fd, name, 1, dev) for name in os.listdir(s.fd)]):
+                os.rmdir(s.name, dir_fd=s.root_fd)
+            else:
+                why = "removal_incomplete"
+    except OSError:
+        why = "removal_incomplete"
+    finally:
+        s.close()
+    log_job("scratch", run_id, step, None, round(time.monotonic() - t0, 3), scratch=s.name,
+            state="kept" if why else "removed", **({"reason": why} if why else {}))
+
+
+def _free(s: scratch.Scratch) -> dict | None:
+    try:
+        return scratch.free(s.fd)
+    except (OSError, ValueError):
+        return None
+
+
+def check(entry: dict, repo: str, still: Callable[[], bool] = lambda: True,
+          held: list[scratch.Scratch] | None = None) -> dict:
     """Chạy lệnh kiểm đã duyệt của `repo` (sổ run, `host.checks`, Quyết định R14) bằng `/bin/sh -c` trong worktree,
     nhóm tiến trình riêng, env `claude_env` theo mức giao của run (`deliver_level`). Quá hạn: SIGTERM cả nhóm, SIGKILL
     sau `KILL_GRACE`. Như `_relay`, mỗi `WATCH_EVERY` giây hỏi `still()` (run còn chạy, client còn nối); sai thì dừng
     nhóm như quá hạn và trả `ended: True`, để `finalize` (đang chờ khoá chuỗi) không chốt khi lệnh còn chạy. Xong (hay quá hạn) thì mọi tiến trình còn lại của nhóm cũng bị dừng như vậy; tiến trình tự tách
     nhóm chỉ được chờ thêm một giây để lấy đầu ra. Đầu ra qua `runs.plain` (giữ xuống dòng) trước khi về hộp.
-    `head_before`, `head_after`: `_checked_head` ngay trước và ngay sau lệnh, dưới cùng khoá chuỗi."""
+    `head_before`, `head_after`: `_checked_head` ngay trước và ngay sau lệnh, dưới cùng khoá chuỗi.
+
+    Khi `check_scratch` được bật, lệnh chạy với TMPDIR, TEMP, TMP là thư mục riêng, và trả lời có thêm `scratch` (chỗ cần,
+    chỗ trống trước và sau; hiệu hai số không phải đỉnh đã dùng). Không đủ chỗ hay không hợp lệ thì lệnh KHÔNG chạy: trả
+    lời có `refused` và `exit_code` null. Thư mục được đưa vào `held` cho người gọi dọn (`_settle_scratch`)."""
     host = entry["host"]
     if not isinstance(repo, str) or repo not in host["repos"]:
         raise Refused("unknown repository")
@@ -586,8 +645,19 @@ def check(entry: dict, repo: str, still: Callable[[], bool] = lambda: True) -> d
     worktree = Path(host["run_dir"]) / repo
     head_before = _checked_head(worktree, host["branch"])
     t0 = time.monotonic()
-    p = subprocess.Popen(["/bin/sh", "-c", cmd], cwd=worktree,
-                         env=claude_env(os.environ, None, deliver_level(entry)), stdin=subprocess.DEVNULL,
+    env = claude_env(os.environ, None, deliver_level(entry))
+    try:
+        own = _new_scratch(entry, cmd)
+    except scratch.Refusal as e:
+        return {"exit_code": None, "output": f"{e}; the check did not start", "seconds": round(time.monotonic() - t0, 3),
+                "timed_out": False, "ended": False, "head_before": head_before,
+                "head_after": _checked_head(worktree, host["branch"]), "refused": e.code, "scratch": e.figures}
+    if own is not None:
+        env.update(dict.fromkeys(scratch.ENV, own.path))
+        if held is not None:
+            held.append(own)
+        t0 = time.monotonic()                   # hạn của lệnh không trả cho phép đo
+    p = subprocess.Popen(["/bin/sh", "-c", cmd], cwd=worktree, env=env, stdin=subprocess.DEVNULL,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     fd = p.stdout.fileno()
     os.set_blocking(fd, False)
@@ -624,9 +694,13 @@ def check(entry: dict, repo: str, still: Callable[[], bool] = lambda: True) -> d
             _signal_group(p.pid, signal.SIGKILL)
             p.wait()
     output = runs.plain(tail.decode("utf-8", "replace"))[-OUTPUT_TAIL:]   # ESC, BEL, đảo chiều chữ hiện thành \\uXXXX
-    return {"exit_code": None if timed_out or ended else code, "output": output,
-            "seconds": round(time.monotonic() - t0, 3), "timed_out": timed_out, "ended": ended,
-            "head_before": head_before, "head_after": _checked_head(worktree, host["branch"])}
+    reply = {"exit_code": None if timed_out or ended else code, "output": output,
+             "seconds": round(time.monotonic() - t0, 3), "timed_out": timed_out, "ended": ended,
+             "head_before": head_before, "head_after": _checked_head(worktree, host["branch"])}
+    if own is not None:
+        own.pid, own.passed = p.pid, reply["exit_code"] == 0
+        reply["scratch"] = {"name": own.name, "need": own.need, "before": own.before, "after": _free(own)}
+    return reply
 
 
 # ---------------------------------------------------------------- finish, claude
@@ -1162,11 +1236,12 @@ def _send_error(conn: socket.socket, job: str, text: str) -> None:
 
 
 def _with_chain(entry: dict, job: str, now: Callable[[], float], work: Callable[[dict], dict], *, info: dict,
-                late: Callable[[int | None], None]) -> dict:
+                late: Callable[[int | None], None]) -> tuple[dict, bool]:
     """`work(dòng sổ đọc lại)` trong khoá chuỗi; không giành được trong `CLAIM_WAIT` thì từ chối. Như phiên người làm,
     khoá chỉ nhả khi cgroup của unit chỉ còn cổng (`_sweep_cgroup`): con tự tách phiên của lệnh kiểm sống qua killpg.
     `work` tự gửi câu trả lời, nên client không chờ việc quét. `snapshot` và `check` chỉ chạy khi mọi phiên trước đó của
-    run `advice` được chứng minh là đã dừng (`ask`, `advise`, `recover` tự kiểm phần của chúng)."""
+    run `advice` được chứng minh là đã dừng (`ask`, `advise`, `recover` tự kiểm phần của chúng). Trả (câu trả lời, cgroup
+    đã được chứng minh là trống hay chưa)."""
     with finalize.chain_lock(entry["chain"], CLAIM_WAIT) as got:
         if not got:
             raise Refused("an executor session of this run is still running")
@@ -1177,8 +1252,8 @@ def _with_chain(entry: dict, job: str, now: Callable[[], float], work: Callable[
                 _advice(lambda: advisory.pending(PRIVATE, entry))
             reply = work(entry)
         finally:
-            _sweep_cgroup(info, lambda: late(reply.get("exit_code", 0) if reply is not None else None))
-        return reply
+            swept = _sweep_cgroup(info, lambda: late(reply.get("exit_code", 0) if reply is not None else None))
+        return reply, swept
 
 
 def serve(conn: socket.socket, *, now: Callable[[], float] = time.time) -> int:
@@ -1230,11 +1305,20 @@ def serve(conn: socket.socket, *, now: Callable[[], float] = time.time) -> int:
                         return False
                     return not _closed(conn)
 
-                reply = _with_chain(entry, job, now, lambda e: answer(check(e, header.get("repo"), still)),
-                                    info=extra, late=log_once)
+                held: list[scratch.Scratch] = []
+                swept = False
+                try:
+                    reply, swept = _with_chain(entry, job, now,
+                                               lambda e: answer(check(e, header.get("repo"), still, held)),
+                                               info=extra, late=log_once)
+                finally:
+                    for s in held:
+                        _settle_scratch(s, run_id, step, swept)
                 exit_code = reply["exit_code"]
                 if reply["ended"]:
                     extra["ended"] = True
+                if "refused" in reply:
+                    extra["refused"] = reply["refused"]
             else:
                 keep, question = finish_args(header)
                 answer(finish(entry, keep, now(), question))
