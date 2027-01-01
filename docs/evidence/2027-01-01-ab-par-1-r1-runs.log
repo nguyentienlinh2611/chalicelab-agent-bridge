@@ -1,0 +1,138 @@
+=== đỏ: tests/test_checkpoint.py như ở f100823 (bản sao tạm của f100823)
+$ TMPDIR=/var/tmp/ab-par-1-r1.6dzXQw timeout -k 5 20 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-1-r1.6dzXQw/b --tb=short tests/test_checkpoint.py -k only_the_advice_turn
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_ test_the_module_uses_only_the_standard_library_and_only_the_advice_turn_uses_it _
+tests/test_checkpoint.py:311: in test_the_module_uses_only_the_standard_library_and_only_the_advice_turn_uses_it
+    assert sorted(p.name for p in users) == ["advisory.py", "hostexec.py", "question_router.py"]
+E   AssertionError: assert ['admission.p...on_router.py'] == ['advisory.py...on_router.py']
+E
+E     At index 0 diff: 'admission.py' != 'advisory.py'
+E     Left contains one more item: 'question_router.py'
+E     Use -v to get more diff
+=========================== short test summary info ============================
+FAILED tests/test_checkpoint.py::test_the_module_uses_only_the_standard_library_and_only_the_advice_turn_uses_it
+1 failed, 150 deselected in 0.11s
+exit=1 seconds=0.8
+=== đỏ: test mới với một lần MSG_PEEK như cũ (cùng bản sao tạm)
+$ TMPDIR=/var/tmp/ab-par-1-r1.6dzXQw timeout -k 5 10 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-1-r1.6dzXQw/b --tb=short tests/test_advisory.py -k fixture_peek
+F                                                                        [100%]
+=================================== FAILURES ===================================
+____________ test_the_fixture_peek_waits_for_the_whole_header_line _____________
+tests/test_advisory.py:91: in test_the_fixture_peek_waits_for_the_whole_header_line
+    assert json.loads(peek_header(b).split(b"\n")[0]) == {"job": "finish"}
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/home/<user>/.local/share/uv/python/cpython-3.11.15-linux-x86_64-gnu/lib/python3.11/json/__init__.py:346: in loads
+    return _default_decoder.decode(s)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+/home/<user>/.local/share/uv/python/cpython-3.11.15-linux-x86_64-gnu/lib/python3.11/json/decoder.py:337: in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/home/<user>/.local/share/uv/python/cpython-3.11.15-linux-x86_64-gnu/lib/python3.11/json/decoder.py:353: in raw_decode
+    obj, end = self.scan_once(s, idx)
+               ^^^^^^^^^^^^^^^^^^^^^^
+E   json.decoder.JSONDecodeError: Unterminated string starting at: line 1 column 9 (char 8)
+=========================== short test summary info ============================
+FAILED tests/test_advisory.py::test_the_fixture_peek_waits_for_the_whole_header_line
+1 failed, 83 deselected in 0.54s
+exit=1 seconds=1.2
+=== HEAD b05fd90 | dirty: 0
+=== hợp đồng checkpoint
+$ TMPDIR=/var/tmp/ab-par-1-r1.6dzXQw timeout -k 5 20 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-1-r1.6dzXQw/b --tb=short tests/test_checkpoint.py -k 'only_the_advice_turn or admission'
+..................                                                       [100%]
+18 passed, 150 deselected in 0.12s
+exit=0 seconds=0.8
+=== fixture và test marker
+$ TMPDIR=/var/tmp/ab-par-1-r1.6dzXQw timeout -k 5 30 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-1-r1.6dzXQw/b --tb=short tests/test_advisory.py -k 'fixture_peek or operators_markers'
+....                                                                     [100%]
+4 passed, 80 deselected in 1.94s
+exit=0 seconds=2.6
+=== admission
+$ TMPDIR=/var/tmp/ab-par-1-r1.6dzXQw timeout -k 5 50 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-1-r1.6dzXQw/b --tb=short tests/test_admission.py
+........................................................................ [ 92%]
+......                                                                   [100%]
+78 passed in 2.59s
+exit=0 seconds=3.2
+=== các test quét mã nguồn khác
+$ TMPDIR=/var/tmp/ab-par-1-r1.6dzXQw timeout -k 5 20 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-1-r1.6dzXQw/b --tb=short tests/test_question_router.py tests/test_merge.py -k 'only_the_standard_library or only_merge_module_writes or only_a_press'
+...                                                                      [100%]
+3 passed, 696 deselected in 1.29s
+exit=0 seconds=1.9
+
+=== LƯỢT ĐẦU, trên cây chưa commit (chạy TRƯỚC các lượt phía trên). Chép nguyên từ transcript của phiên đã chạy
+=== (dòng 114, 132, 147 của cd8993b1-8564-4b69-9aa6-94ca1d3e8067.jsonl), không chạy lại.
+=== 1. cây f100823 chưa sửa: hợp đồng đỏ
+$ s=$(date +%s.%N); TMPDIR=$T timeout -k 5 20 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=$T/b --tb=short tests/test_checkpoint.py -k only_the_advice_turn; echo exit=$? seconds=$(echo "$(date +%s.%N)-$s"|bc)
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_ test_the_module_uses_only_the_standard_library_and_only_the_advice_turn_uses_it _
+tests/test_checkpoint.py:311: in test_the_module_uses_only_the_standard_library_and_only_the_advice_turn_uses_it
+    assert sorted(p.name for p in users) == ["advisory.py", "hostexec.py", "question_router.py"]
+E   AssertionError: assert ['admission.p...on_router.py'] == ['advisory.py...on_router.py']
+E
+E     At index 0 diff: 'admission.py' != 'advisory.py'
+E     Left contains one more item: 'question_router.py'
+E     Use -v to get more diff
+=========================== short test summary info ============================
+FAILED tests/test_checkpoint.py::test_the_module_uses_only_the_standard_library_and_only_the_advice_turn_uses_it
+1 failed, 150 deselected in 0.11s
+exit=1 seconds=.774971697
+=== 2. đã sửa tests/test_checkpoint.py
+$ s=$(date +%s.%N); TMPDIR=$T timeout -k 5 20 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=$T/b --tb=short tests/test_checkpoint.py -k 'only_the_advice_turn or admission'; echo exit=$? seconds=$(echo "$(date +%s.%N)-$s"|bc)
+..................                                                       [100%]
+18 passed, 150 deselected in 0.11s
+exit=0 seconds=.751665712
+=== 3–7. thêm fixture; lượt 3 chạy khi peek_header còn một lần MSG_PEEK, lượt 4–7 sau khi sửa
+$ run() { s=$(date +%s.%N); TMPDIR=$T timeout -k 5 "$1" /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=$T/b --tb=short "${@:2}"; echo exit=$? seconds=$(echo "$(date +%s.%N)-$s"|bc); }
+$ run 10 tests/test_advisory.py -k fixture_peek
+F                                                                        [100%]
+=================================== FAILURES ===================================
+____________ test_the_fixture_peek_waits_for_the_whole_header_line _____________
+tests/test_advisory.py:91: in test_the_fixture_peek_waits_for_the_whole_header_line
+    assert json.loads(peek_header(b).split(b"\n")[0]) == {"job": "finish"}
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../../.local/share/uv/python/cpython-3.11.15-linux-x86_64-gnu/lib/python3.11/json/__init__.py:346: in loads
+    return _default_decoder.decode(s)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../../.local/share/uv/python/cpython-3.11.15-linux-x86_64-gnu/lib/python3.11/json/decoder.py:337: in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../../.local/share/uv/python/cpython-3.11.15-linux-x86_64-gnu/lib/python3.11/json/decoder.py:353: in raw_decode
+    obj, end = self.scan_once(s, idx)
+               ^^^^^^^^^^^^^^^^^^^^^^
+E   json.decoder.JSONDecodeError: Unterminated string starting at: line 1 column 9 (char 8)
+=========================== short test summary info ============================
+FAILED tests/test_advisory.py::test_the_fixture_peek_waits_for_the_whole_header_line
+1 failed, 83 deselected in 0.53s
+exit=1 seconds=1.172050333
+$ run 30 tests/test_advisory.py -k 'fixture_peek or operators_markers'
+....                                                                     [100%]
+4 passed, 80 deselected in 1.94s
+exit=0 seconds=2.599080831
+$ run 50 tests/test_admission.py
+........................................................................ [ 92%]
+......                                                                   [100%]
+78 passed in 2.55s
+exit=0 seconds=3.199737489
+$ run 20 tests/test_checkpoint.py -k 'only_the_advice_turn or admission'
+..................                                                       [100%]
+18 passed, 150 deselected in 0.12s
+exit=0 seconds=.762566414
+$ run 20 tests/test_question_router.py tests/test_merge.py -k 'only_the_standard_library or only_merge_module_writes or only_a_press'
+...                                                                      [100%]
+3 passed, 696 deselected in 1.27s
+exit=0 seconds=1.922427621
+=== chạy kiểm lại sau khi bổ sung log (mã như b05fd90; HEAD 1ed0ea1, chỉ docs chưa commit)
+$ TMPDIR=/var/tmp/ab-par-1-r1.8rebC0 timeout -k 5 20 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-1-r1.8rebC0/b --tb=short tests/test_checkpoint.py -k 'only_the_advice_turn or admission'
+..................                                                       [100%]
+18 passed, 150 deselected in 0.11s
+exit=0 seconds=.752881360
+$ TMPDIR=/var/tmp/ab-par-1-r1.8rebC0 timeout -k 5 30 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-1-r1.8rebC0/b --tb=short tests/test_advisory.py -k 'fixture_peek or operators_markers'
+....                                                                     [100%]
+4 passed, 80 deselected in 1.93s
+exit=0 seconds=2.587299709
+$ TMPDIR=/var/tmp/ab-par-1-r1.8rebC0 timeout -k 5 50 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=/var/tmp/ab-par-1-r1.8rebC0/b --tb=short tests/test_admission.py
+........................................................................ [ 92%]
+......                                                                   [100%]
+78 passed in 2.71s
+exit=0 seconds=3.368623171

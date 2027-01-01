@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -76,6 +77,29 @@ def host(gate, monkeypatch):                                     # noqa: F811
         monkeypatch=monkeypatch, questions=lambda: qr.load(chain, RUN).doc, steps=lambda: cp.load(chain, RUN).doc)
 
 
+def peek_header(conn: socket.socket) -> bytes:
+    """Nhìn mà không lấy dòng header. Một lần MSG_PEEK chỉ thấy phần đã tới, có thể là nửa dòng. Hết hạn thì trả
+    phần đang có: peek không bao giờ báo EOF khi dữ liệu còn nằm trong hàng."""
+    deadline = time.monotonic() + 5
+    while True:
+        head = conn.recv(65536, socket.MSG_PEEK)
+        if b"\n" in head or not head or time.monotonic() > deadline:
+            return head
+        time.sleep(0.001)
+
+
+def test_the_fixture_peek_waits_for_the_whole_header_line():
+    a, b = socket.socketpair()
+    with a, b:
+        a.sendall(b'{"job": "fin')
+        rest = threading.Timer(0.05, a.sendall, (b'ish"}\n',))
+        rest.start()
+        try:
+            assert json.loads(peek_header(b).split(b"\n")[0]) == {"job": "finish"}
+        finally:
+            rest.join()
+
+
 @pytest.fixture
 def flow(host, wf, monkeypatch):                                 # noqa: F811
     """Chạy cả run. `says`: {bước: câu trả lời}; `does`: {bước: lệnh sh của phiên đó, hay hàm chạy trong bước người soát}."""
@@ -86,7 +110,7 @@ def flow(host, wf, monkeypatch):                                 # noqa: F811
     headers, threads = [], []
 
     def serve(conn):
-        head = conn.recv(65536, socket.MSG_PEEK)
+        head = peek_header(conn)
         headers.append(json.loads(head.split(b"\n")[0]))
         hostexec.serve(conn, now=lambda: T0)
 
@@ -229,7 +253,8 @@ def test_an_owner_question_stops_the_run_and_no_agent_answers(flow, host):
     (f"POLICY_CONFLICT: Criterion 2 needs a push.\n\nTECH_QUESTION: {Q}", "escalated:policy_conflict")])
 def test_the_operators_markers_always_win(flow, host, text, status):
     r = flow({"implement-1": text}, {"implement-1": work("half")})
-    assert r.out["status"] == status and r.jobs == ["snapshot", "finish"] and r.ids[-1] == "implement-1"
+    seen = (r.out["status"], r.jobs, r.out.get("finish_error"))              # lần hỏng sau còn có bằng chứng
+    assert r.out["status"] == status and r.jobs == ["snapshot", "finish"] and r.ids[-1] == "implement-1", seen
     assert not (host.chain / RUN).exists() and r.out["advice"] is None
 
 

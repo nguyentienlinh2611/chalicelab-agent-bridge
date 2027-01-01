@@ -162,6 +162,7 @@ approver (ngoài hộp, cạnh gateway)
 | `src/agent_bridge/hostexec.py` | Cổng chạy lệnh của workspace `host`: bảy việc `claude`, `snapshot`, `check`, `finish`, `ask`, `advise`, `recover` | có kiểm thử; run thật ở mức `branch` từ 15/12 và một run mức `pr` ngày 19/12; run thật trên hai và tám repo từ 23/12 |
 | `src/agent_bridge/advisory.py` | Một lượt hỏi kỹ thuật của run `host` (AB-QA2A): biên nhận phiên đã dừng, thứ tự ghi hai sổ `question_router` và `checkpoint`; cổng gọi, trong khoá chuỗi | có kiểm thử với CAO, chương trình `claude` và cây cgroup giả; **chưa chạy trên CAO, Codex hay hộp thật** |
 | `src/agent_bridge/policy.py` | Xem trước chính sách phê duyệt (AB-AUTO-1): hàm thuần, chỉ trả lời, không duyệt hay chạy gì | có kiểm thử với CAO, origin và máy giả; chưa dùng trên gateway đang chạy |
+| `src/agent_bridge/admission.py` | Sổ giữ chỗ và hàng chờ nhận nhiều workflow (AB-PAR-1) | có kiểm thử với số đo và bằng chứng giả; **chưa module nào gọi**, gateway vẫn một run một lúc |
 | `src/agent_bridge/rundir.py` | Lớp git của thư mục run, làm trên từng repo của run: fetch `origin/main`, tạo và gỡ worktree, ghim trạng thái cho lượt nối tiếp, bảng đầu nhánh, xuất một commit cho người soát | có kiểm thử |
 | `src/agent_bridge/finalize.py` | Chốt một run `host` đúng một lần (`host.final` trong sổ run) và lệnh `clean` ở máy. Ghi theo từng repo: ref trên origin đổi, nhánh run trên origin, hai phép tìm vi phạm, `prs` (PR của nhánh run kèm CI của commit đầu) và `github_writes_seen` (GitHub chỉ lời gọi GET); `truncated` nêu danh sách bị cắt | có kiểm thử với GitHub giả; 23/12/2026 đã đọc câu trả lời thật cho PR và check run (`docs/evidence/2026-12-22-stage3-measurements.md`); run thật trên hai và tám repo từ 23/12 |
 | `src/agent_bridge/parallel.py` | Chạy cùng một việc cho mọi repo của run, cùng lúc, dưới một hạn chung; repo hỏng hay quá hạn không làm hỏng repo khác | có kiểm thử |
@@ -608,3 +609,105 @@ sự thật duy nhất: metadata của CAO (terminal còn hay mất, có báo "n
 
 Không bảo đảm: thư viện không xác thực người hay agent, không biết tiến trình đã dừng thật chưa, và tin vai, chấp thuận
 cùng bằng chứng do người gọi đưa. Câu trả lời đã có mà worktree đổi thì không đi tiếp được; phải mở chuỗi mới.
+
+## Sổ giữ chỗ và hàng chờ nhận nhiều workflow (`src/agent_bridge/admission.py`, AB-PAR-1)
+
+**Chưa nối vào đâu.** Không module nào gọi nó; gateway vẫn cho đúng một run một lúc. Module chỉ đọc và ghi sổ của nó: không
+gọi CAO, không đo máy, không duyệt và không tiêu lượt duyệt. Chạy song song chỉ được bật sau các bước PAR-2 ở cuối mục.
+
+### Hiện nay (đọc mã ở `273b7b6`)
+
+| Chỗ | Việc nó làm | Hệ quả cho chạy song song |
+| --- | --- | --- |
+| `gateway._busy_in_lock` (`gateway.py:1473`) | CAO liệt kê một run `running`, hay một dòng sổ `host` còn mở, thì từ chối. `_start_host` gọi ở dòng 2366, trong `_START` và `runs.lock(PENDING)` (2328). `_cooldown` (556) cũng tính chung mọi workspace | **giữ nguyên** |
+| Lượt duyệt | `approve_ref` (2465) đánh dấu tệp chờ; `_start_host` xoá tệp (2369) TRƯỚC khi nộp (2383). Hạn 30 phút (`runs.PENDING_TTL`) | một lượt duyệt mua tối đa một run; xếp hàng lâu thì phải duyệt lại |
+| Nộp không rõ kết quả | chỉ 403 và 409 là "không nhận" (2389); còn lại ghi `submit_unknown` (2398), và dòng đó thành đã chốt nên `book_running` không còn tính | cần trạng thái giữ chỗ `uncertain` |
+| Một repo ở hai workspace | `_ack_gate` (2095) so đường dẫn thật, nhưng chỉ với run đã chốt còn phải xem | hôm nay chỉ cổng một-run chặn hai run sống trên một repo |
+| Bản soát | `hostexec.snapshot` (`hostexec.py:442`) đổi chỗ vào một `review/` của workspace và dời mọi thứ khác đi | hai run cùng workspace ghi đè nhau |
+| Scratch PAR-0 | `scratch.allocate` (`scratch.py:158`) đo chỗ trống, không giữ; thư mục giữ lại vẫn chiếm đĩa | hai run có thể cùng qua một phép đo |
+| CAO v2.8.0 | 12 lượt chạy nền mỗi máy chủ (`docs/cao-integration.md`, mục 3) | giới hạn của backend, lấy từ bản chụp; không phải trần của Bridge |
+
+### Sổ
+
+`<root>/admission/admission.json`, mỗi máy một sổ, để và khoá như sổ checkpoint; thêm `checksum` của cả nội dung. `seq` tăng
+mỗi lần ghi, `fence` tăng mỗi lần một mục đổi chủ. Sổ mất, hỏng, bị sửa, lạ phiên bản hay tự mâu thuẫn (hai mục giữ cùng
+khoá, trạng thái thiếu bằng chứng) thì mọi lời gọi từ chối và tệp giữ nguyên. Chỉ `create` mở sổ, và nơi từng có sổ mà tệp
+mất thì nó trả `lost`: người vận hành phải biết chắc không run nào còn sống rồi mới dọn thư mục. Chương trình không bao giờ
+tự gọi `create`.
+
+| Từ | Lời gọi | Tới | Cần gì |
+| --- | --- | --- | --- |
+| | `enqueue` | `queued` | lượt duyệt đúng kế hoạch, còn hạn; ID repo đã biết. Kế hoạch đã có thì trả mục cũ, không ghi |
+| `queued` | `admit` | `reserved` | mọi khoá và mọi tài nguyên, trong một lần ghi |
+| `queued` | `cancel` | `settled` | không gì; chỉ mục đó |
+| `reserved` | `begin_submit` | `submitting` | token; lượt duyệt, ID repo và commit nền kiểm lại trên lần quan sát mới hơn lúc giữ chỗ. Một lần duy nhất |
+| `submitting` | `mark_uncertain`, `takeover` | `uncertain` | token, hay fence hiện tại (`takeover`) |
+| `submitting`, `uncertain` | `mark_started` | `started` | `accepted` cho đúng `run_id` |
+| `reserved` | `settle` | `settled` | `not_submitted` |
+| `submitting`, `uncertain` | `settle` | `settled` | `rejected`: câu từ chối của chính lời nộp đó; riêng `uncertain` nhận thêm `absent` |
+| `started` | `settle` | `settled` | `finished`: run đã kết thúc và `processes: "gone"` |
+
+`settle` là đường duy nhất nhả chỗ; không hạn giờ nào nhả. `takeover` đổi chủ mục đang giữ chỗ ở mọi trạng thái mà không
+nhả gì; token và bằng chứng của fence cũ hết tác dụng. Lượt duyệt hết hạn thì `renew` cho đúng kế hoạch đó; commit nền đổi
+thì là kế hoạch mới. Số mục cùng giữ chỗ không có trần viết cứng; `max_active` của `admit` là trần tuỳ chọn của người vận
+hành, mặc định không có.
+
+### Hợp đồng chuẩn hoá (người gọi phải đưa đúng)
+
+- **ID repo.** `upstream.repository_id` là `id` GitHub trả cho repo mà `origin` của bản clone đang dẫn tới, sau khi theo
+  chuyển hướng đổi tên; `canonical` là tên hiện nay trong cùng câu trả lời. ID không đổi khi repo đổi tên hay chuyển chủ.
+  `source`, `digest`, `verified_at` ghi câu trả lời đó tới từ đâu. Chưa biết ID thì `identity_unresolved`, không xếp hàng.
+  Không được suy ID từ tên. `origin` và `canonical` là `chủ/tên` chữ thường, không `.git`; chưa chuẩn hoá thì `invalid`.
+- **Khoá của một repo** là ID, `origin`, `canonical` và `path`; trùng một cái là đụng. Hai bản clone mang tên cũ và tên mới
+  đụng nhau qua ID dù không bên nào biết repo đã đổi tên. Hai ID khác nhau cho cùng một tên là mâu thuẫn, cũng đụng.
+- **Đường dẫn** là checkout thật, tuyệt đối, không qua symlink; trùng hay nằm trong nhau là đụng. Bind mount không dò được ở
+  đây, nhưng cùng repo thì vẫn đụng qua ID.
+- **Workspace** là một khoá riêng vì `review/` dùng chung.
+- **Nhu cầu** do người vận hành đặt cho từng loại việc, số nguyên dương: CPU (phần nghìn nhân), bộ nhớ, số tiến trình,
+  hạn mức provider; byte và inode cho từng **hệ tệp** (UUID, không phải điểm gắn: hai điểm gắn của một hệ tệp là một khoá),
+  cộng phần chừa. Nhiều thư mục trên một hệ tệp thì người gọi cộng lại. Phần chừa lấy số lớn nhất, không cộng dồn.
+- **Bản chụp** (`admit`): đọc `seq` của sổ TRƯỚC, đo sau. Số đo là phần còn trống lúc đó, hay ngân sách người vận hành đặt;
+  `other_active` là lượt chạy nền của backend KHÔNG thuộc sổ này. Không đo được thì để `null`, không đoán. Quá 30 giây, từ
+  tương lai, hay đo trước lần nhả gần nhất thì không nhận mục nào (`snapshot_stale`).
+- **Hạn mức provider** là số nguyên theo đơn vị người vận hành chọn, tính theo tài khoản. Không biết thì mục đứng chờ.
+
+Chỗ trống = số đo − toàn bộ nhu cầu của mọi mục đang giữ chỗ − phần chừa. Số đo đã gồm phần các run đó đang dùng, nên phép này
+nhận ít hơn mức máy chịu được chứ không nhiều hơn, với điều kiện nhu cầu khai không thấp hơn mức dùng thật.
+
+### Thứ tự và lý do chờ
+
+Vào trước xét trước. Việc không đụng khoá nào thì vượt được mục đang kẹt. Mục chờ khoá hay chờ chỗ giữ ưu tiên trên khoá của
+nó, nên việc nhiều repo không bị việc nhỏ chen mãi. Mục thiếu chỗ bị vượt tối đa `max_passes` lần (mặc định 8) bởi việc cùng
+cần thứ nó thiếu; sau đó chỗ được để dành. Mục mà chờ cũng không chạy được thì không giữ ưu tiên nào.
+
+| Lý do | Nghĩa | Giữ ưu tiên |
+| --- | --- | --- |
+| `locked`, `behind_older` | một run, hay một mục cũ hơn đang chờ, giữ khoá đó | có |
+| `short`, `kept_for_older` | chưa đủ chỗ; chỗ đang để dành cho mục cũ hơn | có |
+| `held_uncertain` | vướng khoá hay chỗ của một run không rõ kết quả: người vận hành phải tìm bằng chứng | không |
+| `exceeds_capacity` | lớn hơn cả máy, kể cả khi mọi run trong sổ xong | không |
+| `capacity_unknown`, `backend_unknown`, `provider_unknown`, `identity_unknown`, `base_unknown`, `snapshot_stale` | không biết | không |
+| `backend_unready`, `provider_unready`, `model_unavailable` | chưa sẵn sàng; không bao giờ tự đổi model hay mức suy luận | không |
+| `approval_expired`, `base_changed`, `identity_changed`, `path_changed` | phải duyệt lại, hay lập kế hoạch mới | không |
+
+Không bảo đảm: module không xác thực lượt duyệt, ID repo, số đo hay bằng chứng; chỉ kiểm hình dạng, độ mới và việc chúng khớp
+nhau. Ai ghi được thư mục trạng thái thì sửa được sổ. Khôi phục một bản sổ cũ không phát hiện được. Mục đã xong nằm lại để
+chặn gửi trùng, nên trần 16 MB chặn tổng lịch sử chứ không chặn số run cùng lúc.
+
+### PAR-2 nối vào thế nào, theo thứ tự
+
+1. **ID repo thật.** Lúc lập kế hoạch, gateway hỏi GitHub (`GET /repos/<chủ>/<tên>`, chỉ đọc, theo chuyển hướng) lấy `id` và
+   `full_name` cho từng repo, đưa vào thứ được duyệt; không hỏi được thì không xếp hàng. Trước khi nộp thì hỏi lại.
+2. **Bản soát riêng.** `hostexec.snapshot` ghi vào thư mục của từng run thay cho `review/` chung, và người soát chỉ đọc thư mục
+   đó. Trước khi xong, workspace vẫn là khoá độc quyền.
+3. **Tiến trình và sự kiện.** Mỗi run một cgroup riêng, và sự kiện kết thúc gắn `run_id`, làm nguồn cho
+   `processes: "gone"`. Việc lệnh kiểm giao cho docker hay `systemd-run` nằm ngoài cgroup đó (AB-PAR-0), nên phải chặn hay
+   theo dõi riêng; không chứng minh được thì run giữ chỗ.
+4. **Số đo thật.** Một bộ đo CPU, bộ nhớ, tiến trình, `fstatvfs` theo UUID, lượt chạy nền của CAO, hạn mức provider. Nhu cầu từng
+   loại việc đo trước rồi người vận hành đặt. Scratch giữ lại vẫn chiếm đĩa, nên vẫn hiện trong số đo sau khi nhả.
+5. **Nối với lượt duyệt hiện có.** Duyệt trên Telegram hay terminal như hôm nay → `enqueue` → `admit` → `begin_submit` →
+   `pending_drop` → nộp CAO → `mark_started`; 403, hay 409 của chính lần nộp đầu tiên, là `rejected`; mọi lỗi khác là
+   `mark_uncertain`. 409 của một lần nộp lại KHÔNG chứng minh run không chạy. `_busy_in_lock` và `_cooldown` chỉ được
+   thay ở bước này, sau một cờ của người vận hành, mặc định tắt.
+6. **Thử theo nấc, rồi mới bật.** Hai run rời nhau trên CAO thật; rồi cùng repo khác tên; rồi giết gateway quanh lúc nộp; rồi
+   thiếu inode. Mỗi nấc cần người vận hành cho phép. Trước đó cờ luôn tắt.

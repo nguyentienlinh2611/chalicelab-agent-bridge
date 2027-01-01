@@ -307,10 +307,51 @@ def test_the_module_uses_only_the_standard_library_and_only_the_advice_turn_uses
     deploy = src.parent.parent / "deploy"
     users = [p for p in [*src.glob("*.py"), *deploy.rglob("*.py")]
              if "agent_bridge.checkpoint" in p.read_text() or "import checkpoint" in p.read_text()]
-    # advisory.py là người gọi duy nhất của luồng thật (AB-QA2A); hostexec.py chỉ nhập lớp lỗi
-    assert sorted(p.name for p in users) == ["advisory.py", "hostexec.py", "question_router.py"]
+    # advisory.py là người gọi duy nhất của luồng thật (AB-QA2A); hostexec.py chỉ nhập lớp lỗi; admission.py
+    # (AB-PAR-1) chỉ mượn phép để tệp an toàn, băm và phép kiểm hình dạng: xem test ngay dưới
+    assert sorted(p.name for p in users) == ["admission.py", "advisory.py", "hostexec.py", "question_router.py"]
     assert [x for x in (src / "hostexec.py").read_text().splitlines() if "agent_bridge.checkpoint" in x] == [
         "from agent_bridge.checkpoint import CheckpointError"]
+
+
+# Những tên admission.py được dùng. Không có gì của vòng đời checkpoint (create, load, begin, complete, interrupt,
+# Owner, _save...): sổ giữ chỗ có tệp và khoá riêng, nó không bao giờ đọc, tiếp tục hay ghi một chuỗi checkpoint.
+# `_chain_dir` và `_replace` là phép mở-khoá thư mục và thay tệp nguyên tử dùng chung, nên còn cấm nêu tên tệp của sổ.
+ADMISSION_MAY_USE = {"CheckpointError", "digest", "_chain_dir", "_dump", "_exists", "_hash", "_HEX40", "_is_path",
+                     "_label", "_LOCK", "_maybe", "_name", "_open", "_plain", "_replace", "_shape", "_text"}
+
+
+def forbidden_checkpoint_use(source: str) -> list[str]:
+    """Chỗ vượt hợp đồng: chỉ một dạng import, `cp` chỉ đứng trước dấu chấm, chỉ các tên đã soát."""
+    tree, bad = ast.parse(source), []
+    dotted = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom) and "checkpoint" in f"{n.module}.{[a.name for a in n.names]}":
+            if (n.level, n.module, [(a.name, a.asname) for a in n.names]) != (0, "agent_bridge", [("checkpoint", "cp")]):
+                bad.append("import")
+        elif isinstance(n, ast.Import) and any(a.name.startswith("agent_bridge") for a in n.names):
+            bad.append("import")
+        elif isinstance(n, ast.Name) and n.id == "cp" and id(n) not in dotted:
+            bad.append("bare cp")
+        elif isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "cp":
+            if n.attr not in ADMISSION_MAY_USE:
+                bad.append(n.attr)
+        elif isinstance(n, ast.Constant) and n.value in ("ledger.json", "HANDOFF.md"):
+            bad.append(n.value)
+    return bad
+
+
+def test_admission_borrows_only_the_audited_checkpoint_helpers():
+    assert forbidden_checkpoint_use((Path(cp.__file__).parent / "admission.py").read_text()) == []
+
+
+@pytest.mark.parametrize("code", [
+    "cp.create(r, c)", "cp.load(r, c)", "cp.begin(r, c)", "cp.complete(r, c, o, h)", "cp.interrupt(r, c)",
+    "cp.Owner", "cp._save(fd, doc)", "cp._LEDGER", "getattr(cp, 'begin')(r, c)", "x = cp", "f(cp)",
+    "from agent_bridge.checkpoint import begin", "from agent_bridge import checkpoint", "import agent_bridge.checkpoint",
+    "from .checkpoint import begin", "cp._replace(fd, 'ledger.json', raw)"])
+def test_the_admission_guard_catches_lifecycle_and_ownership_use(code):
+    assert forbidden_checkpoint_use("from agent_bridge import checkpoint as cp\n" + code)
 
 
 # --- 2: begin / complete / takeover --------------------------------------------------------------------------------
