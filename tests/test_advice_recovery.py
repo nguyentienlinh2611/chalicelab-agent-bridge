@@ -574,6 +574,42 @@ def test_a_finished_recovery_is_not_run_again_when_only_its_claim_is_gone(b):
     assert b.job("snapshot", r2)["error"].endswith("(stale)")
 
 
+def test_no_writer_the_chain_already_had_is_opened_again_after_the_recovery(b, wf):  # noqa: F811
+    """AB-QA2B-R1: dấu bước mất mà biên nhận còn thì `propose`, `implement-1` và mọi người làm đã xong vẫn không mở lại."""
+    r1 = b.go(objective="O", criteria="C", max_rounds=3, **PICKS)
+    b.play(r1, does={"implement-1": work("half")}, die="advise")
+    b.chain, b.wt, b.dir = r1, runs.RUNS_ROOT / r1 / WS, hostexec.PRIVATE / f"{r1}.d"
+    r2 = b.go(continue_run=r1, **RESUME)
+    real, checked = wf.gate, []
+
+    def replay(done: list[str]) -> None:
+        for step in done:
+            (b.dir / f"step-{step}.claimed").unlink(missing_ok=True)
+        before = b.kept()
+        for step in done:
+            error = b.session(r2, step, work("again"))
+            assert error and error.endswith("(writer_claimed)" if step in ("implement-2", "implement-3") else "(wrong_step)")
+        assert b.kept() == before                                # không dấu mới, không phiên, worktree y nguyên
+        for name, code in (("settled-implement-1.json", "(not_settled)"), (f"{r1}/ledger.json", "(missing)")):
+            f = b.dir / name
+            f.rename(f.with_name("gone"))
+            assert b.session(r2, "implement-1", work("again")).endswith(code)
+            f.with_name("gone").rename(f)
+        assert b.kept() == before
+
+    def gate(job, *a, **kw):
+        if job == "snapshot":                                    # ngay sau mỗi người làm, run còn chạy
+            checked.append(job)
+            replay(["implement-1", "propose", *(f"implement-{n}" for n in range(2, 2 + len(checked)))])
+        return real(job, *a, **kw)
+    b.monkeypatch.setattr(wf, "gate", gate)
+    r = b.play(r2, {"review-2": "Broken.\nVERDICT: REQUEST_CHANGES"},
+               {"implement-2": work("rest"), "implement-3": work("fix")})
+    assert r.ids == ["implement-2", "review-2", "implement-3", "review-3"] and len(checked) == 2
+    assert r.out["status"] == "approved" and r.jobs[-2:] == ["check", "finish"]
+    assert sh(b.wt, "log", "-1", "--format=%s") == "fix"
+
+
 # --- mọi đường cũ ---------------------------------------------------------------------------------------------------
 
 def test_an_owner_question_still_needs_the_owners_answer(b):
