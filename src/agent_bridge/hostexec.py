@@ -262,14 +262,11 @@ def _walk(root: Path, parts: tuple[str, ...]) -> int:
     return fd
 
 
-def _remove_tree(parent_fd: int, name: str, depth: int = 0, dev: int | None = None) -> bool:
+def _remove_tree(parent_fd: int, name: str, depth: int = 0) -> bool:
     """Xoá `name` dưới `parent_fd`: symlink và tệp bị unlink (không bao giờ đi theo), thư mục mở bằng O_NOFOLLOW. Cây
-    sâu quá `_RM_DEPTH` cấp hay lỗi thì để lại phần còn (trong PRIVATE, hộp không thấy) và trả False. Có `dev` thì không
-    bước sang phân vùng khác (một chỗ gắn FUSE trong cây là dữ liệu của nơi khác)."""
+    sâu quá `_RM_DEPTH` cấp hay lỗi thì để lại phần còn (trong PRIVATE, hộp không thấy) và trả False."""
     try:
         st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-        if dev is not None and st.st_dev != dev:
-            return False
         if not stat.S_ISDIR(st.st_mode):
             os.unlink(name, dir_fd=parent_fd)
             return True
@@ -277,9 +274,7 @@ def _remove_tree(parent_fd: int, name: str, depth: int = 0, dev: int | None = No
             return False
         fd = os.open(name, _DIR, dir_fd=parent_fd)
         try:
-            if dev is not None and os.fstat(fd).st_dev != dev:
-                return False
-            ok = all([_remove_tree(fd, child, depth + 1, dev) for child in os.listdir(fd)])
+            ok = all([_remove_tree(fd, child, depth + 1) for child in os.listdir(fd)])
         finally:
             os.close(fd)
         if ok:
@@ -591,30 +586,19 @@ def _new_scratch(entry: dict, cmd: str) -> scratch.Scratch | None:
     return s
 
 
-def _settle_scratch(s: scratch.Scratch, run_id: str, step: str, swept: bool) -> None:
-    """Xoá thư mục tạm của đúng lần chạy này, chỉ khi lệnh trả 0, nhóm của nó đã hết, cgroup của unit được chứng minh là
-    trống (`swept`) và tên vẫn là đúng thư mục đã tạo. Mọi trường hợp khác giữ lại, kèm lý do trong sổ. Chạy SAU khi nhả
-    khoá chuỗi: `finalize` chỉ chờ khoá đó một lúc. Xoá qua fd giữ từ lúc tạo, nên không chạm được thư mục nào khác."""
-    t0, why = time.monotonic(), None
+def _keep_scratch(s: scratch.Scratch, run_id: str, step: str) -> None:
+    """Ghi sổ vì sao thư mục tạm của lần chạy này còn lại, rồi đóng fd. Cổng KHÔNG BAO GIỜ xoá nó, kể cả khi lệnh trả 0 và
+    cgroup của unit đã trống: lệnh kiểm gọi được docker và `systemd-run` (qua một script thì chữ của lệnh không lộ ra), và
+    việc đã giao ra đó chạy ngoài nhóm lẫn cgroup của cổng, nên không phép đo nào ở đây chứng minh được nó đã dừng. Người
+    vận hành xoá (README)."""
     try:
-        if not s.passed:
-            why = "check_not_passed"
-        elif not swept or not _group_gone(s.pid):
-            why = "processes_not_proven_gone"
-        elif not s.in_place():
-            why = "directory_replaced"
-        else:
-            dev = os.fstat(s.fd).st_dev
-            if all([_remove_tree(s.fd, name, 1, dev) for name in os.listdir(s.fd)]):
-                os.rmdir(s.name, dir_fd=s.root_fd)
-            else:
-                why = "removal_incomplete"
+        here = s.in_place()
     except OSError:
-        why = "removal_incomplete"
+        here = False
     finally:
         s.close()
-    log_job("scratch", run_id, step, None, round(time.monotonic() - t0, 3), scratch=s.name,
-            state="kept" if why else "removed", **({"reason": why} if why else {}))
+    why = "directory_replaced" if not here else "outside_work_not_ruled_out" if s.passed else "check_not_passed"
+    log_job("scratch", run_id, step, None, 0.0, scratch=s.name, state="kept", reason=why)
 
 
 def _free(s: scratch.Scratch) -> dict | None:
@@ -635,7 +619,7 @@ def check(entry: dict, repo: str, still: Callable[[], bool] = lambda: True,
 
     Khi `check_scratch` được bật, lệnh chạy với TMPDIR, TEMP, TMP là thư mục riêng, và trả lời có thêm `scratch` (chỗ cần,
     chỗ trống trước và sau; hiệu hai số không phải đỉnh đã dùng). Không đủ chỗ hay không hợp lệ thì lệnh KHÔNG chạy: trả
-    lời có `refused` và `exit_code` null. Thư mục được đưa vào `held` cho người gọi dọn (`_settle_scratch`)."""
+    lời có `refused` và `exit_code` null. Thư mục được đưa vào `held` cho người gọi ghi sổ (`_keep_scratch`)."""
     host = entry["host"]
     if not isinstance(repo, str) or repo not in host["repos"]:
         raise Refused("unknown repository")
@@ -698,7 +682,7 @@ def check(entry: dict, repo: str, still: Callable[[], bool] = lambda: True,
              "seconds": round(time.monotonic() - t0, 3), "timed_out": timed_out, "ended": ended,
              "head_before": head_before, "head_after": _checked_head(worktree, host["branch"])}
     if own is not None:
-        own.pid, own.passed = p.pid, reply["exit_code"] == 0
+        own.passed = reply["exit_code"] == 0
         reply["scratch"] = {"name": own.name, "need": own.need, "before": own.before, "after": _free(own)}
     return reply
 
@@ -1236,12 +1220,11 @@ def _send_error(conn: socket.socket, job: str, text: str) -> None:
 
 
 def _with_chain(entry: dict, job: str, now: Callable[[], float], work: Callable[[dict], dict], *, info: dict,
-                late: Callable[[int | None], None]) -> tuple[dict, bool]:
+                late: Callable[[int | None], None]) -> dict:
     """`work(dòng sổ đọc lại)` trong khoá chuỗi; không giành được trong `CLAIM_WAIT` thì từ chối. Như phiên người làm,
     khoá chỉ nhả khi cgroup của unit chỉ còn cổng (`_sweep_cgroup`): con tự tách phiên của lệnh kiểm sống qua killpg.
     `work` tự gửi câu trả lời, nên client không chờ việc quét. `snapshot` và `check` chỉ chạy khi mọi phiên trước đó của
-    run `advice` được chứng minh là đã dừng (`ask`, `advise`, `recover` tự kiểm phần của chúng). Trả (câu trả lời, cgroup
-    đã được chứng minh là trống hay chưa)."""
+    run `advice` được chứng minh là đã dừng (`ask`, `advise`, `recover` tự kiểm phần của chúng)."""
     with finalize.chain_lock(entry["chain"], CLAIM_WAIT) as got:
         if not got:
             raise Refused("an executor session of this run is still running")
@@ -1252,8 +1235,8 @@ def _with_chain(entry: dict, job: str, now: Callable[[], float], work: Callable[
                 _advice(lambda: advisory.pending(PRIVATE, entry))
             reply = work(entry)
         finally:
-            swept = _sweep_cgroup(info, lambda: late(reply.get("exit_code", 0) if reply is not None else None))
-        return reply, swept
+            _sweep_cgroup(info, lambda: late(reply.get("exit_code", 0) if reply is not None else None))
+        return reply
 
 
 def serve(conn: socket.socket, *, now: Callable[[], float] = time.time) -> int:
@@ -1306,14 +1289,13 @@ def serve(conn: socket.socket, *, now: Callable[[], float] = time.time) -> int:
                     return not _closed(conn)
 
                 held: list[scratch.Scratch] = []
-                swept = False
                 try:
-                    reply, swept = _with_chain(entry, job, now,
-                                               lambda e: answer(check(e, header.get("repo"), still, held)),
-                                               info=extra, late=log_once)
+                    reply = _with_chain(entry, job, now,
+                                        lambda e: answer(check(e, header.get("repo"), still, held)),
+                                        info=extra, late=log_once)
                 finally:
                     for s in held:
-                        _settle_scratch(s, run_id, step, swept)
+                        _keep_scratch(s, run_id, step)
                 exit_code = reply["exit_code"]
                 if reply["ended"]:
                     extra["ended"] = True

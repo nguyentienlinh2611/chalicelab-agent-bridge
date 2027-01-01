@@ -473,11 +473,19 @@ the checks or the steps.
    mistake shows here and not at the end of a run.
 
 A refused check did not run and the run ends `escalated:check_failed`, with `check_state` `resource_wait` (free some space
-or lower the numbers, then continue the run) or `scratch_refused` (fix the configuration or the command). A scratch
-directory is removed only after exit code 0 and proof that every process of the check is gone. Every other one stays, and
-`STATE/run/hostexec.log` has a `"job":"scratch"` line with its name and the reason. Look at it, make sure no check is
-running, then delete that one `c-…` directory yourself: kept directories use up the space the next check needs. To turn the
+or lower the numbers, then continue the run) or `scratch_refused` (fix the configuration or the command). To turn the
 feature off, remove the key. Details: `docs/architecture.md`, AB-PAR-0.
+
+**You delete the scratch directories; the bridge never does**, not even after a passed check. A check can hand work to
+Docker or `systemd-run`, which runs outside everything the gate can see, so the gate cannot prove that nothing uses the
+directory any more. Each check leaves one `c-…` directory, and `STATE/run/hostexec.log` has a `"job":"scratch"` line with its
+name and `kept` plus the reason (`outside_work_not_ruled_out` after exit code 0, `check_not_passed`, `directory_replaced`);
+an `allocated` line without a `kept` line means the gate died during the check. Kept directories use up the space the next
+check needs: when it runs short, checks end with `resource_wait` instead of filling the disk. To clean up:
+
+1. Make sure no run is active, and that no container (`docker ps`) or user unit (`systemctl --user list-units`) started by a
+   check is still working. After a reboot only containers and units that start by themselves are left to look at.
+2. Delete the directories by name, for example `rm -rf --one-file-system /var/tmp/ab-check/c-0123456789ab`. Keep the root.
 
 Then restart the sandbox (it pins the new workspace's `.codex`/`.agents` and mounts the gate's directory), run
 `sh deploy/setup.sh` (installs `claude_host_executor` and its five effort variants), install the workflow script again

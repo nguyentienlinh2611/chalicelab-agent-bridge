@@ -6,7 +6,8 @@ làm cạn inode trong khi byte còn nhiều. Khi bật, mỗi lần chạy có 
 
 Đóng chặt: cấu hình, root, số đo hay lệnh không hợp thì `Refusal`, lệnh không chạy. Không gì ở đây đến từ hộp, kế hoạch
 hay sổ run. Đây không phải chỗ giữ chỗ: hai lần chạy cùng lúc có thể cùng qua phép đo trên cùng phần trống
-(`docs/architecture.md`, AB-PAR-0). Module này không xoá gì; cổng xoá (`hostexec._settle_scratch`)."""
+(`docs/architecture.md`, AB-PAR-0). Cầu nối không bao giờ xoá thư mục đã tạo:
+xem `hostexec._keep_scratch`."""
 from __future__ import annotations
 
 import errno
@@ -55,7 +56,6 @@ class Scratch:
     fd: int                                 # thư mục riêng, mở suốt: danh tính của nó
     need: dict
     before: dict
-    pid: int | None = None                  # trưởng nhóm của lệnh
     passed: bool = False
 
     def close(self) -> None:

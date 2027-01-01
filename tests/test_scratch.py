@@ -191,10 +191,9 @@ def test_two_checks_at_once_get_their_own_directory(gate, on):
     [t.start() for t in threads], [t.join(30) for t in threads]
     (a, (x,)), (b, (y,)) = got
     assert a["exit_code"] == b["exit_code"] == 0 and sorted([x.name, y.name]) == on.names() and x.name != y.name
-    hostexec._settle_scratch(x, RUN, "", True)                                       # dọn của mình, không chạm của bên kia
-    assert on.names() == [y.name] and (on.root / y.name / "f").read_text() == "mine\n"
-    hostexec._settle_scratch(y, RUN, "", False)
-    assert on.names() == [y.name]
+    for s in (x, y):
+        hostexec._keep_scratch(s, RUN, "")
+    assert [(on.root / n / "f").read_text() for n in on.names()] == ["mine\n"] * 2
 
 
 def swept_unit(gate, monkeypatch) -> None:
@@ -202,52 +201,51 @@ def swept_unit(gate, monkeypatch) -> None:
     _list(cg / "cgroup.procs", os.getpid())
 
 
-def test_a_passed_and_settled_check_removes_only_its_own_directory(gate, on, monkeypatch):
+def test_work_handed_to_an_outside_service_still_has_its_scratch(gate, on, monkeypatch):
+    """Lệnh trả 0, nhóm và cgroup của cổng đều trống, nhưng việc đã giao cho một dịch vụ ngoài (như dockerd hay systemd;
+    ở đây là một tiến trình của test, nhận đường dẫn qua fifo) vẫn dùng scratch: cổng không thấy nó nên không được xoá."""
     swept_unit(gate, monkeypatch)
     other = on.root / "c-00000000000a"
     other.mkdir()
     (other / "f").write_text("x")
-    outside = gate.tmp / "outside"
-    outside.mkdir()
-    (outside / "f").write_text("x")
-    gate.book(checks={REPO: ['mkdir -p "$TMPDIR/a/b"; echo 1 > "$TMPDIR/a/b/c"; ln -s "$TMPDIR/../c-00000000000a" '
-                             '"$TMPDIR/l"; ln -s "$HOME/../outside" "$TMPDIR/m"', 30]})
-    r = gate.ask(ASK)
-    assert r["exit_code"] == 0 and on.names() == [other.name]
-    assert (other / "f").read_text() == (outside / "f").read_text() == "x"
+    os.mkfifo(gate.tmp / "q")
+    service = subprocess.Popen(["sh", "-c", 'read -r d < "$0"; read -r go; echo late > "$d/late"', str(gate.tmp / "q")],
+                               stdin=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        gate.book(checks={REPO: ['echo "$TMPDIR" > "$HOME/../q"', 5]})
+        r = gate.ask(ASK)
+        assert r["exit_code"] == 0
+        service.communicate("go\n", timeout=3)
+    finally:
+        service.kill()
+        service.wait()
+    mine = on.root / r["scratch"]["name"]
+    assert service.returncode == 0 and (mine / "late").read_text() == "late\n"
+    assert on.names() == sorted([other.name, mine.name]) and (other / "f").read_text() == "x"
     first, last = scratch_log(gate)
-    assert (first["state"], last["state"]) == ("allocated", "removed") and first["scratch"] == last["scratch"] == r["scratch"]["name"]
-    assert first["free"] == r["scratch"]["before"] and str(on.root) not in json.dumps([first, last])
+    assert (first["state"], last["state"], last["reason"]) == ("allocated", "kept", "outside_work_not_ruled_out")
+    assert first["scratch"] == last["scratch"] == mine.name and first["free"] == r["scratch"]["before"]
+    assert str(on.root) not in json.dumps([first, last])
 
 
-@pytest.mark.parametrize("cmd, limit, swept, reason", [
-    ("exit 3", 30, True, "check_not_passed"), ("sleep 30", 1, True, "check_not_passed"),
-    ("true", 30, False, "processes_not_proven_gone"),
-    ('mv "$TMPDIR" "$TMPDIR/../c-00000000000b"; mkdir "$TMPDIR"', 30, True, "directory_replaced")])
-def test_anything_less_keeps_the_directory(gate, on, monkeypatch, cmd, limit, swept, reason):
-    if swept:
-        swept_unit(gate, monkeypatch)
+@pytest.mark.parametrize("cmd, limit, reason", [
+    ("exit 3", 30, "check_not_passed"), ("sleep 30", 1, "check_not_passed"), ("true", 30, "outside_work_not_ruled_out"),
+    ('mv "$TMPDIR" "$TMPDIR/../c-00000000000b"; mkdir "$TMPDIR"', 30, "directory_replaced")])
+def test_every_directory_is_kept_with_its_reason(gate, on, cmd, limit, reason):
     gate.book(checks={REPO: [f'echo kept > "$TMPDIR/f"; {cmd}', limit]})
     r = gate.ask(ASK)
     assert (scratch_log(gate)[-1]["state"], scratch_log(gate)[-1]["reason"]) == ("kept", reason)
     assert r["scratch"]["name"] in on.names() and [p.read_text() for p in on.root.glob("*/f")] == ["kept\n"]
 
 
-def test_a_cancelled_check_and_a_live_group_keep_the_directory(gate, on, monkeypatch):
+def test_a_cancelled_check_keeps_the_directory(gate, on, monkeypatch):
     monkeypatch.setattr(hostexec, "WATCH_EVERY", 0.05)
-    monkeypatch.setattr(hostexec, "GROUP_WAIT", 0.1)
     gate.book(checks={REPO: ["sleep 30", 30]})
     held = []
     r = hostexec.check(runs.book_read(gateway.BOOK, RUN), REPO, lambda: False, held)
     assert r["ended"] is True and r["exit_code"] is None
-    hostexec._settle_scratch(held[0], RUN, "", True)
-    gate.book(checks={REPO: ["true", 30]})
-    held = []
-    hostexec.check(runs.book_read(gateway.BOOK, RUN), REPO, held=held)
-    held[0].pid = os.getpgrp()                                                       # một nhóm còn sống
-    hostexec._settle_scratch(held[0], RUN, "", True)
-    assert [x["reason"] for x in scratch_log(gate) if x["state"] == "kept"] == ["check_not_passed", "processes_not_proven_gone"]
-    assert len(on.names()) == 2
+    hostexec._keep_scratch(held[0], RUN, "")
+    assert scratch_log(gate)[-1]["reason"] == "check_not_passed" and on.names() == [held[0].name]
 
 
 def test_a_command_that_cannot_start_keeps_its_empty_directory(gate, on, monkeypatch):
@@ -261,18 +259,6 @@ def test_a_command_that_cannot_start_keeps_its_empty_directory(gate, on, monkeyp
     monkeypatch.setattr(hostexec.rundir, "_git", lambda *a, **k: None)
     assert gate.ask(ASK) == {"ok": False, "error": hostexec.INTERNAL}
     assert len(on.names()) == 1 and scratch_log(gate)[-1]["reason"] == "check_not_passed"
-
-
-def test_removal_never_crosses_into_another_filesystem(tmp_path):
-    (tmp_path / "m").mkdir()
-    (tmp_path / "m" / "f").write_text("x")
-    fd = os.open(tmp_path, os.O_RDONLY)
-    try:
-        dev = os.fstat(fd).st_dev
-        assert hostexec._remove_tree(fd, "m", 0, dev + 1) is False and (tmp_path / "m" / "f").exists()
-        assert hostexec._remove_tree(fd, "m", 0, dev) is True and not (tmp_path / "m").exists()
-    finally:
-        os.close(fd)
 
 
 @pytest.mark.parametrize("cmd", [

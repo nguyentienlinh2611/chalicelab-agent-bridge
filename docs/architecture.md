@@ -249,15 +249,18 @@ Từ chối thì lệnh không chạy: `exit_code` là `null`, `refused` là mã
 là `passed` dù trả lời kèm mã 0. Trả lời có `scratch`: tên, chỗ cần, chỗ trống trước và sau; không có đường dẫn root. Hiệu
 của hai số không phải đỉnh đã dùng: tệp tạo rồi xoá giữa chừng, hay việc khác trên phân vùng, không thấy được.
 
-**Dọn.** Chỉ xoá khi lệnh trả 0, nhóm tiến trình đã hết, `_sweep_cgroup` chứng minh cgroup của unit trống, và tên vẫn là
-đúng thư mục đã tạo. Xoá qua fd giữ từ lúc tạo, không theo symlink, không sang phân vùng khác, sau khi trả lời và nhả khoá
-chuỗi. Còn lại thì giữ, sổ của cổng (`STATE/run/hostexec.log`, `job: "scratch"`) ghi `kept` kèm lý do. Dòng `allocated`
-không có dòng kết đi kèm nghĩa là cổng chết giữa chừng. Tiến trình mà lệnh giao cho dịch vụ khác (docker, `systemd-run`)
-nằm ngoài cgroup của unit nên không được chứng minh là đã dừng.
+**Cổng không bao giờ xoá scratch**, kể cả sau khi lệnh trả 0 và `_sweep_cgroup` thấy cgroup của unit trống. Lệnh kiểm gọi
+được docker và `systemd-run` (môi trường của nó có `DBUS_SESSION_BUS_ADDRESS` và `XDG_RUNTIME_DIR`; docker qua socket); việc
+đã giao chạy ngoài nhóm tiến trình lẫn cgroup của cổng, còn dò tên lệnh thì sót khi một script gọi hộ. Không có phép đo nào
+chứng minh được nó đã dừng, nên mọi thư mục đều được giữ. Sổ của cổng (`STATE/run/hostexec.log`, `job: "scratch"`) ghi
+`allocated` lúc tạo, rồi `kept` kèm lý do: `outside_work_not_ruled_out` (lệnh trả 0), `check_not_passed`,
+`directory_replaced` (tên không còn là thư mục đã tạo). Dòng `allocated` không có dòng `kept` nghĩa là cổng chết giữa chừng.
+Người vận hành xoá theo tên (README). Giá phải trả: mỗi lần kiểm để lại một cây; không dọn thì phép đo ở bước 3 từ chối lần
+sau bằng `resource_wait`, chứ không làm đầy đĩa.
 
 **Chưa phải chỗ giữ chỗ (việc của PAR sau).** Hai lệnh kiểm có thể cùng qua phép đo trên cùng phần trống rồi cùng làm đầy.
 Nhận nhiều workflow cùng lúc thì phần nhận run phải giữ chỗ trước theo byte và inode đã đo của từng lệnh, trừ vào cùng một
-phân vùng, và trả lại khi scratch được xoá thật (thư mục bị giữ vẫn chiếm chỗ). Trần số workflow cố định không thay được:
+phân vùng, và trả lại khi scratch được xoá thật (thư mục được giữ vẫn chiếm chỗ). Trần số workflow cố định không thay được:
 một run bộ test đầy đủ tốn khoảng 140.000 inode, một run chỉ chạy lint gần như không tốn. Cũng phải cô lập những thứ AB-PAR-0
 chưa chạm tới: bản soát `review/` (một bản mỗi workspace, run sau ghi đè), `/tmp` của phiên người làm và người soát, và
 tiến trình của từng run.
