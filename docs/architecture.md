@@ -324,6 +324,9 @@ người soát cũ đã chết; nó chỉ đọc, và câu trả lời muộn c�
 **Đúng một lần.** Run khôi phục để dấu bước và biên nhận ở thư mục của **chuỗi**, nên `propose`, `implement-1..N` không mở
 lại được và `implement-(N+1)` có nhiều nhất một phiên trên cả chuỗi. Run khôi phục chết trước dấu đó thì khôi phục lại
 được, bằng kế hoạch và attempt mới; chết sau đó thì không.
+Khi hai sổ nói người nối tiếp đã xong (AB-QA2B-R1), run khôi phục chỉ mở `implement-k` với `k > N+1`, trong số vòng đã
+duyệt và chưa có biên nhận, kể cả khi dấu bước đã mất: `propose`, `implement-1..N` bị từ chối (`wrong_step`), bước đã có
+biên nhận bị từ chối (`writer_claimed`). Bước sau mất cả dấu lẫn biên nhận thì không còn gì để nhận ra; không thêm sổ mới.
 
 **Mất bằng chứng sau khi duyệt.** Run khôi phục có bản ghim, nên lượt hỏi chắc chắn đã có. Thư mục hai sổ mất, hay sổ không
 còn lượt hỏi đó, thì cổng từ chối mọi phiên, `snapshot` và `check` (`evidence_lost`) và không đặt dấu bước. Mất trước người

@@ -340,7 +340,8 @@ def pending(priv: Path, entry: dict, step: str = "") -> dict | None:
     làm (trước khi đặt dấu bước), `snapshot` và `check`, và ở `finish`. Từ chối khi một phiên trước chưa được chứng minh
     là đã dừng, hay bằng chứng chưa được xác nhận là bền. None: chuỗi không có lượt hỏi nào còn dở. Run có bản ghim khôi phục
     thì lượt hỏi chắc chắn đã có: không còn thấy nó là mất bằng chứng (`evidence_lost`), không phải là "chưa từng hỏi", và
-    None chỉ khi hai sổ nói đúng attempt `linked` đã duyệt đã làm xong (khi đó chính bước ấy cũng không mở lại).
+    None chỉ khi hai sổ nói đúng attempt `linked` đã duyệt đã làm xong; khi đó phiên `step` chỉ được là một bước
+    `implement-k` sau nó, trong số vòng đã duyệt, chưa có biên nhận.
     Có thì phiên `step` phải đúng là `implement-(N+1)` của cùng run và đã có câu trả lời; mọi phiên và mọi việc khác
     (`step` rỗng) bị từ chối."""
     _all_settled(priv, entry)
@@ -376,8 +377,13 @@ def pending(priv: Path, entry: dict, step: str = "") -> dict | None:
     if pin and not left:
         if not r["consumed"] or r["consumed"]["linked"] != pin["linked"]:
             raise AdviceError("stale")          # người làm đã xong không phải attempt được duyệt
-        if step in done:                        # không dựa vào dấu bước: nó có thể đã mất
-            raise AdviceError("writer_claimed")
+        if step:    # không dựa vào dấu bước: nó có thể đã mất. Chỉ người làm sau attempt nối tiếp, chưa có biên nhận
+            n, rounds = int(pin["step"][-1]), entry["inputs"].get("max_rounds")
+            later = [f"implement-{i}" for i in range(n + 1, rounds + 1)] if type(rounds) is int else []
+            if step not in later:               # `propose`, `implement-1..N`, hay ngoài số vòng đã duyệt
+                raise AdviceError("wrong_step")
+            if step in done or os.path.lexists(root / f"settled-{step}.json"):
+                raise AdviceError("writer_claimed")
     if enabled(entry):                  # run nối tiếp không có biên nhận của run đầu trong tay
         _bound(priv, entry, r, doc)
     return r if left else None

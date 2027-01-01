@@ -468,7 +468,7 @@ def test_a_completed_step_is_never_run_again_by_the_recovery(b):
         assert b.session(r2, step).endswith("(advice_open)")
     assert b.session(r2, "implement-2", work("rest")) is None
     for step in ("propose", "implement-1"):
-        assert b.session(r2, step, work("again")) == "this step already had an executor session"
+        assert b.session(r2, step, work("again")).endswith("(wrong_step)")     # hai sổ nói trước cả dấu bước
     assert b.session(r2, "implement-2", work("again")).endswith("(writer_claimed)")     # hai sổ nói trước cả dấu bước
     assert b.ran() == ran + 1 and sh(b.wt, "log", "-1", "--format=%s") == "rest"
 
@@ -593,7 +593,8 @@ def test_no_writer_the_chain_already_had_is_opened_again_after_the_recovery(b, w
         for name, code in (("settled-implement-1.json", "(not_settled)"), (f"{r1}/ledger.json", "(missing)")):
             f = b.dir / name
             f.rename(f.with_name("gone"))
-            assert b.session(r2, "implement-1", work("again")).endswith(code)
+            assert b.session(r2, "implement-1", work("again")).startswith("the advice turn was refused")
+            assert b.job("snapshot", r2)["error"].endswith(code)
             f.with_name("gone").rename(f)
         assert b.kept() == before
 
