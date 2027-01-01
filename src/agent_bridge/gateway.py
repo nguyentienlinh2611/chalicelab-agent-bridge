@@ -180,6 +180,8 @@ IDENTITY_CHANGED = ("the approved plan no longer matches: {why}. Nothing was sub
                     "start_workflow again to get a new plan to approve")
 IDENTITY_OTHER = ("a repository of this chain now belongs to a different GitHub repository than the one the chain was "
                   "verified on, so it cannot be continued; tell the user, and start a new run if that is intended")
+IDENTITY_MOVED = ("the repository identity of this chain changed while this call was running. Nothing was submitted and "
+                  "the approval is kept; call start_workflow again with the same arguments")
 IDENTITY_DAMAGED = ("the run book on the server has a damaged repository identity for the chain of run {run_id}, so it "
                     "cannot be continued; start a new run instead")
 CHANGED_NOTE = "the workspace changed since the earlier plan was shown; this is a new plan to approve"
@@ -1883,7 +1885,7 @@ def _continued_host(workspace: str, continue_run: str, h: dict, resume_advice: b
         raise Refused("the run directory of this chain is gone (cleaned up); start a new run")
     _within_level(workspace, i["deliver"], h)
     try:
-        pinned = identity.of_chain([e for e in entries if e["chain"] == entry["chain"] and e.get("mode") == "host"])
+        pinned = identity.of_chain([e for e in entries if e["chain"] == entry["chain"]])
     except ValueError:
         raise Refused(IDENTITY_DAMAGED.format(run_id=continue_run)) from None
     if by_bridge:       # sau mọi phép kiểm trên máy: chỉ run còn nối tiếp được mới tốn lời gọi GitHub
@@ -2460,6 +2462,13 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
             if ready:   # I1, N6: trong khoá, trước khi giành lượt duyệt; mọi thứ đọc ngoài khoá có thể đã cũ
                 _ack_gate(workspace, sources)
                 _busy_in_lock()
+                if cont:    # đọc lại sổ: lượt duyệt chưa ghim không được chen vào sau một run vừa ghim
+                    try:
+                        seen = identity.of_chain([e for e in runs.book_of(BOOK, workspace) if e["chain"] == cont["chain"]])
+                    except ValueError:
+                        raise Refused(IDENTITY_DAMAGED.format(run_id=continue_run)) from None
+                    if seen != cont["identity"]:
+                        raise Refused(IDENTITY_MOVED)
                 if pinning:
                     ctx["identity"] = _identity_gate(pend, sources, read,
                                                      None if cont or pre is None else pre["remote_main_before"])

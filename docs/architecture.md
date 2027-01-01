@@ -723,8 +723,9 @@ và `_cooldown` giữ nguyên.
 thêm trong input, `request`, `show` hay sổ run. Kiểu khác thì gateway không khởi động và kế hoạch `host` bị từ chối. Run `box`
 không liên quan.
 
-**Nguồn.** Tên lấy từ `origin` của checkout đã cấu hình (`rundir.origin_github`, không có khoá cấu hình nguy hiểm, đường dẫn
-thật không symlink), không bao giờ từ tham số hay agent. Workspace đăng ký chỉ được dùng đúng repo đã duyệt lúc đăng ký. Đọc
+**Nguồn.** Tên lấy từ `origin` của checkout đã cấu hình (`rundir.origin_target`: `git remote get-url --all` và `--push --all`
+phải cho đúng một địa chỉ fetch và đúng một địa chỉ push, cùng một repo GitHub, không thì không có kế hoạch; git không trả lời
+thì là chưa biết; không có khoá cấu hình nguy hiểm, đường dẫn thật không symlink), không bao giờ từ tham số hay agent. Workspace đăng ký chỉ được dùng đúng repo đã duyệt lúc đăng ký. Đọc
 bằng `finalize._gh_get` sẵn có: `gh api -X GET repos/<chủ>/<tên>`, 10 giây mỗi lời gọi, 25 giây cho mọi repo. `id` phải là số
 nguyên dương, không phải boolean. `full_name` khác `origin` thì hỏi lại bằng tên mới, phải ra đúng ID và tên đó. Hai repo của
 một kế hoạch trùng ID, trùng tên hay lồng thư mục thì từ chối.
@@ -746,9 +747,14 @@ và đọc lại đường dẫn cùng `origin` trên máy. Mọi dòng dưới 
 **Lượt nối tiếp.** Chuỗi đã ghim vẫn được kiểm khi khoá đã tắt; khác ID thì từ chối hẳn, cùng ID mà tên mới thì kế hoạch mới nêu
 tên cũ. Chuỗi mở trước khi bật: ghim từ run này và tin duyệt nói run đầu chưa được xác thực (`repo_identity_from_now`). Gốc là gốc
 của chuỗi, nên main đi tiếp không làm nó hết hiệu lực. Lượt hỏi kỹ thuật, mức giao và model giữ nguyên. Dòng sổ giữ
-`host.repo_identity` = `{repos, mark, verified_at}`; bản hỏng không bao giờ được đọc thành "chưa ghim".
+`host.repo_identity` = `{repos, mark, verified_at}` và, ngoài `host`, dấu `identity_pin` = `mark` (phần băm đã duyệt ở đuôi
+`nonce`). Hai bản phải cùng có và khớp; dòng không có cả hai chỉ hợp lệ trước run ghim đầu tiên của chuỗi. Thiếu, hỏng hay
+lệch thì chuỗi không nối tiếp được, kể cả khi khoá đã tắt. Dòng sổ được đọc lại trong khoá trước khi tiêu lượt duyệt.
 
-**Giới hạn.** Lượt đọc cũ tối đa 60 giây, nên một lần đổi tên trong khoảng đó không thấy được. `remote.origin.pushurl` không được
-xét. ID chứng minh "cùng repo", không chứng minh repo an toàn. 404, mất mạng và hết hạn mức đều là "không đọc được". Ai ghi được
+**Giới hạn.** Lượt đọc cũ tối đa 60 giây, nên một lần đổi tên trong khoảng đó không thấy được. Chỉ remote `origin` được xét:
+`remote.pushDefault` và `branch.*.pushRemote` có thể hướng một lệnh push không nêu remote đi nơi khác. Cấu hình được đọc trước
+khi chạy, không được giữ nguyên trong lúc run chạy. Nếu dòng ghim duy nhất của chuỗi mất cả hai bản, hay tệp của run ghim mới
+nhất bị xoá, thì không còn bằng chứng nào (dòng hỏng tới mức không đọc được thì chặn mọi run `host`). Dòng ghi bởi bản trước
+khi có dấu (có `repo_identity`, không có `identity_pin`) bị từ chối. ID chứng minh "cùng repo", không chứng minh repo an toàn. 404, mất mạng và hết hạn mức đều là "không đọc được". Ai ghi được
 thư mục trạng thái thì sửa được sổ. Kế hoạch có bản ghim không đủ điều kiện ở `policy-preview`. Trùng repo giữa hai workspace là
 việc của `admission`, chưa nối.

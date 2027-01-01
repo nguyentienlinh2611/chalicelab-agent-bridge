@@ -5,18 +5,21 @@ import json
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from local_push import local_push
 from test_admission import SRC
-from test_gateway import (WS, approve_all, asked_host_run, clock, git_snapshot, home_repo,  # noqa: F401
-                          host_state, host_state_multi, hstart, put, sh, state, submitted_inputs)
+from test_gateway import (WS, approve_all, asked_host_run, cao_state, clock, git_snapshot, home_repo,  # noqa: F401
+                          host_state, host_state_multi, hstart, put, result, sh, state, submitted_inputs)
 from test_review_loop import wf  # noqa: F401
 
 from agent_bridge import admission, finalize, gateway, identity, policy, rundir, runs
 
 WORKFLOW = Path(__file__).parents[1] / "deploy/box/workflows/review_loop.py"
 DOWN = finalize.GhFailed()
+REAL_TARGET = getattr(rundir, "origin_target", None)      # bản thật, trước khi `on` thay
+URL, OTHER = "https://github.com/Acme/App.git", "https://github.com/other/repo.git"
 
 
 class Hub:
@@ -51,7 +54,8 @@ def turn(on):
 def on(host_state, hub, monkeypatch):  # noqa: F811
     """`host_state` với khoá bật; `origin` của checkout đọc thành Acme/App, ID 7."""
     host_state.names = {str(host_state.source): ("Acme", "App")}
-    monkeypatch.setattr(rundir, "origin_github", lambda source, env=None: host_state.names.get(str(source)))
+    monkeypatch.setattr(rundir, "origin_target",
+                        lambda source, env=None: "/".join(host_state.names.get(str(source)) or ()).lower(), raising=False)
     hub.repos["acme/app"] = (7, "Acme/App")
     host_state.hub = hub
     turn(True)
@@ -60,6 +64,13 @@ def on(host_state, hub, monkeypatch):  # noqa: F811
 
 def pending():
     return [json.loads(p.read_text()) for p in sorted(gateway.PENDING.glob("*.json"))]
+
+
+def put_result(hs, run_id):
+    """Run đã dừng để hỏi và đã chốt, như `asked_host_run` cho run đầu."""
+    result(run_id, status="escalated:needs_input", question="Nữa?", asked_at_step="implement-1")
+    cao_state(hs, run_id, "completed")
+    finalize.finalize(gateway.BOOK, run_id, now=hs.clock.now, result_of=gateway._result_file)
 
 
 def planned(hs, **kw):
@@ -403,7 +414,8 @@ def test_switching_it_on_or_off_is_a_new_plan(on):
 
 def test_every_repository_is_pinned_and_one_bad_one_stops_all(host_state_multi, hub, monkeypatch):  # noqa: F811
     hs = host_state_multi(3)
-    monkeypatch.setattr(rundir, "origin_github", lambda source, env=None: ("Acme", Path(source).name))
+    monkeypatch.setattr(rundir, "origin_target", lambda source, env=None: f"acme/{Path(source).name}".lower(),
+                        raising=False)
     for i, n in enumerate(hs.repos):
         hub.repos[f"acme/{n}"] = (i + 1, f"Acme/{n}")
     turn(True)
@@ -490,3 +502,213 @@ def test_the_plan_is_not_eligible_for_automatic_approval(on):
     gateway.PENDING.joinpath(f"{pending()[0]['plan_ref']}.json").unlink()
     planned(on)
     assert policy.read_plan(pending()[0])["mode"] == "host"
+
+
+# ---------------------------------------------------------------- origin: địa chỉ fetch VÀ push, git thật trên đĩa
+
+def cfg_set(repo, *pairs):
+    for key, value in pairs:
+        sh(repo, "config", "--add", key, value)
+
+
+@pytest.mark.parametrize("pairs", [
+    [("remote.origin.pushurl", "git@github.com:acme/app")],                # alias https/ssh của cùng repo
+    [("remote.origin.pushurl", "https://github.com/ACME/APP")]])
+def test_one_fetch_and_one_push_address_of_one_repository(tmp_path, pairs):
+    src = repo_at(tmp_path / "a")
+    cfg_set(src, *pairs)
+    assert identity.local(src, "acme/app") == "acme/app"
+
+
+@pytest.mark.parametrize("pairs", [
+    [("remote.origin.pushurl", OTHER)],                                    # push đi repo khác
+    [("remote.origin.url", OTHER)],                                        # hai địa chỉ: push tới cả hai
+    [("remote.origin.url", URL)],                                          # hai địa chỉ giống nhau vẫn là hai
+    [("remote.origin.pushurl", URL), ("remote.origin.pushurl", URL)],
+    [("remote.origin.pushurl", URL), ("remote.origin.pushurl", OTHER)],
+    [("remote.origin.pushurl", "https://ghp_SECRET@github.com/acme/app")],
+    [("remote.origin.pushurl", "/srv/app.git")],
+    [("remote.origin.pushurl", URL + "\n" + OTHER)]])
+def test_any_other_fetch_or_push_address_is_not_allowed(hub, tmp_path, pairs):
+    src = repo_at(tmp_path / "a")
+    cfg_set(src, *pairs)
+    with pytest.raises(identity.IdentityError) as e:
+        identity.resolve({"r": src})
+    assert (str(e.value), hub.calls) == ("not_allowed", [])
+
+
+@pytest.mark.parametrize("key", ["url.https://evil.example/.pushInsteadOf", "url.https://evil.example/.insteadOf"])
+def test_a_local_rewrite_is_unsafe(tmp_path, key):
+    src = repo_at(tmp_path / "a")
+    cfg_set(src, (key, "https://github.com/"))
+    with pytest.raises(identity.IdentityError, match="^unsafe$"):
+        identity.local(src)
+
+
+def test_a_global_push_rewrite_is_seen_in_the_effective_address(tmp_path, monkeypatch):
+    src = repo_at(tmp_path / "a")
+    (tmp_path / ".gitconfig").write_text('[url "https://github.com/other/"]\n\tpushInsteadOf = https://github.com/Acme/\n')
+    monkeypatch.setenv("HOME", str(tmp_path))                  # `rundir` bỏ mọi biến GIT_CONFIG_*
+    with pytest.raises(identity.IdentityError, match="^not_allowed$"):
+        identity.local(src)
+
+
+@pytest.mark.parametrize("broken", ["get-url", "config"])
+def test_a_git_failure_is_unknown_not_allowed_through(tmp_path, monkeypatch, broken):
+    src = repo_at(tmp_path / "a")
+    if broken == "config":
+        (src / ".git" / "config").write_text("[remote\n")
+    else:
+        real = rundir._git
+        monkeypatch.setattr(rundir, "_git", lambda path, *a, **k: None if "--push" in a else real(path, *a, **k))
+    with pytest.raises(identity.IdentityError, match="^unsafe$"):
+        identity.local(src)
+
+
+@pytest.fixture
+def live(on, monkeypatch):
+    """`on` nhưng đọc origin bằng git thật; checkout trỏ github.com, còn fetch và ls-remote giả nên không ra mạng."""
+    view = rundir.remote_view(on.source)
+    monkeypatch.setattr(rundir, "remote_view", lambda *a, **k: view)
+    monkeypatch.setattr(rundir, "fetch", lambda *a, **k: on.origin_main)
+    monkeypatch.setattr(rundir, "origin_target", REAL_TARGET)
+    sh(on.source, "config", "remote.origin.url", URL)
+    return on
+
+
+@pytest.mark.parametrize("key", ["remote.origin.pushurl", "remote.origin.url"])
+@pytest.mark.parametrize("when", ["before the call", "inside the lock"])
+def test_a_target_changed_after_the_plan_never_starts(live, monkeypatch, key, when):
+    planned(live)
+    if when == "inside the lock":
+        real = gateway._busy_in_lock
+        monkeypatch.setattr(gateway, "_busy_in_lock", lambda: (cfg_set(live.source, (key, OTHER)), real()))
+    else:
+        cfg_set(live.source, (key, OTHER))
+    said = refused(live, "approved plan no longer matches", kept=False)
+    assert "other/repo" not in said             # `refused` đã kiểm: không nộp thêm
+
+
+def test_a_failed_address_read_keeps_the_approval(live, monkeypatch):
+    planned(live)
+    with monkeypatch.context() as m:
+        m.setattr(rundir, "origin_target", lambda *a, **k: None, raising=False)
+        refused(live, "could not be read", kept=True)
+    assert hstart()["status"] == "started"
+
+
+def test_two_push_addresses_make_no_plan(live):
+    cfg_set(live.source, ("remote.origin.pushurl", URL), ("remote.origin.pushurl", OTHER))
+    with pytest.raises(gateway.Refused, match="no plan was made"):
+        hstart()
+    assert pending() == [] and live.attempts == []
+
+
+# ---------------------------------------------------------------- dấu ghim trong dòng sổ
+
+def edit_row(run_id, change):
+    path = gateway.BOOK / f"{run_id}.json"
+    d = json.loads(path.read_text())
+    change(d)
+    path.write_text(json.dumps(d))
+
+
+def two_pinned(on):
+    """Chuỗi hai run đã ghim; run sau cũng dừng để hỏi."""
+    first = asked_host_run(on)
+    on.clock.now += 1
+    kw = {"continue_run": first.id, "answer": "A"}
+    planned(on, **kw)
+    second = hstart(**kw)["run_id"]
+    return SimpleNamespace(first=first.id, second=second)
+
+
+def test_the_marker_is_written_beside_the_identity_without_the_nonce(on):
+    planned(on)
+    p, = pending()
+    row = runs.book_read(gateway.BOOK, hstart()["run_id"])
+    assert row["identity_pin"] == row["host"]["repo_identity"]["mark"] == p["inputs"]["nonce"][32:]
+    assert p["inputs"]["nonce"][:32] not in json.dumps(row)
+
+
+def pinned_rows(tmp_path):
+    """Hai dòng sổ tối thiểu của một chuỗi, đúng thứ `of_chain` đọc."""
+    pins = {"r": {"host": "github.com", "repository_id": 7, "origin": "a/x", "canonical": "a/x", "path": "/p"}}
+    repos = {"r": {"base": "a" * 40}}
+    mark = identity.mark(pins, {"r": "a" * 40})
+    row = {"mode": "host", "identity_pin": mark,
+           "host": {"repos": repos, "repo_identity": {"repos": pins, "mark": mark, "verified_at": 1}}}
+    return json.loads(json.dumps([row, row])), {"mode": "host", "host": {"repos": repos}}, pins
+
+
+@pytest.mark.parametrize("damage", [
+    lambda d: d.pop("identity_pin"), lambda d: d["host"].pop("repo_identity"),
+    lambda d: (d.pop("identity_pin"), d["host"].pop("repo_identity")),
+    lambda d: d.update(identity_pin=None), lambda d: d.update(identity_pin="." + "0" * 64),
+    lambda d: d["host"].update(repo_identity=None), lambda d: d.pop("mode"),
+    lambda d: (d.pop("mode"), d.pop("host"), d.pop("identity_pin"))])
+@pytest.mark.parametrize("at", [0, 1])
+def test_either_copy_missing_or_wrong_is_damage(tmp_path, damage, at):
+    rows, legacy, pins = pinned_rows(tmp_path)
+    assert identity.of_chain([legacy, *rows]) == pins          # phần đầu chưa ghim thì hợp lệ
+    damage(rows[at])
+    bare = "identity_pin" not in rows[at] and "repo_identity" not in rows[at].get("host", {})
+    if at == 0 and bare:                                        # dòng trần đứng TRƯỚC run ghim đầu tiên là legacy
+        assert identity.of_chain(rows) == pins
+    else:
+        with pytest.raises(ValueError):
+            identity.of_chain(rows)
+
+
+@pytest.mark.parametrize("damage", [
+    lambda d: d.pop("identity_pin"), lambda d: d["host"].pop("repo_identity"),
+    lambda d: (d.pop("identity_pin"), d["host"].pop("repo_identity")),
+    lambda d: (d.pop("identity_pin"), d.pop("mode"))])
+def test_a_later_run_without_its_pin_cannot_be_continued_even_when_off(on, damage):
+    chain = two_pinned(on)
+    put_result(on, chain.second)
+    turn(None)
+    edit_row(chain.second, damage)
+    before, tried = git_snapshot(on), len(on.attempts)
+    with pytest.raises(gateway.Refused, match="damaged repository identity|cannot be continued"):
+        hstart(continue_run=chain.second, answer="B")     # mất `mode` ở chính run được nối tiếp thì bị chặn sớm hơn
+    assert (git_snapshot(on), len(on.attempts), pending()) == (before, tried, [])
+
+
+def test_a_legacy_chain_pinned_once_never_goes_back(on):
+    turn(None)
+    first = asked_host_run(on)
+    turn(True)
+    on.clock.now += 1
+    kw = {"continue_run": first.id, "answer": "A"}
+    planned(on, **kw)
+    second = hstart(**kw)["run_id"]
+    assert "identity_pin" not in runs.book_read(gateway.BOOK, first.id)
+    assert runs.book_read(gateway.BOOK, second)["identity_pin"]
+    put_result(on, second)
+    turn(None)
+    on.clock.now += 1
+    assert hstart(continue_run=second, answer="B")["plan"]["repo_identity"][WS]["repository_id"] == 7
+    edit_row(second, lambda d: d.pop("identity_pin"))
+    with pytest.raises(gateway.Refused, match="damaged repository identity"):
+        hstart(continue_run=second, answer="B")
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_a_chain_pinned_while_a_legacy_approval_was_being_used(on, monkeypatch, damaged):
+    turn(None)
+    first = asked_host_run(on)
+    on.clock.now += 1
+    kw = {"continue_run": first.id, "answer": "A"}
+    planned(on, **kw)
+    row = pinned_rows(None)[0][0]
+
+    def change(d):
+        pins = {WS: row["host"]["repo_identity"]["repos"]["r"]}
+        mark = identity.mark(pins, {n: r["base"] for n, r in d["host"]["repos"].items()})
+        d["host"]["repo_identity"] = {"repos": pins, "mark": mark, "verified_at": 1}
+        if not damaged:
+            d["identity_pin"] = mark
+    real = gateway._busy_in_lock
+    monkeypatch.setattr(gateway, "_busy_in_lock", lambda: (edit_row(first.id, change), real()))
+    refused(on, "damaged repository identity" if damaged else "changed while this call", kept=True, **kw)

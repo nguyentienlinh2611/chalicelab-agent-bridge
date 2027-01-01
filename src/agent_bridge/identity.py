@@ -20,7 +20,7 @@ import re
 import time
 from pathlib import Path
 
-from agent_bridge import finalize, parallel, policy, rundir
+from agent_bridge import finalize, parallel, policy, rundir, runs
 
 KEY = "repo_identity"
 HOST = "github.com"
@@ -32,7 +32,8 @@ _SHOWN = ("host", "repository_id", "origin", "canonical")   # phần người du
 
 WHY = {
     "path": "its folder is no longer a plain directory at the configured path",
-    "not_allowed": "its origin is not a plain github.com repository that this workspace may use",
+    "not_allowed": ("its origin does not have exactly one fetch and one push address for the same plain github.com "
+                    "repository that this workspace may use"),
     "unsafe": "its git settings could redirect origin or run a program, or could not be read",
     "unavailable": "GitHub could not be read (network, login, rate limit, time limit, or no such repository)",
     "invalid": "GitHub's answer has no usable repository id and name",
@@ -71,7 +72,7 @@ def _is_id(v: object) -> bool:
 
 
 def local(source: Path, approved: str | None = None) -> str:
-    """Tên GitHub mà `origin` của checkout đang ghi, không gọi mạng. `approved`: tên đã duyệt lúc đăng ký workspace."""
+    """Tên GitHub mà `origin` của checkout fetch và push tới, không gọi mạng. `approved`: tên đã duyệt lúc đăng ký workspace."""
     try:
         plain = os.path.realpath(source, strict=True) == str(source) and os.path.isdir(source)
     except (OSError, ValueError):
@@ -80,8 +81,9 @@ def local(source: Path, approved: str | None = None) -> str:
         raise IdentityError("path")
     if rundir.risky_config(source) != []:
         raise IdentityError("unsafe")
-    got = rundir.origin_github(source)
-    name = "/".join(got).lower() if got else None
+    name = rundir.origin_target(source)
+    if name is None:
+        raise IdentityError("unsafe")
     if not _is_name(name) or (approved is not None and name != approved.lower()):
         raise IdentityError("not_allowed")
     return name
@@ -170,15 +172,23 @@ def row(pins: dict[str, dict], bases: dict[str, str], at: float) -> dict:
 
 
 def of_chain(rows: list[dict]) -> dict[str, dict] | None:
-    """Bản ghim mới nhất của một chuỗi (các dòng sổ theo giờ nộp), None khi chưa run nào của chuỗi được ghim. Một bản hỏng,
-    hay hai run mang ID khác nhau, thì ValueError: không bao giờ đọc thành "chưa ghim"."""
+    """Bản ghim mới nhất của một chuỗi (mọi dòng sổ của chuỗi, theo giờ nộp), None khi chưa run nào được ghim. Run đã ghim
+    mang hai bản: `host.repo_identity` và dấu `identity_pin` ở ngoài `host`. Thiếu một bản, bản hỏng hay lệch nhau, dòng
+    không có cả hai đứng sau một run đã ghim, hay hai run mang ID khác nhau, thì ValueError: không bao giờ đọc thành "chưa
+    ghim"."""
     last = None
     for e in rows:
-        h = e["host"]
-        if KEY not in h:
+        h = e.get("host") if isinstance(e.get("host"), dict) else {}
+        if runs.PIN not in e and KEY not in h:
+            if last is not None:
+                raise ValueError("a run without identity after a pinned one")
             continue
-        pins = h[KEY].get("repos") if isinstance(h[KEY], dict) else None
-        if not valid(pins) or h[KEY].get("mark") != mark(pins, {n: r["base"] for n, r in h["repos"].items()}):
+        got = h.get(KEY)
+        pins = got.get("repos") if isinstance(got, dict) else None
+        if e.get("mode") != "host" or not valid(pins):      # `mode` host thì `runs` đã kiểm khuôn `host.repos`
+            raise ValueError("damaged identity")
+        want = mark(pins, {n: r["base"] for n, r in h["repos"].items()})
+        if got.get("mark") != want or e.get(runs.PIN) != want:
             raise ValueError("damaged identity")
         if last is not None and ids(last) != ids(pins):
             raise ValueError("identities of one chain differ")
