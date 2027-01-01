@@ -458,7 +458,8 @@ này chỉ nói, chưa bớt lượt duyệt nào.
 `revision`, `digest`, nguồn gốc chủ sở hữu, hạn, `revoked_at`; việc (`id`, digest mục tiêu, tiêu chí, các quyết định,
 chuỗi); workspace; từng repo (đường dẫn, digest URL origin, commit gốc); mức giao, hành động, `classification`; bốn vân
 tay; các cặp [model, mức] của người làm và người soát; ngân sách cộng dồn. Không có kho grant và không lệnh nào tạo grant.
-Mọi thứ còn lại đọc từ máy ngay lúc gọi:
+Khoá lặp và NaN cũng là hỏng ở tệp chờ, ở chữ JSON nằm trong input (`repos`, `checks`, `decisions`, `state_pin`) và ở dòng
+sổ run, dù giá trị cuối có khớp grant. Mọi thứ còn lại đọc từ máy ngay lúc gọi:
 
 | Thứ | Nguồn | Không đọc được hay khác thì |
 | --- | --- | --- |
@@ -466,7 +467,7 @@ Mọi thứ còn lại đọc từ máy ngay lúc gọi:
 | Repo, run mới | `git ls-remote origin`: `main` phải còn đúng commit gốc của kế hoạch. Không fetch | `repo_state_unknown`, `repo_state_changed` |
 | Repo, nối tiếp | worktree của chuỗi, đọc lại và so với `state_pin` như `start_workflow` làm | như trên |
 | Vân tay | `profiles` (kho agent-store), `tools` (phần đầu hai profile sẽ dùng), `workflow` (kịch bản đã cài), `capabilities` (cấu hình workspace) | `fingerprint_unknown`, `fingerprint_mismatch` |
-| Mức đã dùng | sổ run: cùng chuỗi, hay cùng nguyên văn mục tiêu và tiêu chí; mỗi run tính ở mức dài nhất | `usage_unknown`, `budget_exceeded` |
+| Mức đã dùng | sổ run: cùng chuỗi, hay cùng nguyên văn mục tiêu và tiêu chí; mỗi run tính ở mức dài nhất. Mỗi dòng `host` của workspace được kiểm kiểu và khoảng trước khi cộng; một dòng sai dạng là không biết đã dùng bao nhiêu | `usage_unknown`, `budget_exceeded` |
 
 **Hành động gắn vào kế hoạch thế nào.** Input của kế hoạch chỉ có kiểu ở vài chỗ:
 

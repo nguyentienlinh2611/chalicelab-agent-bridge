@@ -258,6 +258,21 @@ def test_one_change_in_the_plan_is_refused_with_its_own_reason(inputs, want):
     assert codes(args) == want
 
 
+@pytest.mark.parametrize("field, text", [
+    ("repos", f'{{"app": "{B}", "app": "{A}"}}'),
+    ("checks", '{"app": ["make ship", 300], "app": ["pytest -q", 300]}'),
+    ("state_pin", '{"app": {"head": "x"}, "app": %s}' % json.dumps(PIN)),
+    ("state_pin", '{"app": {"head": "x", %s}' % json.dumps(PIN)[1:]),       # khoá lặp ở tầng trong
+    ("state_pin", '{"app": NaN}')])
+def test_an_ambiguous_json_text_inside_the_plan_is_refused(field, text):
+    """Khoá lặp mà giá trị cuối khớp grant: bộ đọc thường lấy giá trị cuối và cho qua."""
+    args = recheck() if field == "state_pin" else routine()
+    for part in ("inputs", "request"):
+        if field in args[1][part]:
+            args[1][part][field] = text
+    assert codes(args) == [f"plan_malformed:{field}"]
+
+
 def test_a_plan_file_that_disagrees_with_itself_or_is_old_is_refused():
     args = routine()
     args[1]["request"]["objective"] = "Something else."
@@ -309,6 +324,9 @@ def test_what_cannot_be_read_is_refused():
     args = routine()
     assert codes([*args[:2], None, ZERO, NOW]) == ["scope_unknown"]
     assert codes([*args[:3], None, NOW]) == ["usage_unknown"]
+    for field in policy.BUDGET:
+        for bad in (-1, True, 0.0, None):
+            assert codes([*args[:3], replace(ZERO, **{field: bad}), NOW]) == ["usage_unknown"]
     assert codes([*args[:4], float("nan")]) == ["clock_unknown"]
 
 
@@ -426,6 +444,61 @@ def test_a_continuation_is_read_from_its_worktree_and_counts_the_runs_before_it(
     (chain.worktree / "late.txt").unlink()
     (gateway.BOOK / "wf-broken.json").write_text("{")
     assert reasons(show(hs, ref, capsys)[0]) == ["usage_unknown"]
+
+
+def test_a_bad_run_book_row_never_lowers_what_was_used(bridge, capsys, monkeypatch):
+    """`runs._book_ok` chỉ đòi `inputs` là dict: dòng sổ âm, thiếu, sai kiểu hay lặp khoá vẫn là dòng sổ đọc được."""
+    hs = bridge
+    monkeypatch.setattr("test_gateway.hstart", lambda **kw: hstart(**kw, **({} if "continue_run" in kw else PICKS)))
+    chain = asked_host_run(hs)
+    hs.clock.now += 1
+    ref = hstart(continue_run=chain.id, answer="A")["plan_ref"]
+    write_grant(hs, ref, capsys, chain=chain.id)
+    row = gateway.BOOK / f"{chain.id}.json"
+    good = row.read_text()
+    checks = json.loads(good)["inputs"]["checks"]
+    assert json.loads(checks) == {WS: ["pytest -q", 300]}
+    bad = [{"max_rounds": v} for v in (-5, 0, 6, True, "2", None)]
+    bad += [{"step_timeout": v} for v in (-9000, 0, 10**6, 1.5, None)]
+    bad += [{"checks": v} for v in (json.dumps({WS: ["pytest -q", -9000]}), json.dumps({WS: ["pytest -q", True]}), "{}",
+                                    "[]", "{", None, f'{{"{WS}": ["pytest -q", 1], {checks[1:]}')]
+    bad += [{"advice": "yes"}, {"objective": None}, {"criteria": 1}, {"mode": "box"}]
+    texts = []
+    for change in bad:
+        d = json.loads(good)
+        d["inputs"].update(change)
+        texts.append(json.dumps(d))
+    d = json.loads(good)
+    del d["inputs"]["max_rounds"]
+    other = json.loads(good)                # một run khác của cùng workspace
+    other.update(run_id="wf-other", chain="wf-other")
+    other["host"].update(branch="agent/wf-other", run_dir=str(runs.RUNS_ROOT / "wf-other"))
+    texts += [json.dumps(d), good.replace('"max_rounds":', '"max_rounds": 1, "max_rounds":', 1),
+              good.replace('"workspace":', '"workspace": "other", "workspace":', 1)]
+    for n, text in enumerate(texts):
+        assert text != good
+        row.write_text(text)
+        assert runs.book_read(gateway.BOOK, chain.id) is not None       # sổ vẫn nhận: chỉ preview phải từ chối
+        out, _ = show(hs, ref, capsys)
+        assert (reasons(out), out["budget"]["used"]) == (["usage_unknown"], None), n
+    row.write_text(good)
+    for d in ({**other, "inputs": {**other["inputs"], "objective": None}},      # không biết là việc nào
+              {k: v for k, v in other.items() if k != "mode"}):                 # bị đọc thành run của box
+        (gateway.BOOK / "wf-other.json").write_text(json.dumps(d))
+        assert runs.book_read(gateway.BOOK, "wf-other") is not None
+        assert reasons(show(hs, ref, capsys)[0]) == ["usage_unknown"]
+    (gateway.BOOK / "wf-other.json").unlink()
+    assert reasons(show(hs, ref, capsys)[0]) == ["within_grant"]
+
+
+def test_a_pending_file_with_a_repeated_key_is_refused(bridge, capsys):
+    hs = bridge
+    ref = hstart(**PICKS)["plan_ref"]
+    write_grant(hs, ref, capsys)
+    f = gateway.PENDING / f"{ref}.json"
+    f.write_text(f.read_text().replace('"deliver":', '"deliver": "merge", "deliver":', 1))
+    assert runs._read(f) is not None
+    assert reasons(show(hs, ref, capsys)[0]) == ["plan_malformed:plan", "scope_unknown"]
 
 
 def test_installed_profile_config_and_expiry_are_read_now(bridge, state, capsys):

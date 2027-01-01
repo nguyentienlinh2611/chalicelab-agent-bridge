@@ -87,8 +87,9 @@ def effects_digest(plan: dict) -> str:
     return digest({k: plan[k] for k in ("objective", "criteria", "decisions", "checks")})
 
 
-def loads(data: bytes) -> object:
-    """JSON của một grant. Khoá lặp, NaN, vô cực là ValueError: không đoán bản nào mới là bản được viết."""
+def loads(data: bytes | str) -> object:
+    """JSON của mọi thứ được xét: grant, tệp chờ, dòng sổ, và chữ JSON nằm trong input. Khoá lặp, NaN, vô cực là
+    ValueError: không đoán bản nào mới là bản được viết."""
     def once(pairs: list) -> dict:
         out = dict(pairs)
         if len(out) != len(pairs):
@@ -165,11 +166,26 @@ def check_grant(g: object) -> dict:
     return g
 
 
-def _inner(text: str, field: str) -> object:
+def _inner(text: object, field: str) -> object:
+    _need(isinstance(text, str), field)
     try:
-        return json.loads(text)
+        return loads(text)
     except (ValueError, RecursionError):
         raise Malformed(field) from None
+
+
+def _size(i: dict) -> tuple[int, int, dict, bool]:
+    """Đối số của `cost`, từ input của một kế hoạch hay một dòng sổ, đã kiểm dạng và khoảng: số âm ở đây sẽ làm giảm tổng
+    ngân sách."""
+    rounds, step = i.get("max_rounds"), i.get("step_timeout")
+    _need(type(rounds) is int and 1 <= rounds <= 5, "max_rounds")
+    _need(type(step) is int and 0 < step <= options.RUN_CEILING_SECONDS, "step_timeout")
+    _need(i.get("advice", "true") == "true", "advice")
+    checks = _inner(i.get("checks"), "checks")
+    _need(isinstance(checks, dict) and all(
+        isinstance(c, list) and len(c) == 2 and isinstance(c[0], str) and c[0] and type(c[1]) is int
+        and 1 <= c[1] <= options.CHECK_TIMEOUT_MAX for c in checks.values()), "checks")
+    return rounds, step, checks, "advice" in i
 
 
 def read_plan(pending: object) -> dict:
@@ -187,25 +203,21 @@ def read_plan(pending: object) -> dict:
     for k, t in types.items():
         _need(type(i[k]) is t, k)
     _need(i["check_cmd"] == "", "check_cmd")                # ở `host` lệnh kiểm nằm trong `checks`
-    _need(i.get("advice", "true") == "true", "advice")
+    checks = _size(i)[2]
     _need(i["objective"].strip(), "objective")
     _need(i["criteria"].strip(), "criteria")
-    _need(1 <= i["max_rounds"] <= 5, "max_rounds")
-    _need(0 < i["step_timeout"] <= options.RUN_CEILING_SECONDS, "step_timeout")
     _need(i["deliver"] in options.DELIVER_LEVELS, "deliver")
     # Thứ người duyệt thấy và thứ gateway so khi gọi lại phải là thứ sẽ nộp.
     _need({k: v for k, v in request.items() if k not in ("workspace", "sources")}
           == {k: v for k, v in i.items() if k not in _NOT_IN_REQUEST}, "request")
     sources = request.get("sources")
     _need(_text(request.get("workspace")), "workspace")
-    bases, checks = _inner(i["repos"], "repos"), _inner(i["checks"], "checks")
+    bases = _inner(i["repos"], "repos")
     _need(isinstance(bases, dict) and bases and all(_sha(b) for b in bases.values()), "repos")
     _need(isinstance(sources, dict) and sources.keys() == bases.keys()
           and all(isinstance(s, str) for s in sources.values()), "sources")
     _need(bases.get(i["primary"]) == i["base"], "base")
-    _need(isinstance(checks, dict) and checks.keys() <= bases.keys() and all(
-        isinstance(c, list) and len(c) == 2 and isinstance(c[0], str) and c[0] and type(c[1]) is int
-        and 1 <= c[1] <= options.CHECK_TIMEOUT_MAX for c in checks.values()), "checks")
+    _need(checks.keys() <= bases.keys(), "checks")
     decisions = _inner(i["decisions"], "decisions") if i["decisions"] else []
     _need(isinstance(decisions, list) and all(isinstance(d, list) and len(d) == 2 and all(isinstance(x, str) for x in d)
                                               for d in decisions), "decisions")
@@ -221,6 +233,17 @@ def cost(max_rounds: int, step_timeout: int, checks: dict, advice: bool) -> Usag
     phiên của nó không đo được, và chỉ nằm trong `seconds`."""
     limits = [c[1] for c in checks.values()]
     return Usage(1, max_rounds, options.worst_case_host(max_rounds, step_timeout, limits, advice=advice), sum(limits))
+
+
+def past_cost(row: dict) -> Usage:
+    """`cost` của một dòng sổ `host`, hoặc Malformed. `runs._book_ok` chỉ đòi `inputs` là dict, nên kiểm lại ở đây; lệnh
+    kiểm ghi ở hai chỗ của dòng sổ phải khớp nhau."""
+    i = row["inputs"]
+    _need(row.get("mode") == i.get("mode") == "host", "mode")
+    _need(all(isinstance(i.get(k), str) for k in ("objective", "criteria")), "objective")
+    size = _size(i)
+    _need(size[2] == row["host"]["checks"], "checks")
+    return cost(*size)
 
 
 def typed_actions(plan: dict) -> set[str]:
@@ -312,7 +335,7 @@ def _mismatches(g: dict, p: dict, scope: Scope, used: Usage | None, now: float, 
         for a in sorted(said & ROUTINE - opened):
             no("action_not_in_plan", a)
 
-    if used is None:
+    if used is None or not all(_count(v) for v in asdict(used).values()):
         no("usage_unknown")
     else:
         mine = cost(p["max_rounds"], p["step_timeout"], p["checks"], p["advice"])

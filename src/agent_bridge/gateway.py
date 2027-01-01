@@ -3615,14 +3615,18 @@ def _policy_scope(plan: dict) -> policy.Scope:
 
 def _policy_usage(plan: dict, chain: str | None) -> policy.Usage | None:
     """Mức đã dùng của cùng việc trên workspace này: mọi run cùng chuỗi, hay cùng nguyên văn mục tiêu và tiêu chí, mỗi run ở
-    mức dài nhất. Sổ có một dòng không đọc được thì None: không biết dòng đó đã dùng bao nhiêu."""
+    mức dài nhất. Sổ có một dòng không đọc được hay lặp khoá, hay workspace này có một dòng `host` sai dạng (kể cả của
+    việc khác: chữ hỏng thì không biết là việc nào), thì None hoặc ValueError: không biết dòng đó đã dùng bao nhiêu."""
     if _unreadable_rows():
         return None
+    for f in BOOK.glob("*.json"):
+        policy.loads(_bytes(f) or b"")      # `runs._load` lấy giá trị cuối của khoá lặp
     total = [0, 0, 0, 0]
-    for e in _host_rows(plan["workspace"]):
-        i = e["inputs"]
-        if e["chain"] == chain or all(i.get(k) == plan[k] for k in ("objective", "criteria")):
-            c = policy.cost(i["max_rounds"], i["step_timeout"], json.loads(i["checks"]), i.get("advice") == "true")
+    for e in runs.book_of(BOOK, plan["workspace"]):
+        if "host" not in (e.get("mode"), e["inputs"].get("mode")):
+            continue                        # run của box; chỉ một trong hai chỗ nói "host" là dòng hỏng
+        c = policy.past_cost(e)
+        if e["chain"] == chain or all(e["inputs"][k] == plan[k] for k in ("objective", "criteria")):
             total = [a + b for a, b in zip(total, (c.runs, c.rounds, c.seconds, c.test_seconds))]
     return policy.Usage(*total)
 
@@ -3631,8 +3635,10 @@ def _policy_preview(ref: str, grant_file: Path) -> dict:
     """Chỉ đọc: không khoá (khoá tạo tệp), không `pending_load` (nó xoá tệp hết hạn), không gọi CAO, không tin Telegram,
     không dòng sổ nào. Không dùng kết quả này để duyệt hay chạy."""
     path = runs._file(PENDING, ref)
-    pending = runs._read(path) if path else None
-    grant = scope = used = None
+    pending = grant = scope = used = None
+    with contextlib.suppress(ValueError, RecursionError):   # khoá lặp: `runs._read` lấy giá trị cuối, ở đây là hỏng
+        read = runs._read(path) if path else None
+        pending = read if read is not None and policy.loads(_bytes(path) or b"") == read else None
     with contextlib.suppress(ValueError, RecursionError):
         grant = policy.loads(_bytes(grant_file) or b"")
     try:
