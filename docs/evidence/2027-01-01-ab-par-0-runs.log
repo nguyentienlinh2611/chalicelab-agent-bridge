@@ -234,3 +234,53 @@ $ TMPDIR=/var/tmp/ab-par-0-kQlZLf PYTHONPATH=$PWD/src PYTHONDONTWRITEBYTECODE=1 
 .........                                                                [100%]
 9 passed, 236 deselected in 2.95s
 exit=0 seconds=3.6
+
+=== AB-PAR-0-R1: bốn lượt pytest của vòng sửa, trích bằng máy từ bản ghi phiên đã chạy (không chạy lại, không gõ lại).
+=== Chỉ đổi: thư mục nhà thành /home/<user>, bỏ khoảng trắng cuối dòng. Mỗi khối là một lệnh Bash và output của nó.
+=== R1 lệnh 1
+D=$(mktemp -d /var/tmp/abp0r1.XXXXXX); echo "$D"; s=$(date +%s.%N); TMPDIR=$D PYTHONPATH=src timeout 40 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=$D/b tests/test_scratch.py "tests/test_gateway.py::test_the_scratch_policy_is_pinned_into_the_approved_plan_and_the_run_row" 2>&1 | tail -40; echo "exit ${PIPESTATUS[0]} wall $(echo "$(date +%s.%N)-$s"|bc)"
+--- output 1
+/var/tmp/abp0r1.6gZxVe
+........................................................................ [ 92%]
+......                                                                   [100%]
+78 passed in 19.53s
+exit 0 wall 20.199661944
+=== R1 lệnh 2
+D=/var/tmp/abp0r1.6gZxVe; PY=/home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python
+s=$(date +%s.%N); TMPDIR=$D PYTHONPATH=src timeout 40 $PY -B -m pytest -q -p no:cacheprovider --basetemp=$D/c tests/test_hostexec.py tests/test_review_loop.py -k "check" 2>&1 | tail -15; echo "exit ${PIPESTATUS[0]} wall $(echo "$(date +%s.%N)-$s"|bc)"
+mkdir $D/old && git archive c98aa22 src | tar x -C $D/old
+s=$(date +%s.%N); TMPDIR=$D PYTHONPATH=$D/old/src timeout 20 $PY -B -m pytest -q -p no:cacheprovider --basetemp=$D/d tests/test_scratch.py -k "never_reads_the_config or outlives" 2>&1 | tail -8; echo "exit ${PIPESTATUS[0]} wall $(echo "$(date +%s.%N)-$s"|bc)"
+--- output 2
+........................................................................ [ 63%]
+..........................................                               [100%]
+114 passed, 541 deselected in 15.13s
+exit 0 wall 15.809116790
+..                                                                       [100%]
+2 passed, 75 deselected in 0.98s
+exit 0 wall 1.646054398
+=== R1 lệnh 3
+D=/var/tmp/abp0r1.6gZxVe; PY=/home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python
+s=$(date +%s.%N); TMPDIR=$D timeout 20 $PY -B -m pytest -q -p no:cacheprovider -o pythonpath=$D/old/src --basetemp=$D/e tests/test_scratch.py -k "never_reads_the_config or outlives" 2>&1 | grep -E "^E |passed|failed|^FAILED" | head -12; echo "exit ${PIPESTATUS[0]} wall $(echo "$(date +%s.%N)-$s"|bc)"; rm -rf "$D"; git diff --check; echo "diffcheck $?"
+--- output 3
+E       AssertionError: assert ({'ended', 'ex...'output', ...} == {'ended', 'ex...'output', ...}
+E
+E         Extra items in the left set:
+E         'refused'
+E         'scratch'
+E         Use -v to get more diff)
+E       AssertionError: assert ('scratch' in {'ok': True, 'exit_code': None, 'output': 'gateway.json or its check_scratch section is not valid; the check did not start', 'seconds': 0.0, ...} and 0 == 1)
+E        +  where {'ok': True, 'exit_code': None, 'output': 'gateway.json or its check_scratch section is not valid; the check did not start', 'seconds': 0.0, ...} = <function gate.<locals>.ask at 0x7be897a3d620>({'v': 1, 'job': 'check', 'run_id': 'wf-1', 'repo': 'chalicelab-workspace'})
+E        +    where <function gate.<locals>.ask at 0x7be897a3d620> = namespace(tmp=PosixPath('/var/tmp/abp0r1.6gZxVe/e/test_the_pinned_policy_outlive0'), home=PosixPath('/var/tmp/abp0r1.6...unction gate.<locals>.plant_symlink at 0x7be897a3d3a0>, log_lines=<function gate.<locals>.log_lines at 0x7be897a3cb80>).ask
+E        +  and   0 = len([])
+E        +    where [] = <function on.<locals>.<lambda> at 0x7be897a2b560>()
+E        +      where <function on.<locals>.<lambda> at 0x7be897a2b560> = namespace(root=PosixPath('/var/tmp/abp0r1.6gZxVe/e/test_the_pinned_policy_outlive0/s'), ran=[], fs=<function on.<local...a3d6c0>, space=<function on.<locals>.space at 0x7be897a0b380>, names=<function on.<locals>.<lambda> at 0x7be897a2b560>).names
+exit 1 wall 1.527850820
+diffcheck 0
+=== R1 vòng sửa bằng chứng (lượt mới, sau review; không thay bốn lượt trên)
+D=$(mktemp -d /var/tmp/abp0r1.XXXXXX); echo "$D"; s=$(date +%s.%N); TMPDIR=$D PYTHONPATH=src timeout 40 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=$D/b tests/test_scratch.py "tests/test_gateway.py::test_the_scratch_policy_is_pinned_into_the_approved_plan_and_the_run_row" 2>&1 | tail -40; echo "exit ${PIPESTATUS[0]} wall $(echo "$(date +%s.%N)-$s"|bc)"; rm -rf "$D"
+--- output
+/var/tmp/abp0r1.WvZzXt
+........................................................................ [ 92%]
+......                                                                   [100%]
+78 passed in 19.31s
+exit 0 wall 19.962975746
