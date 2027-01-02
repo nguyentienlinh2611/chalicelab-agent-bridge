@@ -1,6 +1,7 @@
 // Kiểm giao diện agent_bridge.live bằng Chrome không đầu, chỉ trên loopback, dữ liệu DEMO. Cần node >= 22 và
 // google-chrome (hoặc CHROME=...), không cần gói nào.   node tests/live_browser_check.mjs   [AB_SHOTS=thư-mục]
-// AB_ONLY=timeline: chỉ phần trần dòng thời gian và thứ tự trả lời (vài giây). Chrome bị chặn mọi mạng ngoài loopback.
+// AB_ONLY=timeline: chỉ phần trần dòng thời gian và thứ tự trả lời (vài giây). Cờ khởi chạy Chrome nhằm hạn chế mạng
+// ngoài loopback; chưa kiểm chứng bằng nhật ký mạng, đừng coi là cô lập mạng.
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,11 +16,27 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 const check = (name, ok, detail = '') => { results.push(Boolean(ok)); console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? '  [' + detail + ']' : ''}`); };
 const kids = [];
-// Chrome chạy thành nhóm riêng và được giết cả nhóm, đợi thoát hẳn rồi mới xoá: tiến trình con còn ghi thì thư mục sống lại.
-const kill = (k) => { try { process.kill(k.spawnargs.includes('about:blank') ? -k.pid : k.pid, 'SIGKILL'); } catch {} };
-const cleanup = () => { for (const k of kids) kill(k); rmSync(S, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); };
-setTimeout(() => { console.log('FAIL watchdog: 55 s'); cleanup(); process.exit(1); }, 55000).unref();
-for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => { cleanup(); process.exit(1); });
+// Chỉ gửi tín hiệu cho con do lượt này tạo, và chỉ khi Node chưa thấy nó thoát: chưa thoát thì chưa được thu hồi, nên số
+// PID (và nhóm mang số đó) chưa thể thuộc về tiến trình khác. Chrome có nhóm riêng nên gửi cho cả nhóm; nó đã thoát từ
+// trước thì không gửi gì, dù có thể còn tiến trình cháu sót lại.
+const running = (k) => k.pid !== undefined && k.exitCode === null && k.signalCode === null;
+const kill = (k) => {
+  if (!running(k)) return;
+  try { if (k.ownGroup) process.kill(-k.pid, 'SIGKILL'); else k.kill('SIGKILL'); } catch {}
+};
+const remove = () => rmSync(S, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+// Kết thúc bình thường: đợi các con trực tiếp thoát, tối đa 2 s. Không đợi được tiến trình cháu của Chrome: còn ghi thì
+// rmSync thử lại.
+const cleanup = async () => {
+  const gone = Promise.all(kids.filter(running).map((k) => new Promise((r) => k.once('exit', r))));
+  kids.forEach(kill);
+  await Promise.race([gone, sleep(2000)]);
+  remove();
+};
+// Bị cắt ngang (watchdog hay tín hiệu): không đợi con thoát, dọn rồi thoát ngay để luồng kiểm không kịp tạo thêm con.
+const abort = () => { kids.forEach(kill); remove(); process.exit(1); };
+setTimeout(() => { console.log('FAIL watchdog: 55 s'); abort(); }, 55000).unref();
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, abort);
 
 const ENV = { ...process.env, PYTHONPATH: join(REPO, 'src'), PYTHONDONTWRITEBYTECODE: '1' };
 // Server thật có một đường ghi phụ chỉ cho bộ kiểm: mỗi dòng ở stdin thành một lời nhắn giả. Không đi qua HTTP.
@@ -49,14 +66,15 @@ const stop = (p) => new Promise((r) => { p.once('exit', r); p.kill('SIGINT'); })
 try {
   let srv = await demoServer('ui-state');
   const URL0 = srv.url, PORT = new URL(URL0).port;
-  kids.push(spawn(process.env.CHROME || 'google-chrome', ['--headless=new', '--no-sandbox', '--no-first-run', '--disable-gpu',
+  const chrome = spawn(process.env.CHROME || 'google-chrome', ['--headless=new', '--no-sandbox', '--no-first-run', '--disable-gpu',
     '--hide-scrollbars', '--remote-debugging-port=0', `--user-data-dir=${join(S, 'chrome')}`, '--lang=vi',
-    // không mạng nền: tắt các dịch vụ tự gọi ra, và dồn mọi thứ ngoài loopback vào một proxy chết
+    // hạn chế mạng ngoài (chưa đo, không bảo đảm): tắt vài dịch vụ tự gọi ra, trỏ proxy vào cổng chết, tên lạ ra NOTFOUND
     '--disable-background-networking', '--disable-component-update', '--disable-sync', '--disable-default-apps',
     '--disable-extensions', '--disable-domain-reliability', '--disable-client-side-phishing-detection', '--no-pings',
     '--disable-breakpad', '--no-default-browser-check', '--proxy-server=http://127.0.0.1:9',
     '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', 'about:blank'],
-    { stdio: 'ignore', detached: true, env: { ...process.env, TMPDIR: S } }));
+    { stdio: 'ignore', detached: true, env: { ...process.env, TMPDIR: S } });
+  kids.push(Object.assign(chrome, { ownGroup: true }));
   let target;
   for (let i = 0; i < 50 && !target; i++) {
     await sleep(200);
@@ -309,6 +327,6 @@ try {
   const expected = problems.filter((p) => /ERR_CONNECTION_REFUSED|ERR_INCOMPLETE_CHUNKED|ERR_EMPTY_RESPONSE|Failed to load resource/.test(p));
   check('no script or CSP errors', problems.length === expected.length, problems.filter((p) => !expected.includes(p)).join(' | ').slice(0, 300));
 } catch (e) { if (e !== 'done') check('harness', false, e.stack); }
-finally { cleanup(); }
+finally { await cleanup(); }
 console.log(`${results.filter(Boolean).length}/${results.length} passed`);
 process.exit(results.every(Boolean) ? 0 : 1);
