@@ -1,0 +1,143 @@
+# AB-LIVE-1-R2: log chạy (đã lọc đường dẫn: lệnh dùng biến)
+# PY = .venv/bin/python của checkout chính (Python 3.11.15, pytest 9.2.0), chỉ đọc; PYTHONPATH=src; PYTHONDONTWRITEBYTECODE=1
+# SC = thư mục nháp của phiên. Trình duyệt: node 22.24.0, Google Chrome 159; server chạy bằng python3 3.14.4.
+# Mỗi lệnh chạy qua: timeout -s TERM 60 bash -c "<lệnh>"
+
+=== RED pytest (new tests, code unchanged)
+$ $PY -m pytest -q -p no:cacheprovider --basetemp=$SC/pt-red tests/test_live.py 2>&1 | grep -E "^(FAILED|ERROR)|passed|failed" | cut -c1-170; rc=${PIPESTATUS[0]}; rm -rf $SC/pt-red; exit $rc
+request failed: ValueError
+FAILED tests/test_live.py::test_timestamps_leave_in_one_utc_form[2027-01-02T05:00:00Z]
+FAILED tests/test_live.py::test_timestamps_leave_in_one_utc_form[2027-01-02T12:00:00.123456789+07:00]
+FAILED tests/test_live.py::test_timestamps_leave_in_one_utc_form[2027-01-02T00:30:00-04:30]
+FAILED tests/test_live.py::test_a_timestamp_the_browser_might_not_read_is_refused[2027-W01-1T05:00:00+00:00]
+FAILED tests/test_live.py::test_a_timestamp_the_browser_might_not_read_is_refused[20270102T050000+0000]
+FAILED tests/test_live.py::test_a_timestamp_the_browser_might_not_read_is_refused[2027-01-02X05:00:00+00:00]
+FAILED tests/test_live.py::test_a_timestamp_the_browser_might_not_read_is_refused[2027-01-02 05:00:00+00:00]
+FAILED tests/test_live.py::test_a_timestamp_the_browser_might_not_read_is_refused[2027-01-02T05:00+00:00]
+FAILED tests/test_live.py::test_a_timestamp_the_browser_might_not_read_is_refused[2027-01-02T05:00:00+00:00:30]
+FAILED tests/test_live.py::test_a_timestamp_the_browser_might_not_read_is_refused[0001-01-01T00:00:00+14:00]
+FAILED tests/test_live.py::test_an_unusable_submit_time_is_left_out[1e+20] - ...
+FAILED tests/test_live.py::test_an_unusable_submit_time_is_left_out[nan] - Va...
+FAILED tests/test_live.py::test_an_unusable_submit_time_is_left_out[inf] - Ov...
+FAILED tests/test_live.py::test_a_malformed_absolute_url_is_answered_not_dropped
+14 failed, 40 passed in 0.48s
+--- exit 1, 1.16 s
+
+=== RED browser (new checks, code unchanged)
+$ AB_ONLY=timeline AB_SHOTS=$SC node tests/live_browser_check.mjs
+FAIL after Show older passes the cap: newest 300, no holes  [kept 330, drawn 300, holes 0, page/server 382/382]
+FAIL live events after that: still the newest 300, no holes  [kept 300, drawn 300, holes 1, page/server 387/387]
+FAIL the cut is stated where the list ends
+ok   no Show older button once the window is full
+FAIL its link reads the events just before the window  [no link]
+FAIL the cut is stated in English
+FAIL mobile: clipped notice fits, link is a 44px target
+ok   an answer still applies while a newer request is pending  [first|newer|older|]
+FAIL a slow older answer does not overwrite a newer one  [first|newer|older|]
+FAIL a late 404 does not drop the run a newer answer showed  [first|newer|older|]
+Traceback (most recent call last):
+  File "<string>", line 8, in <module>
+    for line in sys.stdin:
+                ^^^^^^^^^
+KeyboardInterrupt
+2/10 passed
+--- exit 1, 2.58 s
+
+=== GREEN pytest tests/test_live.py
+$ $PY -m pytest -q -p no:cacheprovider --basetemp=$SC/pt-green tests/test_live.py; rc=$?; rm -rf $SC/pt-green; exit $rc
+......................................................                   [100%]
+54 passed in 0.42s
+--- exit 0, 1.08 s
+
+=== GREEN browser, full (existing + new checks)
+$ AB_SHOTS=$SC node tests/live_browser_check.mjs
+ok   after Show older passes the cap: newest 300, no holes  [kept 300, drawn 300, holes 0, page/server 382/382]
+ok   live events after that: still the newest 300, no holes  [kept 300, drawn 300, holes 0, page/server 387/387]
+ok   the cut is stated where the list ends  [Trang chỉ giữ 300 sự kiện mới nhất của run; phần cũ hơn đã cắt khỏi đây.Mở các sự kiện cũ hơn (JSON)Muốn lùi tiếp, đặt before= bằng run_seq nhỏ nhất trong kết quả.]
+ok   no Show older button once the window is full
+ok   its link reads the events just before the window  [ok]
+ok   the cut is stated in English  [This page keeps only the newest 300 events of the run; older ones are cut off here.Open older events (JSON)To go further back, set before= to the smallest run_seq in the result.]
+ok   mobile: clipped notice fits, link is a 44px target
+ok   an answer still applies while a newer request is pending  [first|newer|newer|#run=demo-live-dashboard]
+ok   a slow older answer does not overwrite a newer one  [first|newer|newer|#run=demo-live-dashboard]
+ok   a late 404 does not drop the run a newer answer showed  [first|newer|newer|#run=demo-live-dashboard]
+ok   connects live
+ok   DEMO badge shown
+ok   needs-you shown
+ok   detail with steps
+ok   header stays on screen after picking a run
+ok   events append live  [from 14]
+ok   tool filter
+ok   English
+ok   state filter
+ok   archived included
+ok   search
+ok   shows disconnect
+ok   reconnects after restart
+ok   no lost or repeated rows after resume  [server/page 20/20]
+ok   a repeated event is ignored
+ok   a hole in the stream forces a reload
+ok   a dead run link still loads
+ok   recreated log is announced
+ok   mobile list only
+ok   mobile no sideways scroll (list)  [390]
+ok   mobile detail
+ok   mobile no sideways scroll (detail)  [390]
+ok   touch targets >= 44px
+ok   back to list
+ok   deep link: an event between history and snapshot is not lost  [shown 1x, rows 13, holes 0, page/server 13/13]
+ok   resync: an event between history and snapshot is not lost  [shown 1x, rows 14, holes 0, page/server 14/14]
+ok   an event after the snapshot but before history shows once  [shown 1x, rows 15, holes 0, page/server 15/15]
+ok   a filter change during startup loses nothing  [shown 1x, rows 16, holes 0, page/server 16/16]
+ok   a filter change during startup raises no false reload
+ok   a history answer from before a resync is dropped  [rows 50, holes 0, page/server 76/76]
+ok   a broken percent link still loads
+ok   an unknown saved language still loads
+ok   no script or CSP errors
+43/43 passed
+--- exit 0, 21.49 s
+
+=== MUTATION: drop every non-latest answer (mine !== runAsked); expect the pending-answer check to fail
+$ AB_ONLY=timeline AB_SHOTS=$SC node tests/live_browser_check.mjs
+ok   after Show older passes the cap: newest 300, no holes  [kept 300, drawn 300, holes 0, page/server 382/382]
+ok   live events after that: still the newest 300, no holes  [kept 300, drawn 300, holes 0, page/server 387/387]
+ok   the cut is stated where the list ends  [Trang chỉ giữ 300 sự kiện mới nhất của run; phần cũ hơn đã cắt khỏi đây.Mở các sự kiện cũ hơn (JSON)Muốn lùi tiếp, đặt before= bằng run_seq nhỏ nhất trong kết quả.]
+ok   no Show older button once the window is full
+ok   its link reads the events just before the window  [ok]
+ok   the cut is stated in English  [This page keeps only the newest 300 events of the run; older ones are cut off here.Open older events (JSON)To go further back, set before= to the smallest run_seq in the result.]
+ok   mobile: clipped notice fits, link is a 44px target
+FAIL an answer still applies while a newer request is pending  [Trang theo dõi trực tiếp chỉ đọc|newer|newer|#run=demo-live-dashboard]
+ok   a slow older answer does not overwrite a newer one  [Trang theo dõi trực tiếp chỉ đọc|newer|newer|#run=demo-live-dashboard]
+ok   a late 404 does not drop the run a newer answer showed  [Trang theo dõi trực tiếp chỉ đọc|newer|newer|#run=demo-live-dashboard]
+9/10 passed
+--- exit 1, 2.49 s
+
+=== GREEN browser, AB_ONLY=timeline (after restore)
+$ AB_ONLY=timeline AB_SHOTS=$SC node tests/live_browser_check.mjs
+ok   after Show older passes the cap: newest 300, no holes  [kept 300, drawn 300, holes 0, page/server 382/382]
+ok   live events after that: still the newest 300, no holes  [kept 300, drawn 300, holes 0, page/server 387/387]
+ok   the cut is stated where the list ends  [Trang chỉ giữ 300 sự kiện mới nhất của run; phần cũ hơn đã cắt khỏi đây.Mở các sự kiện cũ hơn (JSON)Muốn lùi tiếp, đặt before= bằng run_seq nhỏ nhất trong kết quả.]
+ok   no Show older button once the window is full
+ok   its link reads the events just before the window  [ok]
+ok   the cut is stated in English  [This page keeps only the newest 300 events of the run; older ones are cut off here.Open older events (JSON)To go further back, set before= to the smallest run_seq in the result.]
+ok   mobile: clipped notice fits, link is a 44px target
+ok   an answer still applies while a newer request is pending  [first|newer|newer|#run=demo-live-dashboard]
+ok   a slow older answer does not overwrite a newer one  [first|newer|newer|#run=demo-live-dashboard]
+ok   a late 404 does not drop the run a newer answer showed  [first|newer|newer|#run=demo-live-dashboard]
+10/10 passed
+--- exit 0, 2.54 s
+
+=== diff check
+$ git diff --check && echo clean
+clean
+--- exit 0, 0.01 s
+
+=== compat: DEMO log written by 20b0c5f code opens under the new timestamp rule
+$ d=$(mktemp -d $SC/compat.XXXXXX); git archive 20b0c5f src | tar -x -C $d; PYTHONPATH=$d/src $PY -c "
+import sys; from agent_bridge.live import demo, store
+log = store.Log(sys.argv[1]); t = demo.ticker(demo.build(log)); [next(t) for _ in range(20)]; print(\"old code wrote\", len(log.all()), \"events\")" $d/e.jsonl && $PY -c "
+import sys; from agent_bridge.live import demo, store
+hub = demo.build(store.Log(sys.argv[1])); print(\"new code read\", len(hub.log.all()), \"events, rejected\", hub.rejected)" $d/e.jsonl; rc=$?; rm -rf $d; exit $rc
+old code wrote 39 events
+new code read 39 events, rejected 0
+--- exit 0, 0.14 s

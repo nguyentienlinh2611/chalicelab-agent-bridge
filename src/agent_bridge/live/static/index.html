@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Agent Bridge Live (DEMO)</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header>
+  <h1>Agent Bridge Live</h1>
+  <strong id="mode" class="demo">DEMO</strong>
+  <p id="conn" role="status" data-state="connecting"></p>
+  <button id="lang" type="button"></button>
+</header>
+<p id="notice" role="status" hidden></p>
+<section id="needs" aria-labelledby="needs-title" hidden>
+  <h2 id="needs-title" data-t="needsYou"></h2>
+  <ul id="needs-list"></ul>
+</section>
+<main>
+  <nav id="list" aria-labelledby="list-title">
+    <h2 id="list-title" data-t="runs"></h2>
+    <div id="filters" role="search">
+      <label><span data-t="workspace"></span><select id="f-workspace"></select></label>
+      <label><span data-t="state"></span><select id="f-state"></select></label>
+      <label class="wide"><span data-t="search"></span><input id="f-q" type="search" maxlength="80" autocomplete="off"></label>
+      <label class="check"><input id="f-archived" type="checkbox"><span data-t="showArchived"></span></label>
+    </div>
+    <p id="count" class="muted"></p>
+    <ul id="runs"></ul>
+    <button id="more" type="button" data-t="more" hidden></button>
+  </nav>
+  <article id="detail" tabindex="-1"></article>
+</main>
+<script src="/app.js" defer></script>
+</body>
+</html>
