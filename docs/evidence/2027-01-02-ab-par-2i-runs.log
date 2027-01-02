@@ -204,3 +204,21 @@ E   agent_bridge.review_evidence.ReviewEvidenceError: the lock file of this run 
 FAILED tests/test_review_guard.py::test_only_a_valid_run_reaches_a_guard_and_an_alias_gets_nothing
 1 failed, 13 deselected in 0.33s
 exit=1 seconds=1.214 total=53.674
+=== GREEN (correction round): new regressions | 2027-01-02T09:25:24Z | HEAD 73260e3f14af8e57ae34a5b61969e7853b00823a | tree 8c0a455cfadd3e9309c1714abb9a5626f2fe75cf | uncommitted in src, tests: none | src+tests sha256 05c2d1c8d3d2dd65
+before: spent 53.674 + ceiling 20 + cleanup 2 = 75.674 <= 120
+$ <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_review_guard.py
+..............                                                           [100%]
+14 passed in 3.57s
+exit=0 seconds=4.243 total=57.917
+=== GREEN (correction round): review evidence, whole file | 2027-01-02T09:25:28Z | HEAD 73260e3f14af8e57ae34a5b61969e7853b00823a | tree 8c0a455cfadd3e9309c1714abb9a5626f2fe75cf | uncommitted in src, tests: none | src+tests sha256 05c2d1c8d3d2dd65
+before: spent 57.917 + ceiling 14 + cleanup 2 = 73.917 <= 120
+$ <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_review_evidence.py
+.........................................                                [100%]
+41 passed in 6.99s
+exit=0 seconds=7.651 total=65.568
+=== GREEN (correction round): import contracts and the shared rig | 2027-01-02T09:25:36Z | HEAD 73260e3f14af8e57ae34a5b61969e7853b00823a | tree 8c0a455cfadd3e9309c1714abb9a5626f2fe75cf | uncommitted in src, tests: none | src+tests sha256 05c2d1c8d3d2dd65
+before: spent 65.568 + ceiling 8 + cleanup 2 = 75.568 <= 120
+$ <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_admission.py::test_only_the_unwired_delivery_ledger_uses_this_module tests/test_delivery_ledger.py::test_admission_evidence_that_does_not_match_exactly_is_refused tests/test_delivery_ledger.py::test_a_record_binds_everything_and_repeating_it_changes_nothing tests/test_checkpoint.py::test_the_module_uses_only_the_standard_library_and_only_the_advice_turn_uses_it tests/test_checkpoint.py::test_the_ledgers_borrow_only_the_audited_checkpoint_helpers
+..............                                                           [100%]
+14 passed in 1.91s
+exit=0 seconds=2.552 total=68.119
