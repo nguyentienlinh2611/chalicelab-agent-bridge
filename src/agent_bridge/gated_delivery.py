@@ -5,20 +5,22 @@ CHƯA NỐI VÀO ĐÂU: chỉ test nhập nó; không có khoá cấu hình, kh�
 `record` và `deliver` không nhận `approval` hay lời duyệt nào: chúng tự đọc nó từ sổ soát (`review_evidence`). Thứ tự khoá luôn là
 sổ soát → sổ giữ chỗ → sổ giao:
 
-    [khoá soát ─────────────────────────────────────────────────────────────────]
-       [giữ chỗ [giao: kiểm, ghi `attempted`]]   kiểm, transport   [giữ chỗ [giao: ghi kết quả]]
+    [khoá soát ───────────────────────────────────────────────────────────────────────────────────────────────────────────]
+       [giữ chỗ [giao: kiểm, ghi `attempted`]]   kiểm, [giữ chỗ [giao: còn đúng lần gửi]], transport   [giữ chỗ [giao: ghi kết quả]]
 
 - "Kiểm" (`_checked`) là: phiếu này còn mới nhất và có APPROVE, bản soát còn nguyên, `delivery.prepare` nhận (nhánh của MỌI repo còn ở đúng
   commit), và không worktree nào của run có tệp chưa commit. Nó chạy khi đã có đủ khoá, nên thứ đổi trong lúc đứng chờ khoá cũng bị thấy.
 - Phiếu mới hơn và lần gửi luôn có thứ tự: phiếu vào sổ trước thì lần gửi cũ bị từ chối, không gọi `transport`; lần gửi đã giữ khoá trước thì
   `issue` đứng chờ tới khi kết quả đã ghi, ghi hỏng, hay tiến trình gửi chết.
-- Ngay trước `transport`, kiểm lại lần nữa, kèm fence. Hỏng ở đó thì không gửi, và lần giao vẫn là `ambiguous` (hay `attempted`): không thử lại.
+- Ngay trước `transport`, kiểm lại lần nữa, rồi đọc lại hai sổ kia: fence còn mới, và sổ giao còn giữ nguyên lần `attempted` này (mã lần gửi,
+  fence, phần gắn). Hỏng ở đó thì không gửi và không thử lại. Lần giao khi đó là `ambiguous`, hay `attempted` khi kết quả không ghi được.
 
 Giới hạn:
 - ponytail: một khoá soát cho mọi run, giữ suốt `transport`: một lần gửi chậm chặn `issue`, `collect`, `approval` của mọi run. Nhiều run cùng
   lúc thì mỗi run một sổ soát, hay một dấu "đang gửi" bền mà `issue` đọc.
 - `delivery.TIMEOUT` chỉ là con số đưa cho `transport`; không gì ở đây cắt được một `transport` không tự dừng.
 - `transport` không được gọi lại thứ cần khoá soát: cùng luồng thì bị từ chối (`reentrant`), chờ một luồng khác làm việc đó thì treo.
+- Khoá sổ giữ chỗ và sổ giao được nhả ngay trước `transport`: mất sổ hay mất fence sau đó không chặn được lần gửi, chỉ làm hỏng bước ghi kết quả.
 - Git không có khoá chung với sổ: nhánh hay worktree vẫn đổi được ngay sau phép kiểm. Thứ được gửi luôn là commit đã soát, theo SHA.
 - Khoá chống nhầm và chống đua giữa các cổng, KHÔNG phải hàng rào xác thực: tiến trình cùng uid bỏ qua được.
 
@@ -60,8 +62,10 @@ def deliver(root: Path | str, grant: ad.Grant, entry: Mapping, repo: str, step: 
         def check():
             return _checked(approval_now, entry, repo, step, attempt)
 
-        def last_look(argv: list[str], env: dict[str, str], timeout: float):
-            check()
-            ad._held(ad.load(root).doc, grant)
-            return transport(argv, env, timeout)
-        return delivery_ledger._deliver(root, grant, entry, repo, step, attempt, check, last_look, now)
+        def sender(claimed: dict) -> delivery.Transport:
+            def last_look(argv: list[str], env: dict[str, str], timeout: float):
+                check()
+                delivery_ledger._still_claimed(root, grant, claimed, now)       # sau cùng: `check` chạy git nên lâu hơn
+                return transport(argv, env, timeout)
+            return last_look
+        return delivery_ledger._deliver(root, grant, entry, repo, step, attempt, check, sender, now)

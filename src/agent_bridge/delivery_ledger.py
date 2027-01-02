@@ -394,11 +394,12 @@ def deliver(root: Path | str, grant: ad.Grant, entry: Mapping, repo: str, step: 
     này chứng minh được đúng tiến trình đó đã hết. Lời gọi này ném KHÔNG có nghĩa là chưa gửi: `stale_grant` là đã có chủ mới,
     `wrong_state` có thể là sổ đã bị thay trong lúc gửi; kết quả khi đó không được ghi. Đọc sổ để biết."""
     want = delivery.prepare(entry, repo, step, attempt, approval)
-    return _deliver(root, grant, entry, repo, step, attempt, lambda: (want, approval), transport, now)
+    return _deliver(root, grant, entry, repo, step, attempt, lambda: (want, approval), lambda _: transport, now)
 
 
 def _deliver(root: Path | str, grant: ad.Grant, entry: Mapping, repo: str, step: str, attempt: str, checked: Checked,
-             transport: delivery.Transport, now: int | None) -> dict:
+             sender: Callable[[dict], delivery.Transport], now: int | None) -> dict:
+    """`sender(lần giao vừa ghi attempted)` trả `transport` cho đúng lần gửi đó."""
     send = secrets.token_hex(16)
     want = approval = None
 
@@ -412,9 +413,9 @@ def _deliver(root: Path | str, grant: ad.Grant, entry: Mapping, repo: str, step:
             raise DeliveryLedgerError("wrong_state")
         _add(doc, r, "attempted", "claim", now, grant.fence, send=send)
         return r, True
-    _change(root, grant, now, claim)
+    claimed = _change(root, grant, now, claim)
     try:
-        got, by = delivery.deliver(entry, repo, step, attempt, approval, transport=transport), "answer"
+        got, by = delivery.deliver(entry, repo, step, attempt, approval, transport=sender(claimed)), "answer"
     except Exception:  # noqa: BLE001 — cả "đã thử rồi" cũng ném ở đây, nên không suy ra được là chưa gửi; chữ của lỗi bỏ
         got, by = delivery.UNKNOWN, "refused"
     state = {delivery.DELIVERED: "delivered", delivery.REJECTED: "rejected"}.get(got, "ambiguous")
@@ -428,6 +429,18 @@ def _deliver(root: Path | str, grant: ad.Grant, entry: Mapping, repo: str, step:
         _add(doc, r, state, by, now, grant.fence)
         return r, True
     return _change(root, grant, now, outcome)
+
+
+def _still_claimed(root: Path | str, grant: ad.Grant, claimed: dict, now: int | None) -> None:
+    """Ném nếu sổ không còn giữ nguyên vẹn lần giao `claimed` (phần gắn, mã lần gửi, fence, số thứ tự), hay `grant` đã cũ. Không đổi
+    gì, và nhả cả hai khoá trước khi trả về."""
+    def edit(e, doc, now):
+        if claimed not in doc["records"]:
+            raise DeliveryLedgerError("wrong_state")
+        if not _admitted(claimed["binding"], e):
+            raise DeliveryLedgerError("not_admitted")
+        return claimed, False
+    _change(root, grant, now, edit)
 
 
 def confirm_exit(root: Path | str, grant: ad.Grant, *, repo: str, commit: str, proof: Mapping, now: int | None = None) -> dict:

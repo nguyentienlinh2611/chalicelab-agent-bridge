@@ -320,6 +320,46 @@ def test_what_changes_between_the_claim_and_the_transport_sends_nothing(two, mon
     assert two.calls == [] and two.states() == ["ambiguous"]
 
 
+def _claim_of_another(field):
+    """Sổ vẫn hợp lệ và vẫn `attempted`, nhưng lần gửi trong đó mang mã hay fence khác."""
+    def edit(f, before):
+        doc = dl._parse(f.read_bytes())
+        first, claim = doc["records"][0]["events"]
+        claim[field] = {"send": "0" * 32, "fence": first["fence"]}[field]
+        f.write_bytes(dl._bytes(doc))
+    return edit
+
+
+@pytest.mark.parametrize("edit, code, left", [
+    (lambda f, before: f.unlink(), "missing", None),
+    (lambda f, before: f.write_bytes(f.read_bytes()[:-9]), "malformed", None),
+    (lambda f, before: f.write_bytes(before), "wrong_state", "pending"),
+    (_claim_of_another("send"), "wrong_state", "attempted"),
+    (_claim_of_another("fence"), None, "ambiguous"),            # bước ghi kết quả chỉ so mã lần gửi, nên ghi được là không rõ
+], ids=["lost", "damaged", "put back to before the claim", "another send", "another fence"])
+def test_a_delivery_ledger_that_lost_this_claim_before_the_transport_sends_nothing(g, monkeypatch, edit, code, left):
+    """`attempted` đã bền và repo bare riêng đã dựng, rồi sổ giao mất, hỏng hay không còn giữ đúng lần gửi này."""
+    t, f, real, seen = g.approved(), g.ledger(DELIVERY), delivery._claim, []
+    g.record(t)
+    before, new = f.read_bytes(), g.rig.takeover()
+
+    def then_edit(*args):
+        real(*args)
+        seen.append(g.states())
+        edit(f, before)
+    monkeypatch.setattr(delivery, "_claim", then_edit)
+    with pytest.raises(LedgerError) if code else contextlib.nullcontext() as e:
+        g.deliver(t, grant=new)
+    assert g.calls == [] and seen == [["attempted"]] and (code is None or e.value.code == code)
+    assert f.exists() == (code != "missing") and (left is None or g.states() == [left])
+    monkeypatch.setattr(delivery, "_claim", real)
+    if left == "pending":                                       # sổ đã quên, nhưng dấu giữ chỗ của `delivery.py` thì không
+        assert dl.state_of(g.deliver(t, grant=new)) == "ambiguous"
+    else:
+        refused(g, code or "wrong_state", g.deliver, t, error=LedgerError, grant=new)
+    assert g.calls == []
+
+
 def test_a_lost_or_damaged_ledger_of_any_kind_stops_both(two):
     t = two.approved()
     two.record(t)
