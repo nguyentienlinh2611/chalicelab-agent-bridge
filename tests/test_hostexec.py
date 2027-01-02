@@ -18,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from local_push import local_push
+from local_push import Unsafe, _git, _inside, _plain_repo, _source, local_push
 
 from agent_bridge import finalize, gateway, hostexec, rundir, runs, telegram
 
@@ -442,23 +442,69 @@ def test_merge_level_lifts_the_dead_push_url():
 
 
 def push_with(gate, env: dict, ref: str) -> subprocess.CompletedProcess:
-    """`git push` thật từ worktree của run tới remote `file://`, bằng đúng môi trường cổng dựng."""
+    """`git push` thật từ worktree của run tới remote `file://`, bằng đúng môi trường cổng dựng. Mọi lệnh git xác minh
+    trước push chạy bằng chính env đó: env của tiến trình pytest (có thể mang `PUSH_BLOCK`) không nói gì về đích của lệnh
+    được kiểm. Không bỏ biến nào khỏi `env`, chỉ thêm hai giới hạn. Không chứng minh được đích là bare repo của test hay
+    URL chết của lớp chặn thì `Unsafe`, không push."""
     git(gate.source, "remote", "set-url", "origin", gate.origin.as_uri())
-    assert git(gate.wt, "remote", "get-url", "--push", "origin").startswith("file://")
+    limits = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_ALLOW_PROTOCOL": "file"}
+    env = {**env, **limits}
+    block = hostexec.PUSH_BLOCK if any(k in env for k in hostexec.PUSH_BLOCK) else {}
+    if env.get("HOME") != str(gate.home) or {k: v for k, v in env.items() if k.startswith("GIT_")} != limits | block:
+        raise Unsafe("not an isolated test environment")
+    _source(_inside(str(gate.wt), gate.tmp), gate.tmp, env)
+    bare = _inside(str(gate.origin), gate.tmp)
+    _plain_repo(bare)
+    seen = _git(f"--git-dir={bare}", "rev-parse", "--is-bare-repository", "--path-format=absolute",
+                "--absolute-git-dir", "--git-common-dir", env=env).splitlines()
+    if os.path.lexists(bare / ".git") or seen != ["true", str(bare), str(bare)]:
+        raise Unsafe(f"not a bare repository: {bare}")
+    url = block.get("GIT_CONFIG_VALUE_0", bare.as_uri())
+    urls = _git("-C", str(gate.wt), "remote", "get-url", "--push", "--all", "origin", env=env).splitlines()
+    if urls != [url] or (block and os.path.lexists(url)):
+        raise Unsafe(f"unexpected push destination: {urls}")
     return subprocess.run(["git", "-C", str(gate.wt), "push", "origin", f"HEAD:refs/heads/{ref}"],
-                          env={**env, "GIT_CONFIG_NOSYSTEM": "1"}, capture_output=True, stdin=subprocess.DEVNULL)
+                          env=env, capture_output=True, stdin=subprocess.DEVNULL)
 
 
 def test_push_from_the_claude_env_fails_at_branch_and_works_at_pr(gate):
     before = git(gate.origin, "for-each-ref")
     base = {"HOME": str(gate.home), "PATH": "/usr/bin:/bin"}
-    p = push_with(gate, hostexec.claude_env(base, "xterm-256color"), "pushed")
-    assert p.returncode != 0 and git(gate.origin, "for-each-ref") == before
-    p = push_with(gate, hostexec.claude_env(base, "xterm-256color", "branch"), "pushed")
-    assert p.returncode != 0 and git(gate.origin, "for-each-ref") == before
-    ok = push_with(gate, hostexec.claude_env(base, "xterm-256color", "pr"), f"agent/{RUN}")
-    assert ok.returncode == 0, ok.stderr
-    assert git(gate.origin, "rev-parse", f"refs/heads/agent/{RUN}") == gate.head      # bài thử có cắn
+    dead = hostexec.PUSH_BLOCK["GIT_CONFIG_VALUE_0"].encode()
+    for level in ((), ("branch",), ("Pr",)):                       # mặc định, branch và một mức sai
+        p = push_with(gate, hostexec.claude_env(base, "xterm-256color", *level), "pushed")
+        assert p.returncode != 0 and dead in p.stderr and git(gate.origin, "for-each-ref") == before, p.stderr
+    for level in ("pr", "merge"):
+        ok = push_with(gate, hostexec.claude_env(base, "xterm-256color", level), f"agent/{level}")
+        assert ok.returncode == 0, ok.stderr
+        assert git(gate.origin, "rev-parse", f"refs/heads/agent/{level}") == gate.head      # bài thử có cắn
+
+
+@pytest.mark.parametrize("ambient", [{}, hostexec.PUSH_BLOCK], ids=["ordinary", "inherited"])
+def test_the_push_fixture_ignores_the_block_of_the_parent_process(tmp_path, ambient):
+    """Lệnh kiểm của mức `branch` chạy pytest với `PUSH_BLOCK` trong env. Chạy lại test push ở trên trong tiến trình con,
+    env dựng tường minh, có và không có lớp chặn: env của tiến trình pytest này không bị sửa."""
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), **ambient}
+    node = f"{__file__}::test_push_from_the_claude_env_fails_at_branch_and_works_at_pr"
+    p = subprocess.run([sys.executable, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                        f"--basetemp={tmp_path / 'child'}", node], env=env, cwd=Path(__file__).parents[1],
+                       capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+    assert p.returncode == 0, p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("via", ["env", "config"])
+def test_the_push_fixture_refuses_another_destination(gate, via):
+    """Đích khác bare repo của test, dù đến từ env hay từ config của repo: không push."""
+    other = gate.tmp / "other.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(other)], check=True)
+    env = hostexec.claude_env({"HOME": str(gate.home), "PATH": "/usr/bin:/bin"}, "xterm-256color", "pr")
+    if via == "env":
+        env |= {**hostexec.PUSH_BLOCK, "GIT_CONFIG_VALUE_0": str(other)}
+    else:
+        git(gate.source, "config", "remote.origin.pushurl", str(other))
+    with pytest.raises(Unsafe):
+        push_with(gate, env, "pushed")
+    assert not git(other, "for-each-ref")
 
 
 def test_settings_json_has_no_hook_left():
@@ -954,6 +1000,7 @@ def test_claude_session_env_follows_the_level_of_the_run(gate, claude_ready, del
     assert (BLOCK_KEYS <= set(env)) is not pushed and (not BLOCK_KEYS & set(env)) is pushed
     p = push_with(gate, env, f"agent/{RUN}")
     assert (p.returncode == 0) is pushed, p.stderr
+    assert (hostexec.PUSH_BLOCK["GIT_CONFIG_VALUE_0"].encode() in p.stderr) is not pushed, p.stderr
     assert (git(gate.origin, "for-each-ref") != before) is pushed
     (line,) = [x for x in gate.log_lines() if x["job"] == "claude"]
     assert ("GIT_CONFIG_COUNT" in line["env"]) is not pushed          # sổ của cổng ghi tên biến: thấy được mức đã áp

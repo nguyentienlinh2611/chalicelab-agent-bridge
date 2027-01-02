@@ -1,0 +1,144 @@
+# AB-PAR-2E-R1 — log các lượt pytest (đường dẫn HOME thay bằng ~, basetemp thay bằng <tmp>)
+# python: .venv của checkout agent-bridge (3.11.15), chỉ đọc, -B; agent_bridge nạp từ src/ của worktree run này
+
+## red-ordinary (before fix)
+start=2027-01-02T04:26:42Z env=ordinary head=c19ae34 dirty=0
+$ env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 PYTHONPATH=src timeout 60 python -B -m pytest -q -p no:cacheprovider --basetemp=<tmp> tests/test_hostexec.py::test_push_from_the_claude_env_fails_at_branch_and_works_at_pr tests/test_hostexec.py::test_claude_session_env_follows_the_level_of_the_run
+7 passed in 1.54s
+exit=0 seconds=2.197980859
+
+## red-inherited (before fix)
+start=2027-01-02T04:26:44Z env=inherited head=c19ae34 dirty=0
+$ env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 PYTHONPATH=src GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0=/nonexistent/agent-bridge-no-push timeout 60 python -B -m pytest -q -p no:cacheprovider --basetemp=<tmp> tests/test_hostexec.py::test_push_from_the_claude_env_fails_at_branch_and_works_at_pr tests/test_hostexec.py::test_claude_session_env_follows_the_level_of_the_run
+E       AssertionError: assert False
+E       AssertionError: assert False
+E       AssertionError: assert False
+E       AssertionError: assert False
+E       AssertionError: assert False
+E       AssertionError: assert False
+E       AssertionError: assert False
+FAILED tests/test_hostexec.py::test_push_from_the_claude_env_fails_at_branch_and_works_at_pr
+FAILED tests/test_hostexec.py::test_claude_session_env_follows_the_level_of_the_run[pr-True]
+FAILED tests/test_hostexec.py::test_claude_session_env_follows_the_level_of_the_run[branch-False]
+FAILED tests/test_hostexec.py::test_claude_session_env_follows_the_level_of_the_run[None-False]
+FAILED tests/test_hostexec.py::test_claude_session_env_follows_the_level_of_the_run[merge-True]
+FAILED tests/test_hostexec.py::test_claude_session_env_follows_the_level_of_the_run[Pr-False]
+FAILED tests/test_hostexec.py::test_claude_session_env_follows_the_level_of_the_run[1-False]
+7 failed in 1.52s
+exit=1 seconds=2.185740217
+
+## foreign-cgroup (before fix)
+start=2027-01-02T04:26:47Z env=inherited head=c19ae34 dirty=0
+$ env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 PYTHONPATH=src GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0=/nonexistent/agent-bridge-no-push timeout 60 python -B -m pytest -q -p no:cacheprovider --basetemp=<tmp> tests/test_hostexec.py::test_a_foreign_cgroup_is_never_swept tests/test_advisory.py::test_a_skipped_or_unproven_sweep_is_never_a_settled_turn
+5 passed in 2.10s
+exit=0 seconds=2.778886005
+
+## red regression tests, helper unchanged
+start=2027-01-02T04:26:57Z env=ordinary head=c19ae34 dirty=1
+$ env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 PYTHONPATH=src timeout 60 python -B -m pytest -q -p no:cacheprovider --basetemp=<tmp> tests/test_hostexec.py -k push_fixture
+E       AssertionError: F                                                                        [100%]
+E         1 failed in 0.37s
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['~/Documents/chalicelab-agent-bridge/.venv/bin/python', '-B', '-m', 'pytest', '-...tests/test_hostexec.py::test_push_from_the_claude_env_fails_at_branch_and_wor
+E       Failed: DID NOT RAISE Unsafe
+E       AssertionError: assert False
+FAILED tests/test_hostexec.py::test_the_push_fixture_ignores_the_block_of_the_parent_process[inherited]
+FAILED tests/test_hostexec.py::test_the_push_fixture_refuses_another_destination[env]
+FAILED tests/test_hostexec.py::test_the_push_fixture_refuses_another_destination[config]
+3 failed, 1 passed, 245 deselected in 2.76s
+exit=1 seconds=3.414102836
+
+## green-ordinary (after fix)
+start=2027-01-02T04:27:16Z env=ordinary head=c19ae34 dirty=2
+$ env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 PYTHONPATH=src timeout 60 python -B -m pytest -q -p no:cacheprovider --basetemp=<tmp> tests/test_hostexec.py::test_push_from_the_claude_env_fails_at_branch_and_works_at_pr tests/test_hostexec.py::test_claude_session_env_follows_the_level_of_the_run tests/test_hostexec.py::test_the_push_fixture_ignores_the_block_of_the_parent_process tests/test_hostexec.py::test_the_push_fixture_refuses_another_destination
+11 passed in 4.56s
+exit=0 seconds=5.227867327
+
+## green-inherited (after fix)
+start=2027-01-02T04:27:21Z env=inherited head=c19ae34 dirty=2
+$ env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 PYTHONPATH=src GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0=/nonexistent/agent-bridge-no-push timeout 60 python -B -m pytest -q -p no:cacheprovider --basetemp=<tmp> tests/test_hostexec.py::test_push_from_the_claude_env_fails_at_branch_and_works_at_pr tests/test_hostexec.py::test_claude_session_env_follows_the_level_of_the_run tests/test_hostexec.py::test_the_push_fixture_ignores_the_block_of_the_parent_process tests/test_hostexec.py::test_the_push_fixture_refuses_another_destination
+11 passed in 4.49s
+exit=0 seconds=5.162473017
+
+## local_push helper contract (after fix)
+start=2027-01-02T04:27:30Z env=inherited head=c19ae34 dirty=2
+$ env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 PYTHONPATH=src GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0=/nonexistent/agent-bridge-no-push timeout 60 python -B -m pytest -q -p no:cacheprovider --basetemp=<tmp> tests/test_local_push.py
+66 passed in 2.82s
+exit=0 seconds=3.500971059
+
+## test_advisory.py whole file (foreign-cgroup inspection)
+start=2027-01-02T04:27:34Z env=inherited head=c19ae34 dirty=2
+$ env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 PYTHONPATH=src GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0=/nonexistent/agent-bridge-no-push timeout 60 python -B -m pytest -q -p no:cacheprovider --basetemp=<tmp> tests/test_advisory.py --durations=3
+84 passed in 55.93s
+exit=0 seconds=56.604235875
+
+## green-inherited at committed code
+start=2027-01-02T04:28:42Z env=inherited head=195c39c dirty=0
+$ env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 PYTHONPATH=src GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0=/nonexistent/agent-bridge-no-push timeout 60 python -B -m pytest -q -p no:cacheprovider --basetemp=<tmp> tests/test_hostexec.py::test_push_from_the_claude_env_fails_at_branch_and_works_at_pr tests/test_hostexec.py::test_claude_session_env_follows_the_level_of_the_run tests/test_hostexec.py::test_the_push_fixture_ignores_the_block_of_the_parent_process tests/test_hostexec.py::test_the_push_fixture_refuses_another_destination
+11 passed in 4.51s
+exit=0 seconds=5.178631571
+
+# Bước lập kế hoạch — chép nguyên văn từ bản ghi phiên fb828067-3063-4298-9c8e-a90b99b84a75.jsonl
+# sha256 của bản ghi: fe49f1124c4288677f76c9278029aa70b544bcb2fca43f8c7a359cda87e31a4f; bản ghi nằm trên máy operator, ngoài repo
+# chỉ đổi đường dẫn: HOME thành ~, scratch của phiên thành <scratch>; call/result là giờ của bản ghi (cả lượt gọi công cụ)
+
+## planning call 1
+call=2027-01-02T04:23:15.932Z result=2027-01-02T04:23:20.095Z
+--- command ---
+T=$(mktemp -d <scratch>/r.XXXX); ls -d .venv 2>/dev/null; PY=$(ls -d ~/Documents/chalicelab-agent-bridge/.venv/bin/python); echo $PY; start=$(date +%s.%N)
+env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0=/nonexistent/agent-bridge-no-push PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 55 $PY -B -m pytest -q -p no:cacheprovider --basetemp=$T/b --tb=line tests/test_hostexec.py -k 'push_from_the_claude_env or claude_session_env or foreign_cgroup' 2>&1 | tail -20; echo exit=${PIPESTATUS[0]} seconds=$(echo "$(date +%s.%N)-$start"|bc)
+start=$(date +%s.%N)
+env PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1 timeout -k 5 55 $PY -B -m pytest -q -p no:cacheprovider --basetemp=$T/c --tb=line tests/test_advisory.py -k 'skipped_or_unproven_sweep and foreign' 2>&1 | tail -8; echo exit=${PIPESTATUS[0]} seconds=$(echo "$(date +%s.%N)-$start"|bc)
+rm -rf "$T"; git status --porcelain
+--- output ---
+~/Documents/chalicelab-agent-bridge/.venv/bin/python
+     +  where False = <built-in method startswith of str object at 0x7cf07c0b47b0>('file://')
+     +    where <built-in method startswith of str object at 0x7cf07c0b47b0> = '/nonexistent/agent-bridge-no-push'.startswith
+     +      where '/nonexistent/agent-bridge-no-push' = git(PosixPath('<scratch>/r.ZFGp/b/test_claude_session_env_follow4/runs/wf-1/chalicelab-workspace'), 'remote', 'get-url', '--push', 'origin')
+     +        where PosixPath('<scratch>/r.ZFGp/b/test_claude_session_env_follow4/runs/wf-1/chalicelab-workspace') = namespace(tmp=PosixPath('<scratch>/r.ZFGp/b/test_claude_session_env_follow4'), home=P...unction gate.<locals>.plant_symlink at 0x7cf07c0f94e0>, log_lines=<function gate.<locals>.log_lines at 0x7cf07c0fac00>).wt
+~/Documents/chalicelab-runs/wf-20270102-042237-3138/chalicelab-agent-bridge/tests/test_hostexec.py:447: AssertionError: assert False
+E   AssertionError: assert False
+     +  where False = <built-in method startswith of str object at 0x7cf07c0b4b70>('file://')
+     +    where <built-in method startswith of str object at 0x7cf07c0b4b70> = '/nonexistent/agent-bridge-no-push'.startswith
+     +      where '/nonexistent/agent-bridge-no-push' = git(PosixPath('<scratch>/r.ZFGp/b/test_claude_session_env_follow5/runs/wf-1/chalicelab-workspace'), 'remote', 'get-url', '--push', 'origin')
+     +        where PosixPath('<scratch>/r.ZFGp/b/test_claude_session_env_follow5/runs/wf-1/chalicelab-workspace') = namespace(tmp=PosixPath('<scratch>/r.ZFGp/b/test_claude_session_env_follow5'), home=P...unction gate.<locals>.plant_symlink at 0x7cf07c0ffce0>, log_lines=<function gate.<locals>.log_lines at 0x7cf07c0fbba0>).wt
+~/Documents/chalicelab-runs/wf-20270102-042237-3138/chalicelab-agent-bridge/tests/test_hostexec.py:447: AssertionError: assert False
+=========================== short test summary info ============================
+FAILED tests/test_hostexec.py::test_push_from_the_claude_env_fails_at_branch_and_works_at_pr
+FAILED tests/test_hostexec.py::test_claude_session_env_follows_the_level_of_the_run[pr-True]
+FAILED tests/test_hostexec.py::test_claude_session_env_follows_the_level_of_the_run[branch-False]
+FAILED tests/test_hostexec.py::test_claude_session_env_follows_the_level_of_the_run[None-False]
+FAILED tests/test_hostexec.py::test_claude_session_env_follows_the_level_of_the_run[merge-True]
+FAILED tests/test_hostexec.py::test_claude_session_env_follows_the_level_of_the_run[Pr-False]
+FAILED tests/test_hostexec.py::test_claude_session_env_follows_the_level_of_the_run[1-False]
+7 failed, 1 passed, 237 deselected in 1.81s
+exit=1 seconds=2.486491235
+.                                                                        [100%]
+1 passed, 83 deselected in 0.73s
+exit=0 seconds=1.380270482
+
+## planning call 2
+call=2027-01-02T04:23:32.473Z result=2027-01-02T04:23:46.558Z
+--- command ---
+T=$(mktemp -d <scratch>/r.XXXX); PY=~/Documents/chalicelab-agent-bridge/.venv/bin/python; start=$(date +%s)
+for i in 1 2 3 4 5; do env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0=/nonexistent/agent-bridge-no-push PYTHONPATH=src timeout -k 5 25 $PY -B -m pytest -q -p no:cacheprovider --basetemp=$T/b --tb=short tests/test_advisory.py -k 'skipped_or_unproven_sweep' 2>&1 | tail -15; done; echo seconds=$(($(date +%s)-start)); rm -rf "$T"; git status --porcelain
+--- output ---
+....                                                                     [100%]
+4 passed, 80 deselected in 1.80s
+....                                                                     [100%]
+4 passed, 80 deselected in 1.88s
+....                                                                     [100%]
+4 passed, 80 deselected in 1.94s
+....                                                                     [100%]
+4 passed, 80 deselected in 1.92s
+....                                                                     [100%]
+4 passed, 80 deselected in 1.71s
+seconds=12
+
+# Lượt xác nhận của vòng sửa theo nhận xét review
+
+## review-fix confirmation (inherited)
+start=2027-01-02T04:32:09Z env=inherited head=9065d81 dirty=0 exit=0 seconds=5.156944819
+$ (cùng env và node ID với 'green-inherited at committed code')
+...........                                                              [100%]
+11 passed in 4.49s
