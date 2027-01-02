@@ -28,6 +28,7 @@ from agent_bridge import review_evidence as rv
 TOP = Path(__file__).parents[1]
 WAIT = 10                       # giây
 REVIEW, ADMISSION, DELIVERY = "review-evidence", "admission", "delivery"
+GUARD = "guard"                 # khoá riêng của run `wf-1` (AB-PAR-2I); ba tên kia là khoá của cả sổ
 EvidenceError, LedgerError, AdmissionError = rv.ReviewEvidenceError, dl.DeliveryLedgerError, ad.AdmissionError
 
 
@@ -99,16 +100,20 @@ def until(ready):
         time.sleep(0.002)
 
 
-def waits(g, name) -> bool:
-    """Có ai đang đứng chờ khoá của sổ `name`, theo kernel."""
-    inode = f":{(g.root / name / rv.cp._LOCK).stat().st_ino}"
-    return any(ln.split()[1] == "->" and any(w.endswith(inode) for w in ln.split())
+def lockfile(g, name) -> Path:
+    return g.root / REVIEW / f"run-{RUN}.lock" if name == GUARD else g.root / name / rv.cp._LOCK
+
+
+def waits(g, name) -> int:
+    """Bao nhiêu bên đang đứng chờ khoá `name`, theo kernel."""
+    inode = f":{lockfile(g, name).stat().st_ino}"
+    return sum(ln.split()[1] == "->" and any(w.endswith(inode) for w in ln.split())
                for ln in Path("/proc/locks").read_text().splitlines())
 
 
 @contextlib.contextmanager
 def locked(g, name, how=fcntl.LOCK_EX):
-    with open(g.root / name / rv.cp._LOCK, "rb") as f:
+    with open(lockfile(g, name), "rb") as f:
         fcntl.flock(f, how)
         yield
 
@@ -176,9 +181,9 @@ class Issuer:
         return self.code is not None
 
     def go(self) -> bool:
-        """Bảo nó cấp phiếu; True khi nó phải đứng chờ khoá soát, False khi nó đã cấp xong."""
+        """Bảo nó cấp phiếu; True khi nó phải đứng chờ khoá của run, False khi nó đã cấp xong."""
         os.write(self.w, b"x")
-        until(lambda: self.done() or waits(self.g, REVIEW))
+        until(lambda: self.done() or waits(self.g, GUARD))
         return not self.done()
 
     def end(self) -> str:
@@ -389,7 +394,7 @@ def test_an_issue_that_came_first_stops_the_older_send(g, monkeypatch):
     issue = Bg(g.issue, "review-2")
     assert inside.wait(WAIT)                                    # phiếu mới đang được cấp, chưa vào sổ
     send = Bg(g.deliver, t)
-    until(lambda: waits(g, REVIEW))
+    until(lambda: waits(g, GUARD))
     go.set()
     issue.end()
     with pytest.raises(EvidenceError) as e:
@@ -462,15 +467,15 @@ def test_the_same_delivery_asked_for_at_the_same_time_is_sent_once(g):
 
 # --- trong callback -------------------------------------------------------------------------------------------------
 
-def test_the_transport_runs_under_the_review_lock_only_and_cannot_come_back_in(g):
+def test_the_transport_runs_under_the_guard_of_its_run_only_and_cannot_come_back_in(g):
     t, seen = g.approved(), {}
     g.record(t)
 
     def via(*args):
-        seen["free"] = [free(g, n) for n in (REVIEW, ADMISSION, DELIVERY)]
+        seen["free"] = [free(g, n) for n in (GUARD, REVIEW, ADMISSION, DELIVERY)]
         seen["state"] = g.states()                              # đọc không khoá thì được: cổng cần mã lần gửi
         seen["rows"] = len(g.rows())
-        for fn in (g.approval, g.record, g.deliver, lambda _: g.issue("review-2")):
+        for fn in (g.approval, g.record, g.deliver, lambda _: g.issue("review-2"), g.collect):
             try:
                 fn(t)
                 seen.setdefault("codes", []).append("no error")
@@ -478,7 +483,7 @@ def test_the_transport_runs_under_the_review_lock_only_and_cannot_come_back_in(g
                 seen.setdefault("codes", []).append(getattr(e, "code", repr(e)))
         return YES(*args)
     assert dl.state_of(Bg(g.deliver, t, via).end()) == "delivered"
-    assert seen == {"free": [False, True, True], "state": ["attempted"], "rows": 1, "codes": ["reentrant"] * 4}
+    assert seen == {"free": [False, True, True, True], "state": ["attempted"], "rows": 1, "codes": ["reentrant"] * 5}
     assert len(g.calls) == 1 and len(g.rows()) == 1
 
 
@@ -548,7 +553,7 @@ def test_a_crash_at_a_write_frees_the_lock_and_repeats_nothing(g, op, die, left)
         finally:
             os._exit(1)
     assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 9
-    assert g.states() == left and all(free(g, n) for n in (REVIEW, ADMISSION, DELIVERY))
+    assert g.states() == left and all(free(g, n) for n in (GUARD, REVIEW, ADMISSION, DELIVERY))
     if left == ["attempted"]:
         refused(g, "wrong_state", g.deliver, t, error=LedgerError)
     else:                                                       # chưa từng có `attempted`: chưa gửi gì, làm tiếp được
