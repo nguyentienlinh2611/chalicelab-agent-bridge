@@ -1,0 +1,114 @@
+# AB-LIVE-1-R3: lượt chạy cuối trên 4611444 (đường dẫn đã thay: REPO, MAIN, SC)
+# Phần 1: script đã chạy, bằng 'bash r3.sh'. Phần 2: toàn bộ đầu ra của nó; script thoát 0.
+
+----- r3.sh
+#!/usr/bin/env bash
+# One final run of the two suites on the committed HEAD. Ceilings: pytest 5 s (+2 s kill), browser 40 s (+5 s kill).
+SC=SC_DIR
+cd REPO || exit 1
+PY=MAIN/.venv/bin/python
+export PYTHONDONTWRITEBYTECODE=1
+dirs() { ls -d /tmp/ab-live-ui-* /tmp/.org.chromium* /tmp/pytest-of-* 2>/dev/null | sort; }
+state() { echo "HEAD $(git rev-parse HEAD)"; echo "tree $(git rev-parse 'HEAD^{tree}')"; echo "src $(git rev-parse HEAD:src)"; echo "tests $(git rev-parse HEAD:tests)"
+  echo "status --porcelain: $(git status --porcelain | wc -l) lines"; echo "ignored entries: $(git status --porcelain --ignored | grep -c '^!!')"; }
+since() { awk -v a="$1" -v b="$(date +%s%N)" 'BEGIN{printf "%.2f", (b-a)/1e9}'; }
+echo "=== PRE"; state; git status --porcelain --ignored > $SC/r3.status.pre; dirs > $SC/r3.dirs.pre
+sha256sum tests/test_live.py tests/live_browser_check.mjs src/agent_bridge/live/static/app.js
+echo "reserve: 31.49 logged + 5+2 pytest + 40+5 browser = 83.49 s < 120 s"
+
+echo; echo '=== pytest'
+echo '$ d=$(mktemp -d $SC/r3.XXXXXX); PYTHONPATH=src timeout -k 2 5 $PY -m pytest -q -p no:cacheprovider --basetemp=$d/pt tests/test_live.py; rm -rf "$d"'
+d=$(mktemp -d $SC/r3.XXXXXX); t0=$(date +%s%N)
+PYTHONPATH=src timeout -k 2 5 $PY -m pytest -q -p no:cacheprovider --basetemp=$d/pt tests/test_live.py; rc=$?
+rm -rf "$d"; s1=$(since $t0); echo "--- exit $rc, $s1 s"
+[ $rc -eq 0 ] || { echo "STOP: pytest failed"; exit 1; }
+
+echo; echo '=== browser (full, 43 checks)'
+echo '$ timeout -k 5 40 node tests/live_browser_check.mjs'
+t0=$(date +%s%N)
+timeout -k 5 40 node tests/live_browser_check.mjs; rc2=$?
+s2=$(since $t0); echo "--- exit $rc2, $s2 s"
+
+echo; echo "=== POST"; state
+git status --porcelain --ignored | cmp -s - $SC/r3.status.pre && echo "working tree and ignored files: identical to PRE" || echo "WORKING TREE CHANGED"
+dirs | cmp -s - $SC/r3.dirs.pre && echo "temp dirs (ab-live-ui, chromium, pytest): identical to PRE, $(wc -l < $SC/r3.dirs.pre) pre-existing kept" || { echo "TEMP DIRS CHANGED"; dirs | diff $SC/r3.dirs.pre -; }
+awk -v a="$s1" -v b="$s2" 'BEGIN{printf "this run %.2f s; with 31.49 s logged in R2: %.2f s of 120\n", a+b, 31.49+a+b}'
+exit $rc2
+
+----- đầu ra
+=== PRE
+HEAD 4611444767fc60028842713b3f60d0dc8ba1491a
+tree 599062ea47f2125a10da2ca4c13447f723b457e5
+src 035d11d576f688f648ddba84ff051a6b357aa64a
+tests 178d64a096b953025fff198bca495fa9291a163f
+status --porcelain: 0 lines
+ignored entries: 0
+e4c95f405a0a243998db4b4d834c0874fcb10323955d6d54b27885cd8ddcc4e3  tests/test_live.py
+fdfb20e653627b279a625e5b89376673ab6c821c1dc3275b62042e184f4fbce3  tests/live_browser_check.mjs
+ba6ad5f938e645811ceea151ad7702acdf1b9cae8b1958b301840cd3aa861bf8  src/agent_bridge/live/static/app.js
+reserve: 31.49 logged + 5+2 pytest + 40+5 browser = 83.49 s < 120 s
+
+=== pytest
+$ d=$(mktemp -d $SC/r3.XXXXXX); PYTHONPATH=src timeout -k 2 5 $PY -m pytest -q -p no:cacheprovider --basetemp=$d/pt tests/test_live.py; rm -rf "$d"
+......................................................                   [100%]
+54 passed in 0.41s
+--- exit 0, 1.08 s
+
+=== browser (full, 43 checks)
+$ timeout -k 5 40 node tests/live_browser_check.mjs
+ok   after Show older passes the cap: newest 300, no holes  [kept 300, drawn 300, holes 0, page/server 382/382]
+ok   live events after that: still the newest 300, no holes  [kept 300, drawn 300, holes 0, page/server 387/387]
+ok   the cut is stated where the list ends  [Trang chỉ giữ 300 sự kiện mới nhất của run; phần cũ hơn đã cắt khỏi đây.Mở các sự kiện cũ hơn (JSON)Muốn lùi tiếp, đặt before= bằng run_seq nhỏ nhất trong kết quả.]
+ok   no Show older button once the window is full
+ok   its link reads the events just before the window  [ok]
+ok   the cut is stated in English  [This page keeps only the newest 300 events of the run; older ones are cut off here.Open older events (JSON)To go further back, set before= to the smallest run_seq in the result.]
+ok   mobile: clipped notice fits, link is a 44px target
+ok   an answer still applies while a newer request is pending  [first|newer|newer|#run=demo-live-dashboard]
+ok   a slow older answer does not overwrite a newer one  [first|newer|newer|#run=demo-live-dashboard]
+ok   a late 404 does not drop the run a newer answer showed  [first|newer|newer|#run=demo-live-dashboard]
+ok   connects live
+ok   DEMO badge shown
+ok   needs-you shown
+ok   detail with steps
+ok   header stays on screen after picking a run
+ok   events append live  [from 15]
+ok   tool filter
+ok   English
+ok   state filter
+ok   archived included
+ok   search
+ok   shows disconnect
+ok   reconnects after restart
+ok   no lost or repeated rows after resume  [server/page 21/21]
+ok   a repeated event is ignored
+ok   a hole in the stream forces a reload
+ok   a dead run link still loads
+ok   recreated log is announced
+ok   mobile list only
+ok   mobile no sideways scroll (list)  [390]
+ok   mobile detail
+ok   mobile no sideways scroll (detail)  [390]
+ok   touch targets >= 44px
+ok   back to list
+ok   deep link: an event between history and snapshot is not lost  [shown 1x, rows 13, holes 0, page/server 13/13]
+ok   resync: an event between history and snapshot is not lost  [shown 1x, rows 14, holes 0, page/server 14/14]
+ok   an event after the snapshot but before history shows once  [shown 1x, rows 15, holes 0, page/server 15/15]
+ok   a filter change during startup loses nothing  [shown 1x, rows 16, holes 0, page/server 16/16]
+ok   a filter change during startup raises no false reload
+ok   a history answer from before a resync is dropped  [rows 50, holes 0, page/server 76/76]
+ok   a broken percent link still loads
+ok   an unknown saved language still loads
+ok   no script or CSP errors
+43/43 passed
+--- exit 0, 22.45 s
+
+=== POST
+HEAD 4611444767fc60028842713b3f60d0dc8ba1491a
+tree 599062ea47f2125a10da2ca4c13447f723b457e5
+src 035d11d576f688f648ddba84ff051a6b357aa64a
+tests 178d64a096b953025fff198bca495fa9291a163f
+status --porcelain: 0 lines
+ignored entries: 0
+working tree and ignored files: identical to PRE
+temp dirs (ab-live-ui, chromium, pytest): identical to PRE, 4 pre-existing kept
+this run 23.53 s; with 31.49 s logged in R2: 55.02 s of 120
