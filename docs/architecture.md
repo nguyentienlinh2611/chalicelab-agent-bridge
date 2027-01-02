@@ -164,6 +164,7 @@ approver (ngoài hộp, cạnh gateway)
 | `src/agent_bridge/policy.py` | Xem trước chính sách phê duyệt (AB-AUTO-1): hàm thuần, chỉ trả lời, không duyệt hay chạy gì | có kiểm thử với CAO, origin và máy giả; chưa dùng trên gateway đang chạy |
 | `src/agent_bridge/admission.py` | Sổ giữ chỗ và hàng chờ nhận nhiều workflow (AB-PAR-1) | có kiểm thử với số đo và bằng chứng giả; **chưa module nào gọi**, gateway vẫn một run một lúc |
 | `src/agent_bridge/identity.py` | ID ổn định của repo GitHub, ghim vào kế hoạch `host` (`repo_identity`, AB-PAR-2A) | có kiểm thử với GitHub và CAO giả; mặc định tắt, chưa bật trên gateway thật |
+| `src/agent_bridge/delivery.py` | Giao một commit đã soát tới đích và refspec đã ghim (AB-PAR-2D) | có kiểm thử với repo bare cục bộ; **chưa module nào gọi**, không có `transport` thật |
 | `src/agent_bridge/rundir.py` | Lớp git của thư mục run, làm trên từng repo của run: fetch `origin/main`, tạo và gỡ worktree, ghim trạng thái cho lượt nối tiếp, bảng đầu nhánh, xuất một commit cho người soát | có kiểm thử |
 | `src/agent_bridge/finalize.py` | Chốt một run `host` đúng một lần (`host.final` trong sổ run) và lệnh `clean` ở máy. Ghi theo từng repo: ref trên origin đổi, nhánh run trên origin, hai phép tìm vi phạm, `prs` (PR của nhánh run kèm CI của commit đầu) và `github_writes_seen` (GitHub chỉ lời gọi GET); `truncated` nêu danh sách bị cắt | có kiểm thử với GitHub giả; 23/12/2026 đã đọc câu trả lời thật cho PR và check run (`docs/evidence/2026-12-22-stage3-measurements.md`); run thật trên hai và tám repo từ 23/12 |
 | `src/agent_bridge/parallel.py` | Chạy cùng một việc cho mọi repo của run, cùng lúc, dưới một hạn chung; repo hỏng hay quá hạn không làm hỏng repo khác | có kiểm thử |
@@ -786,14 +787,15 @@ Một repo sai thì cả run dừng. Lời từ chối chỉ nêu tên repo và 
 **Chưa giải quyết: lúc giao.** Phép kiểm xong trước khi nộp. Từ đó tới lúc người làm push, cấu hình đổi được (người làm, người vận
 hành, hay run khác, vì `.git/config` dùng chung); `git push <địa chỉ>` nêu thẳng đích, hook, biến môi trường và submodule
 (`push.recurseSubmodules`) cũng không bị chặn. Muốn rào thật thì cổng phải tự push: đọc lại ngay lúc đó, địa chỉ và refspec ghi rõ, cấu
-hình và chương trình ghim ở dòng lệnh. Việc đó cần bộ chuyển lệnh và phiên bản workflow mới, tức lượt duyệt mới; không làm ở đây.
+hình và chương trình ghim ở dòng lệnh. Việc đó cần bộ chuyển lệnh và phiên bản workflow mới, tức lượt duyệt mới; không làm ở đây. Phần lõi
+ngoại tuyến đã có ở AB-PAR-2D (cuối tệp), chưa nối.
 
 Các việc riêng tiếp theo: (1) push do cổng làm như trên; (2) sổ danh tính bền ngoài sổ run, khôi phục được khi sổ run mất; (3) nối
 `review_store` vào lúc chạy; (4) đo sức chứa rồi chạy thử song song. Trước đó vẫn một run một lúc.
 
 ## Bản soát bất biến theo run, bước, lượt (`src/agent_bridge/review_store.py`, AB-PAR-2B)
 
-**Chưa nối vào đâu.** Không module nào nhập nó và không có khoá cấu hình nào. `review/` chung của workspace vẫn là đường duy
+**Chưa nối vào đâu.** Chỉ `delivery.py` (AB-PAR-2D, cũng chưa ai gọi) nhập nó và không có khoá cấu hình nào. `review/` chung của workspace vẫn là đường duy
 nhất đang chạy: `hostexec.snapshot` thay mục cùng tên và dời mọi mục khác đi, nên hai run cùng workspace sẽ xoá bản của nhau.
 
 **Khoá.** `PRIVATE/review-v1/<workspace>/<run>/<bước>/<lượt>/`, bước là `review-proposal`, `review-N` hay `advice-N`. Mỗi định
@@ -817,3 +819,68 @@ mang VERDICT hay chấp thuận; cổng chốt, checkpoint và rào người ghi
 **Nối vào luồng thật (phiên bản workflow mới).** Cần cùng lúc: ID lượt soát do cổng cấp; bind mount chỉ đọc bản đó vào hộp;
 chữ đường dẫn mới trong `review_loop.py`. Đổi `review_loop.py` là đổi mã băm trong `plan_id`, nên đó là một phiên bản workflow
 mới: kế hoạch đã duyệt trước đó giữ đường `review/` cũ hoặc phải duyệt lại, không bao giờ được hiểu theo đường mới.
+
+## Giao artifact có đích và refspec ghim (`src/agent_bridge/delivery.py`, AB-PAR-2D)
+
+**Chưa nối vào đâu.** Không module nào nhập nó, không có khoá cấu hình, và người gọi phải tự đưa `transport`. Ở mức `pr` và `merge`, CLI
+của người làm vẫn tự push như trước. Một mình mô-đun này không làm hệ thống an toàn hơn.
+
+**`prepare(entry, repo, step, attempt, approval)`** chỉ đọc, trả địa chỉ, commit, tree và refspec. Mọi dòng dưới đây phải đúng, không thì từ chối:
+
+| Xét | Nguồn |
+| --- | --- |
+| Mức giao là `pr` hay `merge` | `inputs.deliver` của dòng sổ run |
+| Nhánh đúng là `agent/<mã run>` | dòng sổ. Lượt nối tiếp dùng nhánh của run đầu chuỗi nên **hiện bị từ chối** |
+| Bản ghim ID đủ, khớp `mark` và `identity_pin`, phủ đúng các repo và đường dẫn của run | dòng sổ (`identity.of_chain`) |
+| Bằng chứng duyệt gắn đúng workspace, run, bước `review-N`, **lượt**, commit và tree của mọi repo, `content_digest` | `approval` do cổng đưa |
+| Bản soát của đúng lượt đó còn nguyên, cùng `content_digest` | `review_store.load` |
+| Worktree của mọi repo vẫn là worktree đã duyệt, cấu hình không đổi hướng push | `identity.worktrees` |
+| Nhánh run của mọi repo đang ở đúng commit đã soát; repo được giao có commit mới | git trên máy |
+
+Địa chỉ chỉ dựng từ bản ghim: `https://github.com/<canonical>.git`. Refspec là `<40 hex>:refs/heads/agent/<mã run>`, không `+`.
+
+**Vì sao cần `approval` riêng.** Tệp kết quả do hộp ghi chỉ có `step`, `heads`, `verdict`, không có lượt; `review_store` có lượt nhưng không có
+VERDICT. Ghép hai thứ chỉ cho biết "có một commit được duyệt" và "có một bản soát", không cho biết lượt nào được duyệt. Vì vậy tệp kết quả
+không được nhận; thiếu hay lệch một khoá là từ chối, kể cả khi hai lượt có cùng commit. Mô-đun xét bằng chứng **gắn** đúng không, không xét
+được **ai viết** nó.
+
+**`deliver(..., transport=)`** gọi lại `prepare`, rồi:
+
+1. Dựng repo bare ở `PRIVATE/delivery-v1/<workspace>/<run>/<repo>/.stage-*`: không hook, không remote, mượn object của nguồn qua alternates.
+   Git không đọc cấu hình hay hook của nguồn. Cấu hình hiệu lực phải đúng là thứ `git init` ghi; commit phải cho đúng tree đã soát.
+2. Đổi tên thành `<commit>`. Tên đó là lượt giao duy nhất của commit này; có rồi thì từ chối, kể cả sau khi tiến trình chết.
+3. Gọi `transport(argv, env, 120)` một lần. Git là `rundir.GIT`; môi trường dựng từ đầu; chỉ https; không theo chuyển hướng HTTP; không
+   thông tin đăng nhập; không submodule, tag hay ép.
+
+| Trả về | Nghĩa |
+| --- | --- |
+| `delivered` | git báo trọn vẹn: nhánh mới, tiến thẳng, hay đã ở đúng commit |
+| `rejected` | git báo trọn vẹn là bị từ chối (không tiến thẳng, hook hay luật của remote); lượt này không đổi nhánh |
+| `unknown` | mọi trường hợp khác: quá hạn, lỗi, thiếu hay thừa dòng. Có thể đã tới nơi; không tự thử lại |
+| ném lỗi | chưa gửi gì |
+
+**Rào được gì.** Trong một lần gọi: cấu hình checkout hay worktree, `remote.pushDefault`, `pushRemote`, viết lại địa chỉ, hook, helper, lệnh ssh,
+biến môi trường và đầu nhánh đổi sau phép kiểm không đổi được đích, ref hay commit.
+
+**Không rào được.**
+
+- Tiến trình cùng uid (người làm `host`) sửa được sổ, kho soát, repo bare riêng và cả mã này, hay tự push bằng đăng nhập sẵn có.
+- Repo bị đổi tên, xoá rồi tạo lại sau lần đọc ID gần nhất: địa chỉ dùng tên, không dùng ID. Không theo chuyển hướng chỉ chặn ca đổi tên
+  còn chuyển hướng, không chặn tên đã được repo khác dùng lại.
+- Chưa có lần push https thật nào; `http.followRedirects=false` chỉ được kiểm ở dòng lệnh.
+
+**Trước khi bật**, mỗi mục là một việc riêng:
+
+1. **Phiên bản workflow mới.** Việc `deliver` mới ở cổng; cổng cấp mã lượt soát, đưa đúng bản soát của lượt đó vào hộp và tự ghi `approval`
+   từ câu trả lời của người soát do nó nhận, chỉ cho lượt soát mới nhất. Đổi `review_loop.py` hay profile là đổi mã băm trong `plan_id`:
+   đặt thành tệp và phiên bản mới, lập kế hoạch mới và duyệt mới. Kế hoạch đã duyệt trước đó giữ nghĩa cũ, không bao giờ chuyển sang
+   đường mới. Lời duyệt phải nói cổng là bên push.
+2. **Cấm người làm ghi thẳng lên remote** (push, PR, API) ở phiên bản mới, **trước** khi bật: bỏ đăng nhập ghi được khỏi phiên, không chỉ
+   `PUSH_BLOCK`, thứ vòng qua được. Chưa có mục này thì push qua cổng chỉ là một đường thêm.
+3. **Đọc lại ID remote** ngay trước lệnh push (`repository_id` và `canonical`), và đọc lại sau đó. Khoảng đua còn lại phải được chấp nhận rõ.
+4. **Thông tin đăng nhập** do cổng cấp cho đúng repo, không nằm trong argv, URL hay log; cùng một `transport` thật có hạn.
+5. **Khôi phục bền.** Ghi ý định và kết quả vào sổ bền; với `unknown` hay lượt giữ chỗ bị bỏ dở, đọc nhánh trên remote rồi mới quyết định. Chỉ
+   bước này được gỡ một lượt giữ chỗ. Kèm chính sách dọn `delivery-v1/`.
+6. **Lượt nối tiếp**, PR và các ghi GitHub khác: chưa có ở đây.
+
+Chạy song song vẫn tắt và không phụ thuộc vào mục này.
