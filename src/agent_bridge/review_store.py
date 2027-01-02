@@ -1,7 +1,7 @@
 """Bản soát bất biến theo (workspace, run, bước, lượt) — AB-PAR-2B.
 
-CHƯA NỐI VÀO ĐÂU: không module nào nhập nó (`test_nothing_uses_the_store_yet`). `review/` chung của workspace
-(`hostexec.snapshot`) vẫn là đường duy nhất đang chạy và không đổi.
+CHƯA NỐI VÀO ĐÂU: chỉ `delivery.py` nhập nó, mà không gì nhập `delivery.py` (`test_only_delivery_uses_the_store`).
+`review/` chung của workspace (`hostexec.snapshot`) vẫn là đường duy nhất đang chạy và không đổi.
 
 Chỗ lưu: `hostexec.PRIVATE/review-v1/<workspace>/<run>/<bước>/<lượt>/` gồm `manifest.json` và `content/` (`<repo>/`,
 `<repo>.diff`, `<repo>.commits` như `review/`). Hộp không thấy thư mục này, và dọn run (`<run>.d`) không đụng tới nó.
@@ -107,11 +107,15 @@ def _child_dir(name: str, parent: int, create: bool, denied: int = 0o077) -> int
 
 
 def _step_fd(identity: dict, *, create: bool) -> int:
-    """fd thư mục của bước, đi từ `STATE` đã có xuống từng cấp bằng fd của cấp cha, không theo symlink. Mỗi cấp được
-    kiểm chủ và quyền trước khi đi xuống hay ghi vào trong; chỉ `create` mới tạo cấp còn thiếu, `STATE` thì không bao
-    giờ được tạo ở đây."""
+    return private_dir((ROOT, identity["workspace"], identity["run_id"], identity["step"]), create=create)
+
+
+def private_dir(names: tuple[str, ...], *, create: bool) -> int:
+    """fd của `PRIVATE/<names…>`, tên do người gọi đã kiểm. Đi từ `STATE` đã có xuống từng cấp bằng fd của cấp cha, không
+    theo symlink. Mỗi cấp được kiểm chủ và quyền trước khi đi xuống hay ghi vào trong; chỉ `create` mới tạo cấp còn thiếu,
+    `STATE` thì không bao giờ được tạo ở đây."""
     above = hostexec.PRIVATE.relative_to(hostexec.STATE).parts[:-1]         # `run/`
-    below = (hostexec.PRIVATE.name, ROOT, identity["workspace"], identity["run_id"], identity["step"])
+    below = (hostexec.PRIVATE.name, *names)
     # Đường dẫn trả ra còn dùng sau khi đóng fd, nên phía trên kho cũng không ai khác được đổi tên gì: STATE riêng tư
     # (deploy/setup.sh chmod 700) chặn người khác vào mọi thứ dưới nó. `run/` tạo theo umask nên nhóm được phép có
     # quyền, người khác thì không được ghi.

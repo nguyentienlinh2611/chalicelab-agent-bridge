@@ -362,6 +362,14 @@ Từ AB-PAR-2C, cùng khoá đó còn xét cấu hình hiệu lực của đúng
 một khoá push ngầm không còn đưa run đã duyệt tới repo khác mà checkout không cho thấy. Đây là phép kiểm lúc nhận run, không phải
 hàng rào lúc push: cấu hình đổi sau đó, hay một lệnh push nêu thẳng địa chỉ, vẫn đi được.
 
+## Giao có đích ghim (AB-PAR-2D, 02/01/2027)
+
+`delivery.py` chưa được gọi ở đâu, nên **chưa giảm rủi ro nào**: ở mức `pr` và `merge` người làm vẫn push bằng đăng nhập của người vận hành.
+Khi được nối, nó giữ cho lần push **của cổng** tới đúng repo đã ghim, đúng nhánh run, đúng commit của đúng lượt soát được duyệt, dù cấu hình
+git, hook hay môi trường đổi sau phép kiểm. Nó không chống tiến trình cùng uid, không chứng minh ai viết bằng chứng duyệt, và không đóng
+khoảng đua khi tên repo đổi chủ giữa lần đọc ID và lần push. Nói tới "rào lúc giao" chỉ đúng sau khi người làm không còn đường ghi thẳng lên
+remote; các điều kiện ở `docs/architecture.md`, mục AB-PAR-2D.
+
 ## Mặt đăng ký workspace qua MCP (29/12/2026)
 
 ChatGPT xin thêm được một repo GitHub làm workspace. Đây là lần đầu danh sách workspace đổi mà Linh không tự sửa tệp.
