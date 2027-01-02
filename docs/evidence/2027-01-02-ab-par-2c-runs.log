@@ -162,3 +162,26 @@ $ PYTHONPATH=src timeout -k 5 55 /home/<user>/Documents/chalicelab-agent-bridge/
 ................................                                         [100%]
 32 passed, 77 deselected in 6.00s
 exit=0 seconds=6.714505092
+=== R1 diff check của phạm vi PR, chạy sau khi PR #34 đã mở | HEAD 2bba824 | dirty 0
+$ git diff --check 798ff90499cd59b3cbea5449674592e5fde39016 2bba8243d3829811dc6685f4e553417c5debb84a
+exit=0
+$ git diff --name-status 798ff90499cd59b3cbea5449674592e5fde39016 2bba8243d3829811dc6685f4e553417c5debb84a
+M	README.md
+M	README.vi.md
+M	docs/architecture.md
+A	docs/evidence/2027-01-02-ab-par-2c-runs.log
+A	docs/evidence/2027-01-02-ab-par-2c.md
+M	docs/threat-model.md
+M	src/agent_bridge/gateway.py
+M	src/agent_bridge/identity.py
+M	src/agent_bridge/rundir.py
+M	tests/test_identity.py
+$ git diff --shortstat 798ff90499cd59b3cbea5449674592e5fde39016 2bba8243d3829811dc6685f4e553417c5debb84a
+ 10 files changed, 682 insertions(+), 15 deletions(-)
+$ git diff --quiet 798ff90499cd59b3cbea5449674592e5fde39016 2bba8243d3829811dc6685f4e553417c5debb84a -- deploy/
+exit=0
+=== R1 xanh: liên kết worktree, đổi nhánh, thư mục hay repo | HEAD 2bba824 | dirty 0
+$ PYTHONPATH=src timeout -k 2 11 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_identity.py -k relative_worktree\ or\ must_still_be
+.....                                                                    [100%]
+5 passed, 172 deselected in 3.97s
+exit=0 seconds=4.640380051
