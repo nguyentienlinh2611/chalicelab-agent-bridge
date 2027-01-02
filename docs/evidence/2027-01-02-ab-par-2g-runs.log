@@ -178,3 +178,11 @@ $ PYTHONPATH=src:<plugin dir> SHARD=2/3 timeout -k 5 55 <venv>/bin/python -B -m 
 .......................................                                  [100%]
 39 passed, 78 deselected in 4.26s
 exit=0 seconds=5.322624
+=== documents committed: no token-shaped string in the repo | 2027-01-02T06:33:53Z | HEAD 0d4de95 | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_telegram.py::test_no_token_shaped_string_in_the_repo
+.                                                                        [100%]
+1 passed in 0.12s
+exit=0 seconds=0.775130
+=== diff check | 2027-01-02T06:33:53Z | HEAD 0d4de951005a81dd8001a6d376362bdae37a0a8d
+$ git diff --check 98d6e27714e5b31eda67f6643a73c764358b4c27..HEAD
+exit=0
