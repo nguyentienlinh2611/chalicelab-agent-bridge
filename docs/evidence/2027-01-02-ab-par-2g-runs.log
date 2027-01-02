@@ -1,0 +1,180 @@
+=== RED 1: the module does not exist yet | 2027-01-02T06:29:59Z | HEAD 98d6e27 | dirty 1
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_remote_observation.py
+
+==================================== ERRORS ====================================
+______________ ERROR collecting tests/test_remote_observation.py _______________
+ImportError while importing test module '<worktree>/tests/test_remote_observation.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+../../../../.local/share/uv/python/cpython-3.11.15-linux-x86_64-gnu/lib/python3.11/importlib/__init__.py:126: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_remote_observation.py:13: in <module>
+    from agent_bridge import remote_observation as ro
+E   ImportError: cannot import name 'remote_observation' from 'agent_bridge' (<worktree>/src/agent_bridge/__init__.py)
+=========================== short test summary info ============================
+ERROR tests/test_remote_observation.py
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+1 error in 0.17s
+exit=2 seconds=0.840607
+=== GREEN 1: happy path only, no check yet | 2027-01-02T06:30:49Z | HEAD 98d6e27 | dirty 2
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_remote_observation.py
+..                                                                       [100%]
+2 passed in 0.33s
+exit=0 seconds=0.985120
+=== RED 2: every rule, on the version without checks | 2027-01-02T06:30:50Z | HEAD 98d6e27 | dirty 2
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=no tests/test_remote_observation.py -rN
+...FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF.FFFFFFFF [ 22%]
+FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF [ 45%]
+FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF [ 67%]
+FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF [ 90%]
+FFF.FFFF.FFFFFFFFFFFFFFF......F                                          [100%]
+307 failed, 12 passed in 6.32s
+exit=1 seconds=6.986141
+=== GREEN 2, first try | 2027-01-02T06:31:28Z | HEAD 98d6e27 | dirty 2
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_remote_observation.py
+........................................................................ [ 22%]
+........................................................................ [ 45%]
+........................................................................ [ 67%]
+........................................................................ [ 90%]
+...............................                                          [100%]
+319 passed in 6.54s
+exit=0 seconds=7.213895
+=== mutant (expected to fail): the target is not checked | 2027-01-02T06:32:04Z | HEAD 98d6e27 + the new module
+$ (in a temporary copy) PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line -x tests/test_remote_observation.py    # summary lines only
+FAILED tests/test_remote_observation.py::test_an_invalid_target_is_refused_before_any_read[{'repository_id': True}]
+1 failed, 3 passed in 0.66s
+exit=1 seconds=1.319
+=== mutant (expected to fail): the repository is not read again after the branch | 2027-01-02T06:32:06Z | HEAD 98d6e27 + the new module
+$ (in a temporary copy) PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line -x tests/test_remote_observation.py    # summary lines only
+FAILED tests/test_remote_observation.py::test_a_proven_branch_is_present_in_the_shape_the_ledger_takes
+1 failed in 0.15s
+exit=1 seconds=0.801
+=== mutant (expected to fail): another repository id is accepted | 2027-01-02T06:32:07Z | HEAD 98d6e27 + the new module
+$ (in a temporary copy) PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line -x tests/test_remote_observation.py    # summary lines only
+FAILED tests/test_remote_observation.py::test_another_repository_or_name_on_either_side_of_the_branch_read_is_refused[{'id': 8}-other_repository-repository_before]
+1 failed, 64 passed in 0.72s
+exit=1 seconds=1.377
+=== mutant (expected to fail): another repository name is accepted | 2027-01-02T06:32:08Z | HEAD 98d6e27 + the new module
+$ (in a temporary copy) PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line -x tests/test_remote_observation.py    # summary lines only
+FAILED tests/test_remote_observation.py::test_another_repository_or_name_on_either_side_of_the_branch_read_is_refused[{'full_name': 'acme/new'}-renamed-repository_before]
+1 failed, 68 passed in 0.65s
+exit=1 seconds=1.297
+=== mutant (expected to fail): another branch is accepted | 2027-01-02T06:32:09Z | HEAD 98d6e27 + the new module
+$ (in a temporary copy) PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line -x tests/test_remote_observation.py    # summary lines only
+FAILED tests/test_remote_observation.py::test_another_branch_is_refused[refs/heads/main]
+1 failed, 72 passed in 0.75s
+exit=1 seconds=1.399
+=== mutant (expected to fail): a bool is accepted as the repository id | 2027-01-02T06:32:11Z | HEAD 98d6e27 + the new module
+$ (in a temporary copy) PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line -x tests/test_remote_observation.py    # summary lines only
+FAILED tests/test_remote_observation.py::test_a_repository_answer_without_a_usable_id_and_name_is_unknown[{'id': True}-repository_before]
+1 failed, 218 passed in 0.89s
+exit=1 seconds=1.542
+=== mutant (expected to fail): a SHA is not checked | 2027-01-02T06:32:12Z | HEAD 98d6e27 + the new module
+$ (in a temporary copy) PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line -x tests/test_remote_observation.py    # summary lines only
+FAILED tests/test_remote_observation.py::test_a_branch_answer_without_exactly_one_commit_is_unknown["commit", "sha": "ccccccccccccccccccccccccccccccccccccccc"}}]
+1 failed, 250 passed in 0.91s
+exit=1 seconds=1.556
+=== mutant (expected to fail): 404 becomes absent | 2027-01-02T06:32:14Z | HEAD 98d6e27 + the new module
+$ (in a temporary copy) PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line -x tests/test_remote_observation.py    # summary lines only
+FAILED tests/test_remote_observation.py::test_a_read_that_failed_or_is_not_whole_is_unknown[{'status': 404}-'not_found'-repository_before]
+1 failed, 77 passed in 0.72s
+exit=1 seconds=1.378
+=== mutant (expected to fail): a redirect is taken as an answer | 2027-01-02T06:32:15Z | HEAD 98d6e27 + the new module
+$ (in a temporary copy) PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line -x tests/test_remote_observation.py    # summary lines only
+FAILED tests/test_remote_observation.py::test_a_read_that_failed_or_is_not_whole_is_unknown[{'status': 301}-'redirected'-repository_before]
+1 failed, 89 passed in 0.64s
+exit=1 seconds=1.282
+=== mutant (expected to fail): an incomplete body is read | 2027-01-02T06:32:16Z | HEAD 98d6e27 + the new module
+$ (in a temporary copy) PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line -x tests/test_remote_observation.py    # summary lines only
+FAILED tests/test_remote_observation.py::test_a_read_that_failed_or_is_not_whole_is_unknown[{'complete': False}-'incomplete'-repository_before]
+1 failed, 149 passed in 0.88s
+exit=1 seconds=1.533
+=== mutant (expected to fail): an oversized body is read | 2027-01-02T06:32:18Z | HEAD 98d6e27 + the new module
+$ (in a temporary copy) PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line -x tests/test_remote_observation.py    # summary lines only
+FAILED tests/test_remote_observation.py::test_a_read_that_failed_or_is_not_whole_is_unknown[{'body': b'                                       -'too_large'-repository_before]
+1 failed, 152 passed in 0.66s
+exit=1 seconds=1.305
+=== mutant (expected to fail): a repeated JSON key is accepted | 2027-01-02T06:32:19Z | HEAD 98d6e27 + the new module
+$ (in a temporary copy) PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line -x tests/test_remote_observation.py    # summary lines only
+FAILED tests/test_remote_observation.py::test_a_branch_answer_without_exactly_one_commit_is_unknown[commit", "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}]
+1 failed, 268 passed in 0.88s
+exit=1 seconds=1.527
+=== mutant (expected to fail): an answer to another request is accepted | 2027-01-02T06:32:21Z | HEAD 98d6e27 + the new module
+$ (in a temporary copy) PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line -x tests/test_remote_observation.py    # summary lines only
+FAILED tests/test_remote_observation.py::test_a_read_that_failed_or_is_not_whole_is_unknown[{'request': Get(kind='ref', canonical='acme/other'-'bad_answer'-repository_before]
+1 failed, 212 passed in 0.89s
+exit=1 seconds=1.537
+=== mutant (expected to fail): the commit survives a failed last read | 2027-01-02T06:32:22Z | HEAD 98d6e27 + the new module
+$ (in a temporary copy) PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line -x tests/test_remote_observation.py    # summary lines only
+FAILED tests/test_remote_observation.py::test_a_read_that_failed_or_is_not_whole_is_unknown[{'status': 404}-'not_found'-repository_after]
+1 failed, 79 passed in 0.70s
+exit=1 seconds=1.345
+=== mutant (expected to fail): the clock may go back | 2027-01-02T06:32:24Z | HEAD 98d6e27 + the new module
+$ (in a temporary copy) PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line -x tests/test_remote_observation.py    # summary lines only
+FAILED tests/test_remote_observation.py::test_a_clock_that_cannot_order_the_reads_is_refused[(1800000005, 1800000004)-clock_regressed-1]
+1 failed, 280 passed in 0.98s
+exit=1 seconds=1.630
+=== mutant (expected to fail): a slow read never goes stale | 2027-01-02T06:32:25Z | HEAD 98d6e27 + the new module
+$ (in a temporary copy) PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line -x tests/test_remote_observation.py    # summary lines only
+FAILED tests/test_remote_observation.py::test_a_clock_that_cannot_order_the_reads_is_refused[(1800000026,)-stale-0]
+1 failed, 277 passed in 0.79s
+exit=1 seconds=1.436
+=== mutant (expected to fail): the time is the end of the read | 2027-01-02T06:32:27Z | HEAD 98d6e27 + the new module
+$ (in a temporary copy) PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line -x tests/test_remote_observation.py    # summary lines only
+FAILED tests/test_remote_observation.py::test_the_observation_carries_the_time_the_reading_began
+1 failed, 275 passed in 0.91s
+exit=1 seconds=1.561
+=== mutant (expected to fail): the digest leaves out the send id | 2027-01-02T06:32:28Z | HEAD 98d6e27 + the new module
+$ (in a temporary copy) PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line -x tests/test_remote_observation.py    # summary lines only
+FAILED tests/test_remote_observation.py::test_the_digest_is_over_bounded_parsed_fields_only
+1 failed, 294 passed in 0.95s
+exit=1 seconds=1.607
+=== mutant (expected to fail): the reader's error text is kept | 2027-01-02T06:32:30Z | HEAD 98d6e27 + the new module
+$ (in a temporary copy) PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line -x tests/test_remote_observation.py    # summary lines only
+FAILED tests/test_remote_observation.py::test_a_read_that_failed_or_is_not_whole_is_unknown[OSError('https://x:ghp_SECRET@evil.example/app.git-'reader_failed'-repository_before]
+1 failed, 143 passed in 0.74s
+exit=1 seconds=1.403
+=== mutant (expected to fail): the clock's own error stays attached | 2027-01-02T06:32:31Z | HEAD 98d6e27 + the new module
+$ (in a temporary copy) PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line -x tests/test_remote_observation.py    # summary lines only
+FAILED tests/test_remote_observation.py::test_a_clock_that_breaks_says_nothing_of_why
+1 failed, 293 passed in 0.82s
+exit=1 seconds=1.466
+=== committed code: remote observation | shard 0/3 | 2027-01-02T06:32:45Z | HEAD e9f68ef | dirty 0
+$ PYTHONPATH=src:<plugin dir> SHARD=0/3 timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider -p shard --basetemp=<fresh tmp>/b --tb=short tests/test_remote_observation.py
+........................................................................ [ 67%]
+...................................                                      [100%]
+107 passed, 212 deselected in 0.96s
+exit=0 seconds=1.826044
+=== committed code: remote observation | shard 2/3 | 2027-01-02T06:32:45Z | HEAD e9f68ef | dirty 0
+$ PYTHONPATH=src:<plugin dir> SHARD=2/3 timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider -p shard --basetemp=<fresh tmp>/b --tb=short tests/test_remote_observation.py
+........................................................................ [ 67%]
+..................................                                       [100%]
+106 passed, 213 deselected in 1.02s
+exit=0 seconds=1.900380
+=== committed code: remote observation | shard 1/3 | 2027-01-02T06:32:45Z | HEAD e9f68ef | dirty 0
+$ PYTHONPATH=src:<plugin dir> SHARD=1/3 timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider -p shard --basetemp=<fresh tmp>/b --tb=short tests/test_remote_observation.py
+........................................................................ [ 67%]
+..................................                                       [100%]
+106 passed, 213 deselected in 1.04s
+exit=0 seconds=1.910007
+=== committed code: source-scanning contracts | 2027-01-02T06:32:45Z | HEAD e9f68ef | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_admission.py::test_only_the_unwired_delivery_ledger_uses_this_module tests/test_checkpoint.py::test_the_module_uses_only_the_standard_library_and_only_the_advice_turn_uses_it tests/test_checkpoint.py::test_the_ledgers_borrow_only_the_audited_checkpoint_helpers tests/test_delivery.py::test_only_the_unwired_ledger_uses_delivery_and_the_deployed_workflow_is_unchanged tests/test_review_store.py::test_only_delivery_uses_the_store tests/test_review_evidence.py::test_nothing_uses_this_module tests/test_question_router.py::test_only_the_standard_library_is_used_and_only_the_advice_turn_uses_the_router tests/test_identity.py::test_the_pin_fits_the_admission_contract tests/test_merge.py::test_only_merge_module_writes tests/test_merge.py::test_only_a_press_merges tests/test_telegram.py::test_no_token_shaped_string_in_the_repo
+.............                                                            [100%]
+13 passed in 3.47s
+exit=0 seconds=4.268859
+=== committed code: delivery ledger (unchanged) | shard 0/3 | 2027-01-02T06:32:45Z | HEAD e9f68ef | dirty 0
+$ PYTHONPATH=src:<plugin dir> SHARD=0/3 timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider -p shard --basetemp=<fresh tmp>/b --tb=short tests/test_delivery_ledger.py
+.......................................                                  [100%]
+39 passed, 78 deselected in 3.86s
+exit=0 seconds=4.647028
+=== committed code: delivery ledger (unchanged) | shard 1/3 | 2027-01-02T06:32:45Z | HEAD e9f68ef | dirty 0
+$ PYTHONPATH=src:<plugin dir> SHARD=1/3 timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider -p shard --basetemp=<fresh tmp>/b --tb=short tests/test_delivery_ledger.py
+.......................................                                  [100%]
+39 passed, 78 deselected in 4.19s
+exit=0 seconds=4.979581
+=== committed code: delivery ledger (unchanged) | shard 2/3 | 2027-01-02T06:32:45Z | HEAD e9f68ef | dirty 0
+$ PYTHONPATH=src:<plugin dir> SHARD=2/3 timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider -p shard --basetemp=<fresh tmp>/b --tb=short tests/test_delivery_ledger.py
+.......................................                                  [100%]
+39 passed, 78 deselected in 4.26s
+exit=0 seconds=5.322624

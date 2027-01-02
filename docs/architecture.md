@@ -167,6 +167,7 @@ approver (ngoài hộp, cạnh gateway)
 | `src/agent_bridge/delivery.py` | Giao một commit đã soát tới đích và refspec đã ghim (AB-PAR-2D) | có kiểm thử với repo bare cục bộ; chỉ `delivery_ledger.py` và `review_evidence.py` (chưa nối) nhập, không có `transport` thật |
 | `src/agent_bridge/delivery_ledger.py` | Sổ bền cho trạng thái giao và đối soát sau gián đoạn (AB-PAR-2E, 2F) | có kiểm thử với câu trả lời, bằng chứng và quan sát giả; **chưa module nào gọi** |
 | `src/agent_bridge/review_evidence.py` | Bằng chứng duyệt do cổng cấp cho đúng một lượt soát mã (AB-PAR-2F) | có kiểm thử với câu trả lời giả của cổng; **chưa module nào gọi** |
+| `src/agent_bridge/remote_observation.py` | Quan sát nhánh run trên đúng repo GitHub đã ghim, chỉ đọc (AB-PAR-2G) | có kiểm thử với reader và đồng hồ giả; không có reader thật, **chưa module nào gọi** |
 | `src/agent_bridge/rundir.py` | Lớp git của thư mục run, làm trên từng repo của run: fetch `origin/main`, tạo và gỡ worktree, ghim trạng thái cho lượt nối tiếp, bảng đầu nhánh, xuất một commit cho người soát | có kiểm thử |
 | `src/agent_bridge/finalize.py` | Chốt một run `host` đúng một lần (`host.final` trong sổ run) và lệnh `clean` ở máy. Ghi theo từng repo: ref trên origin đổi, nhánh run trên origin, hai phép tìm vi phạm, `prs` (PR của nhánh run kèm CI của commit đầu) và `github_writes_seen` (GitHub chỉ lời gọi GET); `truncated` nêu danh sách bị cắt | có kiểm thử với GitHub giả; 23/12/2026 đã đọc câu trả lời thật cho PR và check run (`docs/evidence/2026-12-22-stage3-measurements.md`); run thật trên hai và tám repo từ 23/12 |
 | `src/agent_bridge/parallel.py` | Chạy cùng một việc cho mọi repo của run, cùng lúc, dưới một hạn chung; repo hỏng hay quá hạn không làm hỏng repo khác | có kiểm thử |
@@ -880,9 +881,10 @@ biến môi trường và đầu nhánh đổi sau phép kiểm không đổi đ
 2. **Cấm người làm ghi thẳng lên remote** (push, PR, API) ở phiên bản mới, **trước** khi bật: bỏ đăng nhập ghi được khỏi phiên, không chỉ
    `PUSH_BLOCK`, thứ vòng qua được. Chưa có mục này thì push qua cổng chỉ là một đường thêm.
 3. **Đọc lại ID remote** ngay trước lệnh push (`repository_id` và `canonical`), và đọc lại sau đó. Khoảng đua còn lại phải được chấp nhận rõ.
+   AB-PAR-2G có phép đọc ngoại tuyến cho lần đọc **sau** khi gửi; lần đọc trước khi gửi và reader thật vẫn chưa có.
 4. **Thông tin đăng nhập** do cổng cấp cho đúng repo, không nằm trong argv, URL hay log; cùng một `transport` thật có hạn.
 5. **Khôi phục bền.** Sổ và phép đối soát ngoại tuyến đã có ở AB-PAR-2E (mục dưới), chưa nối và không gỡ lượt giữ chỗ nào. Còn lại: lệnh
-   đọc remote thật, lối ra của người vận hành, chính sách dọn `delivery-v1/`.
+   đọc remote thật (khuôn và luật đã có ở AB-PAR-2G), lối ra của người vận hành, chính sách dọn `delivery-v1/`.
 6. **Lượt nối tiếp**, PR và các ghi GitHub khác: chưa có ở đây.
 
 Chạy song song vẫn tắt và không phụ thuộc vào mục này.
@@ -976,7 +978,7 @@ Bản mã cũ gặp tệp phiên bản 2 cũng từ chối như vậy.
 ### Phải tin gì khi nối
 
 - **Quan sát remote.** Mô-đun chỉ thấy một dict; nó không biết ai đọc, đọc ở đâu. Một quan sát sai do agent hay hộp đưa sẽ thành `delivered`
-  giả. Cổng phải tự đọc ID, tên và ref bằng đường đọc của nó, trong cùng một lần.
+  giả. Cổng phải tự đọc ID, tên và ref bằng đường đọc của nó, trong cùng một lần. AB-PAR-2G dựng dict đó từ một reader do cổng đưa.
 - **Bằng chứng tiến trình đã hết.** Mô-đun chỉ thấy một dict. Cổng phải gắn `send` với đúng nhóm tiến trình lúc sinh ra nó (`transport` đọc
   `send` từ sổ trước khi gọi git) và xét cả nhóm đó. Trước `takeover` hay `settle`, cổng cũng phải biết chủ cũ đã hết; fence chỉ chặn
   việc **ghi sổ**, không chặn một gói tin.
@@ -991,7 +993,8 @@ Bản mã cũ gặp tệp phiên bản 2 cũng từ chối như vậy.
 
 ### Việc kế tiếp, mỗi mục một việc riêng
 
-1. Nối vào cổng: lệnh đọc remote thật, thông tin đăng nhập, và đọc lại ID remote ngay trước và sau lần gửi (mục AB-PAR-2D, điều 3 và 4).
+1. Nối vào cổng: lệnh đọc remote thật (reader cho AB-PAR-2G), thông tin đăng nhập, và đọc lại ID remote ngay trước và sau lần gửi (mục
+   AB-PAR-2D, điều 3 và 4).
 2. Chuyển sang phiên bản workflow CAO mới, kèm kế hoạch và lượt duyệt mới.
 3. Lượt nối tiếp giao lên nhánh của run đầu chuỗi: `prepare` vẫn từ chối.
 4. Cách ly máy, để người làm không ghi được sổ hay tự push.
@@ -1045,9 +1048,63 @@ lại đúng manifest và nội dung đó. Gọi nó ngay trước `record` và 
 
 ### Còn lại trước khi bật, mỗi mục một việc riêng
 
-1. ID remote thật đọc ngay trước và sau lần gửi, thông tin đăng nhập do cổng cấp, và `transport` thật có nhóm tiến trình gắn với `send`.
+1. ID remote thật đọc ngay trước và sau lần gửi (phép đọc ngoại tuyến: AB-PAR-2G), thông tin đăng nhập do cổng cấp, và `transport` thật có
+   nhóm tiến trình gắn với `send`.
 2. Profile và workflow CAO ở phiên bản mới, để mã lượt đi tới người soát và quay về; kèm kế hoạch và lượt duyệt mới của chủ sở hữu.
 3. Cách ly người ghi: uid riêng cho cổng, người làm không ghi được sổ, kho soát hay remote.
 4. Lượt nối tiếp: `delivery.prepare` vẫn từ chối nhánh của run đầu chuỗi.
 5. Lối ra của người vận hành cho mọi chỗ đứng lại, và chặn `settle` khi còn lần giao chưa ngã ngũ.
 6. Thử chạy đồng thời thật (nhiều run, nhiều tiến trình cổng, sập giữa chừng) trước khi bỏ giới hạn một run một lúc.
+
+## Nguồn quan sát remote, chỉ đọc (`src/agent_bridge/remote_observation.py`, AB-PAR-2G)
+
+**Chưa nối vào đâu.** Không module nào nhập nó, không có khoá cấu hình, không có reader thật, thông tin đăng nhập hay lời gọi mạng nào. Nó không
+ghi sổ, không nhả chỗ, không gửi lại. `delivery_ledger.py`, `delivery.py`, `identity.py`, gateway và `deploy/` không đổi một byte; chạy song
+song vẫn tắt.
+
+**Vì sao cần.** `reconcile` (AB-PAR-2E, 2F) tin một dict quan sát mà chưa gì dựng được. Mô-đun này định khuôn và luật cho việc dựng nó, trước khi có
+ai cầm thông tin đăng nhập thật.
+
+### Lời gọi
+
+`observe(target, read=, clock=)` trả `Observed(observation, detail)`. `observation` đúng khuôn phiên bản 2 của sổ giao.
+
+- **`Target`**: ID và tên đã ghim, mã run, `send`, `fence`, `ledger_seq`, và giờ cổng đọc chúng. Cổng đọc hai sổ **trước**, rồi mới gọi. Mọi trường
+  được kiểm trước lần đọc đầu tiên. Không có trường URL, host hay ref: host là hằng, ref luôn là `refs/heads/agent/<run>`.
+- **`read(Get) -> Answer`** do cổng đưa. `Get` chỉ có loại (`repository` hay `ref`), host, tên, ref, trần byte và hạn giây. `Answer` gồm lời hỏi mà nó trả
+  lời, mã HTTP, thân và `complete`; không có chỗ cho header, địa chỉ hay thông tin đăng nhập, và `repr` của nó không in thân.
+- **Thứ tự**: repo, nhánh, repo. Cả hai lần đọc repo phải ra đúng ID và tên. Lần nào hỏng thì dừng ngay, không thử lại.
+- **Giờ** lấy từ `clock` trước mỗi lần đọc và sau lần cuối. `observed_at` là lúc **bắt đầu**. Từ lúc cổng đọc sổ tới lúc xong không quá 25 giây, để
+  còn kịp hạn 30 giây của `reconcile`.
+
+| Tình huống | Kết quả |
+| --- | --- |
+| cả ba lần đọc đúng | `present` với commit GitHub nói, kể cả khi khác commit đã soát: sổ giao quyết định (`delivered` hay `needs_operator`) |
+| 404, 401, 403, 429, 3xx, mã lạ, quá hạn, reader ném, thân thiếu, quá lớn, sai khuôn, khoá lặp, trả lời cho lời hỏi khác | `unknown`, lý do là mã cố định trong `detail` |
+| ID khác, tên khác, nhánh khác | `RemoteObservationError`, không có quan sát |
+| đích không hợp lệ, đồng hồ hỏng hay lùi, sổ đọc ở tương lai, quá 25 giây | `RemoteObservationError`, không có quan sát |
+
+- **Không bao giờ có `absent`.** GitHub trả 404 cả cho nhánh không có lẫn repo mà người đọc không được thấy, và chưa có gì ở đây chứng minh được
+  người đọc có đủ quyền. Không mất gì: sổ giao cũng không ghi gì khi nhánh vắng.
+- **403 là một mã** (`forbidden_or_limited`): phân biệt bị cấm với hết lượt cần header, mà header không được đưa qua.
+- **`unknown` không đối soát được**: `reconcile` trả `observation_unknown` và cả hai sổ giữ nguyên từng byte.
+- **Băm bằng chứng** là `policy.digest(detail)`: loại, đích, giờ, trạng thái, commit, lý do và bước hỏng. Không lưu thân, header hay chữ của lỗi; cùng
+  kết quả và cùng giờ thì cùng băm.
+- **Cùng giây.** Bằng chứng hết tiến trình ghi trong lúc đang đọc có số thứ tự lớn hơn `ledger_seq` đã giữ, nên quan sát đó bị từ chối dù cùng giây.
+
+### Không chứng minh được gì
+
+- **Ai trả lời.** `read`, `Target` và `Answer` là kiểu Python, chặn nhầm lẫn chứ không xác thực. Mọi test dùng reader giả; chưa câu trả lời thật nào của
+  GitHub đi qua đây. Số trong `Target` có thật là đọc trước hay không thì chỉ người gọi biết.
+- **Cùng uid.** Tiến trình cùng uid giả được reader, mã và cả hai sổ. Đây **không phải** hàng rào xác thực.
+- **Cuộc đua giữa các lần đọc.** Ba lần đọc không phải một phép nguyên tử. Tên bị chuyển sang repo khác rồi chuyển lại giữa
+  lần đọc đầu và lần đọc cuối thì không thấy được. Nhánh cũng có thể đổi ngay sau khi đọc.
+- **GitHub đã xử lý xong lần push, hay tiến trình gửi đã hết.** Cái sau là việc của `confirm_exit`; cái trước thì không gì ở đây nói được.
+
+### Còn lại, mỗi mục một việc riêng
+
+1. Reader thật của cổng: chỉ GET, không theo chuyển hướng, tự dừng đúng hạn và đúng trần byte, `complete` chỉ khi đã xác thực và nhận trọn thân; thông tin đăng
+   nhập chỉ đọc, và uid riêng cho cổng.
+2. Profile và workflow CAO ở phiên bản mới, kèm kế hoạch và lượt duyệt mới.
+3. Lượt duyệt nguyên tử với việc đọc lại ID ngay trước khi gửi.
+4. Lối ra của người vận hành cho `needs_operator`, cho nhánh mãi không đọc được, và cho lần giao bị kẹt; chặn `settle` khi còn lần giao mở.
