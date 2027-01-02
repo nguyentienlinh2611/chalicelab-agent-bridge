@@ -1,7 +1,7 @@
 """Sổ bền cho trạng thái giao một artifact đã soát, và đối soát sau gián đoạn (AB-PAR-2E, 2F). Ngoại tuyến.
 
-CHƯA NỐI VÀO ĐÂU: chỉ cửa giao của AB-PAR-2H, cũng chưa ai gọi, nhập nó; không có khoá cấu hình, không có `transport` hay lệnh đọc remote nào sẵn. Nó không
-xếp lịch, không duyệt, không nhả chỗ: sổ giữ chỗ (`admission`) chỉ được đọc, và `delivery.deliver` vẫn là lời gọi giao duy nhất.
+CHƯA NỐI VÀO ĐÂU: chỉ cửa giao của AB-PAR-2H, cũng chưa ai gọi, nhập nó; không có khoá cấu hình, không có `transport` hay lệnh
+đọc remote nào sẵn. Nó không xếp lịch, không duyệt, không nhả chỗ: sổ giữ chỗ (`admission`) chỉ được đọc, và `delivery.deliver` vẫn là lời gọi giao duy nhất.
 
     pending → attempted → delivered | rejected
                        ↘ ambiguous → (confirm_exit) → delivered | needs_operator
