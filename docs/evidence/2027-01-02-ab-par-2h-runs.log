@@ -1,0 +1,342 @@
+=== RED 1: the module does not exist yet | 2027-01-02T07:09:54Z | HEAD 37fec35 | dirty 1
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_gated_delivery.py
+
+==================================== ERRORS ====================================
+________________ ERROR collecting tests/test_gated_delivery.py _________________
+ImportError while importing test module '<worktree>/tests/test_gated_delivery.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+../../../../.local/share/uv/python/cpython-3.11.15-linux-x86_64-gnu/lib/python3.11/importlib/__init__.py:126: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_gated_delivery.py:24: in <module>
+    from agent_bridge import delivery, gated_delivery, hostexec, review_store
+E   ImportError: cannot import name 'gated_delivery' from 'agent_bridge' (<worktree>/src/agent_bridge/__init__.py)
+=========================== short test summary info ============================
+ERROR tests/test_gated_delivery.py
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+1 error in 0.21s
+exit=2 seconds=.856683874
+=== RED 2: naive version (read the approval, unlock, then call the ledger) | 2027-01-02T07:10:00Z | HEAD 37fec35 | dirty 2
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line --durations=5 tests/test_gated_delivery.py
+.....F..FFFFFFFFFFFFFFFFFFF..FFFF.F.....F.......                         [100%]
+=================================== FAILURES ===================================
+E   Failed: DID NOT RAISE Refused
+<worktree>/tests/test_gated_delivery.py:80: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+<worktree>/tests/test_gated_delivery.py:304: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+<worktree>/tests/test_gated_delivery.py:304: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+<worktree>/tests/test_gated_delivery.py:304: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+<worktree>/tests/test_gated_delivery.py:304: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+<worktree>/tests/test_gated_delivery.py:304: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+<worktree>/tests/test_gated_delivery.py:304: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+<worktree>/tests/test_gated_delivery.py:304: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+<worktree>/tests/test_gated_delivery.py:304: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE ReviewEvidenceError
+<worktree>/tests/test_gated_delivery.py:304: Failed: DID NOT RAISE ReviewEvidenceError
+E   Failed: DID NOT RAISE ReviewEvidenceError
+<worktree>/tests/test_gated_delivery.py:304: Failed: DID NOT RAISE ReviewEvidenceError
+E   Failed: DID NOT RAISE ReviewEvidenceError
+<worktree>/tests/test_gated_delivery.py:304: Failed: DID NOT RAISE ReviewEvidenceError
+E   Failed: DID NOT RAISE ReviewEvidenceError
+<worktree>/tests/test_gated_delivery.py:304: Failed: DID NOT RAISE ReviewEvidenceError
+E   Failed: DID NOT RAISE Refused
+<worktree>/tests/test_gated_delivery.py:304: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+<worktree>/tests/test_gated_delivery.py:304: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+<worktree>/tests/test_gated_delivery.py:304: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+<worktree>/tests/test_gated_delivery.py:304: Failed: DID NOT RAISE Refused
+E   AssertionError: assert ('delivered' == 'ambiguous'
+
+      - ambiguous
+      + delivered)
+<worktree>/tests/test_gated_delivery.py:316: AssertionError: assert ('delivered' == 'ambiguous'
+E   AssertionError: assert ('delivered' == 'ambiguous'
+
+      - ambiguous
+      + delivered)
+<worktree>/tests/test_gated_delivery.py:316: AssertionError: assert ('delivered' == 'ambiguous'
+E   AssertionError: assert ('delivered' == 'ambiguous'
+
+      - ambiguous
+      + delivered)
+<worktree>/tests/test_gated_delivery.py:316: AssertionError: assert ('delivered' == 'ambiguous'
+E   assert ([False] == [True]
+
+      At index 0 diff: False != True
+      Use -v to get more diff)
+<worktree>/tests/test_gated_delivery.py:381: assert ([False] == [True]
+E   assert ([False] == [True]
+
+      At index 0 diff: False != True
+      Use -v to get more diff)
+<worktree>/tests/test_gated_delivery.py:381: assert ([False] == [True]
+E   assert ([False] == [True]
+
+      At index 0 diff: False != True
+      Use -v to get more diff)
+<worktree>/tests/test_gated_delivery.py:381: assert ([False] == [True]
+E   assert False
+     +  where False = go()
+     +    where go = <test_gated_delivery.Issuer object at 0x76eee22be790>.go
+<worktree>/tests/test_gated_delivery.py:399: assert False
+E   AssertionError: assert {'free': [Tru..., 'no error']} == {'free': [Fal... 'reentrant']}
+
+      Omitting 2 identical items, use -vv to show
+      Differing items:
+      {'codes': ['no error', 'no error', 'wrong_state', 'no error']} != {'codes': ['reentrant', 'reentrant', 'reentrant', 'reentrant']}
+      {'free': [True, True, True]} != {'free': [False, True, True]}
+      Use -v to get more diff
+<worktree>/tests/test_gated_delivery.py:441: AssertionError: assert {'free': [Tru..., 'no error']} == {'free': [Fal... 'reentrant']}
+E   AssertionError: assert ('stale_grant' == 'stale_grant'
+
+        stale_grant and 1 == 0)
+     +  where 1 = len(['69d269bbceb9db178046e053d67b70a13dcf206c:refs/heads/agent/wf-1'])
+     +    where ['69d269bbceb9db178046e053d67b70a13dcf206c:refs/heads/agent/wf-1'] = <test_gated_delivery.Gated object at 0x76eee2150ad0>.calls
+<worktree>/tests/test_gated_delivery.py:484: AssertionError: assert ('stale_grant' == 'stale_grant'
+============================= slowest 5 durations ==============================
+0.96s call     tests/test_gated_delivery.py::test_a_lost_or_damaged_ledger_of_any_kind_stops_both
+0.73s call     tests/test_gated_delivery.py::test_the_latest_approval_is_bound_and_sent_once
+0.49s call     tests/test_gated_delivery.py::test_a_stale_fence_can_neither_record_nor_send
+0.49s call     tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[delivery-no evidence-deliver]
+0.45s call     tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[delivery-commit-deliver]
+=========================== short test summary info ============================
+FAILED tests/test_gated_delivery.py::test_any_repository_that_changed_after_the_record_stops_every_other[staged]
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[delivery-commit-record]
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[delivery-commit-deliver]
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[delivery-edited-record]
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[delivery-edited-deliver]
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[delivery-untracked-record]
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[delivery-untracked-deliver]
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[delivery-content-record]
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[delivery-content-deliver]
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[delivery-manifest-record]
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[delivery-manifest-deliver]
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[delivery-no evidence-record]
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[delivery-no evidence-deliver]
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[admission-commit-record]
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[admission-commit-deliver]
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[admission-edited-record]
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[admission-edited-deliver]
+FAILED tests/test_gated_delivery.py::test_what_changes_between_the_claim_and_the_transport_sends_nothing[commit]
+FAILED tests/test_gated_delivery.py::test_what_changes_between_the_claim_and_the_transport_sends_nothing[edited]
+FAILED tests/test_gated_delivery.py::test_what_changes_between_the_claim_and_the_transport_sends_nothing[no evidence]
+FAILED tests/test_gated_delivery.py::test_an_issue_that_came_second_waits_until_the_send_is_settled[claim]
+FAILED tests/test_gated_delivery.py::test_an_issue_that_came_second_waits_until_the_send_is_settled[transport]
+FAILED tests/test_gated_delivery.py::test_an_issue_that_came_second_waits_until_the_send_is_settled[outcome]
+FAILED tests/test_gated_delivery.py::test_a_sender_that_is_killed_lets_the_issue_in_and_is_never_replayed
+FAILED tests/test_gated_delivery.py::test_the_transport_runs_under_the_review_lock_only_and_cannot_come_back_in
+FAILED tests/test_gated_delivery.py::test_a_grant_lost_after_the_claim_leaves_the_attempt_unresolved[before the transport-0]
+26 failed, 22 passed in 22.05s
+exit=1 seconds=22.749878494
+=== GREEN 1: full version [SHARD=0/4] | 2027-01-02T07:11:07Z | HEAD 37fec35 | dirty 4
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider -p shard --basetemp=<fresh tmp>/b --tb=short tests/test_gated_delivery.py
+............                                                             [100%]
+12 passed in 1.85s
+exit=0 seconds=2.632632902
+=== GREEN 1: full version [SHARD=1/4] | 2027-01-02T07:11:07Z | HEAD 37fec35 | dirty 4
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider -p shard --basetemp=<fresh tmp>/b --tb=short tests/test_gated_delivery.py
+............                                                             [100%]
+12 passed in 2.93s
+exit=0 seconds=3.659975267
+=== GREEN 1: full version [SHARD=2/4] | 2027-01-02T07:11:07Z | HEAD 37fec35 | dirty 4
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider -p shard --basetemp=<fresh tmp>/b --tb=short tests/test_gated_delivery.py
+............                                                             [100%]
+12 passed in 1.97s
+exit=0 seconds=2.750153398
+=== GREEN 1: full version [SHARD=3/4] | 2027-01-02T07:11:07Z | HEAD 37fec35 | dirty 4
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider -p shard --basetemp=<fresh tmp>/b --tb=short tests/test_gated_delivery.py
+............                                                             [100%]
+12 passed in 2.20s
+exit=0 seconds=2.955069363
+=== mutant in a temporary copy, deadline 2 s (expected to fail): review lock not really held | 2027-01-02T07:11:37Z | HEAD copy | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=no -rf tests/test_gated_delivery.py -k 'came_second or killed'
+FFFF                                                                     [100%]
+=========================== short test summary info ============================
+FAILED tests/test_gated_delivery.py::test_an_issue_that_came_second_waits_until_the_send_is_settled[claim]
+FAILED tests/test_gated_delivery.py::test_an_issue_that_came_second_waits_until_the_send_is_settled[transport]
+FAILED tests/test_gated_delivery.py::test_an_issue_that_came_second_waits_until_the_send_is_settled[outcome]
+FAILED tests/test_gated_delivery.py::test_a_sender_that_is_killed_lets_the_issue_in_and_is_never_replayed
+4 failed, 44 deselected in 0.98s
+exit=1 seconds=2.128889732
+=== mutant in a temporary copy, deadline 2 s (expected to fail): superseded attempts accepted | 2027-01-02T07:11:37Z | HEAD copy | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=no -rf tests/test_gated_delivery.py -k 'extracted_earlier or came_first'
+FF                                                                       [100%]
+=========================== short test summary info ============================
+FAILED tests/test_gated_delivery.py::test_an_approval_extracted_earlier_is_worth_nothing_here
+FAILED tests/test_gated_delivery.py::test_an_issue_that_came_first_stops_the_older_send
+2 failed, 46 deselected in 0.48s
+exit=1 seconds=1.770464956
+=== mutant in a temporary copy, deadline 2 s (expected to fail): verdict not checked | 2027-01-02T07:11:37Z | HEAD copy | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=no -rf tests/test_gated_delivery.py -k exactly_this_run
+F                                                                        [100%]
+=========================== short test summary info ============================
+FAILED tests/test_gated_delivery.py::test_only_the_latest_approved_attempt_of_exactly_this_run_is_taken
+1 failed, 47 deselected in 0.49s
+exit=1 seconds=1.473165770
+=== mutant in a temporary copy, deadline 2 s (expected to fail): step not checked | 2027-01-02T07:11:37Z | HEAD copy | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=no -rf tests/test_gated_delivery.py -k exactly_this_run
+F                                                                        [100%]
+=========================== short test summary info ============================
+FAILED tests/test_gated_delivery.py::test_only_the_latest_approved_attempt_of_exactly_this_run_is_taken
+1 failed, 47 deselected in 0.52s
+exit=1 seconds=1.985591037
+=== mutant in a temporary copy, deadline 2 s (expected to fail): manifest hash not checked | 2027-01-02T07:11:37Z | HEAD copy | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=no -rf tests/test_gated_delivery.py -k 'ledger_is_seen and manifest'
+FF                                                                       [100%]
+=========================== short test summary info ============================
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[delivery-manifest-record]
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[delivery-manifest-deliver]
+2 failed, 46 deselected in 0.67s
+exit=1 seconds=2.021840761
+=== mutant in a temporary copy, deadline 2 s (expected to fail): no re-entry guard | 2027-01-02T07:11:37Z | HEAD copy | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=no -rf tests/test_gated_delivery.py -k cannot_come_back
+F                                                                        [100%]
+=========================== short test summary info ============================
+FAILED tests/test_gated_delivery.py::test_the_transport_runs_under_the_review_lock_only_and_cannot_come_back_in
+1 failed, 47 deselected in 2.30s
+exit=1 seconds=3.105310737
+=== mutant in a temporary copy, deadline 2 s (expected to fail): re-entry mark never cleared | 2027-01-02T07:11:37Z | HEAD copy | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=no -rf tests/test_gated_delivery.py -k 'never_called_again and timeout'
+F                                                                        [100%]
+=========================== short test summary info ============================
+FAILED tests/test_gated_delivery.py::test_a_transport_that_fails_is_never_called_again_and_frees_the_lock[timeout]
+1 failed, 47 deselected in 0.41s
+exit=1 seconds=1.918314699
+=== mutant in a temporary copy, deadline 2 s (expected to fail): validated before the ledger locks | 2027-01-02T07:11:37Z | HEAD copy | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=no -rf tests/test_gated_delivery.py -k 'ledger_is_seen and deliver and (commit or edited or manifest)'
+.F.F.F.F.F                                                               [100%]
+=========================== short test summary info ============================
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[delivery-commit-deliver]
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[delivery-edited-deliver]
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[delivery-manifest-deliver]
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[admission-commit-deliver]
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[admission-edited-deliver]
+5 failed, 5 passed, 38 deselected in 2.69s
+exit=1 seconds=3.470707181
+=== mutant in a temporary copy, deadline 2 s (expected to fail): dirty worktrees accepted | 2027-01-02T07:11:37Z | HEAD copy | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=no -rf tests/test_gated_delivery.py -k 'ledger_is_seen and edited and delivery-edited'
+FF                                                                       [100%]
+=========================== short test summary info ============================
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[delivery-edited-record]
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[delivery-edited-deliver]
+2 failed, 46 deselected in 0.67s
+exit=1 seconds=1.702001675
+=== mutant in a temporary copy, deadline 2 s (expected to fail): only the delivered repository checked for dirt | 2027-01-02T07:11:37Z | HEAD copy | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=no -rf tests/test_gated_delivery.py -k 'ledger_is_seen and delivery-untracked'
+FF                                                                       [100%]
+=========================== short test summary info ============================
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[delivery-untracked-record]
+FAILED tests/test_gated_delivery.py::test_what_changes_while_the_call_waits_for_a_ledger_is_seen[delivery-untracked-deliver]
+2 failed, 46 deselected in 0.67s
+exit=1 seconds=1.935666870
+=== mutant in a temporary copy, deadline 2 s (expected to fail): no last look before the transport | 2027-01-02T07:11:37Z | HEAD copy | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=no -rf tests/test_gated_delivery.py -k between_the_claim
+FFF                                                                      [100%]
+=========================== short test summary info ============================
+FAILED tests/test_gated_delivery.py::test_what_changes_between_the_claim_and_the_transport_sends_nothing[commit]
+FAILED tests/test_gated_delivery.py::test_what_changes_between_the_claim_and_the_transport_sends_nothing[edited]
+FAILED tests/test_gated_delivery.py::test_what_changes_between_the_claim_and_the_transport_sends_nothing[no evidence]
+3 failed, 45 deselected in 1.08s
+exit=1 seconds=2.365383782
+=== mutant in a temporary copy, deadline 2 s (expected to fail): no fence check before the transport | 2027-01-02T07:11:37Z | HEAD copy | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=no -rf tests/test_gated_delivery.py -k grant_lost
+F.                                                                       [100%]
+=========================== short test summary info ============================
+FAILED tests/test_gated_delivery.py::test_a_grant_lost_after_the_claim_leaves_the_attempt_unresolved[before the transport-0]
+1 failed, 1 passed, 46 deselected in 0.55s
+exit=1 seconds=1.857876546
+=== committed code: both ledgers' own suites and the import contracts [SHARD=0/5] | 2027-01-02T07:11:56Z | HEAD ea21992 | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider -p shard --basetemp=<fresh tmp>/b --tb=short tests/test_review_evidence.py tests/test_delivery_ledger.py tests/test_admission.py::test_only_the_unwired_delivery_ledger_uses_this_module tests/test_checkpoint.py::test_the_module_uses_only_the_standard_library_and_only_the_advice_turn_uses_it tests/test_checkpoint.py::test_the_ledgers_borrow_only_the_audited_checkpoint_helpers tests/test_delivery.py::test_only_the_unwired_ledger_uses_delivery_and_the_deployed_workflow_is_unchanged tests/test_review_store.py::test_only_delivery_uses_the_store tests/test_gated_delivery.py::test_nothing_uses_this_module tests/test_gated_delivery.py::test_neither_call_takes_an_approval_or_a_verdict
+..................................                                       [100%]
+34 passed in 4.95s
+exit=0 seconds=5.730742369
+=== committed code: both ledgers' own suites and the import contracts [SHARD=1/5] | 2027-01-02T07:11:56Z | HEAD ea21992 | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider -p shard --basetemp=<fresh tmp>/b --tb=short tests/test_review_evidence.py tests/test_delivery_ledger.py tests/test_admission.py::test_only_the_unwired_delivery_ledger_uses_this_module tests/test_checkpoint.py::test_the_module_uses_only_the_standard_library_and_only_the_advice_turn_uses_it tests/test_checkpoint.py::test_the_ledgers_borrow_only_the_audited_checkpoint_helpers tests/test_delivery.py::test_only_the_unwired_ledger_uses_delivery_and_the_deployed_workflow_is_unchanged tests/test_review_store.py::test_only_delivery_uses_the_store tests/test_gated_delivery.py::test_nothing_uses_this_module tests/test_gated_delivery.py::test_neither_call_takes_an_approval_or_a_verdict
+..................................                                       [100%]
+34 passed in 3.77s
+exit=0 seconds=4.621332719
+=== committed code: both ledgers' own suites and the import contracts [SHARD=2/5] | 2027-01-02T07:11:56Z | HEAD ea21992 | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider -p shard --basetemp=<fresh tmp>/b --tb=short tests/test_review_evidence.py tests/test_delivery_ledger.py tests/test_admission.py::test_only_the_unwired_delivery_ledger_uses_this_module tests/test_checkpoint.py::test_the_module_uses_only_the_standard_library_and_only_the_advice_turn_uses_it tests/test_checkpoint.py::test_the_ledgers_borrow_only_the_audited_checkpoint_helpers tests/test_delivery.py::test_only_the_unwired_ledger_uses_delivery_and_the_deployed_workflow_is_unchanged tests/test_review_store.py::test_only_delivery_uses_the_store tests/test_gated_delivery.py::test_nothing_uses_this_module tests/test_gated_delivery.py::test_neither_call_takes_an_approval_or_a_verdict
+.................................                                        [100%]
+33 passed in 3.85s
+exit=0 seconds=4.704622324
+=== committed code: both ledgers' own suites and the import contracts [SHARD=3/5] | 2027-01-02T07:11:56Z | HEAD ea21992 | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider -p shard --basetemp=<fresh tmp>/b --tb=short tests/test_review_evidence.py tests/test_delivery_ledger.py tests/test_admission.py::test_only_the_unwired_delivery_ledger_uses_this_module tests/test_checkpoint.py::test_the_module_uses_only_the_standard_library_and_only_the_advice_turn_uses_it tests/test_checkpoint.py::test_the_ledgers_borrow_only_the_audited_checkpoint_helpers tests/test_delivery.py::test_only_the_unwired_ledger_uses_delivery_and_the_deployed_workflow_is_unchanged tests/test_review_store.py::test_only_delivery_uses_the_store tests/test_gated_delivery.py::test_nothing_uses_this_module tests/test_gated_delivery.py::test_neither_call_takes_an_approval_or_a_verdict
+.................................                                        [100%]
+33 passed in 3.63s
+exit=0 seconds=4.492545022
+=== committed code: both ledgers' own suites and the import contracts [SHARD=4/5] | 2027-01-02T07:11:56Z | HEAD ea21992 | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider -p shard --basetemp=<fresh tmp>/b --tb=short tests/test_review_evidence.py tests/test_delivery_ledger.py tests/test_admission.py::test_only_the_unwired_delivery_ledger_uses_this_module tests/test_checkpoint.py::test_the_module_uses_only_the_standard_library_and_only_the_advice_turn_uses_it tests/test_checkpoint.py::test_the_ledgers_borrow_only_the_audited_checkpoint_helpers tests/test_delivery.py::test_only_the_unwired_ledger_uses_delivery_and_the_deployed_workflow_is_unchanged tests/test_review_store.py::test_only_delivery_uses_the_store tests/test_gated_delivery.py::test_nothing_uses_this_module tests/test_gated_delivery.py::test_neither_call_takes_an_approval_or_a_verdict
+.................................                                        [100%]
+33 passed in 3.94s
+exit=0 seconds=4.776416828
+=== after the docs commit: token scan, import contracts, entry point | 2027-01-02T07:13:05Z | HEAD 810775c | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_telegram.py::test_no_token_shaped_string_in_the_repo tests/test_delivery_ledger.py::test_only_the_unwired_gate_uses_this_module_and_the_deployed_workflow_is_unchanged tests/test_review_evidence.py::test_only_the_unwired_gate_uses_this_module tests/test_gated_delivery.py::test_nothing_uses_this_module tests/test_gated_delivery.py::test_the_latest_approval_is_bound_and_sent_once
+.....                                                                    [100%]
+5 passed in 1.50s
+exit=0 seconds=2.166334587
+=== RED 3 (review finding): the delivery ledger is not read again before the transport | 2027-01-02T07:16:20Z | HEAD e626a75 | dirty 1
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line tests/test_gated_delivery.py -k lost_this_claim
+FFFFF                                                                    [100%]
+=================================== FAILURES ===================================
+E   AssertionError: assert (['d567bbf845f...s/agent/wf-1'] == []
+
+      Left contains one more item: 'd567bbf845f251d8978f2440cb941df9b53e9012:refs/heads/agent/wf-1'
+      Use -v to get more diff)
+<worktree>/tests/test_gated_delivery.py:353: AssertionError: assert (['d567bbf845f...s/agent/wf-1'] == []
+E   AssertionError: assert (['d567bbf845f...s/agent/wf-1'] == []
+
+      Left contains one more item: 'd567bbf845f251d8978f2440cb941df9b53e9012:refs/heads/agent/wf-1'
+      Use -v to get more diff)
+<worktree>/tests/test_gated_delivery.py:353: AssertionError: assert (['d567bbf845f...s/agent/wf-1'] == []
+E   AssertionError: assert (['7ebbf233ec1...s/agent/wf-1'] == []
+
+      Left contains one more item: '7ebbf233ec18915279d9233990b92b61f2a01261:refs/heads/agent/wf-1'
+      Use -v to get more diff)
+<worktree>/tests/test_gated_delivery.py:353: AssertionError: assert (['7ebbf233ec1...s/agent/wf-1'] == []
+E   AssertionError: assert (['7ebbf233ec1...s/agent/wf-1'] == []
+
+      Left contains one more item: '7ebbf233ec18915279d9233990b92b61f2a01261:refs/heads/agent/wf-1'
+      Use -v to get more diff)
+<worktree>/tests/test_gated_delivery.py:353: AssertionError: assert (['7ebbf233ec1...s/agent/wf-1'] == []
+E   AssertionError: assert (['7ebbf233ec1...s/agent/wf-1'] == []
+
+      Left contains one more item: '7ebbf233ec18915279d9233990b92b61f2a01261:refs/heads/agent/wf-1'
+      Use -v to get more diff)
+<worktree>/tests/test_gated_delivery.py:353: AssertionError: assert (['7ebbf233ec1...s/agent/wf-1'] == []
+=========================== short test summary info ============================
+FAILED tests/test_gated_delivery.py::test_a_delivery_ledger_that_lost_this_claim_before_the_transport_sends_nothing[lost]
+FAILED tests/test_gated_delivery.py::test_a_delivery_ledger_that_lost_this_claim_before_the_transport_sends_nothing[damaged]
+FAILED tests/test_gated_delivery.py::test_a_delivery_ledger_that_lost_this_claim_before_the_transport_sends_nothing[put back to before the claim]
+FAILED tests/test_gated_delivery.py::test_a_delivery_ledger_that_lost_this_claim_before_the_transport_sends_nothing[another send]
+FAILED tests/test_gated_delivery.py::test_a_delivery_ledger_that_lost_this_claim_before_the_transport_sends_nothing[another fence]
+5 failed, 48 deselected in 2.05s
+exit=1 seconds=2.717836
+=== GREEN 3: the claim is read again before the transport | 2027-01-02T07:16:37Z | HEAD e626a75 | dirty 3
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_gated_delivery.py -k lost_this_claim\ or\ grant_lost
+.......                                                                  [100%]
+7 passed, 46 deselected in 2.86s
+exit=0 seconds=3.523952
+=== mutant in a temporary copy (expected to fail): only the state is compared, not the send and fence | 2027-01-02T07:16:53Z | HEAD copy | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=no -rf tests/test_gated_delivery.py -k lost_this_claim\ and\ another
+FF                                                                       [100%]
+=========================== short test summary info ============================
+FAILED tests/test_gated_delivery.py::test_a_delivery_ledger_that_lost_this_claim_before_the_transport_sends_nothing[another send]
+FAILED tests/test_gated_delivery.py::test_a_delivery_ledger_that_lost_this_claim_before_the_transport_sends_nothing[another fence]
+2 failed, 51 deselected in 0.96s
+exit=1 seconds=1.615786
+=== committed fix: the whole gate file, the ledger's own send paths, the import contracts | 2027-01-02T07:17:01Z | HEAD 9fc9f2b | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_gated_delivery.py tests/test_delivery_ledger.py tests/test_admission.py tests/test_review_evidence.py -k test_gated_delivery\ or\ one_attempt_is_durable\ or\ refusal_after_the_attempt\ or\ send_id_is_fresh\ or\ answer_that_cannot\ or\ late_writer\ or\ \(test_delivery_ledger\ and\ crash_never_repeats\)\ or\ only_the_unwired
+.....................................................................    [100%]
+69 passed, 220 deselected in 28.82s
+exit=0 seconds=29.497414

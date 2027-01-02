@@ -383,6 +383,12 @@ sửa được sổ cùng checksum. Điều phải tin và việc còn lại: `d
 repo hay nội dung khác, hay lấy tệp và chữ do agent viết làm lời duyệt. Nó không chống giả mạo: câu trả lời của cổng là một hàm phải tin, và
 tiến trình cùng uid dựng được cả sổ lẫn checksum. Chỉ uid và thông tin đăng nhập riêng cho cổng mới đổi được điều đó.
 
+## Cửa giao khoá theo lời duyệt (AB-PAR-2H, 02/01/2027)
+
+`gated_delivery.py` chưa được gọi ở đâu, nên **chưa giảm rủi ro nào**. Khi được nối, nó ngăn một lỗi đua: gửi theo lời duyệt đã bị một lượt soát mới hơn thay,
+hay theo nội dung đổi trong lúc đứng chờ khoá. Khoá của nó là khoá tự nguyện giữa các cổng đúng đắn, không phải hàng rào xác thực: tiến trình cùng uid bỏ qua
+được. Nó cũng mở một rủi ro sẵn sàng: `transport` không tự dừng thì chặn việc cấp và thu lời duyệt của mọi run. Chi tiết: `docs/architecture.md`, mục AB-PAR-2H.
+
 ## Mặt đăng ký workspace qua MCP (29/12/2026)
 
 ChatGPT xin thêm được một repo GitHub làm workspace. Đây là lần đầu danh sách workspace đổi mà Linh không tự sửa tệp.

@@ -1,7 +1,7 @@
 """Sổ bền cho trạng thái giao một artifact đã soát, và đối soát sau gián đoạn (AB-PAR-2E, 2F). Ngoại tuyến.
 
-CHƯA NỐI VÀO ĐÂU: không module nào nhập nó, không có khoá cấu hình, không có `transport` hay lệnh đọc remote nào sẵn. Nó không
-xếp lịch, không duyệt, không nhả chỗ: sổ giữ chỗ (`admission`) chỉ được đọc, và `delivery.deliver` vẫn là lời gọi giao duy nhất.
+CHƯA NỐI VÀO ĐÂU: chỉ cửa giao của AB-PAR-2H, cũng chưa ai gọi, nhập nó; không có khoá cấu hình, không có `transport` hay lệnh
+đọc remote nào sẵn. Nó không xếp lịch, không duyệt, không nhả chỗ: sổ giữ chỗ (`admission`) chỉ được đọc, và `delivery.deliver` vẫn là lời gọi giao duy nhất.
 
     pending → attempted → delivered | rejected
                        ↘ ambiguous → (confirm_exit) → delivered | needs_operator
@@ -316,6 +316,11 @@ def _add(doc: dict, r: dict, state: str, by: str, now: int, fence: int, *, send:
                         "evidence": evidence})
 
 
+# Thứ được ghi và bằng chứng duyệt của nó. Gọi TRONG hai khoá, ngay trước khi ghi: `record` và `deliver` đã kiểm từ trước nên chỉ
+# trả lại; cửa giao của AB-PAR-2H kiểm lại mọi thứ ở đó. Ném thì không ghi gì.
+Checked = Callable[[], tuple[delivery.Prepared, Mapping]]
+
+
 # --- API ------------------------------------------------------------------------------------------------------------
 
 def create(root: Path | str) -> Ledger:
@@ -360,8 +365,13 @@ def record(root: Path | str, grant: ad.Grant, entry: Mapping, repo: str, step: s
     """Ghi `pending` cho commit đã soát của `repo`. Gọi lại y hệt thì trả bản đã có; cùng commit với bằng chứng khác thì từ
     chối. `handoff`: băm bản bàn giao của chuỗi, giữ nguyên để tra lại, không phải quyền."""
     want = delivery.prepare(entry, repo, step, attempt, approval)
+    return _record(root, grant, entry, step, attempt, lambda: (want, approval), handoff, now)
 
+
+def _record(root: Path | str, grant: ad.Grant, entry: Mapping, step: str, attempt: str, checked: Checked,
+            handoff: str | None, now: int | None) -> dict:
     def edit(e, doc, now):
+        want, approval = checked()
         b = _bind(e, entry, want, step, attempt, approval, handoff)
         for r in doc["records"]:
             if _key(r["binding"]) == _key(b):
@@ -384,9 +394,18 @@ def deliver(root: Path | str, grant: ad.Grant, entry: Mapping, repo: str, step: 
     này chứng minh được đúng tiến trình đó đã hết. Lời gọi này ném KHÔNG có nghĩa là chưa gửi: `stale_grant` là đã có chủ mới,
     `wrong_state` có thể là sổ đã bị thay trong lúc gửi; kết quả khi đó không được ghi. Đọc sổ để biết."""
     want = delivery.prepare(entry, repo, step, attempt, approval)
+    return _deliver(root, grant, entry, repo, step, attempt, lambda: (want, approval), lambda _: transport, now)
+
+
+def _deliver(root: Path | str, grant: ad.Grant, entry: Mapping, repo: str, step: str, attempt: str, checked: Checked,
+             sender: Callable[[dict], delivery.Transport], now: int | None) -> dict:
+    """`sender(lần giao vừa ghi attempted)` trả `transport` cho đúng lần gửi đó."""
     send = secrets.token_hex(16)
+    want = approval = None
 
     def claim(e, doc, now):
+        nonlocal want, approval
+        want, approval = checked()
         r = _find(doc, e, repo, want.commit)
         if r["binding"] != _bind(e, entry, want, step, attempt, approval, r["binding"]["handoff"]):
             raise DeliveryLedgerError("binding_conflict")
@@ -394,9 +413,9 @@ def deliver(root: Path | str, grant: ad.Grant, entry: Mapping, repo: str, step: 
             raise DeliveryLedgerError("wrong_state")
         _add(doc, r, "attempted", "claim", now, grant.fence, send=send)
         return r, True
-    _change(root, grant, now, claim)
+    claimed = _change(root, grant, now, claim)
     try:
-        got, by = delivery.deliver(entry, repo, step, attempt, approval, transport=transport), "answer"
+        got, by = delivery.deliver(entry, repo, step, attempt, approval, transport=sender(claimed)), "answer"
     except Exception:  # noqa: BLE001 — cả "đã thử rồi" cũng ném ở đây, nên không suy ra được là chưa gửi; chữ của lỗi bỏ
         got, by = delivery.UNKNOWN, "refused"
     state = {delivery.DELIVERED: "delivered", delivery.REJECTED: "rejected"}.get(got, "ambiguous")
@@ -410,6 +429,18 @@ def deliver(root: Path | str, grant: ad.Grant, entry: Mapping, repo: str, step: 
         _add(doc, r, state, by, now, grant.fence)
         return r, True
     return _change(root, grant, now, outcome)
+
+
+def _still_claimed(root: Path | str, grant: ad.Grant, claimed: dict, now: int | None) -> None:
+    """Ném nếu sổ không còn giữ nguyên vẹn lần giao `claimed` (phần gắn, mã lần gửi, fence, số thứ tự), hay `grant` đã cũ. Không đổi
+    gì, và nhả cả hai khoá trước khi trả về."""
+    def edit(e, doc, now):
+        if claimed not in doc["records"]:
+            raise DeliveryLedgerError("wrong_state")
+        if not _admitted(claimed["binding"], e):
+            raise DeliveryLedgerError("not_admitted")
+        return claimed, False
+    _change(root, grant, now, edit)
 
 
 def confirm_exit(root: Path | str, grant: ad.Grant, *, repo: str, commit: str, proof: Mapping, now: int | None = None) -> dict:

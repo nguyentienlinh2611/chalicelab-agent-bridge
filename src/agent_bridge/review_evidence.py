@@ -1,6 +1,6 @@
 """Bằng chứng duyệt do cổng cấp cho đúng một lượt soát mã (AB-PAR-2F). Ngoại tuyến.
 
-CHƯA NỐI VÀO ĐÂU: không module nào nhập nó, không có khoá cấu hình, không gọi CAO, hộp hay agent nào.
+CHƯA NỐI VÀO ĐÂU: chỉ cửa giao của AB-PAR-2H, cũng chưa ai gọi, nhập nó; không có khoá cấu hình, không gọi CAO, hộp hay agent nào.
 
     issue → (lượt soát đọc đúng bản soát đó) → collect → approval → `delivery.prepare`
 
@@ -10,7 +10,7 @@ CHƯA NỐI VÀO ĐÂU: không module nào nhập nó, không có khoá cấu h�
 - `collect`: hỏi `result_of(phiếu)`, hàm do cổng đưa. Chỉ nhận `GateResult` mang lại đúng phiếu đó; dict, chữ, tên tệp hay câu
   trả lời cho phiếu khác thì từ chối và không ghi gì. Mỗi phiếu chỉ một kết quả; câu thứ hai, giống hay khác, đều bị từ chối.
 - `approval`: chỉ khi phiếu mới nhất của run có APPROVE đã bền và bản soát còn nguyên. Trả đúng dict mà `delivery.prepare` nhận.
-  Phải gọi ngay trước khi giao: dict đã trả ra thì không tự hết hạn khi có phiếu mới.
+  Dict đã trả ra thì không tự hết hạn khi có phiếu mới; `holding` giữ khoá của sổ để không phiếu mới nào chen vào giữa.
 
 Phải tin: `entry`, `expected`, và `result_of`. Module này không biết ai viết câu trả lời; kiểu `GateResult` chỉ chặn nhầm lẫn, và
 mã Python nào cũng dựng được nó. Tệp kết quả do hộp ghi (`gateway._result_file`) và bước của CAO không mang mã lượt của cổng, nên
@@ -26,6 +26,7 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass
@@ -61,6 +62,7 @@ _MESSAGES = {
     "result_mismatch": "the gate result is for another attempt, run, step or content",
     "not_approved": "the latest review attempt has no recorded approval",
     "artifact_changed": "the review artifact is not the one this attempt was issued for",
+    "reentrant": "this thread already holds the review evidence ledger; nothing was read or written",
 }
 
 
@@ -145,8 +147,14 @@ def _consistent(doc: dict) -> bool:
 
 # --- tệp: cùng phép và cùng thứ tự với hai sổ kia -------------------------------------------------------------------
 
+_mine = threading.local()       # `held`: luồng này đang ở trong `holding`
+
+
 @contextlib.contextmanager
 def _dir(root: Path | str, **how) -> Iterator[int]:
+    # flock gắn với lần mở tệp, không với luồng: xin lại khoá mình đang giữ thì treo mãi
+    if how.get("lock", True) and getattr(_mine, "held", False):
+        raise ReviewEvidenceError("reentrant")
     try:
         with cp._chain_dir(root, _DIRNAME, **how) as fd:
             yield fd
@@ -301,14 +309,36 @@ def collect(root: Path | str, entry: Mapping, attempt: str, *, result_of: Callab
 def approval(root: Path | str, entry: Mapping, step: str, attempt: str) -> dict:
     """Bằng chứng duyệt cho `delivery.prepare`, dựng từ sổ, không từ người gọi."""
     with _dir(root) as fd:
-        row = _latest(_read(fd), entry, attempt)
-        if row["step"] != step:
-            raise ReviewEvidenceError("unknown_attempt")
-        if row["result"] is None or row["result"]["verdict"] != "APPROVE":
-            raise ReviewEvidenceError("not_approved")
-        manifest = review_store.load(entry, step, attempt, row["repos"])["manifest"]
-        if (cp.digest(cp._dump(manifest)), manifest["content_digest"]) != (row["manifest"], row["content_digest"]):
-            raise ReviewEvidenceError("artifact_changed")
-        os.fsync(fd)        # lần ghi trước có thể đã hỏng đúng ở fsync thư mục: đừng trả thứ chưa bền
-        return {"version": 1, **{k: row[k] for k in ("workspace", "run_id", "step", "attempt", "content_digest", "repos")},
-                "verdict": "APPROVE"}
+        return _approval(fd, entry, step, attempt)
+
+
+def _approval(fd: int, entry: Mapping, step: str, attempt: str) -> dict:
+    row = _latest(_read(fd), entry, attempt)
+    if row["step"] != step:
+        raise ReviewEvidenceError("unknown_attempt")
+    if row["result"] is None or row["result"]["verdict"] != "APPROVE":
+        raise ReviewEvidenceError("not_approved")
+    manifest = review_store.load(entry, step, attempt, row["repos"])["manifest"]
+    if (cp.digest(cp._dump(manifest)), manifest["content_digest"]) != (row["manifest"], row["content_digest"]):
+        raise ReviewEvidenceError("artifact_changed")
+    os.fsync(fd)            # lần ghi trước có thể đã hỏng đúng ở fsync thư mục: đừng trả thứ chưa bền
+    return {"version": 1, **{k: row[k] for k in ("workspace", "run_id", "step", "attempt", "content_digest", "repos")},
+            "verdict": "APPROVE"}
+
+
+@contextlib.contextmanager
+def holding(root: Path | str) -> Iterator[Callable[[Mapping, str, str], dict]]:
+    """Giữ khoá của sổ này và đưa ra `approval(entry, step, attempt)`, đọc lại sổ và bản soát ở MỖI lần gọi. Trong lúc đó không phiếu
+    hay kết quả nào được ghi. Khoá này luôn lấy trước khoá của sổ giữ chỗ và sổ giao. Chính luồng này gọi lại một hàm cần khoá thì
+    bị từ chối (`reentrant`); luồng khác thì đứng chờ."""
+    with _dir(root) as fd:
+        def approval_now(entry: Mapping, step: str, attempt: str) -> dict:
+            try:
+                return _approval(fd, entry, step, attempt)
+            except (cp.CheckpointError, OSError) as e:      # đổi tên lỗi ở đây: bên ngoài là `_dir` của sổ khác
+                raise ReviewEvidenceError(getattr(e, "code", "io")) from None
+        _mine.held = True
+        try:
+            yield approval_now
+        finally:
+            _mine.held = False
