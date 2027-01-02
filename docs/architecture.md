@@ -1128,7 +1128,9 @@ Thứ tự khoá luôn là **sổ soát → sổ giữ chỗ → sổ giao**. Kh
 | Lúc | Soát | Giữ chỗ | Giao | Việc |
 | --- | --- | --- | --- | --- |
 | trước khi ghi | giữ | giữ | giữ | kiểm fence, rồi kiểm đủ (dưới đây), rồi ghi `pending` hay `attempted` |
-| trước và trong `transport` | giữ | không | không | `delivery.deliver` kiểm lại và giữ chỗ commit; kiểm đủ và kiểm fence lần cuối; gọi `transport` một lần |
+| trước `transport` | giữ | không | không | `delivery.deliver` kiểm lại và giữ chỗ commit; kiểm đủ lần cuối |
+| ngay trước `transport` | giữ | giữ | giữ | đọc lại hai sổ: fence còn mới, sổ giao còn y nguyên lần `attempted` vừa ghi (phần gắn, mã lần gửi, fence); rồi nhả hai khoá |
+| trong `transport` | giữ | không | không | gọi một lần |
 | ghi kết quả | giữ | giữ | giữ | như AB-PAR-2E |
 
 **Kiểm đủ** là: sổ soát còn đọc được, phiếu đúng run, bước và lượt, còn mới nhất và có APPROVE; bản soát đúng băm manifest và nội dung;
@@ -1146,6 +1148,8 @@ mới mà chưa commit (`delivery.prepare` không xét điều cuối). Tệp b�
 | kiểm hỏng trước khi ghi | ném, không sổ nào đổi, không gửi |
 | nội dung, worktree hay sổ soát đổi sau `attempted`, trước `transport` | không gửi; `ambiguous` |
 | mất fence sau `attempted`, trước `transport` | không gửi; ném `stale_grant`; vẫn `attempted` |
+| sổ giao mất hay hỏng sau `attempted`, trước `transport` | không gửi; ném `missing` hay `malformed`; gọi lại cũng bị từ chối |
+| sổ giao bị thay bằng bản cũ hay mang lần gửi khác, trước `transport` | không gửi; ném `wrong_state`, hay `ambiguous` khi chỉ fence khác. Bản cũ nói `pending` thì gọi lại vẫn không gửi được: dấu giữ chỗ của `delivery.py` còn đó |
 | `transport` ném, quá hạn hay trả thứ lạ | `ambiguous`; không gọi lại |
 | mất fence, hay chết, trong `transport` | vẫn `attempted` |
 
@@ -1161,6 +1165,8 @@ Từ `attempted` trở đi chỉ còn `confirm_exit` rồi `reconcile` của AB-
   đứng chờ một luồng hay tiến trình khác đang cần khoá soát thì treo.
 - **Git đứng ngoài khoá.** Nhánh hay worktree vẫn đổi được giữa phép kiểm và lần ghi, hay giữa lần nhìn cuối và `transport`. Thứ được gửi vẫn là đúng
   commit đã soát, theo SHA. `takeover` cũng không lấy khoá soát nên vẫn chen được vào sau lần kiểm fence cuối; khi đó kết quả không được ghi.
+- **Mất sổ giao sau lần đọc cuối.** Hai khoá kia được nhả trước `transport` (không giữ chúng qua lời gọi mạng), nên sổ mất từ lúc đó trở đi không chặn được
+  lần gửi, chỉ làm hỏng bước ghi kết quả. Không gì gửi lại.
 - **Lần giao `pending` bị kẹt.** Phiếu của nó hết giá trị thì không gửi được, và commit đó không ghi lại được với phiếu mới (`binding_conflict`).
 - **Không phải hàng rào xác thực.** `entry` và `result_of` vẫn phải tin. Tiến trình cùng uid bỏ qua được khoá, sửa được sổ và mã.
 

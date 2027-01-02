@@ -285,3 +285,58 @@ $ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cachepr
 .....                                                                    [100%]
 5 passed in 1.50s
 exit=0 seconds=2.166334587
+=== RED 3 (review finding): the delivery ledger is not read again before the transport | 2027-01-02T07:16:20Z | HEAD e626a75 | dirty 1
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line tests/test_gated_delivery.py -k lost_this_claim
+FFFFF                                                                    [100%]
+=================================== FAILURES ===================================
+E   AssertionError: assert (['d567bbf845f...s/agent/wf-1'] == []
+
+      Left contains one more item: 'd567bbf845f251d8978f2440cb941df9b53e9012:refs/heads/agent/wf-1'
+      Use -v to get more diff)
+<worktree>/tests/test_gated_delivery.py:353: AssertionError: assert (['d567bbf845f...s/agent/wf-1'] == []
+E   AssertionError: assert (['d567bbf845f...s/agent/wf-1'] == []
+
+      Left contains one more item: 'd567bbf845f251d8978f2440cb941df9b53e9012:refs/heads/agent/wf-1'
+      Use -v to get more diff)
+<worktree>/tests/test_gated_delivery.py:353: AssertionError: assert (['d567bbf845f...s/agent/wf-1'] == []
+E   AssertionError: assert (['7ebbf233ec1...s/agent/wf-1'] == []
+
+      Left contains one more item: '7ebbf233ec18915279d9233990b92b61f2a01261:refs/heads/agent/wf-1'
+      Use -v to get more diff)
+<worktree>/tests/test_gated_delivery.py:353: AssertionError: assert (['7ebbf233ec1...s/agent/wf-1'] == []
+E   AssertionError: assert (['7ebbf233ec1...s/agent/wf-1'] == []
+
+      Left contains one more item: '7ebbf233ec18915279d9233990b92b61f2a01261:refs/heads/agent/wf-1'
+      Use -v to get more diff)
+<worktree>/tests/test_gated_delivery.py:353: AssertionError: assert (['7ebbf233ec1...s/agent/wf-1'] == []
+E   AssertionError: assert (['7ebbf233ec1...s/agent/wf-1'] == []
+
+      Left contains one more item: '7ebbf233ec18915279d9233990b92b61f2a01261:refs/heads/agent/wf-1'
+      Use -v to get more diff)
+<worktree>/tests/test_gated_delivery.py:353: AssertionError: assert (['7ebbf233ec1...s/agent/wf-1'] == []
+=========================== short test summary info ============================
+FAILED tests/test_gated_delivery.py::test_a_delivery_ledger_that_lost_this_claim_before_the_transport_sends_nothing[lost]
+FAILED tests/test_gated_delivery.py::test_a_delivery_ledger_that_lost_this_claim_before_the_transport_sends_nothing[damaged]
+FAILED tests/test_gated_delivery.py::test_a_delivery_ledger_that_lost_this_claim_before_the_transport_sends_nothing[put back to before the claim]
+FAILED tests/test_gated_delivery.py::test_a_delivery_ledger_that_lost_this_claim_before_the_transport_sends_nothing[another send]
+FAILED tests/test_gated_delivery.py::test_a_delivery_ledger_that_lost_this_claim_before_the_transport_sends_nothing[another fence]
+5 failed, 48 deselected in 2.05s
+exit=1 seconds=2.717836
+=== GREEN 3: the claim is read again before the transport | 2027-01-02T07:16:37Z | HEAD e626a75 | dirty 3
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_gated_delivery.py -k lost_this_claim\ or\ grant_lost
+.......                                                                  [100%]
+7 passed, 46 deselected in 2.86s
+exit=0 seconds=3.523952
+=== mutant in a temporary copy (expected to fail): only the state is compared, not the send and fence | 2027-01-02T07:16:53Z | HEAD copy | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=no -rf tests/test_gated_delivery.py -k lost_this_claim\ and\ another
+FF                                                                       [100%]
+=========================== short test summary info ============================
+FAILED tests/test_gated_delivery.py::test_a_delivery_ledger_that_lost_this_claim_before_the_transport_sends_nothing[another send]
+FAILED tests/test_gated_delivery.py::test_a_delivery_ledger_that_lost_this_claim_before_the_transport_sends_nothing[another fence]
+2 failed, 51 deselected in 0.96s
+exit=1 seconds=1.615786
+=== committed fix: the whole gate file, the ledger's own send paths, the import contracts | 2027-01-02T07:17:01Z | HEAD 9fc9f2b | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_gated_delivery.py tests/test_delivery_ledger.py tests/test_admission.py tests/test_review_evidence.py -k test_gated_delivery\ or\ one_attempt_is_durable\ or\ refusal_after_the_attempt\ or\ send_id_is_fresh\ or\ answer_that_cannot\ or\ late_writer\ or\ \(test_delivery_ledger\ and\ crash_never_repeats\)\ or\ only_the_unwired
+.....................................................................    [100%]
+69 passed, 220 deselected in 28.82s
+exit=0 seconds=29.497414
