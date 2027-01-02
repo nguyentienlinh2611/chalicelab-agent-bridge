@@ -16,7 +16,7 @@ from test_gateway import (WS, approve_all, asked_host_run, cao_state, clock, git
                           host_state, host_state_multi, hstart, put, result, sh, state, submitted_inputs)
 from test_review_loop import wf  # noqa: F401
 
-from agent_bridge import admission, finalize, gateway, identity, policy, rundir, runs
+from agent_bridge import admission, finalize, gateway, hostexec, identity, policy, rundir, runs
 
 WORKFLOW = Path(__file__).parents[1] / "deploy/box/workflows/review_loop.py"
 DOWN = finalize.GhFailed()
@@ -763,8 +763,10 @@ def seen_nowhere(said):
 
 
 @pytest.mark.parametrize("how", ["onbranch", "config.worktree", "remote.pushDefault", "pushRemote", "branch.remote"])
-def test_git_really_pushes_elsewhere_while_the_checkout_looks_right(tmp_path, how):
-    """Lý do của cả phần này, đo bằng `git push` thật giữa các repo trên đĩa."""
+def test_git_really_pushes_elsewhere_while_the_checkout_looks_right(tmp_path, monkeypatch, how):
+    """Lý do của cả phần này, đo bằng `git push` thật giữa các repo trên đĩa. Luôn chạy dưới lớp chặn push của mức `branch`."""
+    for key, value in hostexec.PUSH_BLOCK.items():
+        monkeypatch.setenv(key, value)
     good, evil, src, wt = (tmp_path / n for n in ("good.git", "evil.git", "src", "wt"))
     for bare in (good, evil):
         sh(tmp_path, "init", "-q", "--bare", str(bare))
@@ -780,10 +782,14 @@ def test_git_really_pushes_elsewhere_while_the_checkout_looks_right(tmp_path, ho
     elif how != "onbranch":
         cfg_set(src, ({"pushRemote": "branch.agent/x.pushRemote", "branch.remote": "branch.agent/x.remote"}.get(how, how),
                       "evil"))
-    assert sh(src, "remote", "get-url", "--push", "--all", "origin").splitlines()[0] == str(good)
-    # bỏ GIT_CONFIG_*: lớp chặn push của lệnh kiểm là một pushurl, nó che đúng thứ đang đo
-    subprocess.run(["git", "-C", str(wt), "push", "-q"], env=rundir._env(None) | {"GIT_ALLOW_PROTOCOL": "file"},
-                   check=True, capture_output=True, stdin=subprocess.DEVNULL)
+    where = ("remote", "get-url", "--push", "--all", "origin")
+    assert sh(src, *where) == hostexec.PUSH_BLOCK["GIT_CONFIG_VALUE_0"]         # env của tiến trình vẫn bị chặn
+    # Chỉ hai lệnh dưới bỏ GIT_CONFIG_*: lớp chặn push của lệnh kiểm là một pushurl, nó che đúng thứ đang đo
+    env = rundir._env(None) | {"GIT_ALLOW_PROTOCOL": "file"}
+    seen = subprocess.run(["git", "-C", str(src), *where], env=env, check=True, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL).stdout
+    assert seen.splitlines() == [str(good)]
+    subprocess.run(["git", "-C", str(wt), "push", "-q"], env=env, check=True, capture_output=True, stdin=subprocess.DEVNULL)
     assert sh(evil, "for-each-ref", "--format=%(refname)") == "refs/heads/agent/x"
     assert sh(good, "for-each-ref") == ""
 
