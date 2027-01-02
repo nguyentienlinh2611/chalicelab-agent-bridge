@@ -11,6 +11,9 @@ mới cũng ra đúng ID và tên đó.
 `mark` là phần đuôi của `nonce`: băm mọi bản ghim và gốc đã duyệt. CAO băm nguyên `nonce` vào `plan_id`, kịch bản không đọc nó,
 nên bản ghim gắn vào đúng kế hoạch mà `review_loop.py` không đổi một byte (đổi tệp đó làm mất mọi lượt duyệt đang chờ).
 
+`local` xét checkout; `worktrees` xét đúng worktree mà run sẽ chạy trong đó, vì `includeIf` và `config.worktree` cho nó cấu hình
+hiệu lực khác checkout (AB-PAR-2C). Cả hai chỉ đọc trước khi nộp: cấu hình đổi trong lúc run chạy thì không thấy.
+
 `IdentityError` chỉ mang một mã trong `WHY` và tên repo trong cấu hình; không chữ nào của GitHub hay git đi ra.
 """
 from __future__ import annotations
@@ -35,6 +38,10 @@ WHY = {
     "not_allowed": ("its origin does not have exactly one fetch and one push address for the same plain github.com "
                     "repository that this workspace may use"),
     "unsafe": "its git settings could redirect origin or run a program, or could not be read",
+    "push": ("its git settings could send a plain git push to another repository or branch than the run branch on origin, or "
+             "run a program for it"),
+    "worktree": ("its run worktree is not the approved one (another folder, branch or repository), or settings that apply only "
+                 "there give origin another address"),
     "unavailable": "GitHub could not be read (network, login, rate limit, time limit, or no such repository)",
     "invalid": "GitHub's answer has no usable repository id and name",
     "ambiguous": "GitHub's answers for its old and its new name do not agree",
@@ -46,7 +53,7 @@ WHY = {
     "base_unknown": "main on origin could not be read",
 }
 # Chứng minh được là khác thứ đã duyệt: cần kế hoạch mới. Các mã còn lại là chưa biết: lượt duyệt được giữ để thử lại.
-CHANGED = frozenset({"path", "not_allowed", "conflict", "other_repository", "renamed", "origin", "base"})
+CHANGED = frozenset({"path", "not_allowed", "conflict", "other_repository", "renamed", "origin", "base", "worktree"})
 
 
 class IdentityError(Exception):
@@ -79,14 +86,48 @@ def local(source: Path, approved: str | None = None) -> str:
         plain = False
     if not plain:
         raise IdentityError("path")
-    if rundir.risky_config(source) != []:
-        raise IdentityError("unsafe")
-    name = rundir.origin_target(source)
-    if name is None:
-        raise IdentityError("unsafe")
+    name = _effective(source)
     if not _is_name(name) or (approved is not None and name != approved.lower()):
         raise IdentityError("not_allowed")
     return name
+
+
+def _effective(path: Path, branch: str = "") -> str:
+    """`rundir.origin_target` theo cấu hình hiệu lực ở `path`, sau khi loại cấu hình không an toàn hay đổi đích push."""
+    if rundir.risky_config(path) != []:
+        raise IdentityError("unsafe")
+    redirected = rundir.push_redirected(path, branch)
+    if redirected:
+        raise IdentityError("push")
+    name = rundir.origin_target(path)
+    if redirected is None or name is None:
+        raise IdentityError("unsafe")
+    return name
+
+
+def worktree(wt: Path, source: Path, branch: str, origin: str) -> None:
+    """`wt` là worktree của `source` ở nhánh `branch`, và cấu hình hiệu lực trong nó fetch và push tới đúng `origin` đã duyệt;
+    không thì IdentityError. Không gọi mạng."""
+    linked = rundir.is_worktree_of(wt, source, branch)
+    if linked is None:
+        raise IdentityError("unsafe")
+    if not linked:
+        raise IdentityError("worktree")
+    if _effective(wt, branch) != origin:
+        raise IdentityError("worktree")
+    # Cấu hình chung của người vận hành được tin khi nó áp như nhau cho checkout; phần chỉ áp cho worktree thì không.
+    shared = rundir.shared_risky(wt)
+    if shared is None or shared != rundir.shared_risky(source):
+        raise IdentityError("unsafe")
+
+
+def worktrees(pins: dict[str, dict], sources: dict[str, Path], run_dir: Path, branch: str) -> None:
+    """`worktree` cho mọi repo đã ghim, `run_dir/<tên>`; IdentityError của repo hỏng đầu tiên theo tên."""
+    for n in sorted(pins):
+        try:
+            worktree(run_dir / n, sources[n], branch, pins[n]["origin"])
+        except IdentityError as e:
+            raise IdentityError(e.code, n) from None
 
 
 def _ask(name: str, deadline: float) -> tuple[int, str]:
