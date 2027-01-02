@@ -1,0 +1,224 @@
+=== RED: new regressions on the unchanged source | 2027-01-02T09:18:42Z | HEAD 10c989b79509e8a63e75e7a9846e23f500c6bc68 | tree f175f61ef01a8d43f4a2c448896ed94362a2e007 | uncommitted: M tests/test_delivery_ledger.py M tests/test_gated_delivery.py ?? tests/test_review_guard.py | src+tests sha256 c3cb9aaf7f77238a
+before: spent 0.000 + ceiling 20 + cleanup 2 = 22.000 <= 80
+$ <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line --durations=4 tests/test_review_guard.py
+FFFFFFFFFFF.FF                                                           [100%]
+=================================== FAILURES ===================================
+E   AssertionError: the other run is blocked by this one
+    assert False
+     +  where False = finishes(<test_gated_delivery.Gated object at 0x79136e9b7850>, <test_review_guard.Proc object at 0x79136e9dd410>)
+<worktree>/tests/test_review_guard.py:162: AssertionError: the other run is blocked by this one
+E   AssertionError: the other run is blocked by this one
+    assert False
+     +  where False = finishes(<test_gated_delivery.Gated object at 0x79136e9b6d10>, <test_review_guard.Proc object at 0x79136ea58590>)
+<worktree>/tests/test_review_guard.py:162: AssertionError: the other run is blocked by this one
+E   AssertionError: the other run is blocked by this one
+    assert False
+     +  where False = finishes(<test_gated_delivery.Gated object at 0x79136e7bb210>, <test_review_guard.Proc object at 0x79136e7c7e10>)
+<worktree>/tests/test_review_guard.py:162: AssertionError: the other run is blocked by this one
+E   AssertionError: the other run is blocked by this one
+    assert False
+     +  where False = finishes(<test_gated_delivery.Gated object at 0x79136e815ed0>, <test_review_guard.Proc object at 0x79136ec46350>)
+<worktree>/tests/test_review_guard.py:162: AssertionError: the other run is blocked by this one
+E   AssertionError: the other run is blocked by this one
+    assert False
+     +  where False = finishes(<test_gated_delivery.Gated object at 0x79136e64fcd0>, <test_review_guard.Proc object at 0x79136ed30490>)
+<worktree>/tests/test_review_guard.py:178: AssertionError: the other run is blocked by this one
+E   AssertionError: the other run is blocked by this one
+    assert False
+     +  where False = finishes(<test_gated_delivery.Gated object at 0x79136ed30d50>, <test_review_guard.Proc object at 0x79136e9dc610>)
+<worktree>/tests/test_review_guard.py:178: AssertionError: the other run is blocked by this one
+E   agent_bridge.review_evidence.ReviewEvidenceError: the gate has no result for this attempt
+<worktree>/src/agent_bridge/review_evidence.py:295: agent_bridge.review_evidence.ReviewEvidenceError: the gate has no result for this attempt
+E   AssertionError: assert ([Ticket(run_i...e7766fa0b4d')] == []
+
+      Left contains one more item: Ticket(run_id='wf-2', workspace='cl2', step='review-1', attempt='att-67954802155386c692cecd9e0b4051b3', repos={'svc': ...78f281c587a5841bd160e450cd5', content_digest='sha256:480ae17d62efdab6521a3f0a801b432a057495e6f39ab4d25d0c8e7766fa0b4d')
+      Use -v to get more diff)
+<worktree>/tests/test_review_guard.py:228: AssertionError: assert ([Ticket(run_i...e7766fa0b4d')] == []
+E   FileNotFoundError: [Errno 2] No such file or directory: '<fresh tmp>/b/test_first_issues_at_the_same_0/state/review-evidence/run-wf-1.lock'
+<home>/.local/share/uv/python/cpython-3.11.15-linux-x86_64-gnu/lib/python3.11/pathlib.py:1013: FileNotFoundError: [Errno 2] No such file or directory: '<fresh tmp>/b/test_first_issues_at_the_same_0/state/review-evidence/run-wf-1.lock'
+E   FileNotFoundError: [Errno 2] No such file or directory: '<fresh tmp>/b/test_a_missing_or_unsafe_guard0/state/review-evidence/run-wf-1.lock'
+<home>/.local/share/uv/python/cpython-3.11.15-linux-x86_64-gnu/lib/python3.11/pathlib.py:1147: FileNotFoundError: [Errno 2] No such file or directory: '<fresh tmp>/b/test_a_missing_or_unsafe_guard0/state/review-evidence/run-wf-1.lock'
+E   agent_bridge.delivery_ledger.DeliveryLedgerError: the delivery is not in a state that allows this; it is never sent again
+<worktree>/src/agent_bridge/delivery_ledger.py:413: agent_bridge.delivery_ledger.DeliveryLedgerError: the delivery is not in a state that allows this; it is never sent again
+E   FileNotFoundError: [Errno 2] No such file or directory: '<fresh tmp>/b/test_a_guard_replaced_while_wa0/state/review-evidence/run-wf-1.lock'
+<worktree>/tests/test_review_guard.py:111: FileNotFoundError: [Errno 2] No such file or directory: '<fresh tmp>/b/test_a_guard_replaced_while_wa0/state/review-evidence/run-wf-1.lock'
+E   AssertionError: assert [] == ['run-wf-1.lo...un-wf-2.lock']
+
+      Right contains 2 more items, first extra item: 'run-wf-1.lock'
+      Use -v to get more diff
+<worktree>/tests/test_review_guard.py:323: AssertionError: assert [] == ['run-wf-1.lo...un-wf-2.lock']
+============================= slowest 4 durations ==============================
+0.31s setup    tests/test_review_guard.py::test_a_send_that_times_out_or_dies_stays_unresolved_and_the_other_run_goes_on[killed-attempted]
+0.31s call     tests/test_review_guard.py::test_a_guard_lost_before_the_transport_sends_nothing[gone after the claim]
+0.31s setup    tests/test_review_guard.py::test_a_send_that_times_out_or_dies_stays_unresolved_and_the_other_run_goes_on[timeout-ambiguous]
+0.29s call     tests/test_review_guard.py::test_another_run_finishes_while_this_one_is_stopped[claimed]
+=========================== short test summary info ============================
+FAILED tests/test_review_guard.py::test_another_run_finishes_while_this_one_is_stopped[publish]
+FAILED tests/test_review_guard.py::test_another_run_finishes_while_this_one_is_stopped[waiting for the delivery ledger]
+FAILED tests/test_review_guard.py::test_another_run_finishes_while_this_one_is_stopped[claimed]
+FAILED tests/test_review_guard.py::test_another_run_finishes_while_this_one_is_stopped[transport]
+FAILED tests/test_review_guard.py::test_a_send_that_times_out_or_dies_stays_unresolved_and_the_other_run_goes_on[timeout-ambiguous]
+FAILED tests/test_review_guard.py::test_a_send_that_times_out_or_dies_stays_unresolved_and_the_other_run_goes_on[killed-attempted]
+FAILED tests/test_review_guard.py::test_the_review_ledger_lock_is_innermost_and_short
+FAILED tests/test_review_guard.py::test_a_transport_cannot_enter_any_run_and_no_second_callback_runs
+FAILED tests/test_review_guard.py::test_first_issues_at_the_same_time_share_one_guard_that_never_changes
+FAILED tests/test_review_guard.py::test_a_missing_or_unsafe_guard_stops_every_step_and_is_left_alone
+FAILED tests/test_review_guard.py::test_a_guard_lost_before_the_transport_sends_nothing[gone after the claim]
+FAILED tests/test_review_guard.py::test_a_guard_replaced_while_waiting_or_publishing_writes_nothing
+FAILED tests/test_review_guard.py::test_only_a_valid_run_reaches_a_guard_and_an_alias_gets_nothing
+13 failed, 1 passed in 5.45s
+exit=1 seconds=6.128 total=6.128
+=== GREEN: new regressions | 2027-01-02T09:19:45Z | HEAD 10c989b79509e8a63e75e7a9846e23f500c6bc68 | tree f175f61ef01a8d43f4a2c448896ed94362a2e007 | uncommitted: M src/agent_bridge/gated_delivery.py M src/agent_bridge/review_evidence.py M tests/test_delivery_ledger.py M tests/test_gated_delivery.py ?? tests/test_review_guard.py | src+tests sha256 beab9d9d307c3872
+before: spent 6.128 + ceiling 20 + cleanup 2 = 28.128 <= 80
+$ <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short --durations=3 tests/test_review_guard.py
+..............                                                           [100%]
+============================= slowest 3 durations ==============================
+0.62s call     tests/test_review_guard.py::test_a_send_that_times_out_or_dies_stays_unresolved_and_the_other_run_goes_on[killed-attempted]
+0.54s call     tests/test_review_guard.py::test_another_run_finishes_while_this_one_is_stopped[transport]
+0.50s call     tests/test_review_guard.py::test_first_issues_at_the_same_time_share_one_guard_that_never_changes
+14 passed in 7.35s
+exit=0 seconds=8.036 total=14.164
+=== GREEN: the delivery gate, whole file | 2027-01-02T09:19:59Z | HEAD 4c67aa7b36a65f6b4bad3c75c7bf89d960983da2 | tree b935bf74287198765ac57afef39557113e4eacda | uncommitted: none | src+tests sha256 beab9d9d307c3872
+before: spent 14.164 + ceiling 40 + cleanup 2 = 56.164 <= 80
+$ <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short --durations=3 tests/test_gated_delivery.py
+.....................................................                    [100%]
+============================= slowest 3 durations ==============================
+0.80s call     tests/test_gated_delivery.py::test_the_latest_approval_is_bound_and_sent_once
+0.53s call     tests/test_gated_delivery.py::test_what_changes_between_the_claim_and_the_transport_sends_nothing[commit]
+0.48s call     tests/test_gated_delivery.py::test_a_stale_fence_can_neither_record_nor_send
+53 passed in 22.61s
+exit=0 seconds=23.273 total=37.437
+=== GREEN: review evidence, damage and crash half | 2027-01-02T09:20:43Z | parallel 1/3 | HEAD 4c67aa7b36a65f6b4bad3c75c7bf89d960983da2 | tree b935bf74287198765ac57afef39557113e4eacda | uncommitted: none | src+tests sha256 a3ce1ee40aa2d69b
+before the batch: spent 37.437 + reserved for all shards 30.5 = 67.937 <= 80; ceiling of this one 9
+$ <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_review_evidence.py -k damaged or crash or artifact or full or anything_else or first_result
+...................                                                      [100%]
+19 passed, 22 deselected in 1.53s
+exit=0 seconds=2.292 total=39.729
+=== GREEN: review evidence, other half | 2027-01-02T09:20:43Z | parallel 2/3 | HEAD 4c67aa7b36a65f6b4bad3c75c7bf89d960983da2 | tree b935bf74287198765ac57afef39557113e4eacda | uncommitted: none | src+tests sha256 a3ce1ee40aa2d69b
+before the batch: spent 37.437 + reserved for all shards 30.5 = 67.937 <= 80; ceiling of this one 9
+$ <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_review_evidence.py -k not (damaged or crash or artifact or full or anything_else or first_result)
+......................                                                   [100%]
+22 passed, 19 deselected in 1.92s
+exit=0 seconds=2.648 total=42.377
+=== GREEN: import contracts and the shared rig | 2027-01-02T09:20:43Z | parallel 3/3 | HEAD 4c67aa7b36a65f6b4bad3c75c7bf89d960983da2 | tree b935bf74287198765ac57afef39557113e4eacda | uncommitted: none | src+tests sha256 a3ce1ee40aa2d69b
+before the batch: spent 37.437 + reserved for all shards 30.5 = 67.937 <= 80; ceiling of this one 8
+$ <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_admission.py::test_only_the_unwired_delivery_ledger_uses_this_module tests/test_delivery_ledger.py::test_admission_evidence_that_does_not_match_exactly_is_refused tests/test_delivery_ledger.py::test_a_record_binds_everything_and_repeating_it_changes_nothing tests/test_checkpoint.py::test_the_module_uses_only_the_standard_library_and_only_the_advice_turn_uses_it tests/test_checkpoint.py::test_the_ledgers_borrow_only_the_audited_checkpoint_helpers
+..............                                                           [100%]
+14 passed in 0.86s
+exit=0 seconds=1.6 total=43.977
+=== BREAK (on a copy): no last look at the guard and the row | 2027-01-02T09:21:02Z | parallel 1/7 | HEAD 4c67aa7b36a65f6b4bad3c75c7bf89d960983da2 | tree b935bf74287198765ac57afef39557113e4eacda | uncommitted: none | src+tests sha256 b2fd59cf173acb98
+before the batch: spent 43.977 + reserved for all shards 35 = 78.977 <= 80; ceiling of this one 3.5
+$ <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line tests/test_review_guard.py -k before_the_transport
+.F                                                                       [100%]
+=================================== FAILURES ===================================
+E   AssertionError: assert ('delivered' == 'ambiguous'
+
+      - ambiguous
+      + delivered)
+<copies>/0/tests/test_review_guard.py:294: AssertionError: assert ('delivered' == 'ambiguous'
+=========================== short test summary info ============================
+FAILED tests/test_review_guard.py::test_a_guard_lost_before_the_transport_sends_nothing[replaced at the last look]
+1 failed, 1 passed, 12 deselected in 0.47s
+exit=1 seconds=1.33 total=45.307
+=== BREAK (on a copy): collect asks before it looks for reentry | 2027-01-02T09:21:02Z | parallel 2/7 | HEAD 4c67aa7b36a65f6b4bad3c75c7bf89d960983da2 | tree b935bf74287198765ac57afef39557113e4eacda | uncommitted: none | src+tests sha256 67e48aab89c43411
+before the batch: spent 43.977 + reserved for all shards 35 = 78.977 <= 80; ceiling of this one 3.5
+$ <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line tests/test_review_guard.py -k no_second_callback
+F                                                                        [100%]
+=================================== FAILURES ===================================
+E   AssertionError: assert ([Ticket(run_i...45a40dc063b')] == []
+
+      Left contains one more item: Ticket(run_id='wf-2', workspace='cl2', step='review-1', attempt='att-2c4958e939c38d91ee23d0840a8018c8', repos={'svc': ...161cc9e9075e9fe0aaab1c3213f', content_digest='sha256:ead814881d5404aee8a6f2dbab2796292d798dfbe9a705c63286945a40dc063b')
+      Use -v to get more diff)
+<copies>/1/tests/test_review_guard.py:228: AssertionError: assert ([Ticket(run_i...45a40dc063b')] == []
+=========================== short test summary info ============================
+FAILED tests/test_review_guard.py::test_a_transport_cannot_enter_any_run_and_no_second_callback_runs
+1 failed, 13 deselected in 0.41s
+exit=1 seconds=1.288 total=46.595
+=== BREAK (on a copy): the guard may be another file | 2027-01-02T09:21:02Z | parallel 3/7 | HEAD 4c67aa7b36a65f6b4bad3c75c7bf89d960983da2 | tree b935bf74287198765ac57afef39557113e4eacda | uncommitted: none | src+tests sha256 25d65d6ebdfc8f35
+before the batch: spent 43.977 + reserved for all shards 35 = 78.977 <= 80; ceiling of this one 3.5
+$ <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line tests/test_review_guard.py -k replaced
+.F                                                                       [100%]
+=================================== FAILURES ===================================
+E   AssertionError: assert ('unsafe_path' == 'guard_lost'
+
+      - guard_lost
+      + unsafe_path)
+<copies>/2/tests/test_review_guard.py:310: AssertionError: assert ('unsafe_path' == 'guard_lost'
+=========================== short test summary info ============================
+FAILED tests/test_review_guard.py::test_a_guard_replaced_while_waiting_or_publishing_writes_nothing
+1 failed, 1 passed, 12 deselected in 0.50s
+exit=1 seconds=1.339 total=47.934
+=== BREAK (on a copy): a lost guard is made again | 2027-01-02T09:21:02Z | parallel 4/7 | HEAD 4c67aa7b36a65f6b4bad3c75c7bf89d960983da2 | tree b935bf74287198765ac57afef39557113e4eacda | uncommitted: none | src+tests sha256 b0b0ecd0580dcd6a
+before the batch: spent 43.977 + reserved for all shards 35 = 78.977 <= 80; ceiling of this one 3.5
+$ <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line tests/test_review_guard.py -k missing_or_unsafe
+F                                                                        [100%]
+=================================== FAILURES ===================================
+E   Failed: DID NOT RAISE ReviewEvidenceError
+<copies>/3/tests/test_gated_delivery.py:81: Failed: DID NOT RAISE ReviewEvidenceError
+=========================== short test summary info ============================
+FAILED tests/test_review_guard.py::test_a_missing_or_unsafe_guard_stops_every_step_and_is_left_alone
+1 failed, 13 deselected in 0.30s
+exit=1 seconds=1.18 total=49.114
+=== BREAK (on a copy): publish under the ledger lock | 2027-01-02T09:21:02Z | parallel 5/7 | HEAD 4c67aa7b36a65f6b4bad3c75c7bf89d960983da2 | tree b935bf74287198765ac57afef39557113e4eacda | uncommitted: none | src+tests sha256 a7cd83900be33995
+before the batch: spent 43.977 + reserved for all shards 35 = 78.977 <= 80; ceiling of this one 3.5
+$ <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line tests/test_review_guard.py -k publish- or publish] or innermost
+FF                                                                       [100%]
+=================================== FAILURES ===================================
+E   AssertionError: the other run is blocked by this one
+    assert False
+     +  where False = finishes(<test_gated_delivery.Gated object at 0x7b477296c250>, <test_review_guard.Proc object at 0x7b4772d9bb50>)
+<copies>/4/tests/test_review_guard.py:162: AssertionError: the other run is blocked by this one
+E   AssertionError: assert ({'admission',...iew-evidence'} == {'admission',...iew-evidence'}
+
+      Use -v to get more diff and 12 >= 5 and False)
+     +  where 12 = len([False, False, True, True, True, True, ...])
+     +  and   False = all([False, False, True, True, True, True, ...])
+<copies>/4/tests/test_review_guard.py:211: AssertionError: assert ({'admission',...iew-evidence'} == {'admission',...iew-evidence'}
+=========================== short test summary info ============================
+FAILED tests/test_review_guard.py::test_another_run_finishes_while_this_one_is_stopped[publish]
+FAILED tests/test_review_guard.py::test_the_review_ledger_lock_is_innermost_and_short
+2 failed, 12 deselected in 0.95s
+exit=1 seconds=2.103 total=51.217
+=== BREAK (on a copy): the guard is released before the send | 2027-01-02T09:21:02Z | parallel 6/7 | HEAD 4c67aa7b36a65f6b4bad3c75c7bf89d960983da2 | tree b935bf74287198765ac57afef39557113e4eacda | uncommitted: none | src+tests sha256 2902109d2463bb83
+before the batch: spent 43.977 + reserved for all shards 35 = 78.977 <= 80; ceiling of this one 3.5
+$ <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line tests/test_gated_delivery.py -k came_second and transport
+F                                                                        [100%]
+=================================== FAILURES ===================================
+E   assert ([False] == [True]
+
+      At index 0 diff: False != True
+      Use -v to get more diff)
+<copies>/5/tests/test_gated_delivery.py:426: assert ([False] == [True]
+=========================== short test summary info ============================
+FAILED tests/test_gated_delivery.py::test_an_issue_that_came_second_waits_until_the_send_is_settled[transport]
+1 failed, 52 deselected in 0.34s
+exit=1 seconds=1.243 total=52.460
+=== BREAK (on a copy): one guard per workspace alias | 2027-01-02T09:21:02Z | parallel 7/7 | HEAD 4c67aa7b36a65f6b4bad3c75c7bf89d960983da2 | tree b935bf74287198765ac57afef39557113e4eacda | uncommitted: none | src+tests sha256 3b60ca6c9b27ef73
+before the batch: spent 43.977 + reserved for all shards 35 = 78.977 <= 80; ceiling of this one 3.5
+$ <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line tests/test_review_guard.py -k alias
+F                                                                        [100%]
+=================================== FAILURES ===================================
+E   agent_bridge.review_evidence.ReviewEvidenceError: the lock file of this run is gone or was replaced, so another owner may be at work; none was created
+<copies>/6/src/agent_bridge/review_evidence.py:265: agent_bridge.review_evidence.ReviewEvidenceError: the lock file of this run is gone or was replaced, so another owner may be at work; none was created
+=========================== short test summary info ============================
+FAILED tests/test_review_guard.py::test_only_a_valid_run_reaches_a_guard_and_an_alias_gets_nothing
+1 failed, 13 deselected in 0.33s
+exit=1 seconds=1.214 total=53.674
+=== GREEN (correction round): new regressions | 2027-01-02T09:25:24Z | HEAD 73260e3f14af8e57ae34a5b61969e7853b00823a | tree 8c0a455cfadd3e9309c1714abb9a5626f2fe75cf | uncommitted in src, tests: none | src+tests sha256 05c2d1c8d3d2dd65
+before: spent 53.674 + ceiling 20 + cleanup 2 = 75.674 <= 120
+$ <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_review_guard.py
+..............                                                           [100%]
+14 passed in 3.57s
+exit=0 seconds=4.243 total=57.917
+=== GREEN (correction round): review evidence, whole file | 2027-01-02T09:25:28Z | HEAD 73260e3f14af8e57ae34a5b61969e7853b00823a | tree 8c0a455cfadd3e9309c1714abb9a5626f2fe75cf | uncommitted in src, tests: none | src+tests sha256 05c2d1c8d3d2dd65
+before: spent 57.917 + ceiling 14 + cleanup 2 = 73.917 <= 120
+$ <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_review_evidence.py
+.........................................                                [100%]
+41 passed in 6.99s
+exit=0 seconds=7.651 total=65.568
+=== GREEN (correction round): import contracts and the shared rig | 2027-01-02T09:25:36Z | HEAD 73260e3f14af8e57ae34a5b61969e7853b00823a | tree 8c0a455cfadd3e9309c1714abb9a5626f2fe75cf | uncommitted in src, tests: none | src+tests sha256 05c2d1c8d3d2dd65
+before: spent 65.568 + ceiling 8 + cleanup 2 = 75.568 <= 120
+$ <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_admission.py::test_only_the_unwired_delivery_ledger_uses_this_module tests/test_delivery_ledger.py::test_admission_evidence_that_does_not_match_exactly_is_refused tests/test_delivery_ledger.py::test_a_record_binds_everything_and_repeating_it_changes_nothing tests/test_checkpoint.py::test_the_module_uses_only_the_standard_library_and_only_the_advice_turn_uses_it tests/test_checkpoint.py::test_the_ledgers_borrow_only_the_audited_checkpoint_helpers
+..............                                                           [100%]
+14 passed in 1.91s
+exit=0 seconds=2.552 total=68.119

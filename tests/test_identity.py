@@ -2,6 +2,7 @@
 giới đã có (`finalize._gh_get`), một test đi qua `gh` giả để soi argv."""
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -16,7 +17,7 @@ from test_gateway import (WS, approve_all, asked_host_run, cao_state, clock, git
                           host_state, host_state_multi, hstart, put, result, sh, state, submitted_inputs)
 from test_review_loop import wf  # noqa: F401
 
-from agent_bridge import admission, finalize, gateway, identity, policy, rundir, runs
+from agent_bridge import admission, finalize, gateway, hostexec, identity, policy, rundir, runs
 
 WORKFLOW = Path(__file__).parents[1] / "deploy/box/workflows/review_loop.py"
 DOWN = finalize.GhFailed()
@@ -763,8 +764,19 @@ def seen_nowhere(said):
 
 
 @pytest.mark.parametrize("how", ["onbranch", "config.worktree", "remote.pushDefault", "pushRemote", "branch.remote"])
-def test_git_really_pushes_elsewhere_while_the_checkout_looks_right(tmp_path, how):
-    """Lý do của cả phần này, đo bằng `git push` thật giữa các repo trên đĩa."""
+def test_git_really_pushes_elsewhere_while_the_checkout_looks_right(tmp_path, monkeypatch, how):
+    """Lý do của cả phần này, đo bằng `git push` thật giữa các repo trên đĩa. Luôn chạy dưới lớp chặn push của mức `branch`."""
+    for key in [k for k in os.environ if k.startswith("GIT_")]:     # GIT_DIR, GIT_CONFIG, GIT_TEMPLATE_DIR, GIT_TRACE…
+        monkeypatch.delenv(key)
+    home, template, config = tmp_path / "home", tmp_path / "template", tmp_path / "gitconfig"
+    home.mkdir()
+    template.mkdir()                                                # mẫu rỗng: repo thử không có hook nào
+    config.write_text("")
+    alone = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": str(config)}      # không cấu hình của máy
+    own = {"HOME": str(home), "XDG_CONFIG_HOME": str(tmp_path / "xdg"), "GIT_TEMPLATE_DIR": str(template),
+           "GIT_ALLOW_PROTOCOL": "file"}
+    for key, value in (hostexec.PUSH_BLOCK | alone | own).items():
+        monkeypatch.setenv(key, value)
     good, evil, src, wt = (tmp_path / n for n in ("good.git", "evil.git", "src", "wt"))
     for bare in (good, evil):
         sh(tmp_path, "init", "-q", "--bare", str(bare))
@@ -780,10 +792,14 @@ def test_git_really_pushes_elsewhere_while_the_checkout_looks_right(tmp_path, ho
     elif how != "onbranch":
         cfg_set(src, ({"pushRemote": "branch.agent/x.pushRemote", "branch.remote": "branch.agent/x.remote"}.get(how, how),
                       "evil"))
-    assert sh(src, "remote", "get-url", "--push", "--all", "origin").splitlines()[0] == str(good)
-    # bỏ GIT_CONFIG_*: lớp chặn push của lệnh kiểm là một pushurl, nó che đúng thứ đang đo
-    subprocess.run(["git", "-C", str(wt), "push", "-q"], env=rundir._env(None) | {"GIT_ALLOW_PROTOCOL": "file"},
-                   check=True, capture_output=True, stdin=subprocess.DEVNULL)
+    where = ("remote", "get-url", "--push", "--all", "origin")
+    assert sh(src, *where) == hostexec.PUSH_BLOCK["GIT_CONFIG_VALUE_0"]         # env của tiến trình vẫn bị chặn
+    # Chỉ hai lệnh dưới bỏ GIT_CONFIG_*: lớp chặn push của lệnh kiểm là một pushurl, nó che đúng thứ đang đo
+    env = rundir._env(None) | alone             # `_env` bỏ GIT_CONFIG_*: đặt lại phần cô lập, không đặt lại lớp chặn
+    seen = subprocess.run(["git", "-C", str(src), *where], env=env, check=True, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL).stdout
+    assert seen.splitlines() == [str(good)]
+    subprocess.run(["git", "-C", str(wt), "push", "-q"], env=env, check=True, capture_output=True, stdin=subprocess.DEVNULL)
     assert sh(evil, "for-each-ref", "--format=%(refname)") == "refs/heads/agent/x"
     assert sh(good, "for-each-ref") == ""
 
