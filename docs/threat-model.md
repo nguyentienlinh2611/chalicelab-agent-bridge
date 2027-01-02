@@ -358,6 +358,10 @@ Chỉ khi người vận hành đặt `repo_identity`. Nó chặn việc chạy 
 từ chối. Tên và ID repo hiện trong kế hoạch, nên ChatGPT và Telegram thấy chúng. Người làm `host` chạy bằng cùng tài khoản nên vẫn
 sửa được sổ và cấu hình git; phần này không chống điều đó.
 
+Từ AB-PAR-2C, cùng khoá đó còn xét cấu hình hiệu lực của đúng worktree mà run dùng, trước khi nộp: `includeIf`, `config.worktree` hay
+một khoá push ngầm không còn đưa run đã duyệt tới repo khác mà checkout không cho thấy. Đây là phép kiểm lúc nhận run, không phải
+hàng rào lúc push: cấu hình đổi sau đó, hay một lệnh push nêu thẳng địa chỉ, vẫn đi được.
+
 ## Mặt đăng ký workspace qua MCP (29/12/2026)
 
 ChatGPT xin thêm được một repo GitHub làm workspace. Đây là lần đầu danh sách workspace đổi mà Linh không tự sửa tệp.

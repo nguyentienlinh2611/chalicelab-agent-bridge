@@ -186,6 +186,58 @@ def risky_config(path: Path | str) -> list[str] | None:
     return None if cfg is None else sorted({shown_key(k) for k in cfg if _RISKY.fullmatch(k.lower())})
 
 
+# Khoá mà mọi giá trị có mặt đều làm một `git push` không nêu đích đi nơi khác, đẩy thêm ref khác hay chạy chương trình lạ.
+_PUSH_KEYS = (b"remote.origin.push", b"remote.origin.mirror")
+_PUSH_DEFAULTS = {b"nothing", b"current", b"upstream", b"tracking", b"simple"}     # `matching` đẩy cả main
+
+
+def push_redirected(path: Path | str, branch: str = "") -> bool | None:
+    """Cấu hình hiệu lực ở `path` (mọi phạm vi, kể cả include) có làm `git push` không nêu remote hay ref đi nơi khác
+    `origin` và nhánh cùng tên không. `branch`: nhánh của run, "" khi chưa có nhánh nào để xét. Chỉ nhận đúng `origin`, không
+    dò xem remote khác có cùng đích không. None khi không đọc được."""
+    cfg = _config_scopes(path, (b"system", b"global", b"local", b"worktree"))
+    if cfg is None:
+        return None
+    b = b"branch." + branch.encode() + b"."
+    only = {b"remote.pushdefault": {b"origin"}, b"push.default": _PUSH_DEFAULTS,
+            **({b + b"remote": {b"origin"}, b + b"pushremote": {b"origin"},
+                b + b"merge": {b"refs/heads/" + branch.encode()}} if branch else {})}
+    values = {k: [v.partition(b"\0")[::2] for v in vs] for k, vs in cfg.items()}      # [(phạm vi, giá trị)]
+    return (any(k in values for k in _PUSH_KEYS)
+            or any(v not in ok for k, ok in only.items() for _, v in values.get(k, ()))
+            # lệnh ssh của chính người vận hành (global) thì được, như các khoá `_RISKY`
+            or any(scope in (b"local", b"worktree") for scope, _ in values.get(b"core.sshcommand", ())))
+
+
+def shared_risky(path: Path | str) -> dict[bytes, list[bytes]] | None:
+    """Khoá `_RISKY` và core.sshCommand ở phạm vi system và global, có hiệu lực ở `path`, kèm giá trị: chỉ để so hai nơi trong
+    bộ nhớ, không bao giờ đưa ra ngoài. None khi không đọc được."""
+    cfg = _config_scopes(path, (b"system", b"global"))
+    return None if cfg is None else {k: v for k, v in cfg.items()
+                                     if _RISKY.fullmatch(k.lower()) or k == b"core.sshcommand"}
+
+
+def is_worktree_of(wt: Path, source: Path, branch: str) -> bool | None:
+    """`wt` có đúng là worktree của `source` tại đúng đường dẫn đó (không symlink), đang ở nhánh `branch` không. None khi git
+    không trả lời."""
+    want = os.fsencode(wt)
+    if not _BRANCH.fullmatch(branch) or os.path.realpath(want) != want or not os.path.isdir(want):
+        return False
+    here = _git(wt, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--absolute-git-dir")
+    main = _git(source, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    head = _git(wt, "symbolic-ref", "--quiet", "HEAD")
+    if not _ok(here) or not _ok(main) or head is None or head.returncode not in (0, 1):     # 1: HEAD tách rời
+        return None
+    top, common, own = (here.stdout.split(b"\n") + [b"", b""])[:3]
+    try:        # `<gitdir>/gitdir` là đường về (có thể tương đối): mục worktree này phải là của chính `wt`
+        back = Path(os.fsdecode(own), "gitdir").read_bytes().removesuffix(b"\n")
+        back = os.path.normpath(os.path.join(own, back))
+    except OSError:
+        back = b""
+    return (top == want and common == main.stdout.removesuffix(b"\n") and os.path.dirname(own) == common + b"/worktrees"
+            and back == want + b"/.git" and head.stdout == f"refs/heads/{branch}\n".encode())
+
+
 def _remote_git(path: Path | str, *args: str, timeout: float = GIT_TIMEOUT,
                 env: Mapping | None = None) -> subprocess.CompletedProcess | None:
     """Một lệnh tới origin (`fetch` hay `ls-remote`, args[0]) với chương trình nói với remote đã ghim. Cấu hình repo

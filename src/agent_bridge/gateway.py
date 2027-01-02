@@ -178,6 +178,8 @@ IDENTITY_LATE = ("the GitHub identity of the repositories was not read just befo
                  "start_workflow again with the same arguments")
 IDENTITY_CHANGED = ("the approved plan no longer matches: {why}. Nothing was submitted and that approval is void; call "
                     "start_workflow again to get a new plan to approve")
+IDENTITY_WORKTREE = ("the run was not started: {why}. Nothing was submitted and this approval is used up; after the git settings on "
+                     "the server are corrected, call start_workflow again for a new plan")
 IDENTITY_OTHER = ("a repository of this chain now belongs to a different GitHub repository than the one the chain was "
                   "verified on, so it cannot be continued; tell the user, and start a new run if that is intended")
 IDENTITY_MOVED = ("the repository identity of this chain changed while this call was running. Nothing was submitted and "
@@ -2194,10 +2196,11 @@ def _identities(workspace: str, sources: dict[str, Path]) -> dict[str, dict]:
     return identity.resolve(sources, entry["repository"])
 
 
-def _identity_gate(pend: dict, sources: dict[str, Path], read: tuple | None, heads: dict | None) -> dict:
+def _identity_gate(pend: dict, sources: dict[str, Path], read: tuple | None, heads: dict | None, cont: dict | None) -> dict:
     """Ngay trước khi tiêu một lượt duyệt có ghim ID, TRONG khoá: bản ghim cho dòng sổ, hoặc Refused mà chưa nộp hay tạo gì.
     `read`: (giờ monotonic lúc bắt đầu đọc, giờ sổ, bản ghim hay IdentityError), đọc GitHub NGOÀI khoá; ở đây chỉ so nó và
     đọc lại phần trên máy. `heads`: đầu main trên origin (`_host_pre`), None ở lượt nối tiếp vì chuỗi giữ gốc của nó.
+    `cont`: lượt nối tiếp, mà worktree đã có sẵn nên được xét ở đây; worktree của run mới được xét ở `_make_host_run`.
     Chứng minh được là đã đổi (identity.CHANGED) thì bỏ kế hoạch; chưa biết thì giữ lượt duyệt để thử lại trong hạn 30 phút."""
     try:
         old = identity.approved(pend)
@@ -2218,6 +2221,8 @@ def _identity_gate(pend: dict, sources: dict[str, Path], read: tuple | None, hea
                     raise identity.IdentityError("origin")
             except identity.IdentityError as e:
                 raise identity.IdentityError(e.code, n) from None
+        if cont:
+            identity.worktrees(old, sources, cont["run_dir"], cont["branch"])
     except identity.IdentityError as e:
         why = f"repository {e.repo}: {identity.WHY[e.code]}" if e.repo else "its stored repository identity is damaged"
         if e.code not in identity.CHANGED:
@@ -2274,6 +2279,8 @@ def _make_host_run(workspace: str, run_id: str, inputs: dict, ctx: dict, pre: di
         for reading, r in made["repos"].items():
             source_before[reading] = rundir.source_state(Path(r["source"]))
         reading = ""
+        if made["new"] and "identity" in ctx:   # checkout đã được xét; cấu hình hiệu lực của worktree mới thì chỉ giờ mới có
+            identity.worktrees(ctx["identity"]["repos"], ctx["sources"], made["run_dir"], made["branch"])
         host = {"repos": made["repos"], "primary": inputs["primary"], "run_dir": str(made["run_dir"]),
                 "branch": made["branch"], "checks": json.loads(inputs["checks"]), "source_before": source_before,
                 **({"advice_authorization": ctx["authorization"]} if ctx.get("authorization") else {}), **pre}
@@ -2284,6 +2291,10 @@ def _make_host_run(workspace: str, run_id: str, inputs: dict, ctx: dict, pre: di
         with runs.lock(BOOK):
             runs.book_write(BOOK, run_id, workspace=workspace, inputs=inputs,
                             chain=run_id if cont is None else cont["chain"], now=_now(), host=host)
+    except identity.IdentityError as e:
+        _undo_host(made, sure=True)
+        raise Refused(IDENTITY_WORKTREE.format(why=f"repository {e.repo}: {identity.WHY[e.code]}"),
+                      detail=f"{e.repo}: {e.code}") from None
     except (OSError, ValueError, rundir.RunDirError) as e:
         _undo_host(made, sure=True)   # chưa có dòng sổ: gỡ hỏng thì chỉ sổ kiểm toán ghi
         what = f"the state of repository {reading} could not be read" if reading else "the run book could not be written"
@@ -2360,6 +2371,8 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
                 pins = _identities(workspace, sources)
                 if cont and cont["identity"] and identity.ids(cont["identity"]) != identity.ids(pins):
                     raise Refused(IDENTITY_OTHER)
+                if cont:
+                    identity.worktrees(pins, sources, cont["run_dir"], cont["branch"])
             except identity.IdentityError as e:
                 raise Refused(IDENTITY_NO_PLAN.format(why=f"repository {e.repo}: {identity.WHY[e.code]}"),
                               detail=e.code) from None
@@ -2471,7 +2484,7 @@ def _start_host(workspace: str, cfg: dict, *, objective: str, criteria: str, max
                         raise Refused(IDENTITY_MOVED)
                 if pinning:
                     ctx["identity"] = _identity_gate(pend, sources, read,
-                                                     None if cont or pre is None else pre["remote_main_before"])
+                                                     None if cont or pre is None else pre["remote_main_before"], cont)
             if pend:  # tiêu lượt duyệt TRƯỚC khi tạo hay nộp, như chặng 1
                 try:
                     runs.pending_drop(PENDING, pend["plan_ref"])

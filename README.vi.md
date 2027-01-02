@@ -476,7 +476,9 @@ không chạy lệnh khi phân vùng thiếu byte hay inode. Gateway đọc kho�
 Tuỳ chọn, mặc định tắt: `"repo_identity": true` ở gốc `gateway.json` (rồi khởi động lại gateway) ghim ID GitHub của từng repo vào
 kế hoạch `host` và đọc lại ngay trước khi dùng lượt duyệt. Khác ID, đổi tên, đổi origin hay main có commit mới thì phải duyệt kế
 hoạch mới; không đọc được GitHub thì không chạy gì và lượt duyệt còn dùng được trong hạn 30 phút. Không phải cài lại workflow. Vẫn
-một run một lúc. Chi tiết: `docs/architecture.md`, mục AB-PAR-2A.
+một run một lúc. Khi bật, cấu hình git hiệu lực của từng worktree cũng được xét trước khi nộp: repo có `remote.pushDefault` khác
+`origin`, `remote.origin.push`, `push.default=matching` hay `core.sshCommand` riêng thì bị từ chối. Chi tiết: `docs/architecture.md`,
+mục AB-PAR-2A và AB-PAR-2C.
 
 `max_rounds` ở đây là số vòng mặc định khi ChatGPT không chọn (trần vẫn 1–5 và 8.400 giây). `check_cmd` để trống thì
 không chạy lệnh kiểm. Lệnh kiểm chạy ngoài hộp bằng quyền của Linh, nên kế hoạch chờ duyệt (terminal và Telegram) hiện

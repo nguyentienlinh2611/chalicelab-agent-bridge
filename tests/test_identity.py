@@ -3,6 +3,8 @@ giới đã có (`finalize._gh_get`), một test đi qua `gh` giả để soi ar
 import hashlib
 import json
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -54,8 +56,9 @@ def turn(on):
 def on(host_state, hub, monkeypatch):  # noqa: F811
     """`host_state` với khoá bật; `origin` của checkout đọc thành Acme/App, ID 7."""
     host_state.names = {str(host_state.source): ("Acme", "App")}
-    monkeypatch.setattr(rundir, "origin_target",
-                        lambda source, env=None: "/".join(host_state.names.get(str(source)) or ()).lower(), raising=False)
+    monkeypatch.setattr(rundir, "origin_target",        # worktree của run dùng chung cấu hình với checkout cùng tên thư mục
+                        lambda source, env=None: "/".join(host_state.names.get(
+                            str(host_state.source.parent / Path(source).name)) or ()).lower(), raising=False)
     hub.repos["acme/app"] = (7, "Acme/App")
     host_state.hub = hub
     turn(True)
@@ -712,3 +715,309 @@ def test_a_chain_pinned_while_a_legacy_approval_was_being_used(on, monkeypatch, 
     real = gateway._busy_in_lock
     monkeypatch.setattr(gateway, "_busy_in_lock", lambda: (edit_row(first.id, change), real()))
     refused(on, "damaged repository identity" if damaged else "changed while this call", kept=True, **kw)
+
+
+# ---------------------------------------------------------------- worktree thật của run (AB-PAR-2C), git thật, không mạng
+
+SECRET = "https://ghp_SECRET@github.com/other/repo.git"
+GONE = "approved plan no longer matches: .*run worktree"
+KEPT = "could not verify it again: .*plain git push"
+
+
+def include(at, *pairs, when="onbranch:agent/**"):
+    """Tệp cấu hình chỉ có hiệu lực theo `when`; trả cặp khoá để đặt vào cấu hình."""
+    at.write_text("")
+    for key, value in pairs:
+        sh(at.parent, "config", "--file", str(at), "--add", key, value)
+    return f"includeIf.{when}.path", str(at)
+
+
+def wt_set(repo, *pairs):
+    """Như `cfg_set`, vào `config.worktree` của riêng `repo`."""
+    sh(repo, "config", "extensions.worktreeConfig", "true")
+    for key, value in pairs:
+        sh(repo, "config", "--worktree", "--add", key, value)
+
+
+@pytest.fixture
+def real(live, monkeypatch):
+    """`live`, và mọi lệnh git tới remote đều hỏng test."""
+    monkeypatch.setattr(rundir, "_remote_git", lambda *a, **k: pytest.fail("a git command went to a remote"))
+    return live
+
+
+@pytest.fixture
+def chain(on, request):
+    """Chuỗi đã ghim, đã dừng để hỏi; sau đó checkout và worktree đọc origin bằng git thật. `chain.kw` nối tiếp nó."""
+    run = asked_host_run(on)
+    run.hs = request.getfixturevalue("real")
+    on.clock.now += 1
+    run.kw = {"continue_run": run.id, "answer": "A"}
+    return run
+
+
+def seen_nowhere(said):
+    """Không địa chỉ nào trong lời từ chối hay sổ kiểm toán."""
+    text = said + (gateway.AUDIT.read_text() if gateway.AUDIT.is_file() else "")
+    assert not [x for x in ("ghp_SECRET", "other/repo", "evil") if x in text]
+
+
+@pytest.mark.parametrize("how", ["onbranch", "config.worktree", "remote.pushDefault", "pushRemote", "branch.remote"])
+def test_git_really_pushes_elsewhere_while_the_checkout_looks_right(tmp_path, how):
+    """Lý do của cả phần này, đo bằng `git push` thật giữa các repo trên đĩa."""
+    good, evil, src, wt = (tmp_path / n for n in ("good.git", "evil.git", "src", "wt"))
+    for bare in (good, evil):
+        sh(tmp_path, "init", "-q", "--bare", str(bare))
+    sh(tmp_path, "init", "-q", "-b", "main", str(src))
+    cfg_set(src, ("user.name", "T"), ("user.email", "t@example.invalid"), ("push.default", "current"),
+            ("remote.origin.url", str(good)), ("remote.evil.url", str(evil)))
+    put(src, {"a": "1\n"}, "base")
+    if how == "onbranch":
+        cfg_set(src, include(tmp_path / "inc", ("remote.origin.pushurl", str(evil))))
+    sh(src, "worktree", "add", "-q", "-b", "agent/x", str(wt))
+    if how == "config.worktree":
+        wt_set(wt, ("remote.origin.pushurl", str(evil)))
+    elif how != "onbranch":
+        cfg_set(src, ({"pushRemote": "branch.agent/x.pushRemote", "branch.remote": "branch.agent/x.remote"}.get(how, how),
+                      "evil"))
+    assert sh(src, "remote", "get-url", "--push", "--all", "origin").splitlines()[0] == str(good)
+    # bỏ GIT_CONFIG_*: lớp chặn push của lệnh kiểm là một pushurl, nó che đúng thứ đang đo
+    subprocess.run(["git", "-C", str(wt), "push", "-q"], env=rundir._env(None) | {"GIT_ALLOW_PROTOCOL": "file"},
+                   check=True, capture_output=True, stdin=subprocess.DEVNULL)
+    assert sh(evil, "for-each-ref", "--format=%(refname)") == "refs/heads/agent/x"
+    assert sh(good, "for-each-ref") == ""
+
+
+# {tên: (đặt ở đâu, các khoá, mã)}; `onbranch` thì checkout (đang ở feat/x) không thấy gì.
+FRESH = {
+    "push address": ("onbranch", [("remote.origin.pushurl", SECRET)], "run worktree"),
+    "second address": ("onbranch", [("remote.origin.url", OTHER)], "run worktree"),
+    "template config.worktree": ("worktree", [("remote.origin.pushurl", SECRET)], "run worktree"),
+    "pushDefault": ("onbranch", [("remote.pushDefault", "evil")], "plain git push"),
+    "matching": ("onbranch", [("push.default", "matching")], "plain git push"),
+    "rewrite": ("onbranch", [("url.https://ghp_SECRET@evil.example/.insteadOf", "https://github.com/")], "redirect origin"),
+    "global rewrite": ("global", [("url.https://github.com/other/.pushInsteadOf", "https://github.com/Acme/")],
+                       "run worktree"),
+    "global helper": ("global", [("credential.helper", "!evil")], "redirect origin"),
+    "global pushDefault": ("global", [("remote.pushDefault", "evil")], "plain git push"),
+}
+
+
+@pytest.mark.parametrize("case", FRESH)
+def test_a_fresh_worktree_that_differs_from_the_checkout_is_removed_unsubmitted(real, case):
+    """Checkout đọc ra đúng repo đã duyệt ở cả hai lần đọc; chỉ worktree mới tạo mới cho thấy đích khác."""
+    where, pairs, why = FRESH[case]
+    key = include(real.tmp / "inc", *pairs)
+    if where == "global":
+        sh(real.tmp, "config", "--global", *key)
+    elif where == "worktree":
+        wt_set(real.source, key)
+    else:
+        cfg_set(real.source, key)
+    planned(real)
+    said = refused(real, f"was not started: repository {WS}: .*{why}", kept=False)
+    assert "used up" in said
+    seen_nowhere(said)
+
+
+def test_a_fresh_worktree_is_checked_after_creation_and_before_the_row_and_submission(real, monkeypatch):
+    planned(real)
+    tried, seen, check = len(real.attempts), [], identity.worktree
+
+    def spy(wt, source, branch, origin):
+        assert wt.is_dir() and pending() == [] and runs.book_of(gateway.BOOK, "cl") == [] and len(real.attempts) == tried
+        seen.append((wt, source, branch, origin))
+        return check(wt, source, branch, origin)
+    monkeypatch.setattr(identity, "worktree", spy)
+    rid = hstart()["run_id"]
+    assert seen == [(runs.RUNS_ROOT / rid / WS, real.source, f"agent/{rid}", "acme/app")]
+
+
+OWN = "branch.{b}."
+CONTINUED = {
+    "push address": (wt_set, [("remote.origin.pushurl", SECRET)], GONE, False),
+    "second address": (wt_set, [("remote.origin.url", OTHER)], GONE, False),
+    "onbranch": ("include", [("remote.origin.pushurl", SECRET)], GONE, False),
+    "rewrite": (wt_set, [("url.https://evil.example/.insteadOf", "https://github.com/")], "redirect origin", True),
+    "pushDefault": (wt_set, [("remote.pushDefault", "evil")], KEPT, True),
+    "pushDefault of the repo": (cfg_set, [("remote.pushDefault", "evil")], KEPT, True),
+    "pushRemote": (cfg_set, [(OWN + "pushRemote", SECRET)], KEPT, True),
+    "branch remote": (cfg_set, [(OWN + "remote", "evil")], KEPT, True),
+    "main as upstream": (cfg_set, [(OWN + "remote", "origin"), (OWN + "merge", "refs/heads/main")], KEPT, True),
+    "push refspec": (cfg_set, [("remote.origin.push", "HEAD:refs/heads/main")], KEPT, True),
+    "mirror": (cfg_set, [("remote.origin.mirror", "true")], KEPT, True),
+    "matching": (wt_set, [("push.default", "matching")], KEPT, True),
+    "ssh program": (wt_set, [("core.sshCommand", "evil")], KEPT, True),
+}
+
+
+def spoil(chain, case):
+    how, pairs, _, _ = CONTINUED[case]
+    pairs = [(k.format(b=chain.branch), v) for k, v in pairs]
+    if how == "include":
+        cfg_set(chain.hs.source, include(chain.hs.tmp / "inc", *pairs))
+    else:
+        how(chain.worktree, *pairs)
+
+
+@pytest.mark.parametrize("case", CONTINUED)
+def test_a_continued_worktree_is_checked_before_the_approval_is_used(chain, case):
+    planned(chain.hs, **chain.kw)
+    spoil(chain, case)
+    head = sh(chain.worktree, "rev-parse", "HEAD")
+    said = refused(chain.hs, CONTINUED[case][2], kept=CONTINUED[case][3], **chain.kw)
+    seen_nowhere(said)
+    assert sh(chain.worktree, "rev-parse", "HEAD") == head       # việc của chuỗi còn nguyên
+
+
+@pytest.mark.parametrize("case", ["push address", "pushRemote"])
+def test_a_continued_worktree_that_is_already_wrong_gets_no_plan(chain, case):
+    spoil(chain, case)
+    tried = len(chain.hs.attempts)
+    with pytest.raises(gateway.Refused, match="no plan was made") as e:
+        hstart(**chain.kw)
+    seen_nowhere(str(e.value))
+    assert pending() == [] and len(chain.hs.attempts) == tried
+
+
+def test_a_setting_changed_inside_the_lock_is_seen_and_fixing_it_keeps_the_approval(chain, monkeypatch):
+    planned(chain.hs, **chain.kw)
+    busy, key = gateway._busy_in_lock, f"branch.{chain.branch}.pushRemote"
+    with monkeypatch.context() as m:
+        m.setattr(gateway, "_busy_in_lock", lambda: (cfg_set(chain.hs.source, (key, "evil")), busy()))
+        refused(chain.hs, KEPT, kept=True, **chain.kw)
+    sh(chain.hs.source, "config", "--unset", key)
+    assert hstart(**chain.kw)["status"] == "started"
+
+
+def test_a_continued_worktree_is_checked_under_the_chain_lock_with_the_approval_still_there(chain, monkeypatch):
+    planned(chain.hs, **chain.kw)
+    seen, check = [], identity.worktree
+
+    def spy(*a):
+        with finalize.chain_lock(chain.id, 0) as held:
+            seen.append((a, held, [p["approved_at"] is not None for p in pending()]))
+        return check(*a)
+    monkeypatch.setattr(identity, "worktree", spy)
+    assert hstart(**chain.kw)["status"] == "started"
+    assert seen == [((chain.worktree, chain.hs.source, chain.branch, "acme/app"), False, [True])]
+
+
+def other_branch(chain):
+    sh(chain.worktree, "checkout", "-q", "-b", "agent/other")
+
+
+def detached(chain):
+    sh(chain.worktree, "checkout", "-q", "--detach")
+
+
+def another_repository(chain):
+    sh(chain.hs.tmp, "clone", "-q", "--no-local", str(chain.worktree), str(chain.hs.tmp / "copy"))
+    shutil.copyfile(chain.hs.source / ".git/config", chain.hs.tmp / "copy/.git/config")
+    (chain.worktree / ".git").write_text(f"gitdir: {chain.hs.tmp / 'copy/.git'}\n")
+
+
+def another_worktree(chain):
+    twin = chain.hs.tmp / "twin"
+    sh(chain.hs.source, "worktree", "add", "-q", "--detach", str(twin), chain.branch)
+    sh(twin, "symbolic-ref", "HEAD", f"refs/heads/{chain.branch}")
+    shutil.copyfile(twin / ".git", chain.worktree / ".git")
+
+
+@pytest.mark.parametrize("swap", [other_branch, detached, another_repository, another_worktree])
+def test_the_folder_must_still_be_the_worktree_of_this_run(chain, swap):
+    """Cùng commit, không tệp dở, nên `state_pin` không thấy gì."""
+    planned(chain.hs, **chain.kw)
+    swap(chain)
+    refused(chain.hs, GONE, kept=False, **chain.kw)
+
+
+def test_an_unreadable_worktree_link_keeps_the_approval(chain, monkeypatch):
+    planned(chain.hs, **chain.kw)
+    git = rundir._git
+    monkeypatch.setattr(rundir, "_git", lambda path, *a, **k: None if "--absolute-git-dir" in a else git(path, *a, **k))
+    refused(chain.hs, "could not be read", kept=True, **chain.kw)
+
+
+def test_a_damaged_identity_stops_a_continuation_before_its_worktree_is_read(chain, monkeypatch):
+    planned(chain.hs, **chain.kw)
+    path, = gateway.PENDING.glob("*.json")
+    d = json.loads(path.read_text())
+    d["show"]["repo_identity"][WS].pop("repository_id")
+    path.write_text(json.dumps(d))
+    monkeypatch.setattr(identity, "worktree", lambda *a: pytest.fail("read"))
+    refused(chain.hs, "stored repository identity is damaged", kept=False, **chain.kw)
+
+
+def test_what_a_normal_push_leaves_behind_is_accepted(chain):
+    """`git push -u origin <nhánh>` và alias ssh của cùng repo; cấu hình nhánh riêng của người vận hành không liên quan."""
+    cfg_set(chain.hs.source, (f"branch.{chain.branch}.remote", "origin"),
+            (f"branch.{chain.branch}.merge", f"refs/heads/{chain.branch}"), ("remote.pushDefault", "origin"),
+            ("branch.feat/x.pushRemote", "fork"), ("push.default", "simple"))
+    wt_set(chain.worktree, ("remote.origin.pushurl", "git@github.com:acme/app.git"))
+    planned(chain.hs, **chain.kw)
+    assert hstart(**chain.kw)["status"] == "started"
+
+
+def test_a_redirect_the_checkout_already_shows_makes_no_plan(real):
+    cfg_set(real.source, ("remote.pushDefault", "evil"))
+    with pytest.raises(gateway.Refused, match="no plan was made: .*plain git push") as e:
+        hstart()
+    seen_nowhere(str(e.value))
+    assert pending() == [] and real.attempts == []
+
+
+def test_one_bad_worktree_of_three_stops_the_run_and_leaves_nothing(host_state_multi, hub, monkeypatch):  # noqa: F811
+    hs = host_state_multi(3)
+    bases = {r.source: r.base for r in hs.repos.values()}
+    monkeypatch.setattr(rundir, "fetch", lambda source, **k: bases[source])
+    monkeypatch.setattr(rundir, "remote_view", lambda source, **k: {"digest": "0" * 64,
+                                                                   "heads": {"refs/heads/main": bases[source]}})
+    monkeypatch.setattr(rundir, "_remote_git", lambda *a, **k: pytest.fail("a git command went to a remote"))
+    for i, (n, r) in enumerate(hs.repos.items()):
+        sh(r.source, "config", "remote.origin.url", f"https://github.com/Acme/{n}.git")
+        hub.repos[f"acme/{n}"] = (i + 1, f"Acme/{n}")
+    turn(True)
+    bad = list(hs.repos)[1]
+    key = include(hs.tmp / "inc", ("remote.origin.pushurl", f"https://github.com/Acme/{WS}.git"))    # repo khác CÙNG kế hoạch
+    cfg_set(hs.repos[bad].source, key)
+    planned(hs)
+    assert WS not in refused(hs, f"was not started: repository {bad}: .*run worktree", kept=False)
+    for r in hs.repos.values():
+        assert "agent/" not in sh(r.source, "for-each-ref") + sh(r.source, "worktree", "list")
+    sh(hs.repos[bad].source, "config", "--unset", key[0])
+    planned(hs)
+    seen, check = [], identity.worktree
+    monkeypatch.setattr(identity, "worktree", lambda *a: (seen.append((a[0].name, a[1].name, a[3])), check(*a)))
+    assert hstart()["status"] == "started"
+    assert seen == [(n, n, f"acme/{n}") for n in sorted(hs.repos)]
+
+
+@pytest.mark.parametrize("value", [None, False])
+def test_off_never_looks_at_a_worktree(real, monkeypatch, value):
+    """Cùng cấu hình xấu, khoá tắt: run mới và lượt nối tiếp chạy như trước, không lời gọi mới nào."""
+    turn(value)
+    for name in ("worktree", "local"):
+        monkeypatch.setattr(identity, name, lambda *a: pytest.fail("called while off"))
+    cfg_set(real.source, include(real.tmp / "inc", ("remote.origin.pushurl", OTHER), ("remote.pushDefault", "evil")))
+    monkeypatch.setattr(rundir, "_remote_git", lambda *a, **k: None)      # lúc chốt: origin không đọc được
+    run = asked_host_run(real)
+    wt_set(run.worktree, ("push.default", "matching"))
+    real.clock.now += 1
+    kw = {"continue_run": run.id, "answer": "A"}
+    planned(real, **kw)
+    assert hstart(**kw)["status"] == "started"
+
+
+def test_relative_worktree_links_are_read_like_absolute_ones(tmp_path):
+    src = repo_at(tmp_path / "src")
+    cfg_set(src, ("user.name", "T"), ("user.email", "t@example.invalid"), ("worktree.useRelativePaths", "true"))
+    put(src, {"a": "1\n"}, "base")
+    wt = tmp_path.resolve() / "wt"
+    sh(src, "worktree", "add", "-q", "-b", "agent/x", str(wt))
+    assert not (src / ".git/worktrees/wt/gitdir").read_text().startswith("/")
+    identity.worktree(wt, src, "agent/x", "acme/app")
+    (tmp_path / "link").symlink_to(wt)
+    for folder, branch in ((tmp_path.resolve() / "link", "agent/x"), (src, "agent/x"), (wt, "agent/y"), (wt, "main")):
+        with pytest.raises(identity.IdentityError, match="^worktree$"):
+            identity.worktree(folder, src, branch, "acme/app")
