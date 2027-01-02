@@ -789,7 +789,7 @@ Một repo sai thì cả run dừng. Lời từ chối chỉ nêu tên repo và 
 hành, hay run khác, vì `.git/config` dùng chung); `git push <địa chỉ>` nêu thẳng đích, hook, biến môi trường và submodule
 (`push.recurseSubmodules`) cũng không bị chặn. Muốn rào thật thì cổng phải tự push: đọc lại ngay lúc đó, địa chỉ và refspec ghi rõ, cấu
 hình và chương trình ghim ở dòng lệnh. Việc đó cần bộ chuyển lệnh và phiên bản workflow mới, tức lượt duyệt mới; không làm ở đây. Phần lõi
-ngoại tuyến đã có ở AB-PAR-2D (cuối tệp), chưa nối.
+ngoại tuyến đã có ở AB-PAR-2D (mục dưới), chưa nối.
 
 Các việc riêng tiếp theo: (1) push do cổng làm như trên; (2) sổ danh tính bền ngoài sổ run, khôi phục được khi sổ run mất; (3) nối
 `review_store` vào lúc chạy; (4) đo sức chứa rồi chạy thử song song. Trước đó vẫn một run một lúc.
