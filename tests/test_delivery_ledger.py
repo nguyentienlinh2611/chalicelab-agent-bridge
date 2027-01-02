@@ -1,4 +1,4 @@
-"""AB-PAR-2E: sổ trạng thái giao và đối soát. KHÔNG test nào chạy `git push`, kể cả tới repo cục bộ: `transport` chỉ trả chữ dựng
+"""AB-PAR-2E và 2F: sổ trạng thái giao và đối soát. KHÔNG test nào chạy `git push`, kể cả tới repo cục bộ: `transport` chỉ trả chữ dựng
 sẵn, quan sát remote là dict, và `no_push` làm hỏng test nào sinh ra một lệnh push, fetch hay clone. Mọi tệp ở tmp_path."""
 import copy
 import hashlib
@@ -113,12 +113,32 @@ class Rig:
             return via(argv, env, timeout)
         return dl.deliver(*self._args(**kw), transport=transport, now=now)
 
+    def last(self, repo=APP):
+        """Lần giao mới nhất của `repo` trong sổ, hay None."""
+        return next((r for r in reversed(dl.load(self.root).doc["records"]) if r["binding"]["repo"] == repo), None)
+
+    def sent(self, repo=APP) -> dict:
+        """Sự kiện `attempted` của lần giao mới nhất; một mã không có thật khi chưa gửi gì."""
+        found = [ev for ev in (self.last(repo) or {"events": []})["events"] if ev["by"] == "claim"]
+        return found[0] if found else {"send": "0" * 32, "fence": self.grant.fence}
+
     def seen(self, repo=APP, **over):
-        """Quan sát do cổng đưa: nhánh run trên đúng repo đang ở đúng commit đã soát."""
+        """Quan sát do cổng đưa: nhánh run trên đúng repo đang ở đúng commit đã soát, đọc ngay bây giờ cho lần gửi mới nhất."""
         pin = self.pins[repo]
         return {"host": "github.com", "repository_id": pin["repository_id"], "canonical": pin["canonical"], "ref": BRANCH,
                 "state": "present", "commit": self.want[repo]["commit"], "source": "github-api", "digest": H,
-                "observed_at": NOW} | over
+                "observed_at": NOW, "send": self.sent(repo)["send"], "fence": ad.load(self.root).entry(plan(1))["fence"],
+                "ledger_seq": dl.load(self.root).doc["seq"]} | over
+
+    def gone(self, repo=APP, **over):
+        """Bằng chứng của cổng: chủ đã gửi lần mới nhất và mọi tiến trình của lần gửi đó đã hết."""
+        at = self.sent(repo)
+        return {"kind": "owner_exited", "send": at["send"], "fence": at["fence"], "source": "gate", "digest": H,
+                "observed_at": NOW, "ledger_seq": dl.load(self.root).doc["seq"]} | over
+
+    def confirm(self, proof=None, *, repo=APP, now=NOW, grant=None, target=None):
+        return dl.confirm_exit(self.root, grant or self.grant, repo=repo, commit=target or self.want[repo]["commit"],
+                               proof=proof or self.gone(repo), now=now)
 
     def reconcile(self, obs=None, *, repo=APP, now=NOW, grant=None, target=None):
         return dl.reconcile(self.root, grant or self.grant, repo=repo, commit=target or self.want[repo]["commit"],
@@ -201,12 +221,12 @@ def test_admission_evidence_that_does_not_match_exactly_is_refused(make, how):
 
 def test_missing_or_damaged_admission_evidence_is_refused_at_every_step(d):
     d.record()
-    good = d.held.read_bytes()
+    good, seen, gone = d.held.read_bytes(), d.seen(), d.gone()
     for raw, code in ((None, "missing"), (good[:-9], "malformed"), (good.replace(b'"repository_id": 7', b'"repository_id": 8'),
                                                                  "malformed")):
         d.held.unlink() if raw is None else d.held.write_bytes(raw)
-        for step in (d.record, d.deliver, d.reconcile):
-            refused(d, code, step, error=AdmissionError)
+        for step, how in ((d.record, {}), (d.deliver, {}), (d.reconcile, {"obs": seen}), (d.confirm, {"proof": gone})):
+            refused(d, code, step, error=AdmissionError, **how)
         d.held.write_bytes(good)
     assert d.calls == [] and d.states() == ["pending"]
 
@@ -257,6 +277,32 @@ def test_a_refusal_after_the_attempt_was_written_stays_guarded(d):
     d.deliver()
     d.file.write_bytes(old)
     assert dl.state_of(d.deliver()) == "ambiguous" and len(d.calls) == 1
+    # lần gửi thật mang một mã mà sổ đã quên, nên không bằng chứng nào về mã mới gỡ được nó: để người vận hành
+    new = d.takeover()
+    refused(d, "wrong_state", d.confirm, grant=new)
+    refused(d, "not_quiescent", d.reconcile, grant=new)
+
+
+def test_the_send_id_is_fresh_durable_before_transport_and_kept(d):
+    d.record()
+    inside = []
+    r = d.deliver(lambda *a: inside.append(d.sent()["send"]))
+    sends = [ev["send"] for ev in r["events"]]
+    assert sends == [None, inside[0], inside[0]] and len(inside[0]) == 32
+    assert [ev["seq"] for ev in r["events"]] == [2, 3, 4]
+
+
+def test_an_answer_that_cannot_be_recorded_is_an_error_not_silence(d):
+    """Sổ bị khôi phục về bản cũ trong lúc gửi: câu trả lời không có chỗ ghi, và người gọi phải biết."""
+    d.record()
+    old = d.file.read_bytes()
+
+    def rolled_back(argv, env, timeout):
+        d.file.write_bytes(old)
+        return YES(argv, env, timeout)
+    with pytest.raises(LedgerError) as e:
+        d.deliver(rolled_back)
+    assert e.value.code == "wrong_state" and d.states() == ["pending"]
 
 
 # --- fence ----------------------------------------------------------------------------------------------------------
@@ -271,11 +317,14 @@ def test_a_late_writer_cannot_record_after_a_takeover(d):
     with pytest.raises(AdmissionError, match="current one"):
         d.deliver(taken)
     assert d.states() == ["attempted"]
-    for step in (d.record, d.deliver, d.reconcile):
+    for step in (d.record, d.deliver, d.reconcile, d.confirm):
         refused(d, "stale_grant", step, error=AdmissionError)
     refused(d, "wrong_state", d.deliver, grant=new[0])          # chủ mới cũng không gửi lại
+    refused(d, "not_quiescent", d.reconcile, grant=new[0])      # fence mới một mình không chứng minh tiến trình cũ đã hết
+    d.confirm(grant=new[0])
     got = d.reconcile(grant=new[0])
-    assert [e["fence"] for e in got["events"]] == [d.grant.fence, d.grant.fence, new[0].fence] and len(d.calls) == 1
+    old = d.grant.fence
+    assert [e["fence"] for e in got["events"]] == [old, old, new[0].fence, new[0].fence] and len(d.calls) == 1
 
 
 def test_an_admission_ledger_rolled_back_to_an_older_fence_is_refused(d):
@@ -291,6 +340,7 @@ def test_a_settled_reservation_stops_every_change(d):
     d.deliver(TIMEOUT)
     ad.settle(d.root, d.grant, proof(d.grant, "finished", RUN), now=NOW)
     refused(d, "not_admitted", d.reconcile)
+    refused(d, "not_admitted", d.confirm)
     assert d.states() == ["ambiguous"]
 
 
@@ -336,6 +386,8 @@ def test_a_crash_never_repeats_or_releases_anything(d, die, sent, left):
     refused(d, "wrong_state", d.deliver, sends, grant=new)
     assert count() == sent
     if left == "attempted":
+        refused(d, "not_quiescent", d.reconcile, grant=new)
+        assert dl.state_of(d.confirm(grant=new)) == "ambiguous"
         absent = d.seen(state="absent", commit=None)
         assert dl.state_of(d.reconcile(absent if not sent else None, grant=new)) == ("delivered" if sent else "ambiguous")
         refused(d, "wrong_state", d.deliver, sends, grant=new)
@@ -346,15 +398,98 @@ def test_a_crash_never_repeats_or_releases_anything(d, die, sent, left):
 
 @pytest.fixture
 def lost(d):
+    """Lần gửi không có câu trả lời, và cổng đã chứng minh tiến trình gửi đã hết."""
     d.record()
     d.deliver(TIMEOUT, now=NOW)
+    d.confirm(d.gone(kind="transport_exited"))
     return d
+
+
+@pytest.fixture
+def crashed(d):
+    """Chủ cũ chết sau khi đã gửi: sổ dừng ở `attempted`, `d.grant` là chủ mới, `d.old` là chủ cũ."""
+    d.record()
+
+    def dies(argv, env, timeout):
+        raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        d.deliver(dies)
+    d.old, d.grant = d.grant, d.takeover()
+    assert d.states() == ["attempted"]
+    return d
+
+
+# --- lần gửi đã hết -------------------------------------------------------------------------------------------------
+
+def test_the_owner_of_a_running_push_cannot_declare_it_ended(d):
+    d.record()
+
+    def tries(argv, env, timeout):
+        for kind in ("owner_exited", "transport_exited"):
+            refused(d, "same_owner", d.confirm, d.gone(kind=kind))
+        return YES(argv, env, timeout)
+    assert dl.state_of(d.deliver(tries)) == "delivered"
+
+
+def test_an_unanswered_push_still_needs_proof_that_its_processes_ended(d):
+    d.record()
+    d.deliver(TIMEOUT)
+    for over in ({}, {"commit": "b" * 40}, {"state": "absent", "commit": None}):
+        refused(d, "not_quiescent", d.reconcile, d.seen(**over))
+
+
+@pytest.mark.parametrize("over, code", [
+    ({"send": "1" * 32}, "proof_mismatch"), ({"fence": 2}, "proof_mismatch"), ({"kind": "transport_exited"}, "proof_mismatch"),
+    ({"ledger_seq": 2}, "proof_stale"), ({"ledger_seq": 99}, "proof_stale"), ({"observed_at": NOW - 1}, "proof_stale"),
+    ({"observed_at": NOW + 1}, "proof_stale"), ({"kind": "gone"}, "bad_proof"), ({"kind": None}, "bad_proof"),
+    ({"send": None}, "bad_proof"), ({"fence": True}, "bad_proof"), ({"extra": 1}, "bad_proof"), ({"source": SECRET}, "bad_proof")],
+    ids=str)
+def test_a_proof_that_is_not_about_exactly_this_attempt_writes_nothing(crashed, over, code):
+    refused(crashed, code, crashed.confirm, crashed.gone(**over))
+    refused(crashed, "not_quiescent", crashed.reconcile)
+
+
+def test_an_exit_proof_expires(crashed):
+    refused(crashed, "proof_stale", crashed.confirm, now=NOW + dl.MAX_AGE + 1)
+    crashed.confirm(now=NOW + dl.MAX_AGE)
+
+
+def test_a_crashed_sender_is_recovered_only_after_its_exit_is_proven(crashed):
+    d, early = crashed, crashed.seen()
+    refused(d, "stale_grant", d.confirm, grant=d.old, error=AdmissionError)
+    refused(d, "not_quiescent", d.reconcile)
+    r, raw = d.confirm(), d.file.read_bytes()
+    assert dl.state_of(r) == "ambiguous" and r["events"][-1]["evidence"]["kind"] == "owner_exited"
+    assert d.confirm() == r and d.file.read_bytes() == raw      # chạy lại sau khi sập: không ghi thêm
+    refused(d, "proof_mismatch", d.confirm, d.gone(send="1" * 32))
+    refused(d, "observation_stale", d.reconcile, early)         # cùng giây, nhưng đọc trước khi có bằng chứng
+    refused(d, "wrong_state", d.deliver)
+    assert dl.state_of(d.reconcile()) == "delivered" and len(d.calls) == 1
+    refused(d, "wrong_state", d.confirm)
+
+
+def test_a_proof_for_another_repository_s_attempt_is_refused(make):
+    d = make(APP, LIB)
+    d.record(), d.record(repo=LIB)
+    d.deliver(TIMEOUT), d.deliver(TIMEOUT, repo=LIB)
+    refused(d, "proof_mismatch", d.confirm, d.gone(LIB))
+    d.confirm(repo=LIB)
+    refused(d, "not_quiescent", d.reconcile)
+    refused(d, "observation_mismatch", d.reconcile, d.seen(LIB, send=d.sent()["send"]), repo=LIB)
+    assert d.states() == ["ambiguous", "ambiguous"]
+
+
+def test_a_pending_delivery_has_no_attempt_to_end(d):
+    refused(d, "unknown_delivery", d.confirm)
+    d.record()
+    refused(d, "wrong_state", d.confirm)
 
 
 def test_the_admission_pin_is_enough_when_the_run_row_is_lost(lost):
     lost.lose_run_book()
-    r = lost.reconcile()
-    assert dl.state_of(r) == "delivered" and r["events"][-1]["evidence"] == lost.seen()
+    seen = lost.seen()
+    r = lost.reconcile(seen)
+    assert dl.state_of(r) == "delivered" and r["events"][-1]["evidence"] == seen
     assert r["binding"]["repos"][APP]["repository_id"] == 7 and r["binding"]["step"] == "review-1"
     refused(lost, "wrong_state", lost.reconcile)
 
@@ -363,6 +498,8 @@ def test_the_admission_pin_is_enough_when_the_run_row_is_lost(lost):
     ({"repository_id": 8}, "observation_mismatch"), ({"canonical": "acme/new"}, "observation_mismatch"),
     ({"ref": "refs/heads/main"}, "observation_mismatch"), ({"ref": BRANCH + "0"}, "observation_mismatch"),
     ({"observed_at": NOW - 1}, "observation_stale"), ({"observed_at": NOW + 41}, "observation_stale"),
+    ({"send": "1" * 32}, "observation_mismatch"), ({"fence": 2}, "observation_stale"), ({"ledger_seq": 4}, "observation_stale"),
+    ({"ledger_seq": 99}, "observation_stale"), ({"send": None}, "bad_observation"), ({"ledger_seq": None}, "bad_observation"),
     ({"state": "unknown", "commit": None}, "observation_unknown"), ({"state": "absent"}, "bad_observation"),
     ({"commit": None}, "bad_observation"), ({"commit": "abc"}, "bad_observation"), ({"host": "evil"}, "bad_observation"),
     ({"observed_at": True}, "bad_observation"), ({"extra": 1}, "bad_observation"), ({"source": SECRET}, "bad_observation")],
@@ -378,7 +515,9 @@ def test_an_observation_expires(lost):
 
 
 def test_an_observation_must_follow_the_attempt_and_the_takeover(lost):
+    before = lost.seen(observed_at=NOW + 5)
     new = ad.takeover(lost.root, plan(1), expect_fence=lost.grant.fence, now=NOW + 5)
+    refused(lost, "observation_stale", lost.reconcile, before, grant=new, now=NOW + 6)      # cùng giây, của chủ cũ
     refused(lost, "observation_stale", lost.reconcile, grant=new, now=NOW + 6)
     assert dl.state_of(lost.reconcile(lost.seen(observed_at=NOW + 5), grant=new, now=NOW + 6)) == "delivered"
 
@@ -404,12 +543,15 @@ def test_a_pending_or_unknown_delivery_cannot_be_reconciled(d):
     refused(d, "wrong_state", d.reconcile)
 
 
-def test_reconciling_while_the_push_still_runs_is_not_undone_by_its_late_answer(d):
+def test_an_observation_while_the_push_still_runs_concludes_nothing(d):
+    """Cùng giây, cùng fence, lần push còn đang bay: nhánh chưa ở đúng commit không được thành `needs_operator`, và câu trả lời
+    thật tới sau phải được ghi."""
     d.record()
 
     def observed(argv, env, timeout):
-        d.reconcile()
-    assert dl.state_of(d.deliver(observed)) == "delivered" and d.states() == ["delivered"]
+        refused(d, "not_quiescent", d.reconcile, d.seen(commit="b" * 40))
+        return YES(argv, env, timeout)
+    assert dl.state_of(d.deliver(observed)) == "delivered" and d.states() == ["delivered"] and len(d.calls) == 1
 
 
 # --- nhiều repo, nhiều commit ---------------------------------------------------------------------------------------
@@ -419,6 +561,7 @@ def test_repositories_of_one_run_are_delivered_and_reconciled_apart(make):
     d.record(), d.record(repo=LIB)
     d.deliver(TIMEOUT)
     assert dl.state_of(d.deliver(repo=LIB)) == "delivered" and d.states() == ["ambiguous", "delivered"]
+    d.confirm()
     refused(d, "observation_mismatch", d.reconcile, d.seen(LIB))
     refused(d, "observation_mismatch", d.reconcile, d.seen(repository_id=8))
     refused(d, "unknown_delivery", d.reconcile, target=d.want[LIB]["commit"])
@@ -435,6 +578,7 @@ def test_an_unresolved_delivery_blocks_the_next_commit_of_that_repository(make):
     d.review(step="review-2")
     refused(d, "unresolved", d.record)
     d.record(repo=LIB)                                          # repo kia không bị chặn
+    d.confirm(target=first)
     d.reconcile(d.seen(commit=first), target=first)
     d.record()
     assert dl.state_of(d.deliver()) == "delivered" and d.states() == ["delivered", "pending", "delivered"]
@@ -452,11 +596,18 @@ def sealed(raw: bytes, edit) -> bytes:
 DAMAGE = {
     "empty": (lambda raw: b"", "malformed"), "cut": (lambda raw: raw[:-30], "malformed"),
     "edited": (lambda raw: raw.replace(b'"ambiguous"', b'"delivered"'), "malformed"),
-    "version": (lambda raw: raw.replace(b'"version": 1', b'"version": 2'), "unknown_version"),
+    "version": (lambda raw: raw.replace(b'"version": 2', b'"version": 3'), "unknown_version"),
     "no transition": (lambda raw: sealed(raw, lambda x: x["records"][0]["events"].pop(1)), "malformed"),
     "no evidence": (lambda raw: sealed(raw, lambda x: x["records"][0]["events"][2].update(by="observation")), "malformed"),
     "twice": (lambda raw: sealed(raw, lambda x: x["records"].append(copy.deepcopy(x["records"][0]))), "malformed"),
     "fence back": (lambda raw: sealed(raw, lambda x: x["records"][0]["events"][0].update(fence=9)), "malformed"),
+    "sequence back": (lambda raw: sealed(raw, lambda x: x["records"][0]["events"][1].update(seq=2)), "malformed"),
+    "sequence ahead": (lambda raw: sealed(raw, lambda x: x["records"][0]["events"][3].update(seq=9)), "malformed"),
+    "another send": (lambda raw: sealed(raw, lambda x: x["records"][0]["events"][2].update(send="1" * 32)), "malformed"),
+    "no send": (lambda raw: sealed(raw, lambda x: x["records"][0]["events"][1].update(send=None)), "malformed"),
+    "proof of another send": (lambda raw: sealed(
+        raw, lambda x: x["records"][0]["events"][3]["evidence"].update(send="1" * 32)), "malformed"),
+    "no answer before the proof": (lambda raw: sealed(raw, lambda x: x["records"][0]["events"].pop(2)), "malformed"),
     "branch": (lambda raw: sealed(raw, lambda x: x["records"][0]["binding"].update(branch="main")), "malformed"),
     "level": (lambda raw: sealed(raw, lambda x: x["records"][0]["binding"].update(level="branch")), "malformed"),
 }
@@ -464,17 +615,32 @@ DAMAGE = {
 
 @pytest.mark.parametrize("case", DAMAGE)
 def test_a_damaged_ledger_is_refused_and_left_alone(lost, case):
-    damage, code = DAMAGE[case]
+    (damage, code), seen, gone = DAMAGE[case], lost.seen(), lost.gone()
     lost.file.write_bytes(damage(lost.file.read_bytes()))
-    for step in (lost.record, lost.deliver, lost.reconcile):
-        refused(lost, code, step)
+    for step, how in ((lost.record, {}), (lost.deliver, {}), (lost.reconcile, {"obs": seen}), (lost.confirm, {"proof": gone})):
+        refused(lost, code, step, **how)
+    refused(lost, "exists", dl.create, lost.root)
+
+
+def test_a_version_1_ledger_is_refused_whole_and_never_converted(lost):
+    """Định dạng AB-PAR-2E: không có mã lần gửi hay số thứ tự, nên không có gì để chứng minh. Không đọc hộ, không chuyển đổi."""
+    seen, gone, doc = lost.seen(), lost.gone(), json.loads(lost.file.read_bytes())
+    doc.pop("checksum")
+    doc["version"] = 1
+    doc["records"][0]["events"] = [{k: ev[k] for k in ("state", "by", "at", "fence", "evidence")}
+                                   for ev in doc["records"][0]["events"][:3]]
+    lost.file.write_bytes(dl._bytes(doc))
+    for step, how in ((lost.record, {}), (lost.deliver, {}), (lost.reconcile, {"obs": seen}), (lost.confirm, {"proof": gone})):
+        refused(lost, "unknown_version", step, **how)
+    refused(lost, "unknown_version", dl.load, lost.root)
     refused(lost, "exists", dl.create, lost.root)
 
 
 def test_a_lost_ledger_is_never_recreated(lost):
+    seen, gone = lost.seen(), lost.gone()
     lost.file.unlink()
-    for step, code in ((lost.record, "missing"), (lost.deliver, "missing"), (lost.reconcile, "missing")):
-        refused(lost, code, step)
+    for step, how in ((lost.record, {}), (lost.deliver, {}), (lost.reconcile, {"obs": seen}), (lost.confirm, {"proof": gone})):
+        refused(lost, "missing", step, **how)
     refused(lost, "lost", dl.create, lost.root)
     assert not lost.file.exists() and len(lost.calls) == 1
 
@@ -513,8 +679,9 @@ def test_no_bound_field_can_differ_from_what_is_delivered(d, change):
     assert d.calls == []
     if not change.keys() & {"chain", "level", "step", "attempt", "content_digest", "approval"} and "tree" not in str(change):
         d.file.write_bytes(sealed(d.file.read_bytes(), lambda x: x["records"][0]["events"].append(
-            x["records"][0]["events"][0] | {"state": "attempted", "by": "claim"})))
+            x["records"][0]["events"][0] | {"state": "attempted", "by": "claim", "send": "1" * 32, "seq": 3}) or x.update(seq=3)))
         refused(d, "not_admitted", d.reconcile)
+        refused(d, "not_admitted", d.confirm)
 
 
 def test_a_full_ledger_still_takes_the_outcome(d, monkeypatch):
@@ -523,8 +690,11 @@ def test_a_full_ledger_still_takes_the_outcome(d, monkeypatch):
     refused(d, "too_large", d.record)
     monkeypatch.setattr(dl, "LEDGER_MAX", size + 2500 + dl.GROWTH)
     d.record()
+    held = len(d.file.read_bytes())
     d.deliver(TIMEOUT)
+    d.confirm(d.gone(kind="transport_exited", source="s" * 80))
     assert dl.state_of(d.reconcile(d.seen(commit="b" * 40, source="s" * 80))) == "needs_operator"
+    assert len(d.file.read_bytes()) - held < dl.GROWTH - 500     # chừa cho các số dài hơn
 
 
 # --- chưa nối, đường cũ nguyên --------------------------------------------------------------------------------------

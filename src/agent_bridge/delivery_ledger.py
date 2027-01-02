@@ -1,25 +1,31 @@
-"""Sổ bền cho trạng thái giao một artifact đã soát, và đối soát sau gián đoạn (AB-PAR-2E). Ngoại tuyến.
+"""Sổ bền cho trạng thái giao một artifact đã soát, và đối soát sau gián đoạn (AB-PAR-2E, 2F). Ngoại tuyến.
 
 CHƯA NỐI VÀO ĐÂU: không module nào nhập nó, không có khoá cấu hình, không có `transport` hay lệnh đọc remote nào sẵn. Nó không
 xếp lịch, không duyệt, không nhả chỗ: sổ giữ chỗ (`admission`) chỉ được đọc, và `delivery.deliver` vẫn là lời gọi giao duy nhất.
 
-    pending → attempted → delivered | rejected | needs_operator
-                       ↘ ambiguous ↗
+    pending → attempted → delivered | rejected
+                       ↘ ambiguous → (confirm_exit) → delivered | needs_operator
 
 - `record` gắn MỘT lần giao (run, repo, commit) với mục giữ chỗ `started` khớp từng trường, rồi ghi `pending`. Phần gắn
   (`binding`) không bao giờ đổi. Thiếu dòng sổ run hay bản ghim thì từ chối, không bao giờ hiểu là "run cũ chưa ghim".
-- `deliver` ghi bền `attempted` TRƯỚC khi gọi transport, gọi đúng một lần, rồi ghi kết quả. Chết ở đâu sau đó cũng để lại
-  `attempted`: không đường nào ở đây gửi lại.
-- `reconcile` không cần dòng sổ run: danh tính lấy từ `binding` và được so lại với mục giữ chỗ. Nó chỉ tin một quan sát
-  remote mới, đúng repo (ID và tên) và đúng ref, do cổng đưa. Đúng commit thì `delivered`; nhánh vắng thì vẫn `ambiguous`;
-  commit khác thì `needs_operator`, không có lối ra tự động. Cũ, không biết hay của repo khác thì từ chối, không ghi.
+- `deliver` ghi bền `attempted` kèm mã lần gửi (`send`) TRƯỚC khi gọi transport, gọi đúng một lần, rồi ghi kết quả. Chết ở
+  đâu sau đó cũng để lại `attempted`: không đường nào ở đây gửi lại.
+- `confirm_exit` ghi bằng chứng của cổng rằng tiến trình của ĐÚNG lần gửi đó đã hết. Từ `attempted` thì chỉ chủ có fence mới
+  hơn được ghi, nên người đang gửi không tự tuyên bố mình đã xong. Nó không kết luận gì về remote: vẫn `ambiguous`.
+- `reconcile` từ chối khi chưa có bằng chứng đó. Nó không cần dòng sổ run: danh tính lấy từ `binding` và được so lại với mục
+  giữ chỗ. Nó chỉ tin một quan sát remote do cổng đưa, đúng repo (ID và tên), đúng ref, đúng lần gửi, của fence hiện tại, và
+  bắt đầu SAU bằng chứng theo số thứ tự của sổ (`ledger_seq`), không chỉ theo giây. Đúng commit thì `delivered`; nhánh vắng
+  thì vẫn `ambiguous`; commit khác thì `needs_operator`, không có lối ra tự động. Còn lại thì từ chối, không ghi.
 - Lần giao chưa ngã ngũ chặn commit khác của cùng run và repo.
 
 Fence là `admission.Grant`: mỗi lần ghi kiểm nó trong khoá của sổ giữ chỗ rồi mới lấy khoá của sổ này, nên `takeover` không
 chen vào giữa được. Không khoá nào bị giữ trong lúc gọi transport.
 
-Phải tin người gọi ở: dòng sổ run, `approval`, quan sát remote, và việc tiến trình của chủ cũ đã hết trước khi `takeover` hay
-`settle`. Tiến trình cùng uid sửa được mọi tệp ở đây. Lý do và việc còn lại: `docs/architecture.md`, AB-PAR-2E.
+Phải tin người gọi ở: dòng sổ run, `approval`, quan sát remote và bằng chứng tiến trình đã hết. Tiến trình cùng uid sửa được
+mọi tệp ở đây. Lý do và việc còn lại: `docs/architecture.md`, AB-PAR-2E và AB-PAR-2F.
+
+Phiên bản 2. Tệp phiên bản 1 (AB-PAR-2E) bị từ chối cả tệp (`unknown_version`) và giữ nguyên, không tự chuyển đổi: nó không có mã
+lần gửi, nên không gì chứng minh được lần gửi nào đã hết.
 
 Lỗi: `DeliveryLedgerError` (sổ này), `AdmissionError` (sổ giữ chỗ, kể cả token cũ), `Refused` hay `rundir.RunDirError`
 (`delivery.prepare`). Chữ cố định, không đường dẫn, địa chỉ, token hay đầu ra của git.
@@ -30,6 +36,7 @@ import contextlib
 import json
 import os
 import re
+import secrets
 import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
@@ -39,11 +46,11 @@ from agent_bridge import admission as ad
 from agent_bridge import checkpoint as cp       # chỉ các phép đã soát cho admission.py (test_checkpoint)
 from agent_bridge import delivery, hostexec
 
-VERSION = 1
+VERSION = 2
 # ponytail: mọi lần giao nằm lại trong một tệp để chặn gửi trùng; tới gần trần thì chuyển mục đã xong sang tệp lưu.
 LEDGER_MAX = 16_000_000         # byte
 GROWTH = 3_000                  # byte một lần giao còn lớn thêm: `record` chừa sẵn, để kết quả luôn ghi được
-MAX_AGE = 30                    # giây: quan sát remote cũ hơn là không biết
+MAX_AGE = 30                    # giây: quan sát remote hay bằng chứng cũ hơn là không biết
 _DIRNAME, _FILE = "delivery", "delivery.json"
 
 _MESSAGES = {
@@ -66,7 +73,12 @@ _MESSAGES = {
     "bad_observation": "the remote observation is not valid",
     "observation_unknown": "the remote branch could not be observed",
     "observation_stale": "the remote observation is too old, from the future, or older than what it must follow",
-    "observation_mismatch": "the remote observation is for another repository or branch",
+    "observation_mismatch": "the remote observation is for another repository, branch or attempt",
+    "not_quiescent": "the transport of this attempt is not proven to have ended; nothing was concluded",
+    "same_owner": "the owner that started this attempt cannot declare it ended; a newer fence is needed",
+    "bad_proof": "the exit proof is not valid",
+    "proof_mismatch": "the exit proof is for another attempt or owner, or does not cover the owner",
+    "proof_stale": "the exit proof is too old, from the future, or older than what it must follow",
 }
 
 
@@ -84,6 +96,7 @@ class Ledger:
 # --- hình dạng ------------------------------------------------------------------------------------------------------
 
 _sha = cp._text(cp._HEX40)
+_send = cp._text(re.compile(r"[0-9a-f]{32}"))
 _REPO = {"host": ad._one_of("github.com"), "repository_id": ad._some, "origin": ad._repo_name, "canonical": ad._repo_name,
          "path": cp._is_path, "base": _sha, "commit": _sha, "tree": _sha}
 _BINDING = {
@@ -99,16 +112,23 @@ _BINDING = {
 _OBSERVATION = {"host": ad._one_of("github.com"), "repository_id": ad._some, "canonical": ad._repo_name,
                 "ref": cp._text(re.compile(r"refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")),
                 "state": ad._one_of("present", "absent", "unknown"), "commit": cp._maybe(_sha), "source": cp._name,
-                "digest": cp._hash, "observed_at": ad._time}
+                "digest": cp._hash, "observed_at": ad._time,
+                # lần gửi được xét, fence của chủ đã đọc, và `seq` của sổ này đọc TRƯỚC khi bắt đầu đọc remote
+                "send": _send, "fence": ad._some, "ledger_seq": ad._some}
+# `owner_exited`: chủ đã gửi (fence đó) và mọi tiến trình của lần gửi đã hết. `transport_exited`: chỉ tiến trình của lần gửi,
+# đủ khi sổ đã có câu trả lời, tức lời gọi transport đã trả về. `ledger_seq` đọc TRƯỚC khi bắt đầu xét tiến trình.
+_EXIT = {"kind": ad._one_of("owner_exited", "transport_exited"), "send": _send, "fence": ad._some, "source": cp._name,
+         "digest": cp._hash, "observed_at": ad._time, "ledger_seq": ad._some}
 # ai được đưa lần giao tới trạng thái nào; `observation` thì tính lại từ chính quan sát đã lưu
 _BY = {"record": ("pending",), "claim": ("attempted",), "answer": ("delivered", "rejected", "ambiguous"),
-       "refused": ("ambiguous",), "observation": ("delivered", "ambiguous", "needs_operator")}
-_NEXT = {None: ("pending",), "pending": ("attempted",),
-         "attempted": ("ambiguous", "delivered", "rejected", "needs_operator"),
-         "ambiguous": ("delivered", "rejected", "needs_operator")}
+       "refused": ("ambiguous",), "exit": ("ambiguous",), "observation": ("delivered", "needs_operator")}
+# (trạng thái, ai) → ai được đi tiếp. Vắng là hết đường: `refused` nghĩa là có thể có một lần gửi mà sổ không biết mã
+_NEXT = {(None, None): ("record",), ("pending", "record"): ("claim",), ("attempted", "claim"): ("answer", "refused", "exit"),
+         ("ambiguous", "answer"): ("exit",), ("ambiguous", "exit"): ("observation",)}
 _OPEN = ("pending", "attempted", "ambiguous", "needs_operator")
 _EVENT = {"state": ad._one_of(*_OPEN, "delivered", "rejected"), "by": ad._one_of(*_BY), "at": ad._time, "fence": ad._some,
-          "evidence": cp._maybe(ad._rec(_OBSERVATION))}
+          "seq": ad._some, "send": cp._maybe(_send),
+          "evidence": cp._maybe(lambda v: cp._shape(v, _OBSERVATION) or cp._shape(v, _EXIT))}
 _DOC = {"version": lambda v: type(v) is int and v == VERSION, "seq": ad._some, "records": ad._list(ad._rec(
     {"binding": ad._rec(_BINDING), "events": ad._list(ad._rec(_EVENT), 1)}))}
 
@@ -143,17 +163,38 @@ def _well_formed(seen: object) -> bool:
     return cp._shape(seen, _OBSERVATION) and (seen["state"] == "present") == (seen["commit"] is not None)
 
 
+def _allows(events: list[dict], by: str) -> bool:
+    last = (events[-1]["state"], events[-1]["by"]) if events else (None, None)
+    return by in _NEXT.get(last, ())
+
+
+def _ends(before: list[dict], proof: object, fence: int) -> bool:
+    """`proof` nói về đúng lần gửi của `before`, và đủ mạnh cho chỗ nó đang đứng: chưa có câu trả lời thì phải là cả chủ cũ đã
+    hết, do một chủ mới hơn (`fence`) đưa."""
+    sent = before[1]
+    return (cp._shape(proof, _EXIT) and proof["send"] == sent["send"] and proof["fence"] == sent["fence"]
+            and (state_of({"events": before}) != "attempted" or (proof["kind"] == "owner_exited" and fence > sent["fence"])))
+
+
 def _record_fits(r: dict) -> bool:
-    b, last, fence = r["binding"], None, 0
+    b, events = r["binding"], r["events"]
     if b["repo"] not in b["repos"] or b["branch"] != f"agent/{b['chain']}":
         return False
-    for ev in r["events"]:
-        seen = ev["evidence"]
-        if (ev["state"] not in _NEXT.get(last, ()) or ev["state"] not in _BY[ev["by"]] or ev["fence"] < fence
-                or (seen is not None) != (ev["by"] == "observation")
-                or (seen is not None and not (_well_formed(seen) and _about(b, seen) and _shows(b, seen) == ev["state"]))):
+    for i, ev in enumerate(events):
+        before, seen = events[:i], ev["evidence"]
+        last = before[-1] if before else {"fence": 0, "seq": 0}
+        if (not _allows(before, ev["by"]) or ev["state"] not in _BY[ev["by"]] or ev["fence"] < last["fence"]
+                or ev["seq"] <= last["seq"] or (ev["send"] is None) != (i == 0) or (i > 1 and ev["send"] != last["send"])):
             return False
-        last, fence = ev["state"], ev["fence"]
+        if ev["by"] in ("exit", "observation"):
+            if seen is None or not last["seq"] <= seen["ledger_seq"] < ev["seq"]:
+                return False
+            if not (_ends(before, seen, ev["fence"]) if ev["by"] == "exit" else
+                    _well_formed(seen) and _about(b, seen) and _shows(b, seen) == ev["state"] and seen["send"] == ev["send"]
+                    and seen["fence"] == ev["fence"]):
+                return False
+        elif seen is not None:
+            return False
     return True
 
 
@@ -162,7 +203,10 @@ def _consistent(doc: dict) -> bool:
     if not all(map(_record_fits, records)):
         return False
     waiting = [_key(r["binding"])[:2] for r in records if state_of(r) in _OPEN]
-    return ad._unique([_key(r["binding"]) for r in records]) and ad._unique(waiting)
+    seqs = [ev["seq"] for r in records for ev in r["events"]]
+    sends = [r["events"][1]["send"] for r in records if len(r["events"]) > 1]
+    return (ad._unique([_key(r["binding"]) for r in records]) and ad._unique(waiting) and ad._unique(seqs)
+            and ad._unique(sends) and max(seqs, default=0) <= doc["seq"])
 
 
 def _admitted(b: dict, e: dict) -> bool:
@@ -264,8 +308,12 @@ def _find(doc: dict, e: dict, repo: object, commit: object) -> dict:
     raise DeliveryLedgerError("unknown_delivery")
 
 
-def _add(r: dict, state: str, by: str, now: int, fence: int, evidence: dict | None = None) -> None:
-    r["events"].append({"state": state, "by": by, "at": now, "fence": fence, "evidence": evidence})
+def _add(doc: dict, r: dict, state: str, by: str, now: int, fence: int, *, send: str | None = None,
+         evidence: dict | None = None) -> None:
+    """Nối một sự kiện. `seq` là số của chính lần ghi này (`_change` tăng nó); `send` giữ nguyên từ `attempted` trở đi."""
+    send = send or (r["events"][-1]["send"] if r["events"] else None)
+    r["events"].append({"state": state, "by": by, "at": now, "fence": fence, "seq": doc["seq"] + 1, "send": send,
+                        "evidence": evidence})
 
 
 # --- API ------------------------------------------------------------------------------------------------------------
@@ -323,7 +371,7 @@ def record(root: Path | str, grant: ad.Grant, entry: Mapping, repo: str, step: s
             if _key(r["binding"])[:2] == _key(b)[:2] and state_of(r) in _OPEN:
                 raise DeliveryLedgerError("unresolved")
         r = {"binding": b, "events": []}
-        _add(r, "pending", "record", now, grant.fence)
+        _add(doc, r, "pending", "record", now, grant.fence)
         doc["records"].append(r)
         return r, True
     return _change(root, grant, now, edit, grows=True)
@@ -332,8 +380,11 @@ def record(root: Path | str, grant: ad.Grant, entry: Mapping, repo: str, step: s
 def deliver(root: Path | str, grant: ad.Grant, entry: Mapping, repo: str, step: str, attempt: str, approval: Mapping, *,
             transport: delivery.Transport, now: int | None = None) -> dict:
     """Giao lần đã `record`, đúng một lần. `attempted` bền rồi mới gọi `delivery.deliver`; lời gọi này lỗi, hay chết, sau đó
-    thì chỉ còn `reconcile`. `AdmissionError("stale_grant")` sau khi gửi nghĩa là đã có chủ mới: kết quả không được ghi."""
+    thì chỉ còn `confirm_exit` rồi `reconcile`. `transport` của cổng đọc `send` từ sổ (`load`) trước khi sinh tiến trình, để sau
+    này chứng minh được đúng tiến trình đó đã hết. Lời gọi này ném KHÔNG có nghĩa là chưa gửi: `stale_grant` là đã có chủ mới,
+    `wrong_state` có thể là sổ đã bị thay trong lúc gửi; kết quả khi đó không được ghi. Đọc sổ để biết."""
     want = delivery.prepare(entry, repo, step, attempt, approval)
+    send = secrets.token_hex(16)
 
     def claim(e, doc, now):
         r = _find(doc, e, repo, want.commit)
@@ -341,7 +392,7 @@ def deliver(root: Path | str, grant: ad.Grant, entry: Mapping, repo: str, step: 
             raise DeliveryLedgerError("binding_conflict")
         if state_of(r) != "pending":
             raise DeliveryLedgerError("wrong_state")
-        _add(r, "attempted", "claim", now, grant.fence)
+        _add(doc, r, "attempted", "claim", now, grant.fence, send=send)
         return r, True
     _change(root, grant, now, claim)
     try:
@@ -354,17 +405,44 @@ def deliver(root: Path | str, grant: ad.Grant, entry: Mapping, repo: str, step: 
         r = _find(doc, e, repo, want.commit)
         if not _admitted(r["binding"], e):
             raise DeliveryLedgerError("not_admitted")
-        if state not in _NEXT.get(state_of(r), ()):     # một lần đối soát trong lúc gửi đã biết bằng hay hơn câu này
-            return r, False
-        _add(r, state, by, now, grant.fence)
+        if not _allows(r["events"], by) or r["events"][-1]["send"] != send:     # chỉ khi tệp bị thay trong lúc gửi
+            raise DeliveryLedgerError("wrong_state")
+        _add(doc, r, state, by, now, grant.fence)
         return r, True
     return _change(root, grant, now, outcome)
 
 
+def confirm_exit(root: Path | str, grant: ad.Grant, *, repo: str, commit: str, proof: Mapping, now: int | None = None) -> dict:
+    """Ghi bằng chứng (`_EXIT`) do cổng đưa rằng lần gửi này đã hết tiến trình. Lần giao thành, hay vẫn là, `ambiguous`: không gửi
+    gì, không nhả gì, không kết luận gì về remote. Đã có bằng chứng rồi thì một bằng chứng đúng lần gửi chỉ trả bản đang có."""
+    def edit(e, doc, now):
+        r = _find(doc, e, repo, commit)
+        events = r["events"]
+        if not _admitted(r["binding"], e):
+            raise DeliveryLedgerError("not_admitted")
+        known = (state_of(r), events[-1]["by"]) == ("ambiguous", "exit")
+        if not known and not _allows(events, "exit"):
+            raise DeliveryLedgerError("wrong_state")
+        if not cp._shape(proof, _EXIT):
+            raise DeliveryLedgerError("bad_proof")
+        if state_of(r) == "attempted" and grant.fence <= events[-1]["fence"]:
+            raise DeliveryLedgerError("same_owner")
+        if not _ends(events, proof, grant.fence):
+            raise DeliveryLedgerError("proof_mismatch")
+        if known:
+            return r, False
+        if (not max(events[-1]["at"], now - MAX_AGE) <= proof["observed_at"] <= now
+                or not events[-1]["seq"] <= proof["ledger_seq"] <= doc["seq"]):
+            raise DeliveryLedgerError("proof_stale")
+        _add(doc, r, "ambiguous", "exit", now, grant.fence, evidence=dict(proof))
+        return r, True
+    return _change(root, grant, now, edit)
+
+
 def reconcile(root: Path | str, grant: ad.Grant, *, repo: str, commit: str, observation: Mapping,
               now: int | None = None) -> dict:
-    """Xét một lần giao `attempted` hay `ambiguous` theo một quan sát remote do cổng đọc SAU lần ghi gần nhất và SAU khi chủ
-    hiện tại nhận mục. Không gửi gì, không nhả gì. Không cần dòng sổ run."""
+    """Xét một lần giao đã có bằng chứng `confirm_exit` theo một quan sát remote mà chủ hiện tại bắt đầu đọc SAU khi bằng chứng
+    đó đã bền. Không gửi gì, không nhả gì. Không cần dòng sổ run."""
     def edit(e, doc, now):
         r = _find(doc, e, repo, commit)
         b = r["binding"]
@@ -372,17 +450,21 @@ def reconcile(root: Path | str, grant: ad.Grant, *, repo: str, commit: str, obse
             raise DeliveryLedgerError("not_admitted")
         if state_of(r) not in ("attempted", "ambiguous"):
             raise DeliveryLedgerError("wrong_state")
+        last = r["events"][-1]
+        if not _allows(r["events"], "observation"):
+            raise DeliveryLedgerError("not_quiescent")
         if not _well_formed(observation):
             raise DeliveryLedgerError("bad_observation")
-        if not _about(b, observation):
+        if not _about(b, observation) or observation["send"] != last["send"]:
             raise DeliveryLedgerError("observation_mismatch")
-        if not max(r["events"][-1]["at"], e["at"], now - MAX_AGE) <= observation["observed_at"] <= now:
+        if (not max(last["at"], e["at"], now - MAX_AGE) <= observation["observed_at"] <= now
+                or not last["seq"] <= observation["ledger_seq"] <= doc["seq"] or observation["fence"] != grant.fence):
             raise DeliveryLedgerError("observation_stale")
         state = _shows(b, observation)
         if state is None:
             raise DeliveryLedgerError("observation_unknown")
         if state == state_of(r):                        # nhánh vẫn vắng: không có gì mới để ghi
             return r, False
-        _add(r, state, "observation", now, grant.fence, dict(observation))
+        _add(doc, r, state, "observation", now, grant.fence, evidence=dict(observation))
         return r, True
     return _change(root, grant, now, edit)

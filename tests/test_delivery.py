@@ -380,11 +380,11 @@ def test_only_a_complete_answer_about_this_refspec_counts(code, text, want):
 # ---------------------------------------------------------------- chưa nối, đường cũ nguyên
 
 def test_only_the_unwired_ledger_uses_delivery_and_the_deployed_workflow_is_unchanged():
-    """Mặc định tắt: `delivery_ledger.py` (AB-PAR-2E) cũng chưa ai nhập; bước nối vào phiên bản
+    """Mặc định tắt: `delivery_ledger.py` (AB-PAR-2E) và `review_evidence.py` (AB-PAR-2F) cũng chưa ai nhập; bước nối vào phiên bản
     workflow mới (docs/architecture.md) bỏ test này."""
     users = [str(p.relative_to(TOP)) for top in ("src", "deploy") for p in (TOP / top).rglob("*.py")
              if p.name != "delivery.py" and any(x in p.read_text() for x in (
                  "import delivery", "delivery.deliver", "delivery.prepare", "agent_bridge.delivery", delivery.ROOT))]
-    assert users == ["src/agent_bridge/delivery_ledger.py"]
+    assert sorted(users) == ["src/agent_bridge/delivery_ledger.py", "src/agent_bridge/review_evidence.py"]
     workflow = (TOP / "deploy/box/workflows/review_loop.py").read_bytes()
     assert hashlib.sha256(workflow).hexdigest() == "68cc39b2091f8f561dbd6ecd684066fe9fe294b1cf55420a6b8c3ee07f4ea6ce"
