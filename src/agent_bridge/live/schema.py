@@ -3,7 +3,7 @@ Mọi chữ tự do đi qua `free`: che bí mật, bỏ liên kết và đườn
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 
 from agent_bridge.redact import redact
 from agent_bridge.runs import plain
@@ -22,6 +22,8 @@ _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}")
 _URL = re.compile(r"(?i)(?<![a-z0-9])(?:[a-z][a-z0-9+.-]{0,31}://|www\.)[^\s<>\"']+")
 _PATH = re.compile(r"(?<![\w<.\]])(?:~/[\w./@-]*|/[\w.@-]+/[\w./@-]*)")
 _RAW_MAX = 64_000
+_TS = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,9})?"
+                 r"(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])")
 
 
 class Invalid(ValueError):
@@ -71,12 +73,13 @@ def flag(v):
 
 
 def when(v):
-    _check(isinstance(v, str) and len(v) <= 40)
+    """Chỉ nhận `YYYY-MM-DDTHH:MM:SS[.f](Z|±HH:MM)`, trả về một dạng duy nhất, UTC tới giây: `…+00:00`. Riêng
+    `fromisoformat` còn nhận tuần ISO và dạng viết liền mà `Date` của trình duyệt không đọc được."""
+    _check(isinstance(v, str) and _TS.fullmatch(v) is not None)
     try:
-        _check(datetime.fromisoformat(v).tzinfo is not None)
-    except ValueError:
-        raise Invalid("not a timestamp with a zone") from None
-    return v
+        return datetime.fromisoformat(v).astimezone(timezone.utc).isoformat(timespec="seconds")
+    except (ValueError, OverflowError):
+        raise Invalid("not a timestamp") from None
 
 
 def free(limit: int):

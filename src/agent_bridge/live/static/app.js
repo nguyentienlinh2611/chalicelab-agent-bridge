@@ -8,6 +8,8 @@ const T = {
     steps: 'Các bước', events: 'Diễn biến', older: 'Xem cũ hơn', pick: 'Chọn một lượt chạy để xem các bước và diễn biến.',
     none: 'Không có lượt chạy nào khớp bộ lọc.', noEvents: 'Chưa có sự kiện nào.', noSteps: 'Chưa bước nào bắt đầu.',
     failed_load: 'Không đọc được dữ liệu. Đang thử lại.', archived: 'Đã lưu trữ', queuePos: 'Hàng đợi số {n}',
+    clipped: 'Trang chỉ giữ {n} sự kiện mới nhất của run; phần cũ hơn đã cắt khỏi đây.',
+    olderJson: 'Mở các sự kiện cũ hơn (JSON)', olderJsonNext: 'Muốn lùi tiếp, đặt before= bằng run_seq nhỏ nhất trong kết quả.',
     readOnly: 'Trang này chỉ đọc. Trả lời hay duyệt qua Agent Bridge.', count: '{n} lượt chạy', started: 'Bắt đầu',
     finished: 'Kết thúc', submitted: 'Gửi', updated: 'Cập nhật',
     conn: { connecting: 'Đang kết nối', live: 'Đang nhận trực tiếp', reconnecting: 'Mất kết nối, đang nối lại',
@@ -33,6 +35,8 @@ const T = {
     steps: 'Steps', events: 'Activity', older: 'Show older', pick: 'Pick a run to see its steps and activity.',
     none: 'No runs match these filters.', noEvents: 'No events yet.', noSteps: 'No step has started.',
     failed_load: 'Could not read the data. Retrying.', archived: 'Archived', queuePos: 'Queue position {n}',
+    clipped: 'This page keeps only the newest {n} events of the run; older ones are cut off here.',
+    olderJson: 'Open older events (JSON)', olderJsonNext: 'To go further back, set before= to the smallest run_seq in the result.',
     readOnly: 'This page is read only. Answer or approve through Agent Bridge.', count: '{n} runs', started: 'Started',
     finished: 'Finished', submitted: 'Submitted', updated: 'Updated',
     conn: { connecting: 'Connecting', live: 'Receiving live', reconnecting: 'Disconnected, reconnecting',
@@ -105,22 +109,25 @@ async function load() {
 
 // Chỉ đọc lịch sử khi đã có con trỏ: sự kiện tới con trỏ chắc chắn nằm trong lịch sử, sau con trỏ thì luồng phát.
 // `view` đổi mỗi lần dòng thời gian bị xoá (đổi run, tải lại): câu trả lời hỏi trước đó thì bỏ.
+let runAsked = 0, runShown = 0;                    // cùng một view: câu hỏi trước về sau thì không đè câu đã hiện
 async function loadRun() {
   const id = S.selected, view = S.view;
   if (!id || !S.cursor) return;
+  const mine = ++runAsked;
   const base = '/api/v1/runs/' + encodeURIComponent(id);
   let run, page;
   try {
     [run, page] = await Promise.all([get(base), get(base + '/events?limit=' + PAGE)]);
   } catch (e) {
     if (e.message !== '404') throw e;             // liên kết cũ: bỏ chọn, đừng thử lại mãi
-    if (view === S.view) location.hash = '';
+    if (view === S.view && mine > runShown) location.hash = '';
     return;
   }
-  if (view !== S.view) return;
+  if (view !== S.view || mine < runShown) return;
+  runShown = mine;
   if (!S.run) S.older = page.older;
   S.run = run;
-  for (const e of page.events) S.events.set(e.id, e);
+  keep(page.events);
   renderDetail();
 }
 
@@ -177,10 +184,20 @@ function refreshSoon() {
   pending = setTimeout(() => Promise.all([load(), loadRun()]).catch(() => { pending = setTimeout(refreshSoon, 3000); }), 300);
 }
 
+// Trần dòng thời gian: bỏ sự kiện CŨ NHẤT theo seq, không theo thứ tự nạp ("Xem cũ hơn" nạp cũ sau mới), nên phần còn
+// giữ luôn là đoạn mới nhất liền nhau.
+function keep(events) {
+  for (const e of events) S.events.set(e.id, e);
+  const extra = S.events.size - MAX_ROWS;
+  if (extra <= 0) return;
+  for (const e of [...S.events.values()].sort((a, b) => a.seq - b.seq).slice(0, extra)) S.events.delete(e.id);
+  S.older = true;
+}
+const oldest = () => Math.min(...[...S.events.values()].map((e) => e.run_seq));
+
 function onEvent(e) {
   if (e.run_id === S.selected && !S.events.has(e.id)) {
-    S.events.set(e.id, e); S.fresh.add(e.id);
-    for (const old of S.events.keys()) { if (S.events.size <= MAX_ROWS) break; S.events.delete(old); S.older = true; }
+    S.fresh.add(e.id); keep([e]);
     renderEvents();
   }
   if (e.type === 'status' || e.type === 'result' || e.type === 'needs_you') refreshSoon();
@@ -261,8 +278,7 @@ function renderDetail() {
     el('div', {}, el('h3', {}, t('events')), el('div', { class: 'chips' }, ...Object.keys(T[lang].kinds).map((k) =>
       el('button', { type: 'button', 'aria-pressed': String(S.filter === k), 'data-kind': k, onclick: () => { S.filter = k; renderDetail(); $('detail').querySelector(`[data-kind="${k}"]`).focus(); } },
         word('kinds', k)))),
-      el('ol', { class: 'events', id: 'events' }),
-      S.older && S.events.size < MAX_ROWS && el('button', { type: 'button', onclick: () => older().catch(refreshSoon) }, t('older'))));
+      el('ol', { class: 'events', id: 'events' }), el('div', { id: 'tail' })));
   renderEvents();
 }
 
@@ -297,15 +313,30 @@ function renderEvents() {
   list.replaceChildren(...(rows.length ? rows.map((e) => el('li', { class: S.fresh.has(e.id) ? 'new' : false }, stamp(e.ts), describe(e)))
     : [el('li', { class: 'empty' }, t('noEvents'))]));
   S.fresh.clear();
+  renderTail();
   requestAnimationFrame(() => requestAnimationFrame(() => list.querySelectorAll('.new').forEach((n) => n.classList.remove('new'))));
 }
 
+// Cuối danh sách: còn cũ hơn thì nút nạp thêm; đầy trần thì nói rõ đã cắt và chỉ chỗ đọc phần cũ. Chỉ dựng lại khi đổi
+// kiểu, để sự kiện mới không cướp tiêu điểm khỏi nút.
+function renderTail() {
+  const box = $('tail'), mode = !S.older ? '' : S.events.size < MAX_ROWS ? 'more' : 'clipped';
+  if ((box.dataset.mode || '') !== mode) {
+    box.dataset.mode = mode;
+    box.replaceChildren(...(mode === 'more'
+      ? [el('button', { type: 'button', onclick: () => older().catch(refreshSoon) }, t('older'))]
+      : mode === 'clipped' ? [el('p', {}, t('clipped', MAX_ROWS)), el('a', { target: '_blank', rel: 'noopener' }, t('olderJson')),
+        el('p', {}, t('olderJsonNext'))] : []));
+  }
+  if (mode === 'clipped') box.querySelector('a').href = `/api/v1/runs/${encodeURIComponent(S.selected)}/events?limit=100&before=${oldest()}`;
+}
+
 async function older() {
-  const id = S.selected, view = S.view, oldest = Math.min(...[...S.events.values()].map((e) => e.run_seq));
-  const page = await get(`/api/v1/runs/${encodeURIComponent(id)}/events?limit=${PAGE}&before=${oldest}`);
+  const id = S.selected, view = S.view;
+  const page = await get(`/api/v1/runs/${encodeURIComponent(id)}/events?limit=${PAGE}&before=${oldest()}`);
   if (view !== S.view) return;
   S.older = page.older;
-  for (const e of page.events) S.events.set(e.id, e);
+  keep(page.events);
   renderDetail();
 }
 

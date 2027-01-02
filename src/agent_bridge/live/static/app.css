@@ -94,6 +94,9 @@ main { display: grid; grid-template-columns: minmax(17rem, 23rem) minmax(0, 1fr)
 .events .bad { color: var(--bad); }
 .events progress { display: block; width: min(16rem, 100%); accent-color: var(--accent); }
 .empty { color: var(--muted); padding: 1rem 0; }
+#tail[data-mode="clipped"] { border-top: 1px solid var(--line); padding: .75rem .35rem 0; color: var(--muted); font-size: .8125rem; }
+#tail p { max-width: 70ch; }
+#tail a { display: inline-flex; align-items: center; min-height: 2.75rem; color: var(--accent); text-underline-offset: 2px; }
 
 @media (max-width: 50rem) {
   main { grid-template-columns: minmax(0, 1fr); padding: .75rem; }

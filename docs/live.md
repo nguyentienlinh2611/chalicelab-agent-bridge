@@ -49,6 +49,13 @@ không cập nhật quá 60 giây thì giao diện ghi "nguồn im lặng".
 **Thứ tự.** Trang lấy snapshot (con trỏ) xong mới đọc lịch sử của run, nên một sự kiện hoặc đã nằm trong lịch sử, hoặc được
 luồng phát sau con trỏ, có khi cả hai (bỏ trùng theo `id`). Câu trả lời lịch sử hỏi trước một lần tải lại thì bỏ.
 
+**Trần trên trang.** Dòng thời gian giữ tối đa 300 sự kiện mới nhất của run, liền nhau; đầy thì bỏ cái cũ nhất theo
+`seq`, ghi rõ ở cuối danh sách và dẫn tới `/api/v1/runs/<id>/events?before=<run_seq>&limit=100` (JSON) để đọc phần cũ. Hai
+lần đọc cùng một run chồng nhau thì câu hỏi trước về sau bị bỏ.
+
+**Giờ.** Khuôn chỉ nhận `YYYY-MM-DDTHH:MM:SS[.f](Z|±HH:MM)` và đổi về UTC tới giây (`…+00:00`); dạng khác bị từ chối. Sổ
+đã ghi giờ ở dạng khác sẽ không mở được (sổ DEMO trước đây đã đúng dạng này).
+
 **Bền.** Mỗi sự kiện được ghi và `fsync` trước khi phát. Một người ghi (`flock`). Dòng cuối dở thì cắt bỏ; hỏng ở chỗ
 khác thì không mở sổ. Giữ ít nhất 2.000 sự kiện, dọn khi quá 3.000.
 

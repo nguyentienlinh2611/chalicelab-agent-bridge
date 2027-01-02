@@ -47,6 +47,27 @@ def test_free_text_loses_secrets_links_paths_and_control_characters():
     assert len(schema.event(message("x" * 9000))["data"]["text"]) <= 2000
 
 
+@pytest.mark.parametrize("given", [TS, "2027-01-02T05:00:00Z", "2027-01-02T12:00:00.123456789+07:00",
+                                   "2027-01-02T00:30:00-04:30"])
+def test_timestamps_leave_in_one_utc_form(given):
+    assert schema.event(status(ts=given))["ts"] == TS
+
+
+@pytest.mark.parametrize("bad", [
+    "2027-W01-1T05:00:00+00:00", "20270102T050000+0000", "2027-01-02X05:00:00+00:00", "2027-01-02 05:00:00+00:00",
+    "2027-01-02T05:00+00:00", "2027-01-02T05:00:00", "2027-01-02T05:00:00+00:00:30", "2027-01-02T24:00:00+00:00",
+    "2027-02-30T05:00:00+00:00", "0001-01-01T00:00:00+14:00", "\u0662\u0660\u0662\u0667-01-02T05:00:00Z",
+])
+def test_a_timestamp_the_browser_might_not_read_is_refused(bad):
+    with pytest.raises(schema.Invalid):
+        schema.event(status(ts=bad))
+
+
+@pytest.mark.parametrize("submitted", [1e20, float("nan"), float("inf")])
+def test_an_unusable_submit_time_is_left_out(submitted):
+    assert "submitted_at" not in adapter.run_record(STATUS, {**BOOK, "submitted_at": submitted})
+
+
 def test_a_run_record_keeps_only_its_own_fields():
     good = {"run_id": "r1", "workspace": "w", "state": "queued", "steps": [{"id": "propose", "role": "executor",
                                                                             "state": "pending"}]}
@@ -225,6 +246,13 @@ def test_only_same_origin_loopback_reads_are_served(web):
     for path in ("/../store.py", "/static/../server.py", "/api/v1/runs/ghost", "/api/v1/runs/r1/events?before=x", "/nope"):
         assert get(port, path)[0].status in (400, 404)
     assert get(port, "/")[0].status == 200 and get(port, "/app.js")[0].status == 200
+
+
+def test_a_malformed_absolute_url_is_answered_not_dropped(web):
+    port = web()
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+        s.sendall(f"GET http://[ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n".encode())
+        assert b" 400 " in s.makefile("rb").readline()
 
 
 def test_history_pages_backwards_per_run(web, hub):

@@ -42,6 +42,13 @@ def _when(v: object) -> str | None:
         return None
 
 
+def _epoch(v: object) -> str | None:
+    try:
+        return datetime.fromtimestamp(v, timezone.utc).isoformat() if type(v) in (int, float) else None
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
 def _outcome(result: dict | None) -> str | None:
     status = (result or {}).get("status")
     if not isinstance(status, str):
@@ -68,7 +75,6 @@ def run_record(status: dict, book: dict, result: dict | None = None) -> dict:
             step["model"] = model if isinstance(model, str) and _MODEL.fullmatch(model) else None
             step["effort"] = effort if effort in EFFORTS[role] else None
         steps.append(step)
-    submitted = book.get("submitted_at")
     needs = None
     if (status.get("needs_input") or {}).get("question"):
         needs = {"reason": "question", "step": _step(status["needs_input"].get("asked_at_step"))}
@@ -81,8 +87,7 @@ def run_record(status: dict, book: dict, result: dict | None = None) -> dict:
         "state": status["state"] if status.get("state") in _CAO_RUN else "unknown",
         "outcome": _outcome(result), "started_at": _when(status.get("started_at")),
         "finished_at": _when(status.get("finished_at")),
-        "submitted_at": datetime.fromtimestamp(submitted, timezone.utc).isoformat()
-        if type(submitted) in (int, float) else None,
+        "submitted_at": _epoch(book.get("submitted_at")),
         "needs_you": needs, "steps": steps})
 
 

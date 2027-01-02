@@ -1,5 +1,6 @@
 // Kiểm giao diện agent_bridge.live bằng Chrome không đầu, chỉ trên loopback, dữ liệu DEMO. Cần node >= 22 và
 // google-chrome (hoặc CHROME=...), không cần gói nào.   node tests/live_browser_check.mjs   [AB_SHOTS=thư-mục]
+// AB_ONLY=timeline: chỉ phần trần dòng thời gian và thứ tự trả lời (vài giây). Chrome bị chặn mọi mạng ngoài loopback.
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,8 +15,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 const check = (name, ok, detail = '') => { results.push(Boolean(ok)); console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? '  [' + detail + ']' : ''}`); };
 const kids = [];
-const cleanup = () => { for (const k of kids) k.kill('SIGKILL'); rmSync(S, { recursive: true, force: true, maxRetries: 5 }); };
+// Chrome chạy thành nhóm riêng và được giết cả nhóm, đợi thoát hẳn rồi mới xoá: tiến trình con còn ghi thì thư mục sống lại.
+const kill = (k) => { try { process.kill(k.spawnargs.includes('about:blank') ? -k.pid : k.pid, 'SIGKILL'); } catch {} };
+const cleanup = () => { for (const k of kids) kill(k); rmSync(S, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); };
 setTimeout(() => { console.log('FAIL watchdog: 55 s'); cleanup(); process.exit(1); }, 55000).unref();
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => { cleanup(); process.exit(1); });
 
 const ENV = { ...process.env, PYTHONPATH: join(REPO, 'src'), PYTHONDONTWRITEBYTECODE: '1' };
 // Server thật có một đường ghi phụ chỉ cho bộ kiểm: mỗi dòng ở stdin thành một lời nhắn giả. Không đi qua HTTP.
@@ -46,7 +50,13 @@ try {
   let srv = await demoServer('ui-state');
   const URL0 = srv.url, PORT = new URL(URL0).port;
   kids.push(spawn(process.env.CHROME || 'google-chrome', ['--headless=new', '--no-sandbox', '--no-first-run', '--disable-gpu',
-    '--hide-scrollbars', '--remote-debugging-port=0', `--user-data-dir=${join(S, 'chrome')}`, '--lang=vi', 'about:blank'], { stdio: 'ignore' }));
+    '--hide-scrollbars', '--remote-debugging-port=0', `--user-data-dir=${join(S, 'chrome')}`, '--lang=vi',
+    // không mạng nền: tắt các dịch vụ tự gọi ra, và dồn mọi thứ ngoài loopback vào một proxy chết
+    '--disable-background-networking', '--disable-component-update', '--disable-sync', '--disable-default-apps',
+    '--disable-extensions', '--disable-domain-reliability', '--disable-client-side-phishing-detection', '--no-pings',
+    '--disable-breakpad', '--no-default-browser-check', '--proxy-server=http://127.0.0.1:9',
+    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', 'about:blank'],
+    { stdio: 'ignore', detached: true, env: { ...process.env, TMPDIR: S } }));
   let target;
   for (let i = 0; i < 50 && !target; i++) {
     await sleep(200);
@@ -72,6 +82,70 @@ try {
   const until = async (expression, ms = 8000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await js(expression)) return true; await sleep(100); } return false; };
   await cdp('Page.enable'); await cdp('Runtime.enable'); await cdp('Log.enable');
   await cdp('Page.addScriptToEvaluateOnNewDocument', { source: "if (location.protocol === 'http:' && !localStorage.getItem('lang')) localStorage.setItem('lang', 'vi')" });
+
+  // ---- Trần 300 dòng: nạp cũ sau rồi sự kiện mới chen vào; phần còn giữ phải là đoạn mới nhất liền nhau, và nói rõ đã cắt.
+  await size(1280, 900);
+  const long = await start(['-c', CONTROLLED, join(S, 'long.jsonl')]);
+  for (let i = 0; i < 340; i++) await long.say('long-' + i);
+  await cdp('Page.navigate', { url: long.url + '#run=demo-live-dashboard' });
+  await until(`document.querySelector('#conn')?.dataset.state === 'live' && S.events.size === 50`);
+  for (let i = 0; i < 30; i++) await long.say('more-' + i);          // 80 dòng: lần nạp cũ cuối sẽ vượt trần (330)
+  await until(`S.events.size === 80`);
+  const olderButton = `[...document.querySelectorAll('#detail button')].find((b) => b.textContent === T[lang].older)`;
+  for (let n = 0; n < 8 && await js(`Boolean(${olderButton})`); n++) {
+    const had = await js(`S.events.size`);
+    await js(`${olderButton}.click()`);
+    await until(`S.events.size !== ${had}`, 3000);
+  }
+  const window300 = () => js(`(async () => { const p = await (await fetch('/api/v1/runs/demo-live-dashboard/events?limit=1')).json();
+    const have = [...S.events.values()].map((e) => e.run_seq).sort((a, b) => a - b);
+    const holes = have.filter((v, i) => i && v !== have[i - 1] + 1).length, drawn = document.querySelectorAll('#events li time').length;
+    return { ok: have.length === 300 && drawn === 300 && holes === 0 && have.at(-1) === p.events[0].run_seq,
+             text: 'kept ' + have.length + ', drawn ' + drawn + ', holes ' + holes + ', page/server ' + have.at(-1) + '/' + p.events[0].run_seq }; })()`);
+  let w = await window300();
+  check('after Show older passes the cap: newest 300, no holes', w.ok, w.text);
+  for (let i = 0; i < 5; i++) await long.say('live-' + i);
+  await until(`document.querySelector('#events li .what').textContent.includes('live-4')`);
+  w = await window300();
+  check('live events after that: still the newest 300, no holes', w.ok, w.text);
+  const cut = `(() => { const a = document.querySelector('#tail a'); return a && a.offsetParent ? document.querySelector('#tail').textContent : ''; })()`;
+  check('the cut is stated where the list ends', /300 sự kiện mới nhất/.test(await js(cut)), await js(cut));
+  check('no Show older button once the window is full', await js(`!(${olderButton})`));
+  const link = await js(`(async () => { const a = document.querySelector('#tail a'); if (!a) return 'no link';
+    const p = await (await fetch(a.href)).json(), floor = Math.min(...[...S.events.values()].map((e) => e.run_seq));
+    return p.events.length && p.events.at(-1).run_seq === floor - 1 ? 'ok' : 'ends ' + p.events.at(-1)?.run_seq + ', floor ' + floor; })()`);
+  check('its link reads the events just before the window', link === 'ok', link);
+  await js(`document.querySelector('#tail')?.scrollIntoView({ block: 'end' })`); await sleep(700); await shot('clipped-vi');
+  await js(`document.querySelector('#lang').click()`);
+  check('the cut is stated in English', /newest 300 events/.test(await js(cut)), await js(cut));
+  await size(390, 844, true);
+  await js(`document.querySelector('#tail')?.scrollIntoView({ block: 'end' })`); await sleep(300); await shot('clipped-mobile');
+  check('mobile: clipped notice fits, link is a 44px target',
+    await js(`document.documentElement.scrollWidth <= 390 && document.querySelector('#tail a')?.getBoundingClientRect().height >= 44`));
+  await size(1280, 900);
+  await js(`document.querySelector('#lang').click()`);
+
+  // ---- Hai loadRun chồng nhau cùng một run: câu trả lời cũ về sau không được đè câu mới. fetch giả trong trang.
+  const order = await js(`(async () => {
+    const real = window.fetch, base = await (await real('/api/v1/runs/demo-live-dashboard')).json(), held = [];
+    window.fetch = (u) => new Promise((done) => held.push({ u, done }));
+    const answer = (g, title, status = 200) => g.done(new Response(JSON.stringify(g.u.includes('/events')
+      ? { events: [], older: true } : { ...base, title }), { status }));
+    const ask = () => { const from = held.length, done = loadRun(); return async (title, status) => {
+      answer(held[from], title, status); answer(held[from + 1], title); await done; return document.querySelector('#detail h2')?.textContent; }; };
+    const a = ask(), b = ask(), c = ask();
+    const inOrder = await a('first'), newer = await c('newer'), late = await b('older');
+    const d = ask(), e = ask();
+    await e('newest'); await d('gone', 404);
+    window.fetch = real;
+    return [inOrder, newer, late, location.hash].join('|');
+  })()`);
+  const [inOrder, newer, late, hash] = String(order).split('|');
+  check('an answer still applies while a newer request is pending', inOrder === 'first', order);
+  check('a slow older answer does not overwrite a newer one', newer === 'newer' && late === 'newer', order);
+  check('a late 404 does not drop the run a newer answer showed', hash === '#run=demo-live-dashboard', order);
+  await new Promise((r) => { long.once('exit', r); long.stdin.end(); });
+  if (process.env.AB_ONLY === 'timeline') throw 'done';
 
   await size(1280, 900);
   await cdp('Page.navigate', { url: URL0 });
@@ -234,7 +308,7 @@ try {
 
   const expected = problems.filter((p) => /ERR_CONNECTION_REFUSED|ERR_INCOMPLETE_CHUNKED|ERR_EMPTY_RESPONSE|Failed to load resource/.test(p));
   check('no script or CSP errors', problems.length === expected.length, problems.filter((p) => !expected.includes(p)).join(' | ').slice(0, 300));
-} catch (e) { check('harness', false, e.stack); }
+} catch (e) { if (e !== 'done') check('harness', false, e.stack); }
 finally { cleanup(); }
 console.log(`${results.filter(Boolean).length}/${results.length} passed`);
 process.exit(results.every(Boolean) ? 0 : 1);

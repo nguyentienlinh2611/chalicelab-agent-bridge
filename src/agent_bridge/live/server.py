@@ -193,12 +193,15 @@ class Handler(BaseHTTPRequestHandler):
     do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_HEAD = do_POST
 
     def do_GET(self):
-        url = urlsplit(self.path)
         port = self.server.server_address[1]
         host = self.headers.get("Host", "")
         # Host đúng loopback (chống DNS rebinding); dữ liệu thì thêm: chỉ từ chính trang này
         if host not in (f"127.0.0.1:{port}", f"localhost:{port}") or not self.server.authorize(self):
             return self._refuse(403)
+        try:
+            url = urlsplit(self.path)                       # "http://[" làm nó ném ValueError
+        except ValueError:
+            return self._refuse(400)
         if url.path.startswith("/api/") and (self.headers.get("Origin") not in (None, f"http://{host}")
                                              or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")):
             return self._refuse(403)
