@@ -758,3 +758,23 @@ nhất bị xoá, thì không còn bằng chứng nào (dòng hỏng tới mức
 khi có dấu (có `repo_identity`, không có `identity_pin`) bị từ chối. ID chứng minh "cùng repo", không chứng minh repo an toàn. 404, mất mạng và hết hạn mức đều là "không đọc được". Ai ghi được
 thư mục trạng thái thì sửa được sổ. Kế hoạch có bản ghim không đủ điều kiện ở `policy-preview`. Trùng repo giữa hai workspace là
 việc của `admission`, chưa nối.
+
+## Bản soát bất biến theo run, bước, lượt (`src/agent_bridge/review_store.py`, AB-PAR-2B)
+
+**Chưa nối vào đâu.** Không module nào nhập nó và không có khoá cấu hình nào. `review/` chung của workspace vẫn là đường duy
+nhất đang chạy: `hostexec.snapshot` thay mục cùng tên và dời mọi mục khác đi, nên hai run cùng workspace sẽ xoá bản của nhau.
+
+**Khoá.** `PRIVATE/review-v1/<workspace>/<run>/<bước>/<lượt>/`, bước là `review-proposal`, `review-N` hay `advice-N`. Mỗi định
+danh theo mẫu chặt; không nhận đường dẫn, không glob. Danh tính trong `manifest.json` gồm cả nhánh và, mỗi repo, nguồn, base,
+commit và tree mong đợi.
+
+**Xuất bản và đọc.** `publish(entry, step, attempt, expected)` chỉ dựng khi đầu nhánh run đúng commit và tree đó; nội dung
+giống `review/`, trong `content/`. Dựng ở thư mục tạm cạnh đích, fsync, rồi đổi tên. Khoá đã có: cùng danh tính trả bản đã có,
+khác thì từ chối. `load` cùng tham số, kiểm lại chủ, quyền, không symlink, không liên kết cứng và sha256 cả cây. Manifest không
+mang VERDICT hay chấp thuận; cổng chốt, checkpoint và rào người ghi không đổi.
+
+**Không xoá.** Bản dựng dở (lỗi, chết giữa chừng, thua cuộc đua) và bản đã xuất bản đều ở lại. Dọn run (`<run>.d`) không đụng.
+
+**Nối vào luồng thật (phiên bản workflow mới).** Cần cùng lúc: ID lượt soát do cổng cấp; bind mount chỉ đọc bản đó vào hộp;
+chữ đường dẫn mới trong `review_loop.py`. Đổi `review_loop.py` là đổi mã băm trong `plan_id`, nên đó là một phiên bản workflow
+mới: kế hoạch đã duyệt trước đó giữ đường `review/` cũ hoặc phải duyệt lại, không bao giờ được hiểu theo đường mới.

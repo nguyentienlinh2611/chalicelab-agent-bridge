@@ -1,0 +1,52 @@
+=== đỏ: test mới trước khi có module | HEAD f22e2b7 | dirty 1
+$ PYTHONPATH=src timeout -k 5 55 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_review_store.py
+
+==================================== ERRORS ====================================
+_________________ ERROR collecting tests/test_review_store.py __________________
+ImportError while importing test module '/home/<user>/Documents/chalicelab-runs/wf-20270102-011515-a030/chalicelab-agent-bridge/tests/test_review_store.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+../../../../.local/share/uv/python/cpython-3.11.15-linux-x86_64-gnu/lib/python3.11/importlib/__init__.py:126: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_review_store.py:12: in <module>
+    from agent_bridge import gateway, hostexec, review_store, rundir, runs
+E   ImportError: cannot import name 'review_store' from 'agent_bridge' (/home/<user>/Documents/chalicelab-runs/wf-20270102-011515-a030/chalicelab-agent-bridge/src/agent_bridge/__init__.py)
+=========================== short test summary info ============================
+ERROR tests/test_review_store.py
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+1 error in 0.23s
+exit=2 seconds=.875153580
+=== xanh lần 1: test mới | HEAD f22e2b7 | dirty 3
+$ PYTHONPATH=src timeout -k 5 55 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_review_store.py
+........................................................                 [100%]
+56 passed in 11.35s
+exit=0 seconds=12.001343041
+=== hostexec: snapshot, khoá, chốt | HEAD f22e2b7 | dirty 3
+$ PYTHONPATH=src timeout -k 5 55 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_hostexec.py -k snapshot\ or\ export\ or\ swap\ or\ cap\ or\ cut\ or\ commit_list\ or\ missing_run_branch\ or\ worker_text
+.................................                                        [100%]
+33 passed, 212 deselected in 11.77s
+exit=0 seconds=12.461258507
+=== hợp đồng import và quét mã | HEAD f22e2b7 | dirty 3
+$ PYTHONPATH=src timeout -k 5 55 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_admission.py::test_nothing_uses_this_module_yet tests/test_merge.py::test_only_merge_module_writes tests/test_merge.py::test_only_a_press_merges tests/test_checkpoint.py::test_the_module_uses_only_the_standard_library_and_only_the_advice_turn_uses_it tests/test_checkpoint.py::test_admission_borrows_only_the_audited_checkpoint_helpers tests/test_telegram.py -k token\ or\ secret\ or\ nothing_uses\ or\ only_merge\ or\ only_a_press\ or\ standard_library\ or\ audited
+..........                                                               [100%]
+10 passed, 39 deselected in 1.44s
+exit=0 seconds=2.107881362
+=== advice dùng snapshot | HEAD f22e2b7 | dirty 3
+$ PYTHONPATH=src timeout -k 5 55 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_advisory.py -k technical_question\ or\ advice_never_replaces\ or\ second_question\ or\ after_a_review\ or\ without_advice_nothing\ or\ next_session\ or\ final_review
+..........                                                               [100%]
+10 passed, 74 deselected in 10.19s
+exit=0 seconds=10.861707485
+=== rundir xuất commit và hợp đồng kịch bản | HEAD f22e2b7 | dirty 3
+$ PYTHONPATH=src timeout -k 5 55 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_rundir.py tests/test_review_loop.py -k export\ or\ heads\ or\ import\ or\ snapshot
+............                                                             [100%]
+12 passed, 465 deselected in 1.30s
+exit=0 seconds=1.958131826
+=== test mới, sau khi dọn | HEAD f22e2b7 | dirty 3
+$ PYTHONPATH=src timeout -k 5 55 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_review_store.py
+........................................................                 [100%]
+56 passed in 11.48s
+exit=0 seconds=12.127355031
+=== diff check trước PR | baseline f22e2b7
+$ git diff --cached --check
+exit=0
