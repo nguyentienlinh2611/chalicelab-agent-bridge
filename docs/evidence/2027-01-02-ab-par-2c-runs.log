@@ -1,0 +1,164 @@
+=== đỏ: test mới trên mã cũ | HEAD 798ff90 | dirty 1
+$ PYTHONPATH=src timeout -k 5 55 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_identity.py --tb=line -k really_pushes\ or\ fresh_worktree\ or\ continued_worktree\ or\ inside_the_lock_is_seen\ or\ must_still_be\ or\ unreadable_worktree\ or\ damaged_identity_stops\ or\ normal_push\ or\ already_shows\ or\ one_bad_worktree\ or\ off_never
+.....FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF.FFFF                              [100%]
+=================================== FAILURES ===================================
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   AttributeError: module 'agent_bridge.identity' has no attribute 'worktree'
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:825: AttributeError: module 'agent_bridge.identity' has no attribute 'worktree'
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:877: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:877: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   AttributeError: module 'agent_bridge.identity' has no attribute 'worktree'
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:895: AttributeError: module 'agent_bridge.identity' has no attribute 'worktree'
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   AttributeError: <module 'agent_bridge.identity' from '/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/src/agent_bridge/identity.py'> has no attribute 'worktree'
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:948: AttributeError: <module 'agent_bridge.identity' from '/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/src/agent_bridge/identity.py'> has no attribute 'worktree'
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:964: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:90: Failed: DID NOT RAISE Refused
+E   AttributeError: <module 'agent_bridge.identity' from '/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/src/agent_bridge/identity.py'> has no attribute 'worktree'
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:1001: AttributeError: <module 'agent_bridge.identity' from '/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/src/agent_bridge/identity.py'> has no attribute 'worktree'
+E   AttributeError: <module 'agent_bridge.identity' from '/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/src/agent_bridge/identity.py'> has no attribute 'worktree'
+/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/tests/test_identity.py:1001: AttributeError: <module 'agent_bridge.identity' from '/home/<user>/Documents/chalicelab-runs/wf-20270102-024222-169d/chalicelab-agent-bridge/src/agent_bridge/identity.py'> has no attribute 'worktree'
+=========================== short test summary info ============================
+FAILED tests/test_identity.py::test_a_fresh_worktree_that_differs_from_the_checkout_is_removed_unsubmitted[push address]
+FAILED tests/test_identity.py::test_a_fresh_worktree_that_differs_from_the_checkout_is_removed_unsubmitted[second address]
+FAILED tests/test_identity.py::test_a_fresh_worktree_that_differs_from_the_checkout_is_removed_unsubmitted[template config.worktree]
+FAILED tests/test_identity.py::test_a_fresh_worktree_that_differs_from_the_checkout_is_removed_unsubmitted[pushDefault]
+FAILED tests/test_identity.py::test_a_fresh_worktree_that_differs_from_the_checkout_is_removed_unsubmitted[matching]
+FAILED tests/test_identity.py::test_a_fresh_worktree_that_differs_from_the_checkout_is_removed_unsubmitted[rewrite]
+FAILED tests/test_identity.py::test_a_fresh_worktree_that_differs_from_the_checkout_is_removed_unsubmitted[global rewrite]
+FAILED tests/test_identity.py::test_a_fresh_worktree_that_differs_from_the_checkout_is_removed_unsubmitted[global helper]
+FAILED tests/test_identity.py::test_a_fresh_worktree_that_differs_from_the_checkout_is_removed_unsubmitted[global pushDefault]
+FAILED tests/test_identity.py::test_a_fresh_worktree_is_checked_after_creation_and_before_the_row_and_submission
+FAILED tests/test_identity.py::test_a_continued_worktree_is_checked_before_the_approval_is_used[push address]
+FAILED tests/test_identity.py::test_a_continued_worktree_is_checked_before_the_approval_is_used[second address]
+FAILED tests/test_identity.py::test_a_continued_worktree_is_checked_before_the_approval_is_used[onbranch]
+FAILED tests/test_identity.py::test_a_continued_worktree_is_checked_before_the_approval_is_used[rewrite]
+FAILED tests/test_identity.py::test_a_continued_worktree_is_checked_before_the_approval_is_used[pushDefault]
+FAILED tests/test_identity.py::test_a_continued_worktree_is_checked_before_the_approval_is_used[pushDefault of the repo]
+FAILED tests/test_identity.py::test_a_continued_worktree_is_checked_before_the_approval_is_used[pushRemote]
+FAILED tests/test_identity.py::test_a_continued_worktree_is_checked_before_the_approval_is_used[branch remote]
+FAILED tests/test_identity.py::test_a_continued_worktree_is_checked_before_the_approval_is_used[main as upstream]
+FAILED tests/test_identity.py::test_a_continued_worktree_is_checked_before_the_approval_is_used[push refspec]
+FAILED tests/test_identity.py::test_a_continued_worktree_is_checked_before_the_approval_is_used[mirror]
+FAILED tests/test_identity.py::test_a_continued_worktree_is_checked_before_the_approval_is_used[matching]
+FAILED tests/test_identity.py::test_a_continued_worktree_is_checked_before_the_approval_is_used[ssh program]
+FAILED tests/test_identity.py::test_a_continued_worktree_that_is_already_wrong_gets_no_plan[push address]
+FAILED tests/test_identity.py::test_a_continued_worktree_that_is_already_wrong_gets_no_plan[pushRemote]
+FAILED tests/test_identity.py::test_a_setting_changed_inside_the_lock_is_seen_and_fixing_it_keeps_the_approval
+FAILED tests/test_identity.py::test_a_continued_worktree_is_checked_under_the_chain_lock_with_the_approval_still_there
+FAILED tests/test_identity.py::test_the_folder_must_still_be_the_worktree_of_this_run[other_branch]
+FAILED tests/test_identity.py::test_the_folder_must_still_be_the_worktree_of_this_run[detached]
+FAILED tests/test_identity.py::test_the_folder_must_still_be_the_worktree_of_this_run[another_repository]
+FAILED tests/test_identity.py::test_the_folder_must_still_be_the_worktree_of_this_run[another_worktree]
+FAILED tests/test_identity.py::test_an_unreadable_worktree_link_keeps_the_approval
+FAILED tests/test_identity.py::test_a_damaged_identity_stops_a_continuation_before_its_worktree_is_read
+FAILED tests/test_identity.py::test_a_redirect_the_checkout_already_shows_makes_no_plan
+FAILED tests/test_identity.py::test_one_bad_worktree_of_three_stops_the_run_and_leaves_nothing
+FAILED tests/test_identity.py::test_off_never_looks_at_a_worktree[None] - Att...
+FAILED tests/test_identity.py::test_off_never_looks_at_a_worktree[False] - At...
+37 failed, 6 passed, 133 deselected in 18.78s
+exit=1 seconds=19.434460035
+=== xanh: test mới | HEAD 798ff90 | dirty 4
+$ PYTHONPATH=src timeout -k 5 55 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_identity.py -k really_pushes\ or\ fresh_worktree\ or\ continued_worktree\ or\ inside_the_lock_is_seen\ or\ must_still_be\ or\ unreadable_worktree\ or\ damaged_identity_stops\ or\ normal_push\ or\ already_shows\ or\ one_bad_worktree\ or\ off_never
+...........................................                              [100%]
+43 passed, 133 deselected in 22.57s
+exit=0 seconds=23.248052265
+=== đỏ: liên kết worktree tương đối | HEAD 798ff90 | dirty 4
+$ PYTHONPATH=src timeout -k 5 55 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_identity.py -k relative_worktree
+F                                                                        [100%]
+=================================== FAILURES ===================================
+___________ test_relative_worktree_links_are_read_like_absolute_ones ___________
+tests/test_identity.py:1019: in test_relative_worktree_links_are_read_like_absolute_ones
+    identity.worktree(wt, src, "agent/x", "acme/app")
+src/agent_bridge/identity.py:115: in worktree
+    raise IdentityError("worktree")
+E   agent_bridge.identity.IdentityError: worktree
+=========================== short test summary info ============================
+FAILED tests/test_identity.py::test_relative_worktree_links_are_read_like_absolute_ones
+1 failed, 176 deselected in 1.61s
+exit=1 seconds=2.280874511
+=== xanh: liên kết worktree, đổi nhánh, thư mục hay repo | HEAD 798ff90 | dirty 4
+$ PYTHONPATH=src timeout -k 5 55 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_identity.py -k relative_worktree\ or\ must_still_be
+.....                                                                    [100%]
+5 passed, 172 deselected in 4.12s
+exit=0 seconds=4.785448006
+=== cả test_identity + hợp đồng quét mã | HEAD 10b09e3 | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_identity.py tests/test_merge.py::test_only_merge_module_writes tests/test_merge.py::test_only_a_press_merges
+........................................................................ [ 40%]
+........................................................................ [ 80%]
+...................................                                      [100%]
+179 passed in 43.59s
+exit=0 seconds=44.256657497
+=== gateway, khoá tắt: nối tiếp và ghim trạng thái (song song 2/3) | HEAD 10b09e3 | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_gateway.py -k continuation_reuses_chain_bases\ or\ continuation_pins_run_dir\ or\ refused_while_the_chain_is_being_cleaned\ or\ host_run_at_level_pr\ or\ keeps_the_level_of_its_chain
+.....                                                                    [100%]
+5 passed, 625 deselected in 2.43s
+exit=0 seconds=3.181739269
+=== gateway, khoá tắt: lỗi lúc tạo, gỡ, 403, 409 (song song 1/3) | HEAD 10b09e3 | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_gateway.py -k test_host_start_failure_paths\ or\ cao_403_removes\ or\ one_approval_buys\ or\ x_cont_403\ or\ failed_undo_after_403\ or\ x_cao_409
+........                                                                 [100%]
+8 passed, 622 deselected in 2.61s
+exit=0 seconds=3.336621965
+=== khôi phục lượt hỏi, kho worktree (song song 3/3) | HEAD 10b09e3 | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 /home/<user>/Documents/chalicelab-agent-bridge/.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_advice_recovery.py tests/test_rundir.py -k nothing_runs_before_the_user\ or\ turn_is_read_again_under\ or\ risky\ or\ origin_target\ or\ origin_github
+................................                                         [100%]
+32 passed, 77 deselected in 6.00s
+exit=0 seconds=6.714505092

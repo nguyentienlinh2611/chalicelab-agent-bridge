@@ -496,7 +496,10 @@ host plan shows the id and current name of every repository, read with your `gh`
 again just before it uses your approval. Another id, a rename, a changed origin or a new commit on main voids the approval and
 you get a new plan; if GitHub cannot be read, nothing starts and the approval stays valid for a retry within its 30 minutes. On
 a busy repository expect to approve again when main moves. You do not reinstall the workflow, and approvals already given keep
-working while the key is off. Runs are still one at a time. Details: `docs/architecture.md`, AB-PAR-2A.
+working while the key is off. Runs are still one at a time. With the key on, the effective git settings of each run worktree are
+checked before submission too, so a repository with a `remote.pushDefault` other than `origin`, `remote.origin.push`,
+`push.default=matching` or its own `core.sshCommand` is refused. This does not fence the later push itself. Details:
+`docs/architecture.md`, AB-PAR-2A and AB-PAR-2C.
 
 Then restart the sandbox (it pins the new workspace's `.codex`/`.agents` and mounts the gate's directory), run
 `sh deploy/setup.sh` (installs `claude_host_executor` and its five effort variants), install the workflow script again

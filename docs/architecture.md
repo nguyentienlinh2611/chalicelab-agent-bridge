@@ -751,13 +751,45 @@ của chuỗi, nên main đi tiếp không làm nó hết hiệu lực. Lượt 
 `nonce`). Hai bản phải cùng có và khớp; dòng không có cả hai chỉ hợp lệ trước run ghim đầu tiên của chuỗi. Thiếu, hỏng hay
 lệch thì chuỗi không nối tiếp được, kể cả khi khoá đã tắt. Dòng sổ được đọc lại trong khoá trước khi tiêu lượt duyệt.
 
-**Giới hạn.** Lượt đọc cũ tối đa 60 giây, nên một lần đổi tên trong khoảng đó không thấy được. Chỉ remote `origin` được xét:
-`remote.pushDefault` và `branch.*.pushRemote` có thể hướng một lệnh push không nêu remote đi nơi khác. Cấu hình được đọc trước
-khi chạy, không được giữ nguyên trong lúc run chạy. Nếu dòng ghim duy nhất của chuỗi mất cả hai bản, hay tệp của run ghim mới
+**Giới hạn.** Lượt đọc cũ tối đa 60 giây, nên một lần đổi tên trong khoảng đó không thấy được. Cấu hình được đọc trước
+khi chạy, không được giữ nguyên trong lúc run chạy (xem AB-PAR-2C). Nếu dòng ghim duy nhất của chuỗi mất cả hai bản, hay tệp của run ghim mới
 nhất bị xoá, thì không còn bằng chứng nào (dòng hỏng tới mức không đọc được thì chặn mọi run `host`). Dòng ghi bởi bản trước
 khi có dấu (có `repo_identity`, không có `identity_pin`) bị từ chối. ID chứng minh "cùng repo", không chứng minh repo an toàn. 404, mất mạng và hết hạn mức đều là "không đọc được". Ai ghi được
 thư mục trạng thái thì sửa được sổ. Kế hoạch có bản ghim không đủ điều kiện ở `policy-preview`. Trùng repo giữa hai workspace là
 việc của `admission`, chưa nối.
+
+## Cấu hình hiệu lực của worktree thật (`identity.worktree`, AB-PAR-2C)
+
+Phần trên chỉ đọc checkout. Worktree của run có thể đọc ra đích khác từ cùng một repo: `includeIf "onbranch:agent/**"`,
+`config.worktree` (`extensions.worktreeConfig`; git chép tệp của checkout sang worktree mới), hay một khoá chỉ nói về nhánh của run.
+Khi chuỗi được ghim (và chỉ khi đó), gateway xét từng worktree, không gọi mạng:
+
+- đúng đường dẫn, không symlink, là worktree của đúng checkout đã duyệt (thư mục git chung và đường về khớp), HEAD ở đúng nhánh của run;
+- không khoá nguy hiểm; một địa chỉ fetch và một địa chỉ push, cùng là `origin` đã duyệt;
+- `git push` không nêu đích chỉ có thể tới nhánh cùng tên trên `origin`: `remote.pushDefault`, `branch.<nhánh>.remote` và
+  `.pushRemote` phải vắng hay là `origin`; `branch.<nhánh>.merge` vắng hay là chính nhánh đó (thứ `git push -u` ghi);
+  không `remote.origin.push`, `remote.origin.mirror`, `push.default=matching`; không `core.sshCommand` ở cấu hình của repo.
+  Chuyển hướng bị từ chối thẳng, không dò xem remote kia có cùng đích không;
+- khoá `url`, `credential`, `http`, ... ở cấu hình chung của người vận hành phải áp cho worktree y như cho checkout.
+
+Phần không phụ thuộc nhánh cũng được xét trên checkout, nên một chuyển hướng checkout đã thấy thì không có kế hoạch. Ai cố ý dùng
+`remote.pushDefault` trỏ tới fork phải bỏ nó hay để `repo_identity` tắt.
+
+| Lúc | Khi sai |
+| --- | --- |
+| Nối tiếp: lúc lập kế hoạch | không có kế hoạch |
+| Nối tiếp: trong khoá chuỗi, sau `state_pin` và ID, trước khi tiêu lượt duyệt | không nộp, worktree để nguyên. Thư mục, nhánh, repo hay địa chỉ `origin` khác: bỏ lượt duyệt. Chuyển hướng push, khoá nguy hiểm, không đọc được: giữ lượt duyệt |
+| Run mới: sau khi tạo worktree, trước dòng sổ và trước khi nộp | gỡ worktree và nhánh, không dòng sổ, không nộp; lượt duyệt đã tiêu, như mọi lỗi lúc tạo worktree |
+
+Một repo sai thì cả run dừng. Lời từ chối chỉ nêu tên repo và một câu cố định. `deploy/`, `nonce` và khuôn sổ không đổi.
+
+**Chưa giải quyết: lúc giao.** Phép kiểm xong trước khi nộp. Từ đó tới lúc người làm push, cấu hình đổi được (người làm, người vận
+hành, hay run khác, vì `.git/config` dùng chung); `git push <địa chỉ>` nêu thẳng đích, hook, biến môi trường và submodule
+(`push.recurseSubmodules`) cũng không bị chặn. Muốn rào thật thì cổng phải tự push: đọc lại ngay lúc đó, địa chỉ và refspec ghi rõ, cấu
+hình và chương trình ghim ở dòng lệnh. Việc đó cần bộ chuyển lệnh và phiên bản workflow mới, tức lượt duyệt mới; không làm ở đây.
+
+Các việc riêng tiếp theo: (1) push do cổng làm như trên; (2) sổ danh tính bền ngoài sổ run, khôi phục được khi sổ run mất; (3) nối
+`review_store` vào lúc chạy; (4) đo sức chứa rồi chạy thử song song. Trước đó vẫn một run một lúc.
 
 ## Bản soát bất biến theo run, bước, lượt (`src/agent_bridge/review_store.py`, AB-PAR-2B)
 
