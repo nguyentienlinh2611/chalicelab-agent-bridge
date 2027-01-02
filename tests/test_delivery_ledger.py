@@ -699,12 +699,13 @@ def test_a_full_ledger_still_takes_the_outcome(d, monkeypatch):
 
 # --- chưa nối, đường cũ nguyên --------------------------------------------------------------------------------------
 
-def test_nothing_uses_this_module_and_the_deployed_workflow_is_unchanged():
-    """Mặc định tắt: bước nối vào luồng thật (docs/architecture.md, AB-PAR-2E) bỏ test này."""
+def test_only_the_unwired_gate_uses_this_module_and_the_deployed_workflow_is_unchanged():
+    """Mặc định tắt: `gated_delivery.py` (AB-PAR-2H) cũng chưa ai nhập (test_gated_delivery). Bước nối vào luồng thật
+    (docs/architecture.md, AB-PAR-2E) bỏ test này."""
     users = [str(p.relative_to(TOP)) for top in ("src", "deploy") for p in (TOP / top).rglob("*")
              if p.is_file() and "__pycache__" not in p.parts and p.name != "delivery_ledger.py"
              and b"delivery_ledger" in p.read_bytes()]
-    assert users == []
+    assert users == ["src/agent_bridge/gated_delivery.py"]
     workflow = (TOP / "deploy/box/workflows/review_loop.py").read_bytes()
     assert hashlib.sha256(workflow).hexdigest() == "68cc39b2091f8f561dbd6ecd684066fe9fe294b1cf55420a6b8c3ee07f4ea6ce"
     assert delivery.DELIVERED == "delivered"

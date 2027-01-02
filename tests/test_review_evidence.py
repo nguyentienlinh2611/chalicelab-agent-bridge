@@ -339,9 +339,10 @@ def test_a_full_ledger_still_takes_the_result_of_an_issued_attempt(g, monkeypatc
 
 # --- chưa nối -------------------------------------------------------------------------------------------------------
 
-def test_nothing_uses_this_module():
-    """Mặc định tắt: bước nối vào luồng thật (docs/architecture.md, AB-PAR-2F) bỏ test này."""
+def test_only_the_unwired_gate_uses_this_module():
+    """Mặc định tắt: `gated_delivery.py` (AB-PAR-2H) cũng chưa ai nhập (test_gated_delivery). Bước nối vào luồng thật
+    (docs/architecture.md, AB-PAR-2F) bỏ test này."""
     users = [str(p.relative_to(TOP)) for top in ("src", "deploy") for p in (TOP / top).rglob("*")
              if p.is_file() and "__pycache__" not in p.parts and p.name != "review_evidence.py"
              and b"review_evidence" in p.read_bytes()]
-    assert users == []
+    assert users == ["src/agent_bridge/gated_delivery.py"]

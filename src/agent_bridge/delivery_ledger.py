@@ -1,6 +1,6 @@
 """Sổ bền cho trạng thái giao một artifact đã soát, và đối soát sau gián đoạn (AB-PAR-2E, 2F). Ngoại tuyến.
 
-CHƯA NỐI VÀO ĐÂU: không module nào nhập nó, không có khoá cấu hình, không có `transport` hay lệnh đọc remote nào sẵn. Nó không
+CHƯA NỐI VÀO ĐÂU: chỉ cửa giao của AB-PAR-2H, cũng chưa ai gọi, nhập nó; không có khoá cấu hình, không có `transport` hay lệnh đọc remote nào sẵn. Nó không
 xếp lịch, không duyệt, không nhả chỗ: sổ giữ chỗ (`admission`) chỉ được đọc, và `delivery.deliver` vẫn là lời gọi giao duy nhất.
 
     pending → attempted → delivered | rejected
@@ -316,6 +316,11 @@ def _add(doc: dict, r: dict, state: str, by: str, now: int, fence: int, *, send:
                         "evidence": evidence})
 
 
+# Thứ được ghi và bằng chứng duyệt của nó. Gọi TRONG hai khoá, ngay trước khi ghi: `record` và `deliver` đã kiểm từ trước nên chỉ
+# trả lại; cửa giao của AB-PAR-2H kiểm lại mọi thứ ở đó. Ném thì không ghi gì.
+Checked = Callable[[], tuple[delivery.Prepared, Mapping]]
+
+
 # --- API ------------------------------------------------------------------------------------------------------------
 
 def create(root: Path | str) -> Ledger:
@@ -360,8 +365,13 @@ def record(root: Path | str, grant: ad.Grant, entry: Mapping, repo: str, step: s
     """Ghi `pending` cho commit đã soát của `repo`. Gọi lại y hệt thì trả bản đã có; cùng commit với bằng chứng khác thì từ
     chối. `handoff`: băm bản bàn giao của chuỗi, giữ nguyên để tra lại, không phải quyền."""
     want = delivery.prepare(entry, repo, step, attempt, approval)
+    return _record(root, grant, entry, step, attempt, lambda: (want, approval), handoff, now)
 
+
+def _record(root: Path | str, grant: ad.Grant, entry: Mapping, step: str, attempt: str, checked: Checked,
+            handoff: str | None, now: int | None) -> dict:
     def edit(e, doc, now):
+        want, approval = checked()
         b = _bind(e, entry, want, step, attempt, approval, handoff)
         for r in doc["records"]:
             if _key(r["binding"]) == _key(b):
@@ -384,9 +394,17 @@ def deliver(root: Path | str, grant: ad.Grant, entry: Mapping, repo: str, step: 
     này chứng minh được đúng tiến trình đó đã hết. Lời gọi này ném KHÔNG có nghĩa là chưa gửi: `stale_grant` là đã có chủ mới,
     `wrong_state` có thể là sổ đã bị thay trong lúc gửi; kết quả khi đó không được ghi. Đọc sổ để biết."""
     want = delivery.prepare(entry, repo, step, attempt, approval)
+    return _deliver(root, grant, entry, repo, step, attempt, lambda: (want, approval), transport, now)
+
+
+def _deliver(root: Path | str, grant: ad.Grant, entry: Mapping, repo: str, step: str, attempt: str, checked: Checked,
+             transport: delivery.Transport, now: int | None) -> dict:
     send = secrets.token_hex(16)
+    want = approval = None
 
     def claim(e, doc, now):
+        nonlocal want, approval
+        want, approval = checked()
         r = _find(doc, e, repo, want.commit)
         if r["binding"] != _bind(e, entry, want, step, attempt, approval, r["binding"]["handoff"]):
             raise DeliveryLedgerError("binding_conflict")
