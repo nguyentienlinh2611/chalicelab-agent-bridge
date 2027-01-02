@@ -280,3 +280,8 @@ $ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cachepr
 .................................                                        [100%]
 33 passed in 3.94s
 exit=0 seconds=4.776416828
+=== after the docs commit: token scan, import contracts, entry point | 2027-01-02T07:13:05Z | HEAD 810775c | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_telegram.py::test_no_token_shaped_string_in_the_repo tests/test_delivery_ledger.py::test_only_the_unwired_gate_uses_this_module_and_the_deployed_workflow_is_unchanged tests/test_review_evidence.py::test_only_the_unwired_gate_uses_this_module tests/test_gated_delivery.py::test_nothing_uses_this_module tests/test_gated_delivery.py::test_the_latest_approval_is_bound_and_sent_once
+.....                                                                    [100%]
+5 passed in 1.50s
+exit=0 seconds=2.166334587
