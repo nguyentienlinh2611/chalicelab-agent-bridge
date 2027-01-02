@@ -18,9 +18,9 @@ class Unsafe(Exception):
     """Đích hay nguồn không chứng minh được là cục bộ trong `root`: không push."""
 
 
-def _git(*args: str) -> str:
+def _git(*args: str, env: dict | None = None) -> str:
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True,
-                          stdin=subprocess.DEVNULL).stdout
+                          stdin=subprocess.DEVNULL, env=env).stdout
 
 
 def _inside(path: str, root: Path) -> Path:
@@ -46,8 +46,9 @@ def _follow(base: Path, value: str, root: Path) -> Path:
     return _inside(str(path), root)
 
 
-def _source(repo: Path, root: Path) -> None:
-    """Thư mục git riêng và common dir của `repo`. Đọc tệp trên đĩa trước, vì git trả đường dẫn đã giải symlink."""
+def _source(repo: Path, root: Path, env: dict | None = None) -> None:
+    """Thư mục git riêng và common dir của `repo`. Đọc tệp trên đĩa trước, vì git trả đường dẫn đã giải symlink.
+    `env`: env của git khi đối chiếu, mặc định là env của tiến trình."""
     try:
         git_dir = _follow(repo, ".git", root)
         if not git_dir.is_dir():                                  # linked worktree: tệp "gitdir: <đường dẫn>"
@@ -61,7 +62,8 @@ def _source(repo: Path, root: Path) -> None:
             common = _follow(git_dir, pointer.rstrip("\r\n"), root)
     except (OSError, UnicodeError) as e:
         raise Unsafe(f"cannot read the git metadata of {repo}: {e}") from e
-    seen = _git("-C", str(repo), "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir")
+    seen = _git("-C", str(repo), "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir",
+                env=env)
     if seen.split("\n")[:2] != [str(git_dir), str(common)]:
         raise Unsafe(f"git uses another git directory than {git_dir} with {common}: {seen!r}")
     for d in {git_dir, common}:
