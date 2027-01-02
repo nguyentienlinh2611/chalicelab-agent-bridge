@@ -162,9 +162,10 @@ approver (ngoài hộp, cạnh gateway)
 | `src/agent_bridge/hostexec.py` | Cổng chạy lệnh của workspace `host`: bảy việc `claude`, `snapshot`, `check`, `finish`, `ask`, `advise`, `recover` | có kiểm thử; run thật ở mức `branch` từ 15/12 và một run mức `pr` ngày 19/12; run thật trên hai và tám repo từ 23/12 |
 | `src/agent_bridge/advisory.py` | Một lượt hỏi kỹ thuật của run `host` (AB-QA2A): biên nhận phiên đã dừng, thứ tự ghi hai sổ `question_router` và `checkpoint`; cổng gọi, trong khoá chuỗi | có kiểm thử với CAO, chương trình `claude` và cây cgroup giả; **chưa chạy trên CAO, Codex hay hộp thật** |
 | `src/agent_bridge/policy.py` | Xem trước chính sách phê duyệt (AB-AUTO-1): hàm thuần, chỉ trả lời, không duyệt hay chạy gì | có kiểm thử với CAO, origin và máy giả; chưa dùng trên gateway đang chạy |
-| `src/agent_bridge/admission.py` | Sổ giữ chỗ và hàng chờ nhận nhiều workflow (AB-PAR-1) | có kiểm thử với số đo và bằng chứng giả; **chưa module nào gọi**, gateway vẫn một run một lúc |
+| `src/agent_bridge/admission.py` | Sổ giữ chỗ và hàng chờ nhận nhiều workflow (AB-PAR-1) | có kiểm thử với số đo và bằng chứng giả; chỉ `delivery_ledger.py` (chưa nối) đọc nó, gateway vẫn một run một lúc |
 | `src/agent_bridge/identity.py` | ID ổn định của repo GitHub, ghim vào kế hoạch `host` (`repo_identity`, AB-PAR-2A) | có kiểm thử với GitHub và CAO giả; mặc định tắt, chưa bật trên gateway thật |
-| `src/agent_bridge/delivery.py` | Giao một commit đã soát tới đích và refspec đã ghim (AB-PAR-2D) | có kiểm thử với repo bare cục bộ; **chưa module nào gọi**, không có `transport` thật |
+| `src/agent_bridge/delivery.py` | Giao một commit đã soát tới đích và refspec đã ghim (AB-PAR-2D) | có kiểm thử với repo bare cục bộ; chỉ `delivery_ledger.py` (chưa nối) gọi, không có `transport` thật |
+| `src/agent_bridge/delivery_ledger.py` | Sổ bền cho trạng thái giao và đối soát sau gián đoạn (AB-PAR-2E) | có kiểm thử với câu trả lời và quan sát giả; **chưa module nào gọi** |
 | `src/agent_bridge/rundir.py` | Lớp git của thư mục run, làm trên từng repo của run: fetch `origin/main`, tạo và gỡ worktree, ghim trạng thái cho lượt nối tiếp, bảng đầu nhánh, xuất một commit cho người soát | có kiểm thử |
 | `src/agent_bridge/finalize.py` | Chốt một run `host` đúng một lần (`host.final` trong sổ run) và lệnh `clean` ở máy. Ghi theo từng repo: ref trên origin đổi, nhánh run trên origin, hai phép tìm vi phạm, `prs` (PR của nhánh run kèm CI của commit đầu) và `github_writes_seen` (GitHub chỉ lời gọi GET); `truncated` nêu danh sách bị cắt | có kiểm thử với GitHub giả; 23/12/2026 đã đọc câu trả lời thật cho PR và check run (`docs/evidence/2026-12-22-stage3-measurements.md`); run thật trên hai và tám repo từ 23/12 |
 | `src/agent_bridge/parallel.py` | Chạy cùng một việc cho mọi repo của run, cùng lúc, dưới một hạn chung; repo hỏng hay quá hạn không làm hỏng repo khác | có kiểm thử |
@@ -614,7 +615,7 @@ cùng bằng chứng do người gọi đưa. Câu trả lời đã có mà work
 
 ## Sổ giữ chỗ và hàng chờ nhận nhiều workflow (`src/agent_bridge/admission.py`, AB-PAR-1)
 
-**Chưa nối vào đâu.** Không module nào gọi nó; gateway vẫn cho đúng một run một lúc. Module chỉ đọc và ghi sổ của nó: không
+**Chưa nối vào đâu.** Chỉ `delivery_ledger.py` (AB-PAR-2E, cũng chưa ai gọi) đọc nó; gateway vẫn cho đúng một run một lúc. Module chỉ đọc và ghi sổ của nó: không
 gọi CAO, không đo máy, không duyệt và không tiêu lượt duyệt. Chạy song song chỉ được bật sau các bước PAR-2 ở cuối mục.
 
 ### Hiện nay (đọc mã ở `273b7b6`)
@@ -822,7 +823,7 @@ mới: kế hoạch đã duyệt trước đó giữ đường `review/` cũ ho�
 
 ## Giao artifact có đích và refspec ghim (`src/agent_bridge/delivery.py`, AB-PAR-2D)
 
-**Chưa nối vào đâu.** Không module nào nhập nó, không có khoá cấu hình, và người gọi phải tự đưa `transport`. Ở mức `pr` và `merge`, CLI
+**Chưa nối vào đâu.** Chỉ `delivery_ledger.py` (AB-PAR-2E, cũng chưa ai gọi) nhập nó, không có khoá cấu hình, và người gọi phải tự đưa `transport`. Ở mức `pr` và `merge`, CLI
 của người làm vẫn tự push như trước. Một mình mô-đun này không làm hệ thống an toàn hơn.
 
 **`prepare(entry, repo, step, attempt, approval)`** chỉ đọc, trả địa chỉ, commit, tree và refspec. Mọi dòng dưới đây phải đúng, không thì từ chối:
@@ -879,8 +880,91 @@ biến môi trường và đầu nhánh đổi sau phép kiểm không đổi đ
    `PUSH_BLOCK`, thứ vòng qua được. Chưa có mục này thì push qua cổng chỉ là một đường thêm.
 3. **Đọc lại ID remote** ngay trước lệnh push (`repository_id` và `canonical`), và đọc lại sau đó. Khoảng đua còn lại phải được chấp nhận rõ.
 4. **Thông tin đăng nhập** do cổng cấp cho đúng repo, không nằm trong argv, URL hay log; cùng một `transport` thật có hạn.
-5. **Khôi phục bền.** Ghi ý định và kết quả vào sổ bền; với `unknown` hay lượt giữ chỗ bị bỏ dở, đọc nhánh trên remote rồi mới quyết định. Chỉ
-   bước này được gỡ một lượt giữ chỗ. Kèm chính sách dọn `delivery-v1/`.
+5. **Khôi phục bền.** Sổ và phép đối soát ngoại tuyến đã có ở AB-PAR-2E (mục dưới), chưa nối và không gỡ lượt giữ chỗ nào. Còn lại: lệnh
+   đọc remote thật, lối ra của người vận hành, chính sách dọn `delivery-v1/`.
 6. **Lượt nối tiếp**, PR và các ghi GitHub khác: chưa có ở đây.
 
 Chạy song song vẫn tắt và không phụ thuộc vào mục này.
+
+## Sổ trạng thái giao và đối soát (`src/agent_bridge/delivery_ledger.py`, AB-PAR-2E)
+
+**Chưa nối vào đâu.** Không module nào nhập nó, không có khoá cấu hình, không có `transport` hay lệnh đọc remote nào sẵn. Nó không xếp lịch,
+không duyệt và không nhả chỗ. `admission.py`, `delivery.py`, `identity.py`, `review_store.py`, gateway và `deploy/` không đổi một byte.
+
+**Vì sao cần.** `delivery.deliver` giữ chỗ một commit rồi không bao giờ thử lại, nhưng không lưu kết quả: sau khi sập, không gì bền nói
+lần giao đã tới đâu. Còn khi mất dòng sổ run, `identity.of_chain` trả `None`, cùng câu trả lời với "chưa từng ghim". Mục giữ chỗ của
+AB-PAR-1 có đủ ID, tên, đường dẫn và base của mọi repo, nên nó là bằng chứng danh tính còn lại.
+
+### Phần gắn
+
+Một lần giao là (run, repo, commit). `record` chạy `delivery.prepare`, đòi mục giữ chỗ ở `started` khớp đúng, rồi đóng băng:
+
+| Trường | Từ đâu | Được so lại khi |
+| --- | --- | --- |
+| kế hoạch, `spec_digest`, lượt duyệt, băm bằng chứng `accepted` | mục giữ chỗ | mọi lần ghi |
+| run, workspace; ID, tên `origin`, tên chính thức, đường dẫn, base của **mọi** repo | dòng sổ run và mục giữ chỗ, phải bằng nhau | mọi lần ghi |
+| chuỗi, mức giao đã duyệt, nhánh | dòng sổ run | `record`, `deliver` |
+| commit, tree, bước, lượt, `content_digest`, băm của `approval` | bằng chứng duyệt, sau `prepare` | `record`, `deliver` |
+| `handoff` (tuỳ chọn) | băm bản bàn giao của chuỗi; chỉ để tra lại | `record` |
+
+Sổ giữ chỗ không có chuỗi, mức giao hay nhánh. Mất dòng sổ run **trước** `record` thì vì vậy bị từ chối, không đoán. Mất **sau** `record` thì
+không giao được nữa (`prepare` từ chối), nhưng một lần đã thử vẫn đối soát được từ phần gắn và mục giữ chỗ.
+
+### Trạng thái
+
+| Trạng thái | Tới khi | Đi tiếp |
+| --- | --- | --- |
+| `pending` | đã gắn, chưa gửi | chủ hiện tại được `deliver` |
+| `attempted` | ghi bền **trước** transport; chết sau đó thì nằm lại đây | chỉ `reconcile` |
+| `ambiguous` | không có câu trả lời trọn vẹn, `delivery` từ chối sau khi đã ghi `attempted`, hay remote chưa có nhánh | chỉ `reconcile` |
+| `delivered` | git trả lời trọn vẹn, hay quan sát đúng commit | hết |
+| `rejected` | git trả lời trọn vẹn là từ chối | hết; commit đó không được gửi lại |
+| `needs_operator` | đúng repo, đúng nhánh, **commit khác** | không có lối ra tự động, và chưa có API |
+
+Mỗi bước là một sự kiện nối thêm: trạng thái, ai đưa tới, giờ, fence, quan sát nếu có. Mọi lần đọc và trước mọi lần ghi, cả chuỗi sự kiện được kiểm
+lại. `pending`, `attempted`, `ambiguous` và `needs_operator` chặn commit khác của cùng run và repo; repo khác không bị chặn. Hệ quả: một
+`pending` mà nhánh đã đi tiếp thì đứng đó, vì `prepare` không còn nhận commit cũ; gỡ nó là việc của bước nối.
+
+### Fence và khoá
+
+Token là `admission.Grant`, không có loại thứ hai. Mỗi lần ghi khoá sổ giữ chỗ, kiểm token, rồi mới khoá sổ này; luôn theo thứ tự đó, nên
+`takeover` không chen vào giữa. Không khoá nào bị giữ lúc gọi transport. Chủ cũ về muộn nhận `stale_grant` và kết quả của nó không được ghi. Sổ
+giữ chỗ bị khôi phục về bản có fence cũ cũng bị từ chối, vì sổ này nhớ fence cao hơn.
+
+### Đối soát
+
+Quan sát do cổng đưa: `{host, repository_id, canonical, ref, state, commit, source, digest, observed_at}`. Nó phải đúng ID, tên và nhánh đã
+gắn; không quá 30 giây; không trước lần ghi gần nhất của lần giao, và không trước lúc chủ hiện tại nhận mục.
+
+| Quan sát | Kết quả |
+| --- | --- |
+| đúng commit | `delivered` |
+| nhánh vắng | `ambiguous`; không nhả, không gửi lại, xét lại được |
+| commit khác | `needs_operator` |
+| không biết, cũ, từ tương lai, của repo, tên hay nhánh khác, sai khuôn | từ chối, **không ghi gì** |
+
+### Tệp
+
+`<root>/delivery/delivery.json`, để, khoá và ghi bằng đúng các phép của sổ giữ chỗ (flock, tệp tạm, fsync, `os.replace`, fsync thư mục, không theo
+liên kết, không nằm trong checkout), kèm `checksum`. Mất, hỏng, lạ phiên bản hay tự mâu thuẫn thì từ chối và giữ nguyên. Chỉ `create` mở
+sổ, và nó trả `lost` ở nơi từng có sổ. Sổ bị khôi phục về bản cũ thì lượt giữ chỗ của `delivery-v1/` vẫn chặn lần gửi thứ hai. Sổ chỉ
+chứa tên, ID, băm, commit và giờ: không token, địa chỉ, đầu ra của git hay chữ của lỗi.
+
+### Phải tin gì khi nối
+
+- **Quan sát remote.** Mô-đun chỉ thấy một dict; nó không biết ai đọc, đọc ở đâu. Một quan sát sai do agent hay hộp đưa sẽ thành `delivered`
+  giả. Cổng phải tự đọc ID, tên và ref bằng đường đọc của nó, trong cùng một lần.
+- **Tiến trình đã hết.** `attempted` không cho biết `git push` của chủ cũ còn chạy không. "Nhánh vắng" vì vậy không bao giờ là bằng chứng "sẽ không
+  tới". Trước `takeover` hay `settle`, cổng phải chứng minh cả nhóm tiến trình đã hết; fence chỉ chặn việc **ghi sổ**, không chặn một gói tin.
+- **Không `settle` khi còn lần giao chưa ngã ngũ.** Sổ giữ chỗ không biết sổ này, nên đây là luật cho bước nối, chưa được cưỡng chế. Lỡ
+  `settle` thì mọi lần ghi ở đây bị từ chối và lần giao đứng yên.
+- **Đồng hồ.** Giờ máy bị lùi thì quan sát bị coi là cũ cho tới khi đuổi kịp: đứng lại, không đoán.
+- **Cùng uid.** Tiến trình cùng uid sửa được cả hai sổ, mã và checksum. Đây là sổ chống sập và chống nhầm, **không phải** hàng rào bảo mật.
+
+### Việc kế tiếp, mỗi mục một việc riêng
+
+1. Nối vào cổng: lệnh đọc remote thật, thông tin đăng nhập, và đọc lại ID remote ngay trước và sau lần gửi (mục AB-PAR-2D, điều 3 và 4).
+2. Chuyển sang phiên bản workflow CAO mới, kèm kế hoạch và lượt duyệt mới.
+3. Lượt nối tiếp giao lên nhánh của run đầu chuỗi: `prepare` vẫn từ chối.
+4. Cách ly máy, để người làm không ghi được sổ hay tự push.
+5. Lối ra của người vận hành cho `needs_operator`, `pending` bị kẹt và sổ mất; chặn `settle` khi còn lần giao mở.

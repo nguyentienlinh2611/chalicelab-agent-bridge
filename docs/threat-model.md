@@ -370,6 +370,12 @@ git, hook hay môi trường đổi sau phép kiểm. Nó không chống tiến 
 khoảng đua khi tên repo đổi chủ giữa lần đọc ID và lần push. Nói tới "rào lúc giao" chỉ đúng sau khi người làm không còn đường ghi thẳng lên
 remote; các điều kiện ở `docs/architecture.md`, mục AB-PAR-2D.
 
+## Sổ trạng thái giao (AB-PAR-2E, 02/01/2027)
+
+`delivery_ledger.py` chưa được gọi ở đâu, nên **chưa giảm rủi ro nào**. Khi được nối, nó ngăn hai lỗi do sập hay nhầm: gửi lại một lần giao chưa rõ
+kết quả, và đọc "mất dòng sổ run" thành "chưa từng ghim". Nó không xác thực ai: quan sát remote giả, hay một tiến trình push cũ chưa chết, làm
+kết luận sai. Tiến trình cùng uid sửa được sổ cùng checksum. Điều phải tin và việc còn lại: `docs/architecture.md`, mục AB-PAR-2E.
+
 ## Mặt đăng ký workspace qua MCP (29/12/2026)
 
 ChatGPT xin thêm được một repo GitHub làm workspace. Đây là lần đầu danh sách workspace đổi mà Linh không tự sửa tệp.
