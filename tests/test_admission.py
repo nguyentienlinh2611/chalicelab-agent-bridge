@@ -639,10 +639,11 @@ def test_a_crash_while_admitting_leaves_all_or_nothing(env, die, held):
 
 # --- chưa nối vào đâu -----------------------------------------------------------------------------------------------
 
-def test_nothing_uses_this_module_yet():
-    """AB-PAR-1 không mở chạy song song. PAR-2 bỏ test này khi nối sổ vào gateway."""
+def test_only_the_unwired_delivery_ledger_uses_this_module():
+    """AB-PAR-1 không mở chạy song song. `delivery_ledger.py` (AB-PAR-2E) cũng chưa ai nhập (test_delivery_ledger). Bước nối sổ
+    vào gateway bỏ test này."""
     top = SRC.parent
     users = [str(p.relative_to(top)) for d in ("src", "deploy") for p in (top / d).rglob("*.py")
              if p.name != "admission.py" and re.search(r"\badmission\b", p.read_text())]
-    assert users == []
+    assert users == ["src/agent_bridge/delivery_ledger.py"]
     assert "_busy_in_lock()" in (SRC / "agent_bridge/gateway.py").read_text()
