@@ -387,7 +387,14 @@ tiến trình cùng uid dựng được cả sổ lẫn checksum. Chỉ uid và 
 
 `gated_delivery.py` chưa được gọi ở đâu, nên **chưa giảm rủi ro nào**. Khi được nối, nó ngăn một lỗi đua: gửi theo lời duyệt đã bị một lượt soát mới hơn thay,
 hay theo nội dung đổi trong lúc đứng chờ khoá. Khoá của nó là khoá tự nguyện giữa các cổng đúng đắn, không phải hàng rào xác thực: tiến trình cùng uid bỏ qua
-được. Nó cũng mở một rủi ro sẵn sàng: `transport` không tự dừng thì chặn việc cấp và thu lời duyệt của mọi run. Chi tiết: `docs/architecture.md`, mục AB-PAR-2H.
+được. Nó cũng mở một rủi ro sẵn sàng: `transport` không tự dừng thì chặn việc cấp và thu lời duyệt của chính run đó (của mọi run, trước AB-PAR-2I). Chi tiết:
+`docs/architecture.md`, mục AB-PAR-2H.
+
+## Khoá lời duyệt theo run (AB-PAR-2I, 02/01/2027)
+
+Vẫn chưa được nối, nên **chưa giảm rủi ro nào**. Nó thu hẹp rủi ro sẵn sàng ở trên: một run treo không còn chặn việc soát của run khác. Còn lại: cả ba sổ vẫn là tệp chung, nên sổ
+hỏng, đầy, hay một tiến trình bị dừng đúng lúc ghi vẫn chặn mọi run. Tệp khoá của run mất hay bị thay thì từ chối, không tự tạo lại. Giữ khoá không phải bằng chứng hay quyền:
+tiến trình cùng uid xoá, thay hay bỏ qua được nó. Hàng rào thật vẫn cần uid và thông tin đăng nhập riêng. Chi tiết: `docs/architecture.md`, mục AB-PAR-2I.
 
 ## Mặt đăng ký workspace qua MCP (29/12/2026)
 

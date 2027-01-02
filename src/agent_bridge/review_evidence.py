@@ -10,7 +10,12 @@ CHƯA NỐI VÀO ĐÂU: chỉ cửa giao của AB-PAR-2H, cũng chưa ai gọi, 
 - `collect`: hỏi `result_of(phiếu)`, hàm do cổng đưa. Chỉ nhận `GateResult` mang lại đúng phiếu đó; dict, chữ, tên tệp hay câu
   trả lời cho phiếu khác thì từ chối và không ghi gì. Mỗi phiếu chỉ một kết quả; câu thứ hai, giống hay khác, đều bị từ chối.
 - `approval`: chỉ khi phiếu mới nhất của run có APPROVE đã bền và bản soát còn nguyên. Trả đúng dict mà `delivery.prepare` nhận.
-  Dict đã trả ra thì không tự hết hạn khi có phiếu mới; `holding` giữ khoá của sổ để không phiếu mới nào chen vào giữa.
+  Dict đã trả ra thì không tự hết hạn khi có phiếu mới; `holding` giữ khoá của run để không phiếu mới nào của run đó chen vào giữa.
+
+Hai khoá (AB-PAR-2I). Khoá của RUN (`run-<run_id>.lock`) xếp hàng mọi lần cấp phiếu, ghi kết quả và giao của một run, và được giữ qua việc
+lâu: git, băm, `transport`. Khoá của SỔ chỉ giữ trong lúc đọc hay đọc-rồi-ghi tệp sổ, luôn là khoá lấy sau cùng, và không gì khác được xin
+hay gọi ra ngoài trong lúc đó. Thứ tự: khoá run → sổ giữ chỗ → sổ giao → sổ này. Một luồng giữ nhiều nhất một khoá run. Giữ khoá không cho
+quyền gì: quyền chỉ đến từ dòng APPROVE trong sổ, đọc lại mỗi lần.
 
 Phải tin: `entry`, `expected`, và `result_of`. Module này không biết ai viết câu trả lời; kiểu `GateResult` chỉ chặn nhầm lẫn, và
 mã Python nào cũng dựng được nó. Tệp kết quả do hộp ghi (`gateway._result_file`) và bước của CAO không mang mã lượt của cổng, nên
@@ -22,10 +27,12 @@ Lỗi: `ReviewEvidenceError` (sổ này), `Refused` hay `rundir.RunDirError` (`r
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
 import os
 import re
 import secrets
+import stat
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -50,7 +57,7 @@ _MESSAGES = {
     "unknown_version": "the review evidence ledger has a version this code does not know",
     "too_large": "the review evidence ledger is, or would be, over its size limit; nothing was written",
     "unsafe_path": "the ledger directory or a file in it is missing, a link, not a plain file, not private to this "
-                   "user, or inside a git checkout",
+                   "user, or inside a git checkout; or the lock file of a run is not private and empty",
     "io": "reading or writing the ledger failed; it is the old or the new one, never a mix: load it before going on",
     "not_code_review": "only a code review step can give an approval",
     "step_closed": "this review step already has a result, or a later step was already issued",
@@ -62,7 +69,8 @@ _MESSAGES = {
     "result_mismatch": "the gate result is for another attempt, run, step or content",
     "not_approved": "the latest review attempt has no recorded approval",
     "artifact_changed": "the review artifact is not the one this attempt was issued for",
-    "reentrant": "this thread already holds the review evidence ledger; nothing was read or written",
+    "reentrant": "this thread already holds the review lock of a run; nothing was asked, read or written",
+    "guard_lost": "the lock file of this run is gone or was replaced, so another owner may be at work; none was created",
 }
 
 
@@ -147,14 +155,9 @@ def _consistent(doc: dict) -> bool:
 
 # --- tệp: cùng phép và cùng thứ tự với hai sổ kia -------------------------------------------------------------------
 
-_mine = threading.local()       # `held`: luồng này đang ở trong `holding`
-
-
 @contextlib.contextmanager
 def _dir(root: Path | str, **how) -> Iterator[int]:
-    # flock gắn với lần mở tệp, không với luồng: xin lại khoá mình đang giữ thì treo mãi
-    if how.get("lock", True) and getattr(_mine, "held", False):
-        raise ReviewEvidenceError("reentrant")
+    """Thư mục của sổ, đã khoá (trừ khi `lock=False`). Trong thân chỉ đọc và ghi sổ: mọi run đều chờ khoá này."""
     try:
         with cp._chain_dir(root, _DIRNAME, **how) as fd:
             yield fd
@@ -202,10 +205,115 @@ def _save(dir_fd: int, doc: dict, limit: int) -> None:
     cp._replace(dir_fd, _FILE, raw)
 
 
+# --- khoá của một run -----------------------------------------------------------------------------------------------
+
+_mine = threading.local()       # `held`: luồng này đang giữ khoá của một run
+
+
+def _outside() -> None:
+    """Từ chối lời gọi đến từ bên trong một khoá run (callback của `transport`), của chính run đó hay run khác: flock gắn với lần mở tệp
+    nên xin lại khoá mình đang giữ thì treo mãi, và giữ hai khoá run thì hai luồng chờ chéo nhau được."""
+    if getattr(_mine, "held", False):
+        raise ReviewEvidenceError("reentrant")
+
+
+@dataclass(frozen=True)
+class Held:
+    """Khoá đang giữ của đúng một run. Chỉ `holding` dựng."""
+    root: Path | str
+    run: tuple[str, str]        # (run_id, workspace), đã kiểm
+    fd: int
+
+    @contextlib.contextmanager
+    def ledger(self) -> Iterator[int]:
+        """Một đoạn NGẮN trong khoá của sổ, sau khi thấy tệp khoá của run vẫn là tệp đang giữ."""
+        with _dir(self.root) as fd:
+            _same(fd, self.run[0], self.fd)
+            yield fd
+
+    def approved(self, step: str, attempt: str) -> dict:
+        """Dòng sổ của phiếu này, khi nó còn mới nhất của run và có APPROVE đã bền."""
+        with self.ledger() as fd:
+            row = _latest(_read(fd), self.run, attempt)
+            os.fsync(fd)        # lần ghi trước có thể đã hỏng đúng ở fsync thư mục: đừng trả thứ chưa bền
+        if row["step"] != step:
+            raise ReviewEvidenceError("unknown_attempt")
+        if row["result"] is None or row["result"]["verdict"] != "APPROVE":
+            raise ReviewEvidenceError("not_approved")
+        return row
+
+    def approval(self, entry: Mapping, step: str, attempt: str) -> dict:
+        """Như `review_evidence.approval`, đọc lại sổ và bản soát ở MỖI lần gọi. Bản soát được băm ngoài khoá của sổ."""
+        row = self.approved(step, attempt)
+        manifest = review_store.load(entry, step, attempt, row["repos"])["manifest"]
+        if (cp.digest(cp._dump(manifest)), manifest["content_digest"]) != (row["manifest"], row["content_digest"]):
+            raise ReviewEvidenceError("artifact_changed")
+        return {"version": 1, **{k: row[k] for k in ("workspace", "run_id", "step", "attempt", "content_digest", "repos")},
+                "verdict": "APPROVE"}
+
+
+def _guard_name(run_id: str) -> str:
+    return f"run-{run_id}.lock"         # chỉ theo mã run: cùng mã mà khác workspace thì gặp đúng khoá này rồi bị từ chối
+
+
+def _same(dir_fd: int, run_id: str, held: int) -> None:
+    """`held` phải còn là tệp khoá đang mang tên của run, và là tệp thường, trống, riêng tư, một liên kết."""
+    mine = os.fstat(held)
+    try:
+        there = os.stat(_guard_name(run_id), dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        raise ReviewEvidenceError("guard_lost") from None
+    if (there.st_dev, there.st_ino) != (mine.st_dev, mine.st_ino):
+        raise ReviewEvidenceError("guard_lost")
+    cp._plain(held)
+    if stat.S_IMODE(mine.st_mode) != 0o600 or mine.st_size:
+        raise ReviewEvidenceError("unsafe_path")
+
+
+@contextlib.contextmanager
+def holding(root: Path | str, entry: Mapping, *, first: bool = False) -> Iterator[Held]:
+    """Giữ khoá của run này. Trong lúc đó không phiếu hay kết quả nào của run được ghi; các run khác vẫn đi tiếp. Lấy trước khoá của sổ
+    giữ chỗ và sổ giao.
+
+    Tệp khoá không bao giờ bị xoá hay thay. Chỉ `first` (`issue`) được tạo nó, và chỉ khi sổ chưa có phiếu nào của run: đã có phiếu mà
+    thiếu tệp nghĩa là có thể một bên khác đang giữ tệp cũ, nên từ chối (`guard_lost`)."""
+    _outside()
+    run = _run_of(entry)
+    name, how = _guard_name(run[0]), os.O_RDWR | os.O_NONBLOCK
+    guard = None
+    try:
+        with _dir(root) as fd:
+            try:
+                guard = cp._open(name, how, fd)
+            except cp.CheckpointError as e:
+                if e.code != "missing":
+                    raise
+                if any(r["run_id"] == run[0] for r in _read(fd)["attempts"]):
+                    raise ReviewEvidenceError("guard_lost") from None
+                if not first:
+                    raise ReviewEvidenceError("unknown_attempt") from None
+                guard = cp._open(name, how | os.O_CREAT | os.O_EXCL, fd)
+                os.fsync(fd)
+            _same(fd, run[0], guard)
+        try:
+            fcntl.flock(guard, fcntl.LOCK_EX)           # đứng chờ ở đây, khi không giữ khoá nào; đóng là nhả
+        except OSError:
+            raise ReviewEvidenceError("io") from None
+        _mine.held = True
+        try:
+            yield Held(root, run, guard)
+        finally:
+            _mine.held = False
+    finally:
+        if guard is not None:
+            os.close(guard)
+
+
 # --- API ------------------------------------------------------------------------------------------------------------
 
 def create(root: Path | str) -> Ledger:
     """Mở sổ trống. Chỉ người vận hành gọi. Nơi đã từng có sổ mà tệp không còn thì từ chối (`lost`)."""
+    _outside()
     used = os.path.lexists(Path(root) / _DIRNAME / cp._LOCK)
     with _dir(root, create=True) as fd:
         if cp._exists(_FILE, fd):
@@ -224,7 +332,8 @@ def load(root: Path | str) -> Ledger:
 
 
 def _run_of(entry: object) -> tuple[str, str]:
-    if not (isinstance(entry, dict) and entry.get("mode") == "host" and runs._book_ok(entry, entry.get("run_id"))):
+    if not (isinstance(entry, dict) and entry.get("mode") == "host" and runs._book_ok(entry, entry.get("run_id"))
+            and cp._name(entry["run_id"]) and cp._name(entry["workspace"])):      # mã run thành tên tệp khoá
         raise ReviewEvidenceError("invalid")
     return entry["run_id"], entry["workspace"]
 
@@ -236,9 +345,9 @@ def _now(now: int | None) -> int:
     return now
 
 
-def _latest(doc: dict, entry: object, attempt: object) -> dict:
+def _latest(doc: dict, run: tuple[str, str], attempt: object) -> dict:
     """Phiếu `attempt` của đúng run và workspace này, và nó phải là phiếu mới nhất của run."""
-    mine = [r for r in doc["attempts"] if (r["run_id"], r["workspace"]) == _run_of(entry)]
+    mine = [r for r in doc["attempts"] if (r["run_id"], r["workspace"]) == run]
     if not any(r["attempt"] == attempt for r in mine):
         raise ReviewEvidenceError("unknown_attempt")
     if mine[-1]["attempt"] != attempt:
@@ -246,8 +355,8 @@ def _latest(doc: dict, entry: object, attempt: object) -> dict:
     return mine[-1]
 
 
-def _unanswered(doc: dict, entry: object, attempt: object) -> dict:
-    row = _latest(doc, entry, attempt)
+def _unanswered(doc: dict, run: tuple[str, str], attempt: object) -> dict:
+    row = _latest(doc, run, attempt)
     if row["result"] is not None:
         raise ReviewEvidenceError("already_recorded")
     return row
@@ -257,36 +366,45 @@ def _ticket(row: dict) -> Ticket:
     return Ticket(**json.loads(json.dumps({k: row[k] for k in _TICKET})))      # bản riêng: sửa phiếu không tới sổ
 
 
+def _may_issue(doc: dict, run: tuple[str, str], step: str) -> None:
+    old = next((r for r in reversed(doc["attempts"]) if r["run_id"] == run[0]), None)
+    if old and run[1] != old["workspace"]:
+        raise ReviewEvidenceError("invalid")
+    if old and not _follows(old, run[1], step):
+        raise ReviewEvidenceError("step_closed")
+
+
 def issue(root: Path | str, entry: Mapping, step: str, expected: Mapping, *, now: int | None = None) -> Ticket:
     """Cấp một lượt soát mã mới cho nội dung `expected` (`{repo: {"commit", "tree"}}`, mọi repo của run), mà nhánh run phải đang ở đúng
-    đó. Chết giữa xuất bản và ghi sổ thì còn lại một bản soát mồ côi, không phải một lượt đã cấp."""
-    run_id, workspace = _run_of(entry)
+    đó. Xuất bản trong khoá của run, ngoài khoá của sổ. Chết giữa xuất bản và ghi sổ thì còn lại một bản soát mồ côi, không phải một
+    lượt đã cấp."""
     if not _step(step):
         raise ReviewEvidenceError("not_code_review")
-    # ponytail: khoá cả sổ trong lúc xuất bản nên phiếu cấp lần lượt; cần soát nhiều run cùng lúc thì mỗi run một sổ.
-    with _dir(root) as fd:
-        doc, now = _read(fd), _now(now)
-        old = next((r for r in reversed(doc["attempts"]) if r["run_id"] == run_id), None)
-        if old and workspace != old["workspace"]:
-            raise ReviewEvidenceError("invalid")
-        if old and not _follows(old, workspace, step):
-            raise ReviewEvidenceError("step_closed")
+    with holding(root, entry, first=True) as held:
+        now = _now(now)
+        with held.ledger() as fd:
+            _may_issue(_read(fd), held.run, step)
         attempt = f"att-{secrets.token_hex(16)}"
         manifest = review_store.publish(entry, step, attempt, expected)["manifest"]
-        doc["seq"] += 1
-        row = {"run_id": run_id, "workspace": workspace, "step": step, "attempt": attempt,
-               "repos": {n: {k: r[k] for k in ("commit", "tree")} for n, r in manifest["repos"].items()},
-               "manifest": cp.digest(cp._dump(manifest)), "content_digest": manifest["content_digest"],
-               "at": now, "seq": doc["seq"], "result": None}
-        doc["attempts"].append(row)
-        _save(fd, doc, LEDGER_MAX - RESERVE)
+        with held.ledger() as fd:
+            doc = _read(fd)                             # run khác có thể đã ghi trong lúc xuất bản
+            _may_issue(doc, held.run, step)
+            doc["seq"] += 1
+            row = {"run_id": held.run[0], "workspace": held.run[1], "step": step, "attempt": attempt,
+                   "repos": {n: {k: r[k] for k in ("commit", "tree")} for n, r in manifest["repos"].items()},
+                   "manifest": cp.digest(cp._dump(manifest)), "content_digest": manifest["content_digest"],
+                   "at": now, "seq": doc["seq"], "result": None}
+            doc["attempts"].append(row)
+            _save(fd, doc, LEDGER_MAX - RESERVE)
         return _ticket(row)
 
 
 def collect(root: Path | str, entry: Mapping, attempt: str, *, result_of: Callable[[Ticket], GateResult | None],
             now: int | None = None) -> None:
-    """Hỏi cổng kết quả của đúng phiếu này và ghi bền. Không khoá nào bị giữ trong lúc hỏi, nên mọi điều được xét lại sau đó."""
-    asked = _ticket(_unanswered(load(root).doc, entry, attempt))
+    """Hỏi cổng kết quả của đúng phiếu này và ghi bền. Không khoá nào bị giữ trong lúc hỏi, nên mọi điều được xét lại sau đó, trong
+    khoá của run. Gọi từ bên trong một khoá run thì bị từ chối trước khi hỏi."""
+    _outside()
+    asked = _ticket(_unanswered(load(root).doc, _run_of(entry), attempt))
     try:
         got = result_of(asked)
     except Exception:  # noqa: BLE001 — chữ của lỗi có thể mang lời agent hay địa chỉ: bỏ
@@ -296,9 +414,9 @@ def collect(root: Path | str, entry: Mapping, attempt: str, *, result_of: Callab
     if type(got) is not GateResult or not cp._shape(
             answer := {"verdict": got.verdict, "source": got.source, "digest": got.digest}, _ANSWER):
         raise ReviewEvidenceError("bad_result")
-    with _dir(root) as fd:
+    with holding(root, entry) as held, held.ledger() as fd:
         doc, now = _read(fd), _now(now)
-        row = _unanswered(doc, entry, attempt)
+        row = _unanswered(doc, held.run, attempt)
         if type(got.ticket) is not Ticket or asdict(got.ticket) != asdict(_ticket(row)):
             raise ReviewEvidenceError("result_mismatch")
         doc["seq"] += 1
@@ -308,37 +426,5 @@ def collect(root: Path | str, entry: Mapping, attempt: str, *, result_of: Callab
 
 def approval(root: Path | str, entry: Mapping, step: str, attempt: str) -> dict:
     """Bằng chứng duyệt cho `delivery.prepare`, dựng từ sổ, không từ người gọi."""
-    with _dir(root) as fd:
-        return _approval(fd, entry, step, attempt)
-
-
-def _approval(fd: int, entry: Mapping, step: str, attempt: str) -> dict:
-    row = _latest(_read(fd), entry, attempt)
-    if row["step"] != step:
-        raise ReviewEvidenceError("unknown_attempt")
-    if row["result"] is None or row["result"]["verdict"] != "APPROVE":
-        raise ReviewEvidenceError("not_approved")
-    manifest = review_store.load(entry, step, attempt, row["repos"])["manifest"]
-    if (cp.digest(cp._dump(manifest)), manifest["content_digest"]) != (row["manifest"], row["content_digest"]):
-        raise ReviewEvidenceError("artifact_changed")
-    os.fsync(fd)            # lần ghi trước có thể đã hỏng đúng ở fsync thư mục: đừng trả thứ chưa bền
-    return {"version": 1, **{k: row[k] for k in ("workspace", "run_id", "step", "attempt", "content_digest", "repos")},
-            "verdict": "APPROVE"}
-
-
-@contextlib.contextmanager
-def holding(root: Path | str) -> Iterator[Callable[[Mapping, str, str], dict]]:
-    """Giữ khoá của sổ này và đưa ra `approval(entry, step, attempt)`, đọc lại sổ và bản soát ở MỖI lần gọi. Trong lúc đó không phiếu
-    hay kết quả nào được ghi. Khoá này luôn lấy trước khoá của sổ giữ chỗ và sổ giao. Chính luồng này gọi lại một hàm cần khoá thì
-    bị từ chối (`reentrant`); luồng khác thì đứng chờ."""
-    with _dir(root) as fd:
-        def approval_now(entry: Mapping, step: str, attempt: str) -> dict:
-            try:
-                return _approval(fd, entry, step, attempt)
-            except (cp.CheckpointError, OSError) as e:      # đổi tên lỗi ở đây: bên ngoài là `_dir` của sổ khác
-                raise ReviewEvidenceError(getattr(e, "code", "io")) from None
-        _mine.held = True
-        try:
-            yield approval_now
-        finally:
-            _mine.held = False
+    with holding(root, entry) as held:
+        return held.approval(entry, step, attempt)

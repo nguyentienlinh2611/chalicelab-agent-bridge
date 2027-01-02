@@ -56,39 +56,43 @@ TIMEOUT = lambda argv, env, timeout: None  # noqa: E731
 
 
 class Rig:
-    """Một run `host` đã ghim và đã soát, mục giữ chỗ của nó, và một sổ giao trống."""
+    """Một run `host` đã ghim và đã soát, mục giữ chỗ của nó, và một sổ giao trống. `nth` > 1: run thứ đó, kế hoạch, workspace và repo
+    riêng, trên cùng ba sổ của run 1."""
 
-    def __init__(self, tmp, names=(APP,), *, admitted=lambda repos: None, workspace="cl", run=RUN, begin=start):
+    def __init__(self, tmp, names=(APP,), *, admitted=lambda repos: None, workspace=None, run=None, begin=start, nth=1):
+        self.run, self.workspace = f"wf-{nth}", "cl" if nth == 1 else f"cl{nth}"
         self.root = hostexec.STATE
         self.file, self.held = (self.root / d / f"{d}.json" for d in ("delivery", "admission"))
         self.calls, self.wt, pins, repos = [], {}, {}, {}
-        for i, n in enumerate(names):
+        for i, n in enumerate(names, 100 * (nth - 1)):
             source = tmp / "src" / n
             source.mkdir(parents=True)
             git(source, "init", "-q", "-b", "main")
             git(source, "config", "remote.origin.url", f"https://github.com/Acme/{n}.git")
             repos[n] = {"source": str(source), "base": commit(source, "base\n")}
-            self.wt[n] = runs.RUNS_ROOT / RUN / n
-            git(source, "worktree", "add", "-q", "-b", f"agent/{RUN}", str(self.wt[n]))
+            self.wt[n] = runs.RUNS_ROOT / self.run / n
+            git(source, "worktree", "add", "-q", "-b", f"agent/{self.run}", str(self.wt[n]))
             commit(self.wt[n], f"work in {n}\n")
             pins[n] = {"host": "github.com", "repository_id": i + 7, "origin": f"acme/{n}", "canonical": f"acme/{n}",
                        "path": str(source)}
         self.pins = pins
         pinned = identity.row(pins, {n: r["base"] for n, r in repos.items()}, NOW)
-        runs.book_write(gateway.BOOK, RUN, workspace="cl", chain=RUN, now=NOW, inputs={
+        runs.book_write(gateway.BOOK, self.run, workspace=self.workspace, chain=self.run, now=NOW, inputs={
             "deliver": "pr", "nonce": "0" * 32 + pinned["mark"]}, host={
-            "repos": repos, "primary": names[0], "run_dir": str(runs.RUNS_ROOT / RUN), "branch": f"agent/{RUN}",
+            "repos": repos, "primary": names[0], "run_dir": str(runs.RUNS_ROOT / self.run), "branch": f"agent/{self.run}",
             "checks": {}, "repo_identity": pinned})
-        self.entry = runs.book_read(gateway.BOOK, RUN)
+        self.entry = runs.book_read(gateway.BOOK, self.run)
         keys = ("host", "repository_id", "origin", "canonical")
         want = [{"path": p["path"], "base": repos[n]["base"], "upstream": {
             **{k: p[k] for k in keys}, "source": "github-api", "digest": H, "verified_at": NOW - 5}} for n, p in pins.items()]
         admitted(want)
-        ad.create(self.root)
-        ad.enqueue(self.root, spec(1, want, workspace=workspace), approval(1), now=NOW)
+        if nth == 1:
+            ad.create(self.root)
+        ad.enqueue(self.root, spec(nth, want, workspace=workspace or self.workspace), approval(nth), now=NOW)
         self.grant = admit(self).grants[0]
-        begin(self, self.grant, run)
-        dl.create(self.root)
+        begin(self, self.grant, run or self.run)
+        if nth == 1:
+            dl.create(self.root)
         self.review()
 
     def review(self, step="review-1", attempt="a1"):
@@ -96,7 +100,7 @@ class Rig:
         self.want = {n: {"commit": git(w, "rev-parse", "HEAD"), "tree": git(w, "rev-parse", "HEAD^{tree}")}
                      for n, w in self.wt.items()}
         art = review_store.publish(self.entry, step, attempt, self.want)["manifest"]
-        self.approval = {"version": 1, "workspace": "cl", "run_id": RUN, "step": step, "attempt": attempt,
+        self.approval = {"version": 1, "workspace": self.workspace, "run_id": self.run, "step": step, "attempt": attempt,
                          "verdict": "APPROVE", "content_digest": art["content_digest"], "repos": copy.deepcopy(self.want)}
 
     def _args(self, **kw):

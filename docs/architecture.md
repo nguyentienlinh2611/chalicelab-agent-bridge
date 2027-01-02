@@ -166,8 +166,8 @@ approver (ngoài hộp, cạnh gateway)
 | `src/agent_bridge/identity.py` | ID ổn định của repo GitHub, ghim vào kế hoạch `host` (`repo_identity`, AB-PAR-2A) | có kiểm thử với GitHub và CAO giả; mặc định tắt, chưa bật trên gateway thật |
 | `src/agent_bridge/delivery.py` | Giao một commit đã soát tới đích và refspec đã ghim (AB-PAR-2D) | có kiểm thử với repo bare cục bộ; chỉ `delivery_ledger.py` và `review_evidence.py` (chưa nối) nhập, không có `transport` thật |
 | `src/agent_bridge/delivery_ledger.py` | Sổ bền cho trạng thái giao và đối soát sau gián đoạn (AB-PAR-2E, 2F) | có kiểm thử với câu trả lời, bằng chứng và quan sát giả; chỉ `gated_delivery.py` (chưa nối) gọi |
-| `src/agent_bridge/review_evidence.py` | Bằng chứng duyệt do cổng cấp cho đúng một lượt soát mã (AB-PAR-2F) | có kiểm thử với câu trả lời giả của cổng; chỉ `gated_delivery.py` (chưa nối) gọi |
-| `src/agent_bridge/gated_delivery.py` | Cửa giao gắn lời duyệt mới nhất với lần ghi và lần gửi (AB-PAR-2H) | có kiểm thử với `transport` giả; **chưa module nào gọi** |
+| `src/agent_bridge/review_evidence.py` | Bằng chứng duyệt do cổng cấp cho đúng một lượt soát mã (AB-PAR-2F), khoá riêng từng run (AB-PAR-2I) | có kiểm thử với câu trả lời giả của cổng; chỉ `gated_delivery.py` (chưa nối) gọi |
+| `src/agent_bridge/gated_delivery.py` | Cửa giao gắn lời duyệt mới nhất với lần ghi và lần gửi (AB-PAR-2H, khoá theo run từ AB-PAR-2I) | có kiểm thử với `transport` giả; **chưa module nào gọi** |
 | `src/agent_bridge/remote_observation.py` | Quan sát nhánh run trên đúng repo GitHub đã ghim, chỉ đọc (AB-PAR-2G) | có kiểm thử với reader và đồng hồ giả; không có reader thật, **chưa module nào gọi** |
 | `src/agent_bridge/rundir.py` | Lớp git của thư mục run, làm trên từng repo của run: fetch `origin/main`, tạo và gỡ worktree, ghim trạng thái cho lượt nối tiếp, bảng đầu nhánh, xuất một commit cho người soát | có kiểm thử |
 | `src/agent_bridge/finalize.py` | Chốt một run `host` đúng một lần (`host.final` trong sổ run) và lệnh `clean` ở máy. Ghi theo từng repo: ref trên origin đổi, nhánh run trên origin, hai phép tìm vi phạm, `prs` (PR của nhánh run kèm CI của commit đầu) và `github_writes_seen` (GitHub chỉ lời gọi GET); `truncated` nêu danh sách bị cắt | có kiểm thử với GitHub giả; 23/12/2026 đã đọc câu trả lời thật cho PR và check run (`docs/evidence/2026-12-22-stage3-measurements.md`); run thật trên hai và tám repo từ 23/12 |
@@ -1014,14 +1014,15 @@ hữu, gateway và `deploy/` không đổi.
 | Tệp kết quả (`gateway._result_file`) | hộp ghi được; chỉ có `step`, `heads`, `verdict`, không có lượt |
 | Bước của CAO (`get_workflow_status` đọc dòng `VERDICT:`) | chữ của agent; `attempts` là số đếm của CAO, không phải mã do cổng cấp |
 
-**`issue(root, entry, step, expected)`** chỉ nhận `review-N`, không nhận `review-proposal` hay `advice-N`. Trong khoá của sổ: tự sinh mã lượt
+**`issue(root, entry, step, expected)`** chỉ nhận `review-N`, không nhận `review-proposal` hay `advice-N`. Trong khoá của run (AB-PAR-2I): tự sinh mã lượt
 `att-<32 hex>`, xuất bản bản soát (`review_store.publish`, đòi nhánh của mọi repo đang đúng commit và tree), rồi ghi bền phiếu. Phiếu gồm run,
 workspace, bước, lượt, commit và tree của **mọi** repo, băm manifest và `content_digest`. Phiếu mới của run làm phiếu cũ hết giá trị. Bước
 không đi lùi; bước đã có kết quả không được cấp lại, nên không ai hỏi lại tới khi được APPROVE. Chết giữa hai bước thì còn một bản soát mồ
 côi trong kho, không phải một lượt đã cấp.
 
 **`collect(root, entry, attempt, result_of=)`** hỏi hàm do cổng đưa và chỉ nhận `GateResult(ticket, verdict, source, digest)` có `ticket` bằng đúng phiếu
-trong sổ. Không khoá nào bị giữ lúc hỏi; sau đó mọi điều được xét lại trong khoá.
+trong sổ. Không khoá nào bị giữ lúc hỏi; sau đó mọi điều được xét lại trong khoá của run. Gọi từ bên trong một khoá run thì
+bị từ chối (`reentrant`) **trước** khi hỏi.
 
 | Câu trả lời | Kết quả |
 | --- | --- |
@@ -1037,7 +1038,8 @@ Mọi dòng đều không ghi gì.
 **`approval(root, entry, step, attempt)`** trả đúng dict của `delivery.prepare`, chỉ khi phiếu mới nhất của run có APPROVE đã bền, và `review_store.load` cho
 lại đúng manifest và nội dung đó. Dict đã trả ra không tự hết hạn khi có phiếu mới, nên việc giao đi qua `gated_delivery.py` (AB-PAR-2H), không qua dict này.
 
-**Tệp.** `<root>/review-evidence/review-evidence.json`, phiên bản 1, cùng các phép khoá, ghi và từ chối với hai sổ kia.
+**Tệp.** `<root>/review-evidence/review-evidence.json`, phiên bản 1, cùng các phép khoá, ghi và từ chối với hai sổ kia. Cạnh nó, mỗi run một tệp khoá
+`run-<run_id>.lock`: mục AB-PAR-2I.
 
 ### Vẫn phải tin, cho tới khi cổng có uid và thông tin đăng nhập riêng
 
@@ -1123,15 +1125,17 @@ ai cầm thông tin đăng nhập thật.
 
 `record(root, grant, entry, repo, step, attempt, handoff=, now=)` và `deliver(…, transport=, now=)`. Không tham số nào mang `approval` hay lời duyệt.
 
-Thứ tự khoá luôn là **sổ soát → sổ giữ chỗ → sổ giao**. Không đường nào xin khoá soát khi đang giữ một trong hai khoá kia.
+Thứ tự khoá luôn là **khoá của run → sổ giữ chỗ → sổ giao → sổ soát** (AB-PAR-2I; bản AB-PAR-2H giữ khoá cả sổ soát ở chỗ khoá của run).
 
-| Lúc | Soát | Giữ chỗ | Giao | Việc |
+| Lúc | Run | Giữ chỗ | Giao | Việc |
 | --- | --- | --- | --- | --- |
 | trước khi ghi | giữ | giữ | giữ | kiểm fence, rồi kiểm đủ (dưới đây), rồi ghi `pending` hay `attempted` |
 | trước `transport` | giữ | không | không | `delivery.deliver` kiểm lại và giữ chỗ commit; kiểm đủ lần cuối |
-| ngay trước `transport` | giữ | giữ | giữ | đọc lại hai sổ: fence còn mới, sổ giao còn y nguyên lần `attempted` vừa ghi (phần gắn, mã lần gửi, fence); rồi nhả hai khoá |
+| ngay trước `transport` | giữ | giữ, rồi nhả | giữ, rồi nhả | đọc lại hai sổ: fence còn mới, sổ giao còn y nguyên lần `attempted` vừa ghi (phần gắn, mã lần gửi, fence). Sau cùng đọc lại sổ soát: tệp khoá của run vẫn là tệp đang giữ, phiếu vẫn mới nhất và có APPROVE |
 | trong `transport` | giữ | không | không | gọi một lần |
 | ghi kết quả | giữ | giữ | giữ | như AB-PAR-2E |
+
+Khoá sổ soát không có cột: nó chỉ được giữ trong từng lần đọc của phép kiểm, và luôn nhả trước git, băm và `transport`.
 
 **Kiểm đủ** là: sổ soát còn đọc được, phiếu đúng run, bước và lượt, còn mới nhất và có APPROVE; bản soát đúng băm manifest và nội dung;
 `delivery.prepare` nhận, tức nhánh của mọi repo trong run còn ở đúng commit và tree đã soát; không worktree nào của run có tệp đã sửa, đã `add` hay
@@ -1140,13 +1144,14 @@ mới mà chưa commit (`delivery.prepare` không xét điều cuối). Tệp b�
 ### Phiếu mới và lần gửi
 
 - **Phiếu mới thắng**: lần gửi cũ bị từ chối (`superseded`), `transport` không được gọi, lần giao vẫn `pending`.
-- **Lần gửi thắng**: `issue` đứng chờ tới khi kết quả đã ghi hay ghi hỏng. Tiến trình gửi chết thì kernel nhả khoá, `issue` đi tiếp, và sổ giao vẫn nhớ
+- **Lần gửi thắng**: `issue` của chính run đó đứng chờ tới khi kết quả đã ghi hay ghi hỏng. Tiến trình gửi chết thì kernel nhả khoá, `issue` đi tiếp, và sổ giao vẫn nhớ
   `attempted`: không gì gửi lại.
 
 | Hỏng ở đâu | Kết quả |
 | --- | --- |
 | kiểm hỏng trước khi ghi | ném, không sổ nào đổi, không gửi |
 | nội dung, worktree hay sổ soát đổi sau `attempted`, trước `transport` | không gửi; `ambiguous` |
+| tệp khoá của run mất hay bị thay sau `attempted`, trước `transport` | không gửi; `ambiguous`; gọi lại cũng bị từ chối |
 | mất fence sau `attempted`, trước `transport` | không gửi; ném `stale_grant`; vẫn `attempted` |
 | sổ giao mất hay hỏng sau `attempted`, trước `transport` | không gửi; ném `missing` hay `malformed`; gọi lại cũng bị từ chối |
 | sổ giao bị thay bằng bản cũ hay mang lần gửi khác, trước `transport` | không gửi; ném `wrong_state`, hay `ambiguous` khi chỉ fence khác. Bản cũ nói `pending` thì gọi lại vẫn không gửi được: dấu giữ chỗ của `delivery.py` còn đó |
@@ -1157,14 +1162,13 @@ Từ `attempted` trở đi chỉ còn `confirm_exit` rồi `reconcile` của AB-
 
 ### Giới hạn
 
-- **Chậm.** Sổ soát có một khoá cho mọi run. Một lần gửi chặn `issue`, `collect` và `approval` của mọi run cho tới khi `transport` trả về. Khi cần nhiều run
-  cùng lúc: mỗi run một sổ soát, hay một dấu "đang gửi" bền mà `issue` đọc, để không giữ khoá qua lời gọi mạng. Phép kiểm cũng chạy git và băm bản
-  soát trong khoá của sổ giữ chỗ và sổ giao.
-- **Hạn giờ không được ép.** `delivery.TIMEOUT` (120 giây) là con số đưa cho `transport`. `transport` không tự dừng thì khoá bị giữ mãi.
-- **Gọi lại.** Trong `transport`, cùng luồng mà gọi thứ cần khoá soát thì bị từ chối (`reentrant`); đọc không khoá (`load`) thì được. Dấu này theo luồng: `transport`
-  đứng chờ một luồng hay tiến trình khác đang cần khoá soát thì treo.
+- **Chậm.** Một lần gửi chặn `issue`, `collect` và `approval` của chính run đó cho tới khi `transport` trả về; run khác thì không (AB-PAR-2I). Phép kiểm
+  chạy git và băm bản soát trong khoá của sổ giữ chỗ và sổ giao, nên nó vẫn làm chậm việc **giao** của run khác.
+- **Hạn giờ không được ép.** `delivery.TIMEOUT` (120 giây) là con số đưa cho `transport`. `transport` không tự dừng thì khoá của run đó bị giữ mãi.
+- **Gọi lại.** Trong `transport`, cùng luồng mà gọi thứ cần khoá của run nào, kể cả run khác, thì bị từ chối (`reentrant`); đọc không khoá (`load`) thì được.
+  Dấu này theo luồng: `transport` đứng chờ một luồng hay tiến trình khác đang cần khoá của chính run này thì treo.
 - **Git đứng ngoài khoá.** Nhánh hay worktree vẫn đổi được giữa phép kiểm và lần ghi, hay giữa lần nhìn cuối và `transport`. Thứ được gửi vẫn là đúng
-  commit đã soát, theo SHA. `takeover` cũng không lấy khoá soát nên vẫn chen được vào sau lần kiểm fence cuối; khi đó kết quả không được ghi.
+  commit đã soát, theo SHA. `takeover` cũng không lấy khoá của run nên vẫn chen được vào sau lần kiểm fence cuối; khi đó kết quả không được ghi.
 - **Mất sổ giao sau lần đọc cuối.** Hai khoá kia được nhả trước `transport` (không giữ chúng qua lời gọi mạng), nên sổ mất từ lúc đó trở đi không chặn được
   lần gửi, chỉ làm hỏng bước ghi kết quả. Không gì gửi lại.
 - **Lần giao `pending` bị kẹt.** Phiếu của nó hết giá trị thì không gửi được, và commit đó không ghi lại được với phiếu mới (`binding_conflict`).
@@ -1175,4 +1179,65 @@ Từ `attempted` trở đi chỉ còn `confirm_exit` rồi `reconcile` của AB-
 1. Uid và thông tin đăng nhập riêng cho cổng; `transport` thật tự dừng đúng hạn, có nhóm tiến trình gắn với `send`.
 2. Profile và workflow CAO v2, kèm kế hoạch và lượt duyệt mới.
 3. Lối ra của người vận hành cho lần giao bị kẹt, và lượt nối tiếp.
-4. Thử chạy đồng thời thật, sau khi bỏ được khoá chung qua lời gọi mạng.
+4. Thử chạy đồng thời thật. Khoá chung qua lời gọi mạng đã bỏ ở AB-PAR-2I, mới chỉ bằng test ngoại tuyến.
+
+## Khoá lời duyệt theo run (AB-PAR-2I)
+
+**Chưa nối vào đâu**, và chạy song song vẫn tắt. Chỉ `review_evidence.py` và `gated_delivery.py` đổi. Định dạng ba sổ không đổi. Tham số và kiểu trả về của `create`, `load`, `issue`,
+`collect`, `approval`, `record` và `deliver` không đổi, nhưng **`review_evidence.holding` thì đổi, và không tương thích ngược**:
+
+| | AB-PAR-2H | AB-PAR-2I |
+| --- | --- | --- |
+| Gọi | `holding(root)` | `holding(root, entry, *, first=False)`; chỉ `issue` đặt `first` |
+| Giữ | khoá của cả sổ soát | khoá của đúng run trong `entry` |
+| Đưa ra (`yield`) | một hàm `approval(entry, step, attempt)` | một `Held`; lời duyệt đọc bằng `held.approval(entry, step, attempt)` |
+
+Ngoài module, chỉ `gated_delivery.py` gọi `holding`, và đã đổi theo. Hành vi cũng chặt hơn ở ba chỗ: `run_id` hay `workspace` không đúng dạng tên bị từ chối (`invalid`); run đã có phiếu mà
+thiếu tệp khoá bị từ chối (`guard_lost`, mã lỗi mới); `collect` gọi từ trong một khoá run bị từ chối trước khi gọi `result_of`, không phải sau.
+
+**Vì sao cần.** AB-PAR-2H giữ khoá của cả sổ soát suốt `transport`, và `issue` giữ nó suốt lúc xuất bản bản soát. Một run chậm chặn việc soát của mọi run.
+
+| Khoá | Tệp | Giữ trong lúc | Ai chờ |
+| --- | --- | --- | --- |
+| của run | `<root>/review-evidence/run-<run_id>.lock` | cả `issue` (kể cả xuất bản); phần ghi của `collect`; `approval`; cả `record` và `deliver` (kể cả `transport`) | chỉ các lời gọi của cùng run |
+| của sổ soát | `<root>/review-evidence/.lock` | một lần đọc, hay một lần đọc-kiểm-ghi-fsync | mọi run, trong thời gian ngắn |
+
+- **Thứ tự**: run → giữ chỗ → giao → sổ soát. Không gì được xin thêm khi đang giữ khoá sổ soát, và không git, băm bản soát hay callback nào chạy trong đó.
+- **Một luồng, một khoá run.** Đang giữ khoá của run nào thì mọi lời gọi cần khoá run, của run đó hay run khác, bị từ chối ngay (`reentrant`), nên không có chờ
+  chéo A → B và B → A. `collect` từ chối trước khi gọi `result_of`.
+- **Phiếu và lần gửi của một run** vẫn có thứ tự như AB-PAR-2H. `issue` kiểm luật hai lần, trước và sau khi xuất bản, vì run khác ghi vào sổ trong lúc đó.
+
+**Tệp khoá**
+
+- Tên chỉ lấy từ `run_id` của dòng sổ run đã kiểm, và phải đúng dạng tên; không lấy từ đường dẫn hay tham số nào. Sổ vốn coi `run_id` là duy nhất, nên cùng mã với
+  workspace khác gặp đúng khoá đó rồi bị từ chối, không được một khoá thứ hai.
+- Phải là tệp thường, trống, của người dùng này, quyền `0600`, một liên kết, không symlink. Khác thì `unsafe_path`, và tệp được để nguyên.
+- Không bao giờ bị xoá hay thay. Chỉ `issue` tạo nó (`O_EXCL`, trong khoá sổ), khi sổ chưa có phiếu nào của run. Đã có phiếu mà thiếu tệp thì `guard_lost`:
+  có thể một bên khác còn giữ tệp cũ, nên không ai tự tạo tệp mới.
+- Mỗi lần vào sổ, kể cả lần cuối trước `transport`, tên đó phải còn trỏ tới đúng tệp đang giữ. Tệp bị xoá hay thay trong lúc chờ, xuất bản hay gửi thì không ghi phiếu
+  và không gửi.
+- Giữ khoá không cho quyền gì. Quyền chỉ đến từ dòng APPROVE mới nhất, đọc lại mỗi lần.
+
+### Giới hạn
+
+- **Sổ soát vẫn là một tệp chung.** Mọi run vẫn chờ nhau ở đoạn ngắn: một fsync chậm, hay một tiến trình bị dừng (không phải chết) đúng lúc ghi, chặn mọi run. Sổ hỏng, mất
+  hay đầy cũng dừng mọi run. Thời gian đọc và kiểm lớn dần theo cỡ sổ. Muốn bỏ thì mỗi run một sổ, và đó là một lần chuyển đổi khuôn.
+- **Sổ giữ chỗ và sổ giao** cũng chung. Phép kiểm của A chạy git và băm trong hai khoá đó, nên làm chậm việc giao của B; việc soát của B thì không.
+- **Khoá tự nguyện, cùng uid.** Tiến trình cùng uid bỏ qua, xoá hay thay được tệp khoá. Tệp bị thay lúc không ai giữ thì không phân biệt được. Bị thay sau lần nhìn cuối, trong
+  `transport`, thì lần gửi đã đi.
+- **Tiến trình con.** `flock` theo fd: một tiến trình con sinh bằng `fork` mà không `exec` giữ khoá tới khi chính nó chết. `exec` thì đóng fd.
+- **Mỗi run để lại một tệp trống.** Dọn chúng cần lúc không cổng nào chạy.
+- **Sổ có sẵn từ AB-PAR-2F hay 2H** có phiếu mà không có tệp khoá, nên mọi bước của run đó trả `guard_lost`. Mã cũ và mã mới cũng không được chạy cùng lúc trên một sổ: mã cũ
+  không biết khoá của run. Chưa nơi nào có sổ như vậy vì chưa gì được nối; bước nối phải có lần chuyển đổi riêng.
+
+### Điều kiện trước khi nối, mỗi mục một việc riêng
+
+Test ở đây là tiến trình thật trên máy này, nhưng `transport` và câu trả lời của cổng đều giả. Chúng **không** chứng minh chạy đồng thời thật là an toàn.
+
+1. Một bộ giám sát thi hành thật: mỗi lần gửi một nhóm tiến trình gắn với `send`, hạn giờ được ép, bằng chứng đã hết cho `confirm_exit`. Không có nó thì một `transport` treo giữ
+   khoá của run mãi.
+2. Uid riêng cho cổng và thông tin đăng nhập riêng, không tới tay người làm. Không có nó thì mọi khoá và sổ chỉ chống nhầm.
+3. Chuyển đổi sổ và tệp khoá khi không cổng nào chạy, và cấm mã cũ chạy cùng mã mới.
+4. Profile và workflow CAO v2 mang mã lượt của cổng, kèm kế hoạch và lượt duyệt mới.
+5. Lối ra của người vận hành cho `pending` bị kẹt, `guard_lost` và `needs_operator`.
+6. Thử chạy đồng thời thật: nhiều run, nhiều tiến trình cổng, sập giữa chừng, sổ lớn. Sau đó mới bỏ giới hạn một run một lúc.
