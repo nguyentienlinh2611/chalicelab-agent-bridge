@@ -328,8 +328,34 @@ def test_bridge_status_becomes_a_run_record_without_free_input_text():
 def test_needs_you_comes_only_from_the_question_fields():
     q = {"needs_input": {"question": "Dùng cách nào? https://x.example", "asked_at_step": "implement-1", "note": "n"}}
     assert adapter.run_record({**STATUS, **q}, BOOK)["needs_you"] == {
-        "reason": "question", "step": "implement-1", "text": "Dùng cách nào? [link]"}
+        "reason": "question", "step": "implement-1"}                     # chỉ lý do và bước, không chép câu hỏi
     assert adapter.run_record({**STATUS, "host_note": "x"}, BOOK)["needs_you"]["reason"] == "not_closed"
+
+
+# Giống bí mật nhưng không khớp mẫu che nào: chỉ danh sách cho phép mới chặn được
+PROSE = ("correct horse battery staple", "Zebra-7741-kumquat", "psql -W hunter2 khach_hang_Minh")
+
+
+def test_source_prose_never_reaches_the_dashboard(tmp_path):
+    a, b, c = PROSE
+    odd = {"step": b, "state": "failed", "attempts": 1, "error": a}          # mã bước cũng là chữ của nguồn
+    status = {**STATUS, "host_note": a, "note": c, "steps": [{**s, "error": c} for s in STATUS["steps"]] + [odd],
+              "needs_input": {"question": a, "asked_at_step": b, "note": c}, "policy_conflict": {"text": b}}
+    book = {**BOOK, "inputs": {"executor_model": b, "executor_effort": b, "reviewer_model": b, "reviewer_effort": b,
+                               "objective": a, "check_cmd": c}}
+    hub = server.Hub(store.Log(tmp_path / "e.jsonl"), mode="adapter", workspaces=["w"])
+    run = adapter.run_record(status, book, {"status": "escalated:needs_input", "reason": a, "summary": c})
+    hub.ingest(run, TS)
+    evidence = {"commands": [{"tool": b, "ts": TS, "summary": c, "args": a}],
+                "check": {"repo": {"exit_code": 1, "output": a, "cmd": c}}}
+    for e in adapter.evidence_events("wf-1", evidence, TS):
+        hub.publish(e)
+    only_conflict = adapter.run_record({**STATUS, "policy_conflict": {"text": a}}, book)
+    out = json.dumps([run, only_conflict, hub.snapshot(), hub.log.all()], ensure_ascii=False)
+    assert [p for p in PROSE if p in out] == []
+    assert run["needs_you"] == {"reason": "question"} and only_conflict["needs_you"] == {"reason": "policy_conflict"}
+    assert hub.rejected == 0 and {e["type"] for e in hub.log.all()} >= {"status", "error", "needs_you", "tool", "result"}
+    hub.log.close()
 
 
 def test_successive_snapshots_become_status_result_and_error_events(tmp_path):
@@ -339,12 +365,12 @@ def test_successive_snapshots_become_status_result_and_error_events(tmp_path):
     n = len(hub.log.since(0))
     hub.ingest(first, TS)
     assert len(hub.log.since(0)) == n                                     # không đổi thì không có sự kiện
-    hub.ingest(adapter.run_record(STATUS, BOOK), TS, errors=adapter.step_errors(STATUS))
+    hub.ingest(adapter.run_record(STATUS, BOOK), TS)
     kinds = [(e["type"], e["data"].get("step"), e["data"].get("state") or e["data"].get("verdict"))
              for e in hub.log.since(n)]
     assert ("status", "review-1", "running") in kinds and ("result", "review-proposal", "REQUEST_CHANGES") in kinds
     error, = [e for e in hub.log.since(n) if e["type"] == "error"]
-    assert "ghp_" not in error["data"]["text"] and "/home/" not in error["data"]["text"]
+    assert error["data"] == {"step": "implement-1", "code": "step_failed"}
     assert hub.rejected == 0
     hub.log.close()
 
@@ -354,9 +380,9 @@ def test_evidence_gives_tool_names_and_check_exit_codes_only():
                              {"tool": "not a name!", "ts": TS, "summary": "x"}],
                 "check": {"repo": {"exit_code": 123, "seconds": 114.9, "output": "SECRET OUTPUT", "timed_out": False}}}
     events = adapter.evidence_events("wf-1", evidence, TS)
-    assert [e["type"] for e in events] == ["tool", "result"]
+    assert [e["type"] for e in events] == ["tool", "tool", "result"] and events[1]["data"]["name"] == "other"
     assert events[0]["data"] == {"name": "Bash", "phase": "finished", "ok": False}
-    assert events[1]["data"] == {"kind": "check", "exit_code": 123, "seconds": 114.9}
+    assert events[2]["data"] == {"kind": "check", "exit_code": 123, "seconds": 114.9}
     assert all(schema.event(e) for e in events) and "cat .env" not in json.dumps(events)
 
 

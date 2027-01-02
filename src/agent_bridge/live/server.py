@@ -68,7 +68,7 @@ class Hub:
             self.observed_at = now_iso()
             return out
 
-    def ingest(self, record: dict, ts: str, errors: dict[str, str] | None = None) -> None:
+    def ingest(self, record: dict, ts: str) -> None:
         """Bản ghi run mới đọc từ nguồn: phát phần khác so với lần trước rồi lấy bản mới làm chuẩn."""
         with self._lock:
             try:
@@ -78,7 +78,7 @@ class Hub:
             except schema.Invalid:
                 self.rejected += 1
                 return
-            for e in adapter.changes(old, new, ts, errors):
+            for e in adapter.changes(old, new, ts):
                 self.publish(e)
             self.runs[new["run_id"]] = new
             self.observed_at = now_iso()

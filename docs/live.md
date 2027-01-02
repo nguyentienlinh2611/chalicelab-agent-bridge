@@ -8,6 +8,7 @@ thật, chưa phát hành ra ngoài máy, chưa triển khai.
 ```sh
 PYTHONPATH=src python3 -m agent_bridge.live --demo --state /tmp/ab-live-demo   # http://127.0.0.1:8765/
 pytest -q tests/test_live.py
+node tests/live_browser_check.mjs   # Chrome không đầu, loopback, khoảng 30 giây; node >= 22, không cần gói nào
 ```
 
 `--port` (mặc định 8765), `--tick` (giây giữa hai sự kiện giả, 0 là đứng yên), `--state` (bỏ trống thì dùng thư mục tạm
@@ -25,7 +26,7 @@ thoát với mã 2.
 | `demo.py` | dữ liệu giả |
 | `static/` | giao diện |
 
-Không module nào có sẵn import `agent_bridge.live`. `live` chỉ dùng `redact.redact` và `runs.plain`.
+Không module nào có sẵn import `agent_bridge.live`. `live` chỉ dùng `redact.redact`, `runs.plain` và `options.EFFORTS`.
 
 ## API (chỉ GET)
 
@@ -45,6 +46,9 @@ tiếp được: `epoch` (sổ được tạo mới), `expired` (cũ hơn phần
 đã thấy; thấy seq nhảy cóc thì tự tải lại (`gap`). Không nhận heartbeat quá ba nhịp thì báo im lặng và nối lại. Nguồn
 không cập nhật quá 60 giây thì giao diện ghi "nguồn im lặng".
 
+**Thứ tự.** Trang lấy snapshot (con trỏ) xong mới đọc lịch sử của run, nên một sự kiện hoặc đã nằm trong lịch sử, hoặc được
+luồng phát sau con trỏ, có khi cả hai (bỏ trùng theo `id`). Câu trả lời lịch sử hỏi trước một lần tải lại thì bỏ.
+
 **Bền.** Mỗi sự kiện được ghi và `fsync` trước khi phát. Một người ghi (`flock`). Dòng cuối dở thì cắt bỏ; hỏng ở chỗ
 khác thì không mở sổ. Giữ ít nhất 2.000 sự kiện, dọn khi quá 3.000.
 
@@ -57,6 +61,12 @@ khác thì không mở sổ. Giữ ít nhất 2.000 sự kiện, dọn khi quá 
 - Chữ tự do (tên run, lời nhắn, câu hỏi, lỗi) đi qua `redact`, thay liên kết bằng `[link]`, đường dẫn tuyệt đối bằng
   `[path]`, hiện ký tự điều khiển, cắt độ dài. Giao diện chỉ dùng `textContent`.
 
+**Nguồn thật: mặc định không có chữ tự do.** `adapter` không chép câu hỏi, nội dung xung đột, lỗi, tóm tắt, đầu ra hay
+tham số lệnh; chỉ mã, lý do, bước, trạng thái, phán quyết, model, mức và tên công cụ trong danh sách cho phép. "Cần bạn"
+chỉ nói có việc, loại gì, ở bước nào; nội dung thì xem qua Agent Bridge. Các trường chữ (`title`, `text`, `label`) chỉ có
+dữ liệu giả của DEMO dùng. Khuôn và `Hub.publish` vẫn nhận chúng, nên nguồn mới không đi qua `adapter` phải tự giữ quy
+tắc này, hoặc `Hub` phải từ chối chữ ngoài chế độ DEMO.
+
 **Giới hạn phải nhớ.** Che bằng mẫu không bắt được mọi bí mật trong văn xuôi (mật khẩu viết thường, tên khách hàng, đoạn
 mã trích trong câu). Loopback không phân biệt người dùng hay tiến trình trên máy, nên chỉ đủ cho dữ liệu giả. Số yêu cầu
 thường (không phải SSE) chạy cùng lúc không có trần.
@@ -66,8 +76,8 @@ thường (không phải SSE) chạy cùng lúc không có trần.
 | Trường | Nguồn đã có | Thiếu |
 | --- | --- | --- |
 | workspace, giờ gửi, model và mức đã chọn | sổ run (`workspace`, `submitted_at`, `inputs`) | bỏ trống nghĩa là mặc định của CLI: không biết model thật |
-| trạng thái run, bước, lần thử, phán quyết, lỗi | `get_workflow_status` | bước không có giờ bắt đầu hay kết thúc; phải hỏi lặp |
-| câu hỏi "Cần bạn" | `needs_input`, `policy_conflict`, `host_note` | "chờ duyệt kế hoạch" chưa có công cụ đọc liệt kê |
+| trạng thái run, bước, lần thử, phán quyết, mã lỗi | `get_workflow_status` | bước không có giờ bắt đầu hay kết thúc; phải hỏi lặp |
+| lý do và bước của "Cần bạn" | `needs_input`, `policy_conflict`, `host_note` (không lấy nội dung) | "chờ duyệt kế hoạch" chưa có công cụ đọc liệt kê |
 | kết cục | tệp kết quả (`status`) | chỉ có khi run xong |
 | tên công cụ đã dùng, mã thoát lệnh kiểm | `get_execution_evidence` | chỉ sau khi run đóng; sổ lệnh do người làm tự ghi |
 | lời nhắn, công cụ và tiến độ **trực tiếp** | không có | `get_agent_conversation` là văn bản tự do và bản ghi terminal, cố ý không lấy |
@@ -92,3 +102,12 @@ Chưa có xác thực chủ sở hữu nào được kiểm chứng, nên không
    `review_loop` ghi tiến độ), không đọc terminal. Đây là quyết định thiết kế riêng.
 4. **Làm cứng.** Trần kết nối và nhịp theo người dùng, TLS ở proxy, nhật ký truy cập không chứa nội dung, hạn giữ lịch sử.
 5. Sau 1 đến 4, và khi Linh duyệt: tên miền, tunnel hay reverse proxy, unit triển khai.
+
+**Còn nợ trước khi nối dữ liệu thật** (đã biết, chưa sửa):
+
+- Nhận trạng thái chưa nguyên tử: `Hub.ingest` cập nhật danh mục trước khi sự kiện được ghi, và sau khi khởi động lại nó
+  phát lại trạng thái cũ. Cần ghi sự kiện và điểm đã đọc trong cùng một lần.
+- Ghi hay `fsync` hỏng giữa chừng có thể để lại dòng khiến sổ không mở được: cần đường phục hồi.
+- Lúc mở, sổ được làm sạch lại và phải khớp từng chữ: đổi mẫu che làm sổ cũ bị coi là hỏng. Cần ghi phiên bản bộ làm sạch.
+- Dữ liệu nguồn sai dạng lồng nhau gây lỗi không bắt thay vì bị từ chối.
+- Chưa có xác thực chủ sở hữu được kiểm chứng và trần theo người dùng.

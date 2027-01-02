@@ -55,9 +55,10 @@ const T = {
 };
 
 const PAGE = 50, MAX_ROWS = 300, SOURCE_QUIET_MS = 60000;
-const S = { snap: null, selected: '', run: null, events: new Map(), older: false, filter: 'all', limit: PAGE,
+const S = { snap: null, selected: '', run: null, events: new Map(), older: false, filter: 'all', limit: PAGE, view: 0,
             es: null, cursor: '', heard: 0, beat: 5, conn: 'connecting', observed: '', notice: '', fresh: new Set() };
-let lang = localStorage.getItem('lang') || (navigator.language.startsWith('en') ? 'en' : 'vi');
+let lang = localStorage.getItem('lang');
+if (!Object.hasOwn(T, lang)) lang = navigator.language.startsWith('en') ? 'en' : 'vi';
 
 const $ = (id) => document.getElementById(id);
 const t = (key, n) => String(T[lang][key]).replace('{n}', n).replace('{t}', n);
@@ -102,19 +103,21 @@ async function load() {
   renderList(); renderConn();
 }
 
+// Chỉ đọc lịch sử khi đã có con trỏ: sự kiện tới con trỏ chắc chắn nằm trong lịch sử, sau con trỏ thì luồng phát.
+// `view` đổi mỗi lần dòng thời gian bị xoá (đổi run, tải lại): câu trả lời hỏi trước đó thì bỏ.
 async function loadRun() {
-  const id = S.selected;
-  if (!id) return;
+  const id = S.selected, view = S.view;
+  if (!id || !S.cursor) return;
   const base = '/api/v1/runs/' + encodeURIComponent(id);
   let run, page;
   try {
     [run, page] = await Promise.all([get(base), get(base + '/events?limit=' + PAGE)]);
   } catch (e) {
     if (e.message !== '404') throw e;             // liên kết cũ: bỏ chọn, đừng thử lại mãi
-    if (id === S.selected) location.hash = '';
+    if (view === S.view) location.hash = '';
     return;
   }
-  if (id !== S.selected) return;
+  if (view !== S.view) return;
   if (!S.run) S.older = page.older;
   S.run = run;
   for (const e of page.events) S.events.set(e.id, e);
@@ -123,7 +126,8 @@ async function loadRun() {
 
 async function start() {
   try {
-    await Promise.all([load(), loadRun()]);
+    do await load(); while (!S.cursor);          // bị một lần tải theo bộ lọc vượt mặt thì chưa có con trỏ
+    await loadRun();
     if (S.notice === t('failed_load')) { S.notice = ''; renderNotice(); }
     connect();
   } catch (e) {
@@ -160,7 +164,7 @@ function receive(m) {
 
 function resync(reason) {
   if (S.es) S.es.close();
-  S.es = null; S.cursor = ''; S.events.clear(); S.run = null;
+  S.es = null; S.cursor = ''; S.view++; S.events.clear(); S.run = null;
   S.notice = word('resync', reason); renderNotice();
   const shown = S.notice;
   setTimeout(() => { if (S.notice === shown) { S.notice = ''; renderNotice(); } }, 15000);
@@ -297,9 +301,9 @@ function renderEvents() {
 }
 
 async function older() {
-  const id = S.selected, oldest = Math.min(...[...S.events.values()].map((e) => e.run_seq));
+  const id = S.selected, view = S.view, oldest = Math.min(...[...S.events.values()].map((e) => e.run_seq));
   const page = await get(`/api/v1/runs/${encodeURIComponent(id)}/events?limit=${PAGE}&before=${oldest}`);
-  if (id !== S.selected) return;
+  if (view !== S.view) return;
   S.older = page.older;
   for (const e of page.events) S.events.set(e.id, e);
   renderDetail();
@@ -309,9 +313,14 @@ function select(id) {
   location.hash = id ? 'run=' + encodeURIComponent(id) : '';
 }
 
+function hashRun() {
+  try { return decodeURIComponent((location.hash.match(/^#run=(.+)$/) || [])[1] || ''); }
+  catch { return ''; }                            // liên kết hỏng (dấu %): coi như chưa chọn gì
+}
+
 function route() {
-  const id = decodeURIComponent((location.hash.match(/^#run=(.+)$/) || [])[1] || ''), from = S.selected;
-  S.selected = id; S.run = null; S.events.clear(); S.older = false;
+  const id = hashRun(), from = S.selected;
+  S.selected = id; S.view++; S.run = null; S.events.clear(); S.older = false;
   renderDetail(); renderList();
   if (!id) { const row = from && $('runs').querySelector(`[data-run="${CSS.escape(from)}"]`); if (row) row.focus(); return; }
   loadRun().then(() => {
@@ -341,6 +350,6 @@ setInterval(() => {
   if (S.es && Date.now() - S.heard > S.beat * 3000) { S.es.close(); S.es = null; setConn('stale'); connect(); }
   renderConn();
 }, 1000);
-S.selected = decodeURIComponent((location.hash.match(/^#run=(.+)$/) || [])[1] || '');
+S.selected = hashRun();
 relabel();
 start();
