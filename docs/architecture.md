@@ -1183,7 +1183,17 @@ Từ `attempted` trở đi chỉ còn `confirm_exit` rồi `reconcile` của AB-
 
 ## Khoá lời duyệt theo run (AB-PAR-2I)
 
-**Chưa nối vào đâu**, và chạy song song vẫn tắt. Chỉ `review_evidence.py` và `gated_delivery.py` đổi. Định dạng ba sổ, hàm công khai và tham số của chúng không đổi.
+**Chưa nối vào đâu**, và chạy song song vẫn tắt. Chỉ `review_evidence.py` và `gated_delivery.py` đổi. Định dạng ba sổ không đổi. Tham số và kiểu trả về của `create`, `load`, `issue`,
+`collect`, `approval`, `record` và `deliver` không đổi, nhưng **`review_evidence.holding` thì đổi, và không tương thích ngược**:
+
+| | AB-PAR-2H | AB-PAR-2I |
+| --- | --- | --- |
+| Gọi | `holding(root)` | `holding(root, entry, *, first=False)`; chỉ `issue` đặt `first` |
+| Giữ | khoá của cả sổ soát | khoá của đúng run trong `entry` |
+| Đưa ra (`yield`) | một hàm `approval(entry, step, attempt)` | một `Held`; lời duyệt đọc bằng `held.approval(entry, step, attempt)` |
+
+Ngoài module, chỉ `gated_delivery.py` gọi `holding`, và đã đổi theo. Hành vi cũng chặt hơn ở ba chỗ: `run_id` hay `workspace` không đúng dạng tên bị từ chối (`invalid`); run đã có phiếu mà
+thiếu tệp khoá bị từ chối (`guard_lost`, mã lỗi mới); `collect` gọi từ trong một khoá run bị từ chối trước khi gọi `result_of`, không phải sau.
 
 **Vì sao cần.** AB-PAR-2H giữ khoá của cả sổ soát suốt `transport`, và `issue` giữ nó suốt lúc xuất bản bản soát. Một run chậm chặn việc soát của mọi run.
 
