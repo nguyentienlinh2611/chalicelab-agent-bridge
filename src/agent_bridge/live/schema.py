@@ -67,6 +67,13 @@ def number(v):
     return v
 
 
+def within(low, high, kinds=(int,)):
+    def check(v):
+        _check(type(v) in kinds and low <= v <= high)       # bool không phải số; NaN trượt mọi phép so
+        return v
+    return check
+
+
 def flag(v):
     _check(type(v) is bool)
     return v
@@ -125,6 +132,40 @@ def event(raw: object) -> dict:
         _check(data["state"] in (RUN_STATES if data["scope"] == "run" else STEP_STATES))
         _check(data["scope"] == "run" or "step" in data)
     return {**out, "data": data}
+
+
+# ---- sổ việc của cổng (AB-LIVE-2A): danh sách riêng, hẹp hơn khuôn chung, không có chỗ nào cho chữ tự do
+
+PROSE = frozenset(("text", "label", "title"))               # trường chữ: chỉ chế độ DEMO được mang
+GATE_JOBS = ("claude", "snapshot", "check", "finish", "ask", "advise", "recover")       # = hostexec.JOBS (có test)
+SOURCE_MAX = 64 << 20                                       # byte của tệp nguồn
+gate_run = _match(re.compile(r"wf-[0-9]{8}-[0-9]{6}-[0-9a-f]{4}"))                      # = gateway._new_run_id
+gate_step = _match(re.compile(r"propose|review-proposal|(?:implement|review|advice)-[1-9][0-9]?"))
+gate_exit = within(-255, 255)
+_RUN_STATUS = {"scope": one_of(("run",)), "state": one_of(("running", "unknown"))}
+_STEP_STATUS = {"scope": one_of(("step",)), "state": one_of(("unknown",)), "step": gate_step,
+                "elapsed_ms": within(0, 604_800_000)}
+_GATE = {"status": _RUN_STATUS,
+         "result": {"step?": gate_step, "kind": one_of(("check",)), "exit_code": gate_exit},
+         "tool": {"step?": gate_step, "name": one_of(tuple(f"gate.{j}" for j in GATE_JOBS)),
+                  "phase": one_of(("finished",)), "ok?": flag}}
+
+
+def gate_event(raw: object) -> dict:
+    """Như `event`, cho sổ của cổng: áp lúc ghi và lúc đọc lại, nên lịch sử và SSE không thể mang thứ gì khác."""
+    out = record({"run_id": gate_run, "type": one_of(tuple(_GATE)), "ts": when, "data": lambda d: d}, raw)
+    step = out["type"] == "status" and isinstance(out["data"], dict) and out["data"].get("scope") == "step"
+    return {**out, "data": record(_STEP_STATUS if step else _GATE[out["type"]], out["data"])}
+
+
+_U64 = within(0, 2**64 - 1)
+_POSITION = {"dev": _U64, "ino": _U64, "off": within(0, SOURCE_MAX), "skip": flag,
+             "sha": _match(re.compile(r"[0-9a-f]{64}")), "rejected": count, "ignored": count}
+
+
+def position(v: object) -> dict:
+    """Chỗ đã đọc trong tệp nguồn (riêng của sổ, không bao giờ phát ra). `sha` là băm của mọi byte `[0, off)`."""
+    return record(_POSITION, v)
 
 
 def _needs(v):

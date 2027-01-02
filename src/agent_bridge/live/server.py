@@ -39,6 +39,10 @@ def now_iso() -> str:
 
 class Hub:
     def __init__(self, log: store.Log, *, mode: str, workspaces: list[str]):
+        if (mode == "gate") != log.gate:
+            raise ValueError("gate mode and a gate event log go together")
+        if mode != "demo" and any(schema.PROSE & e["data"].keys() for e in log.all()):
+            raise ValueError("this event log holds free text, which only demo mode may show")
         self.log, self.mode, self.workspaces = log, mode, [schema.ident(w) for w in workspaces]
         self.runs: dict[str, dict] = {}
         self.rejected = 0
@@ -49,21 +53,26 @@ class Hub:
         run = schema.run(raw)
         if run["workspace"] not in self.workspaces:
             raise schema.Invalid("unknown workspace")
+        if self.mode != "demo" and schema.PROSE & (run.keys() | run.get("needs_you", {}).keys()):
+            raise schema.Invalid("free text outside demo mode")
         with self._lock:
             self.runs[run["run_id"]] = run
         return run
 
-    def publish(self, raw: dict) -> dict | None:
-        """Một sự kiện từ nguồn. Ngoài khuôn hay cho run không có trong danh mục: bỏ, đếm, không lưu."""
+    def publish(self, raw: dict, **private) -> dict | None:
+        """Một sự kiện từ nguồn. Ngoài khuôn hay cho run không có trong danh mục: bỏ, đếm, không lưu. Chữ tự do chỉ qua được
+        ở chế độ DEMO. `private`: `src` và `ws` của sổ cổng (`store.Log.append`)."""
         with self._lock:
             try:
-                e = schema.event(raw)
+                e = (schema.gate_event if self.log.gate else schema.event)(raw)
                 if e["run_id"] not in self.runs:
                     raise schema.Invalid("unknown run")
+                if self.mode != "demo" and schema.PROSE & e["data"].keys():
+                    raise schema.Invalid("free text outside demo mode")
             except schema.Invalid:
                 self.rejected += 1
                 return None
-            out = self.log.append(e)
+            out = self.log.append(e, **private)
             self._apply(out)
             self.observed_at = now_iso()
             return out
