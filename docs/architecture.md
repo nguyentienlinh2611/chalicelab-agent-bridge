@@ -768,9 +768,12 @@ nhất đang chạy: `hostexec.snapshot` thay mục cùng tên và dời mọi m
 danh theo mẫu chặt; không nhận đường dẫn, không glob. Danh tính trong `manifest.json` gồm cả nhánh và, mỗi repo, nguồn, base,
 commit và tree mong đợi.
 
-**Quyền phía trên kho.** `publish` và `load` đi từ `STATE` xuống không theo symlink, và từ chối khi `STATE` hay
-`PRIVATE` mở cho nhóm hay người khác (bất kỳ bit nào) hay không thuộc người dùng này. `run/` ở giữa chỉ kiểm chủ:
-`STATE` riêng tư (`deploy/setup.sh` chmod 700) đã chặn người khác vào. Thư mục phía trên `STATE` được tin.
+**Quyền phía trên kho.** `publish` và `load` mở `STATE` đã có, kiểm chủ và quyền trước, rồi đi xuống từng cấp bằng fd của
+cấp cha, không theo symlink; mỗi cấp được kiểm trước khi đi tiếp hay ghi vào trong. Từ chối khi `STATE` thiếu, khi `STATE`,
+`PRIVATE` hay một cấp của kho mở cho nhóm hay người khác (bất kỳ bit nào), khi `run/` ở giữa cho người khác ghi, hay khi
+một cấp không thuộc người dùng này. `run/` được phép mở cho nhóm vì `deploy/setup.sh` tạo nó theo umask và `STATE` riêng tư
+đã chặn người khác vào. `publish` tạo cấp còn thiếu (0700), trừ `STATE`; `load` không tạo gì. Thư mục phía trên `STATE`
+được tin.
 
 **Xuất bản và đọc.** `publish(entry, step, attempt, expected)` chỉ dựng khi đầu nhánh run đúng commit và tree đó; nội dung
 giống `review/`, trong `content/`. Dựng ở thư mục tạm cạnh đích, fsync, rồi đổi tên. Khoá đã có: cùng danh tính trả bản đã có,

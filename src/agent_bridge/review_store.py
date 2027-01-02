@@ -13,6 +13,8 @@ Chỗ lưu: `hostexec.PRIVATE/review-v1/<workspace>/<run>/<bước>/<lượt>/` 
 - Không xoá gì: bản dựng dở (lỗi, chết giữa chừng, thua cuộc đua) ở lại. Kho chỉ lớn lên; chưa có chính sách giữ.
 - Manifest chỉ mô tả nội dung. Nó không mang VERDICT, chấp thuận hay quyền nào.
 
+STATE phải có sẵn và riêng tư; kho không tạo nó.
+
 Giới hạn: các thư mục phía trên STATE được tin, không kiểm. Tiến trình cùng uid ở ngoài hộp sửa được cả nội dung lẫn
 manifest; phát hiện việc đó cần sổ danh tính bền ngoài kho này.
 """
@@ -84,35 +86,39 @@ def _identity(entry: dict, step: object, attempt: object, expected: object) -> d
             "branch": host["branch"], "repos": repos}
 
 
-def _only_mine(fd: int) -> int:
-    """Trả lại `fd` của một thư mục mà nhóm và người khác không có quyền gì; khác thì đóng và từ chối."""
-    if os.fstat(fd).st_mode & 0o077:
+def _only_mine(fd: int, denied: int = 0o077) -> int:
+    """Trả lại `fd` của một thư mục không mở quyền nào trong `denied` (mặc định: nhóm và người khác không có gì); khác
+    thì đóng và từ chối."""
+    if os.fstat(fd).st_mode & denied:
         os.close(fd)
         raise PermissionError("not private")
     return fd
 
 
-def _private_dir(name: str, parent: int, create: bool) -> int:
-    """fd của thư mục riêng `name` dưới `parent`: của người dùng này, không phải symlink, không ai khác vào được."""
+def _child_dir(name: str, parent: int, create: bool, denied: int = 0o077) -> int:
+    """fd của thư mục `name` dưới `parent`: của người dùng này, không phải symlink, qua được `_only_mine`."""
     if create:
         try:
             os.mkdir(name, 0o700, dir_fd=parent)
         except FileExistsError:
             pass
         os.fsync(parent)
-    return _only_mine(hostexec._open_owned(name, parent))
+    return _only_mine(hostexec._open_owned(name, parent), denied)
 
 
 def _step_fd(identity: dict, *, create: bool) -> int:
-    if create:
-        hostexec.PRIVATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    """fd thư mục của bước, đi từ `STATE` đã có xuống từng cấp bằng fd của cấp cha, không theo symlink. Mỗi cấp được
+    kiểm chủ và quyền trước khi đi xuống hay ghi vào trong; chỉ `create` mới tạo cấp còn thiếu, `STATE` thì không bao
+    giờ được tạo ở đây."""
+    above = hostexec.PRIVATE.relative_to(hostexec.STATE).parts[:-1]         # `run/`
+    below = (hostexec.PRIVATE.name, ROOT, identity["workspace"], identity["run_id"], identity["step"])
     # Đường dẫn trả ra còn dùng sau khi đóng fd, nên phía trên kho cũng không ai khác được đổi tên gì: STATE riêng tư
-    # (deploy/setup.sh chmod 700) chặn người khác vào mọi thứ dưới nó, kể cả `run/` tạo theo umask.
-    os.close(_only_mine(hostexec._open_owned(hostexec.STATE)))
-    fd = _only_mine(hostexec._walk(hostexec.STATE, hostexec.PRIVATE.relative_to(hostexec.STATE).parts))
-    for name in (ROOT, identity["workspace"], identity["run_id"], identity["step"]):
+    # (deploy/setup.sh chmod 700) chặn người khác vào mọi thứ dưới nó. `run/` tạo theo umask nên nhóm được phép có
+    # quyền, người khác thì không được ghi.
+    fd = _only_mine(hostexec._open_owned(hostexec.STATE))
+    for name, denied in [(n, stat.S_IWOTH) for n in above] + [(n, 0o077) for n in below]:
         try:
-            nfd = _private_dir(name, fd, create)
+            nfd = _child_dir(name, fd, create, denied)
         finally:
             os.close(fd)
         fd = nfd
@@ -136,9 +142,9 @@ def _build(host: dict, identity: dict, step_fd: int) -> None:
             raise Refused(f"the run branch is not at the expected commit and tree in {name}")
     stage = f".stage-{secrets.token_hex(8)}"        # lượt bắt đầu bằng chữ hay số, nên không trùng được
     os.mkdir(stage, 0o700, dir_fd=step_fd)
-    wfd = _private_dir(stage, step_fd, False)
+    wfd = _child_dir(stage, step_fd, False)
     try:
-        cfd = _private_dir("content", wfd, True)
+        cfd = _child_dir("content", wfd, True)
         try:
             report = hostexec._export_review(plan, cfd)
             digest = _digest(cfd, sync=True)
@@ -164,7 +170,7 @@ def _build(host: dict, identity: dict, step_fd: int) -> None:
 
 
 def _open_artifact(step_fd: int, identity: dict) -> dict:
-    fd = _private_dir(identity["attempt"], step_fd, False)
+    fd = _child_dir(identity["attempt"], step_fd, False)
     try:
         if sorted(os.listdir(fd)) != ["content", "manifest.json"]:
             raise Refused("the review artifact does not match its manifest")
@@ -178,7 +184,7 @@ def _open_artifact(step_fd: int, identity: dict) -> dict:
         if (not isinstance(doc, dict) or doc.keys() != identity.keys() | {"report", "content_digest"}
                 or any(doc[k] != v for k, v in identity.items())):
             raise Refused("the review artifact belongs to another identity")
-        cfd = _private_dir("content", fd, False)
+        cfd = _child_dir("content", fd, False)
         try:
             if _digest(cfd) != doc["content_digest"]:
                 raise Refused("the review artifact does not match its manifest")

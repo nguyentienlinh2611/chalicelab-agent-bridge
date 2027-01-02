@@ -301,6 +301,94 @@ def test_a_read_of_an_empty_store_creates_nothing(gate, one):
     assert not store().exists()
 
 
+def shape(top: Path) -> dict:
+    """Cả `top` lẫn mọi mục dưới nó: inode, quyền, mtime, nội dung hay đích symlink. Bằng nhau = không gì bị ghi."""
+    out = {}
+    for p in (top, *top.rglob("*")):
+        st = p.lstat()
+        body = os.readlink(p) if p.is_symlink() else p.read_bytes() if p.is_file() else None
+        out[str(p.relative_to(top))] = (st.st_ino, st.st_mode, st.st_mtime_ns, body)
+    return out
+
+
+def fresh_state(gate) -> Path:
+    """STATE riêng tư chưa có `run/`: chưa lượt nào tạo gì phía trên kho."""
+    shutil.rmtree(gate.state / "run", ignore_errors=True)
+    return gate.state
+
+
+def victim_dir(gate) -> Path:
+    victim = gate.tmp / "victim"            # không có `hostexec` bên trong
+    victim.mkdir(mode=0o700)
+    (victim / "keep").write_text("keep")
+    return victim
+
+
+def moved_away(path: Path, gate) -> Path:
+    return path.rename(gate.tmp / "moved")
+
+
+UNSAFE = {
+    "run_symlink": lambda st, gate: (st / "run").symlink_to(victim_dir(gate)),
+    "run_dangling": lambda st, gate: (st / "run").symlink_to(gate.tmp / "nowhere"),
+    "run_file": lambda st, gate: (st / "run").write_text("x"),
+    "run_world_writable": lambda st, gate: ((st / "run").mkdir(), (st / "run").chmod(0o777)),
+    "run_other_writable": lambda st, gate: ((st / "run").mkdir(), (st / "run").chmod(0o702)),
+    "private_symlink": lambda st, gate: ((st / "run").mkdir(), (st / "run" / "hostexec").symlink_to(victim_dir(gate))),
+    "private_open": lambda st, gate: ((st / "run" / "hostexec").mkdir(parents=True),
+                                      (st / "run" / "hostexec").chmod(0o770)),
+    "store_open": lambda st, gate: (store().mkdir(mode=0o700, parents=True), store().chmod(0o770)),
+    "state_symlink": lambda st, gate: st.symlink_to(moved_away(st, gate)),
+    "state_group": lambda st, gate: st.chmod(0o750),
+    "state_others": lambda st, gate: st.chmod(0o701),
+    "state_missing": lambda st, gate: moved_away(st, gate),
+    "state_file": lambda st, gate: (moved_away(st, gate), st.write_text("x")),
+}
+
+
+@pytest.mark.parametrize("case", UNSAFE)
+def test_an_unsafe_path_above_a_new_store_is_refused_before_anything_is_written(gate, one, case):
+    want = expect(gate.wt)
+    UNSAFE[case](fresh_state(gate), gate)
+    before = shape(gate.tmp)
+    for fn in (review_store.load, review_store.publish):
+        with pytest.raises(Refused):
+            fn(one, "review-1", "a1", want)
+        assert shape(gate.tmp) == before
+
+
+def test_another_owner_of_state_is_refused_before_anything_is_written(gate, one, monkeypatch):
+    want, uid = expect(gate.wt), os.getuid()
+    fresh_state(gate)
+    before = shape(gate.tmp)
+    monkeypatch.setattr(os, "getuid", lambda: uid + 1)
+    for fn in (review_store.load, review_store.publish):
+        with pytest.raises(Refused, match="not safe"):
+            fn(one, "review-1", "a1", want)
+        assert shape(gate.tmp) == before
+
+
+@pytest.mark.parametrize("run_mode", [None, 0o775])
+def test_a_private_state_gets_a_private_path_to_the_store(gate, one, run_mode):
+    """`run/` chưa có thì tạo riêng tư; `run/` mà deploy/setup.sh tạo theo umask 002 thì vẫn nhận và để nguyên."""
+    want, state = expect(gate.wt), fresh_state(gate)
+    if run_mode:
+        (state / "run").mkdir()
+        (state / "run").chmod(run_mode)
+    before = shape(gate.tmp)
+    with pytest.raises(Refused, match="no review artifact"):
+        review_store.load(one, "review-1", "a1", want)
+    assert shape(gate.tmp) == before
+    got = review_store.publish(one, "review-1", "a1", want)
+    assert (got["content"] / REPO / "NEW.md").read_text() == "new\n"
+    assert review_store.load(one, "review-1", "a1", want) == got
+    assert (state / "run").stat().st_mode & 0o777 == (run_mode or 0o700)
+    for path in (got["content"].parent, *got["content"].parent.parents):
+        if path == state / "run":
+            break
+        assert path.stat().st_mode & 0o777 == 0o700, path
+
+
 def test_nothing_uses_the_store_yet():
     """Mặc định tắt: bước nối vào luồng thật (xem docs/architecture.md) bỏ test này."""
     top = Path(__file__).parents[1]
