@@ -1,13 +1,14 @@
 # Agent Bridge Live (AB-LIVE-1): dashboard chỉ đọc
 
-Backend phát trực tiếp và giao diện Việt/Anh cho run của cầu nối. **Hiện chỉ có dữ liệu DEMO.** Chưa nối Bridge hay CAO
+Backend phát trực tiếp và giao diện Việt/Anh cho run của cầu nối. **Thứ chạy được vẫn chỉ là DEMO.** Bộ đọc sổ
+việc của cổng (AB-LIVE-2A, mục dưới) đã có, kiểm thử bằng dữ liệu giả, nhưng chưa nối vào đâu: chưa đọc Bridge hay CAO
 thật, chưa phát hành ra ngoài máy, chưa triển khai.
 
 ## Chạy và kiểm
 
 ```sh
 PYTHONPATH=src python3 -m agent_bridge.live --demo --state /tmp/ab-live-demo   # http://127.0.0.1:8765/
-pytest -q tests/test_live.py
+pytest -q tests/test_live.py tests/test_live_gate.py
 node tests/live_browser_check.mjs   # Chrome không đầu, loopback, khoảng 30 giây; node >= 22, không cần gói nào
 ```
 
@@ -23,10 +24,12 @@ thoát với mã 2.
 | `store.py` | sổ sự kiện bền JSONL, mã sự kiện, con trỏ, dọn lịch sử |
 | `server.py` | `Hub` (trạng thái hiện tại), HTTP + SSE, quyền truy cập, dòng lệnh |
 | `adapter.py` | đầu ra công cụ đọc của cầu nối → khuôn v1 (hàm thuần, chưa ai gọi với dữ liệu thật) |
+| `gate_source.py` | sổ việc của cổng → sự kiện có kiểu (AB-LIVE-2A, chưa ai gọi) |
 | `demo.py` | dữ liệu giả |
 | `static/` | giao diện |
 
-Không module nào có sẵn import `agent_bridge.live`. `live` chỉ dùng `redact.redact`, `runs.plain` và `options.EFFORTS`.
+Không module nào có sẵn import `agent_bridge.live`. `live` chỉ dùng `redact.redact`, `runs.plain`,
+`runs.book_read`, `runs.book_running` và `options.EFFORTS`.
 
 ## API (chỉ GET)
 
@@ -57,7 +60,8 @@ lần đọc cùng một run chồng nhau thì câu hỏi trước về sau bị
 đã ghi giờ ở dạng khác sẽ không mở được (sổ DEMO trước đây đã đúng dạng này).
 
 **Bền.** Mỗi sự kiện được ghi và `fsync` trước khi phát. Một người ghi (`flock`). Dòng cuối dở thì cắt bỏ; hỏng ở chỗ
-khác thì không mở sổ. Giữ ít nhất 2.000 sự kiện, dọn khi quá 3.000.
+khác thì không mở sổ. Ghi hay `fsync` hỏng thì sổ thôi nhận ghi tới khi được mở lại.
+Giữ ít nhất 2.000 sự kiện, dọn khi quá 3.000.
 
 ## Quyền truy cập và che dữ liệu
 
@@ -71,8 +75,8 @@ khác thì không mở sổ. Giữ ít nhất 2.000 sự kiện, dọn khi quá 
 **Nguồn thật: mặc định không có chữ tự do.** `adapter` không chép câu hỏi, nội dung xung đột, lỗi, tóm tắt, đầu ra hay
 tham số lệnh; chỉ mã, lý do, bước, trạng thái, phán quyết, model, mức và tên công cụ trong danh sách cho phép. "Cần bạn"
 chỉ nói có việc, loại gì, ở bước nào; nội dung thì xem qua Agent Bridge. Các trường chữ (`title`, `text`, `label`) chỉ có
-dữ liệu giả của DEMO dùng. Khuôn và `Hub.publish` vẫn nhận chúng, nên nguồn mới không đi qua `adapter` phải tự giữ quy
-tắc này, hoặc `Hub` phải từ chối chữ ngoài chế độ DEMO.
+dữ liệu giả của DEMO dùng. Từ AB-LIVE-2A, `Hub` ở mọi chế độ khác `demo` từ chối ba trường đó, và không mở sổ sự kiện
+đã mang chúng.
 
 **Giới hạn phải nhớ.** Che bằng mẫu không bắt được mọi bí mật trong văn xuôi (mật khẩu viết thường, tên khách hàng, đoạn
 mã trích trong câu). Loopback không phân biệt người dùng hay tiến trình trên máy, nên chỉ đủ cho dữ liệu giả. Số yêu cầu
@@ -96,13 +100,70 @@ tier YAML ghi vào bảng sự kiện đó (`workflow_service`), còn `script_ru
 tier script, nên luồng này sẽ rỗng cho run của ta. Đây là đọc mã, **chưa đo trên run thật**. Vì vậy `adapter.changes` so
 hai lần đọc trạng thái: giờ của sự kiện là giờ quan sát, và trạng thái đổi rồi đổi lại giữa hai lần đọc thì mất.
 
+## Nguồn từ sổ việc của cổng (AB-LIVE-2A, `gate_source.py`)
+
+`Exporter(hub, log_path, book).poll()` đọc `hostexec.log` (cổng ghi một dòng JSON khi một việc **kết thúc**) và phát sự
+kiện. Hai đường dẫn do người gọi đưa, không có mặc định. Chưa có chế độ dòng lệnh nào dùng nó.
+
+| Dòng của cổng | Sự kiện kết thúc việc (nhiều nhất một cho mỗi dòng) |
+| --- | --- |
+| `claude` có `session_id`, không `error_class` | `status` của bước, `unknown`, `elapsed_ms` (tính cả lúc chờ); bước lạ thì `tool` `gate.claude`, không `ok` |
+| `check` có mã thoát, không `error_class` | `result` `check`, `exit_code` |
+| việc khác; `claude` bị từ chối; `check` không có mã thoát | `tool` `gate.<việc>`, `ok` |
+| `scratch` | không có; đếm vào `ignored` |
+| ngoài khuôn, hay run không có dòng sổ `host` trong workspace được phép | không có; đếm vào `rejected` |
+
+**Trạng thái của run là sự kiện dữ liệu kèm, tách riêng,** không phải thêm một việc kết thúc. Lần đầu gặp một run, exporter
+phát một `status` phạm vi `run` (`running` hay `unknown`, theo sổ run) với mã riêng, ngay trước sự kiện kết thúc việc của
+dòng đó. Nên dòng đầu của một run cho hai sự kiện được lưu. Về sau, khi sổ run nói run không còn chạy, có thêm một `status`
+`unknown`, không gắn với dòng nguồn nào. Xong hay hỏng thì cổng không biết: chờ trạng thái của CAO (2B).
+
+**Phiên xong là `unknown`** vì đóng terminal là giết phiên: xong bình thường và quá hạn có thể cho cùng mã thoát.
+
+**Chỉ lấy** `ts`, `job`, `run_id`, `step`, `exit`, `seconds`, và việc có hay không `session_id`, `error_class`. Mã bước lạ
+thì bỏ bước, giữ sự kiện. Khoá lạ thì cả dòng bị từ chối: thêm khoá vào `log_job` mà quên chỗ này thì hiện ra thành số
+`rejected`. Với dòng bị từ chối hay bỏ qua, không chữ nào và không băm riêng của dòng nào được giữ hay phát ra. Byte của nó
+chỉ góp vào một băm toàn vẹn **cộng dồn** của cả phần nguồn đã đọc; băm đó riêng tư, nằm trong sổ Live, không tới trình duyệt.
+
+**Workspace** lấy từ sổ run, cũng là dữ liệu không tin được: phải trùng một mục trong danh sách của `Hub`. Workspace đầu tiên
+của một run được lưu riêng trong sổ Live và cố định; dòng sổ run mất hay đổi về sau không đổi được nó. Danh sách hẹp lại tới
+mức thiếu một workspace đã lưu thì không mở.
+
+**Chỗ đã đọc** (`dev`, `ino`, `off`, `skip`, băm cộng dồn, hai số đếm) được ghi cùng dòng với sự kiện, hay bằng một dòng
+`mark` riêng khi lượt đọc không kết thúc bằng sự kiện. Một lượt đọc nhiều nhất 500 dòng hay 256 KiB, nên sập thì đọc lại nhiều
+nhất chừng đó. Dòng dài quá 64 KiB đếm một lần rồi bỏ tới hết dòng, kể cả qua lần khởi động lại.
+
+**Dừng hẳn** với một mã cố định, không tự theo tệp mới: `source_missing`, `source_unusable` (symlink, sai chủ, người khác
+ghi được), `source_replaced`, `source_truncated`, `source_changed`, `source_too_large` (64 MiB), `failed` (lỗi khác, như sổ
+Live không ghi được). Xoay sổ, khôi phục từ bản sao, hay số `dev` đổi sau khi khởi động máy cũng dừng. Muốn chạy tiếp sau lỗi
+nguồn thì dùng thư mục Live mới: epoch mới, trình duyệt nhận `resync`. Khi dừng, `observed_at` đứng yên nên giao diện báo
+nguồn im lặng.
+
+**Sổ của cổng** (`store.Log(gate=True)`) có `"kind":"gate"` ở đầu, chỉ nhận danh sách riêng `schema.gate_event` cả lúc ghi
+lẫn lúc đọc lại, đòi thư mục riêng tư, và mỗi lần mở thì ghi lại cả tệp (`fsync`, đổi tên). Sổ DEMO giữ nguyên định dạng. Mở
+loại này bằng loại kia thì bị từ chối.
+
+**Mô hình sập.** Tiến trình chết ở bất kỳ lệnh nào; mất điện với `fsync` được đĩa tôn trọng, hệ tệp trên máy; tệp nguồn giữ
+nguyên phần đã đọc; chỉ exporter ghi sổ Live. Trong đó, một dòng nguồn cho nhiều nhất một sự kiện kết thúc việc được lưu, và
+mã của sự kiện đã lưu không đổi sau khi khởi động lại. Trình duyệt có thể nhận lại một sự kiện và bỏ trùng theo `id`. Ngoài mô
+hình đó không hứa gì. `log_job` không `fsync`: mất điện có thể làm nguồn ngắn đi, khi đó exporter dừng.
+
+**Cùng uid: giới hạn vẫn còn.** Người làm chạy bằng tài khoản của chủ máy. Thay tệp, cắt ngắn, sửa phần đã đọc thì bị thấy
+(sửa ở xa 4 KiB cuối thì chỉ thấy lúc mở lại). **Không nhận ra được:** dòng giả thêm vào cuối, sổ run giả, hay cả sổ Live viết
+lại với băm khớp; băm cộng dồn không có khoá nên ai cùng uid cũng tính lại được. Đây là "theo sổ của cổng", không phải bằng
+chứng chống sửa.
+
+**Không có:** lúc một bước bắt đầu (bước dài thì im lặng tới khi xong), chữ của agent, tên repo của lệnh kiểm, workspace
+`box`, và run chưa có việc nào kết thúc.
+
 ## Vì sao chưa phát hành, và việc kế tiếp cho agent.chalicelab.com
 
 Chưa có xác thực chủ sở hữu nào được kiểm chứng, nên không mở chế độ thật và không đụng DNS, tunnel hay proxy.
 
 1. **Xác thực.** Chọn lớp xác thực danh tính đặt trước server. Server tự kiểm chữ ký và chủ thể của token, không tin
    header trần. Test: thiếu, sai, hết hạn, người khác đều bị từ chối. Thêm danh sách `Host` được phép (hiện chỉ loopback).
-2. **Tiến trình đọc.** Unit riêng, chỉ đọc sổ run, tệp kết quả và `GET` của CAO, gọi `adapter` rồi `Hub.ingest`. Nhớ run
+2. **Tiến trình đọc.** Unit riêng, tách khỏi tiến trình nhìn ra mạng (tiến trình đó không được đọc STATE). Phần sổ của cổng
+   đã có (AB-LIVE-2A); còn tệp kết quả và `GET` của CAO (2B), gọi `adapter` rồi `Hub.ingest`. Nhớ run
    nào đã lấy bằng chứng để `evidence_events` không phát lặp. Kiểm với CAO giả qua unix socket. Đo xem tier script có
    thật sự không ghi sự kiện.
 3. **Nguồn trực tiếp.** Muốn có lời nhắn và tiến độ thì cần một kênh có khuôn do chính quy trình phát (ví dụ
@@ -112,9 +173,8 @@ Chưa có xác thực chủ sở hữu nào được kiểm chứng, nên không
 
 **Còn nợ trước khi nối dữ liệu thật** (đã biết, chưa sửa):
 
-- Nhận trạng thái chưa nguyên tử: `Hub.ingest` cập nhật danh mục trước khi sự kiện được ghi, và sau khi khởi động lại nó
+- Nhận trạng thái chưa nguyên tử (đường `adapter`; nguồn sổ cổng không mắc): `Hub.ingest` cập nhật danh mục trước khi sự kiện được ghi, và sau khi khởi động lại nó
   phát lại trạng thái cũ. Cần ghi sự kiện và điểm đã đọc trong cùng một lần.
-- Ghi hay `fsync` hỏng giữa chừng có thể để lại dòng khiến sổ không mở được: cần đường phục hồi.
 - Lúc mở, sổ được làm sạch lại và phải khớp từng chữ: đổi mẫu che làm sổ cũ bị coi là hỏng. Cần ghi phiên bản bộ làm sạch.
-- Dữ liệu nguồn sai dạng lồng nhau gây lỗi không bắt thay vì bị từ chối.
+- Dữ liệu nguồn sai dạng lồng nhau gây lỗi không bắt ở `adapter` thay vì bị từ chối.
 - Chưa có xác thực chủ sở hữu được kiểm chứng và trần theo người dùng.

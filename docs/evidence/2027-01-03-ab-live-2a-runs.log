@@ -1,0 +1,462 @@
+=== AB-LIVE-2A | base 448d9a85f4a62dad5760b5c5c660baa6870987ff | code commit 2e976cb2ac5875270ac142776446c2fe3b01288c | tree 9770b099c4e87da77d6ce0c27f35428b21649fc7
+Local paths are replaced by <worktree>, <canonical>, <scratch>, <home>. red, green, m1-m6 ran before the commit; final ran on it.
+
+=== ledger: RESERVE label centiseconds / DONE label exit ok|bad used-centiseconds
+RESERVE preflight 300
+DONE preflight 0 ok 8
+RESERVE worktree 500
+DONE worktree 0 ok 7
+RESERVE guard 500
+DONE guard 0 ok 3
+RESERVE red 1000
+DONE red 1 ok 84
+RESERVE green 1000
+DONE green 0 ok 125
+RESERVE m1 400
+DONE m1 1 ok 81
+RESERVE m2 400
+DONE m2 1 ok 76
+RESERVE m3 400
+DONE m3 1 ok 80
+RESERVE m4 400
+DONE m4 1 ok 80
+RESERVE m5 400
+DONE m5 1 ok 84
+RESERVE m6 400
+DONE m6 1 ok 85
+RESERVE code 200
+DONE code 0 ok 2
+RESERVE final 1000
+DONE final 0 ok 127
+
+=== script b
+#!/bin/bash
+# b LABEL cmd...   fixed labels; each runs once; the full cap+kill is charged before launch and never refunded
+set -u
+stop() { echo "STOP: $*" >&2; exit 90; }
+cs() { local u _; read -r u _ < /proc/uptime; echo $((10#${u/./})); }
+label=$1; shift
+case $label in                                 # cap, kill grace, required exit code
+  preflight|close)  c=2 k=1 want=0 ;;
+  worktree|guard)   c=4 k=1 want=0 ;;
+  red)              c=9 k=1 want=1 ;;          # pytest 1 = tests failed; 2 = import or collection error
+  green|final)      c=9 k=1 want=0 ;;
+  m[1-6])           c=3 k=1 want=1 ;;
+  code|evidence)    c=1 k=1 want=0 ;;
+  *) stop "unknown label $label" ;;
+esac
+L=$S/ledger; exec 9>>"$L"; flock -n 9 || stop "another step holds the ledger"
+! grep -q "^RESERVE $label " "$L" || stop "$label was already used; no retries"
+if [ "$label" != close ]; then
+  awk '$1=="RESERVE"{r++} $1=="DONE"{d++; if($4!="ok")bad=1} END{exit (r!=d||bad)}' "$L" ||
+    stop "an earlier step failed or never finished"
+fi
+spent=$(awk '$1=="RESERVE"{r[$2]=$3; t+=$3} $1=="DONE"&&$5>r[$2]{t+=$5-r[$2]} END{print t+0}' "$L")
+need=$(( (c + k) * 100 )); limit=7700; [ "$label" = close ] && limit=8000
+(( spent + need <= limit )) || stop "budget: $spent + $need > $limit cs"
+echo "RESERVE $label $need" >&9
+t0=$(cs); timeout -k "$k" "$c" "$@" 9>&-; rc=$?; used=$(( $(cs) - t0 ))
+ok=bad; [ "$rc" -eq "$want" ] && ok=ok
+echo "DONE $label $rc $ok $used" >&9
+echo "$label: exit $rc (want $want) $ok, ${used} cs used, $((spent + need)) cs charged"
+[ "$ok" = ok ]
+
+=== script box
+#!/bin/bash
+# box SRC python-args...   no network, no capabilities, no real HOME or STATE, project mounts read-only, test data only in tmpfs
+src=$1; shift; uv=<home>/.local/share/uv/python
+exec bwrap --unshare-all --cap-drop ALL --die-with-parent --new-session --clearenv \
+  --setenv PATH /usr/bin:/bin --setenv LANG C.UTF-8 --setenv HOME /tmp/home --setenv BRIDGE_STATE /tmp/state \
+  --setenv PYTHONPATH "$W/src" --setenv PYTHONDONTWRITEBYTECODE 1 --setenv PYTHONNOUSERSITE 1 \
+  --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+  --ro-bind /etc/ld.so.cache /etc/ld.so.cache --proc /proc --dev /dev --tmpfs /tmp --dir /tmp/home \
+  --ro-bind "$uv" "$uv" --ro-bind "$M/.venv" "$M/.venv" \
+  --ro-bind "$src" "$W/src" --ro-bind "$W/tests" "$W/tests" --ro-bind "$W/pyproject.toml" "$W/pyproject.toml" \
+  --chdir "$W" "$M/.venv/bin/python" "$@"
+
+=== script guard.py
+import os, pathlib, socket, sys
+import agent_bridge
+w, m = sys.argv[1:]
+assert pathlib.Path(agent_bridge.__file__).resolve() == pathlib.Path(w, "src/agent_bridge/__init__.py"), "wrong source"
+assert not os.path.exists(f"{m}/src"), "canonical source is visible"
+assert not os.path.exists("<home>/.local/share/chalicelab-agent-bridge"), "Bridge state is visible"
+assert not os.access(f"{w}/src", os.W_OK) and not os.access(f"{m}/.venv", os.W_OK), "a mount is writable"
+assert [n for _, n in socket.if_nameindex()] == ["lo"], "a network interface is visible"
+status = dict(x.split(":", 1) for x in pathlib.Path("/proc/self/status").read_text().splitlines())
+assert all(int(status[k], 16) == 0 for k in ("CapInh", "CapPrm", "CapEff", "CapAmb")), "a capability is held"
+assert status["NoNewPrivs"].strip() == "1", "new privileges are possible"
+print("guard ok")
+
+=== script preflight
+#!/bin/bash
+set -uC
+stop() { echo "STOP: $*" >&2; exit 1; }
+g() { git --no-optional-locks -C "$M" "$@"; }
+absent() { g config --get-regexp "$1" >/dev/null; [ $? -eq 1 ]; }     # 1 = no such key; anything else is not proof
+
+"$S/state" > "$S/pre" || stop "cannot read the canonical checkout"
+printf '%s\n' cd7863b077e698126d042b2575a86a3ad5169211 ' M deploy/setup.sh' \
+  "a22112815959d967785e12890ec8080226f7d43cab5ae4bd7130e5c834c561b3  $M/deploy/setup.sh" |
+  cmp - "$S/pre" || stop "canonical baseline changed"
+[ "$(g rev-parse origin/main)" = "$BASE" ] || stop "origin/main is not the base"
+
+# 1. the worktree path
+[ ! -e "$W" ] && [ ! -L "$W" ] || stop "worktree path exists"
+list=$(g worktree list --porcelain) || stop "cannot list worktrees"
+! grep -qxF "worktree $W" <<< "$list" || stop "worktree path is already registered"
+# 2. the branch, separately
+g show-ref --verify --quiet "refs/heads/$BR"
+case $? in 1) ;; 0) stop "branch exists" ;; *) stop "cannot check the branch" ;; esac
+
+# 3. hooks and config stay as they are; anything that could run code is a stop
+hooks=$(g rev-parse --path-format=absolute --git-path hooks) || stop "cannot find the hooks directory"
+if [ -e "$hooks" ]; then
+  found=$(find -L "$hooks" -mindepth 1 ! -name '*.sample' -print -quit) || stop "cannot read hooks"
+  [ -z "$found" ] || stop "a Git hook is present"
+fi
+absent '^core\.hookspath$'  || stop "core.hooksPath is set or unreadable"
+absent '^hook\.'            || stop "config hooks are set or unreadable"
+absent '^core\.fsmonitor$'  || stop "core.fsmonitor is set or unreadable"
+absent '^filter\..*\.(smudge|clean|process)$' || stop "a content filter is set or unreadable"
+echo "preflight ok"
+
+=== mutation m1
+--- <worktree>/src/agent_bridge/live/gate_source.py
++++ <scratch>/m1/src/agent_bridge/live/gate_source.py
+@@ -245 +245 @@
+-        if not saved:
++        if False:
+
+=== mutation m2
+--- <worktree>/src/agent_bridge/live/gate_source.py
++++ <scratch>/m2/src/agent_bridge/live/gate_source.py
+@@ -120 +120 @@
+-            if (s.st_dev, s.st_ino) != (self.at["dev"], self.at["ino"]):
++            if False:
+
+=== mutation m3
+--- <worktree>/src/agent_bridge/live/gate_source.py
++++ <scratch>/m3/src/agent_bridge/live/gate_source.py
+@@ -144 +144 @@
+-        if self._sha.hexdigest() != self.at["sha"]:
++        if False:
+
+=== mutation m4
+--- <worktree>/src/agent_bridge/live/store.py
++++ <scratch>/m4/src/agent_bridge/live/store.py
+@@ -165 +165 @@
+-        if self.failed:
++        if False:
+
+=== mutation m5
+--- <worktree>/src/agent_bridge/live/store.py
++++ <scratch>/m5/src/agent_bridge/live/store.py
+@@ -88 +88 @@
+-            check = schema.gate_event if self.gate else schema.event
++            check = schema.event
+
+=== mutation m6
+--- <worktree>/src/agent_bridge/live/gate_source.py
++++ <scratch>/m6/src/agent_bridge/live/gate_source.py
+@@ -166 +166 @@
+-        ws = next((x for x in self.hub.workspaces if row is not None and x == row["workspace"]), None)
++        ws = row["workspace"] if row is not None else None
+
+=== output red
+FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF                    [100%]
+=================================== FAILURES ===================================
+E   AssertionError: assert [] == [{'step': 'im...': True}, ...]
+
+      Right contains 11 more items, first extra item: {'step': 'implement-1', 'name': 'gate.claude', 'phase': 'finished', 'ok': True}
+      Use -v to get more diff
+<worktree>/tests/test_live_gate.py:109: AssertionError: assert [] == [{'step': 'im...': True}, ...]
+E   AssertionError: assert set() == {'advise', 'a...recover', ...}
+
+      Extra items in the right set:
+      'scratch'
+      'snapshot'
+      'finish'
+      'claude'
+      'check'...
+
+      ...Full output truncated, use '-vv' to show
+<worktree>/tests/test_live_gate.py:119: AssertionError: assert set() == {'advise', 'a...recover', ...}
+E   assert 0 == 32
+     +  where 0 = <agent_bridge.live.server.Hub object at 0x7ef09be85050>.rejected
+     +    where <agent_bridge.live.server.Hub object at 0x7ef09be85050> = <test_live_gate.World object at 0x7ef09be84590>.hub
+     +  and   32 = len([b'not json\n', b'\n', b'[1]\n', b'"x"\n', b'\xff\xfe\n', b'[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[...[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[\n', ...])
+<worktree>/tests/test_live_gate.py:139: assert 0 == 32
+E   AssertionError: assert [] == [{'scope': 's... 'ok': False}]
+
+      Right contains 4 more items, first extra item: {'scope': 'step', 'state': 'unknown', 'step': 'implement-1', 'elapsed_ms': 1500}
+      Use -v to get more diff
+<worktree>/tests/test_live_gate.py:154: AssertionError: assert [] == [{'scope': 's... 'ok': False}]
+E   AssertionError: assert [] == [{'step': 'im..., 'ok': True}]
+
+      Right contains one more item: {'step': 'implement-1', 'name': 'gate.snapshot', 'phase': 'finished', 'ok': True}
+      Use -v to get more diff
+<worktree>/tests/test_live_gate.py:182: AssertionError: assert [] == [{'step': 'im..., 'ok': True}]
+E   assert (0 == 3)
+     +  where 0 = poll()
+     +    where poll = <agent_bridge.live.gate_source.Exporter object at 0x7ef09be91190>.poll
+     +      where <agent_bridge.live.gate_source.Exporter object at 0x7ef09be91190> = <test_live_gate.World object at 0x7ef09be90510>.x
+<worktree>/tests/test_live_gate.py:189: assert (0 == 3)
+E   assert (0 == 3)
+     +  where 0 = poll()
+     +    where poll = <agent_bridge.live.gate_source.Exporter object at 0x7ef09be93150>.poll
+     +      where <agent_bridge.live.gate_source.Exporter object at 0x7ef09be93150> = <test_live_gate.World object at 0x7ef09be90dd0>.x
+<worktree>/tests/test_live_gate.py:189: assert (0 == 3)
+E   assert [] == [1, 2, 3, 4, 5]
+
+      Right contains 5 more items, first extra item: 1
+      Use -v to get more diff
+<worktree>/tests/test_live_gate.py:209: assert [] == [1, 2, 3, 4, 5]
+E   assert (0 == 114)
+     +  where 114 = len(b'{"ts":1798866000,"job":"snapshot","run_id":"wf-20270102-050000-0a1b","step":"implement-1","exit":0,"seconds":1.5}\n')
+     +    where b'{"ts":1798866000,"job":"snapshot","run_id":"wf-20270102-050000-0a1b","step":"implement-1","exit":0,"seconds":1.5}\n' = line()
+<worktree>/tests/test_live_gate.py:221: assert (0 == 114)
+E   assert 0 == 5
+     +  where 0 = poll()
+     +    where poll = <agent_bridge.live.gate_source.Exporter object at 0x7ef09beacbd0>.poll
+     +      where <agent_bridge.live.gate_source.Exporter object at 0x7ef09beacbd0> = <test_live_gate.World object at 0x7ef09be84e50>.x
+<worktree>/tests/test_live_gate.py:239: assert 0 == 5
+E   Failed: DID NOT RAISE SourceStopped
+<worktree>/tests/test_live_gate.py:293: Failed: DID NOT RAISE SourceStopped
+E   Failed: DID NOT RAISE SourceStopped
+<worktree>/tests/test_live_gate.py:293: Failed: DID NOT RAISE SourceStopped
+E   Failed: DID NOT RAISE SourceStopped
+<worktree>/tests/test_live_gate.py:293: Failed: DID NOT RAISE SourceStopped
+E   Failed: DID NOT RAISE SourceStopped
+<worktree>/tests/test_live_gate.py:293: Failed: DID NOT RAISE SourceStopped
+E   Failed: DID NOT RAISE SourceStopped
+<worktree>/tests/test_live_gate.py:293: Failed: DID NOT RAISE SourceStopped
+E   Failed: DID NOT RAISE SourceStopped
+<worktree>/tests/test_live_gate.py:293: Failed: DID NOT RAISE SourceStopped
+E   Failed: DID NOT RAISE SourceStopped
+<worktree>/tests/test_live_gate.py:293: Failed: DID NOT RAISE SourceStopped
+E   Failed: DID NOT RAISE SourceStopped
+<worktree>/tests/test_live_gate.py:293: Failed: DID NOT RAISE SourceStopped
+E   Failed: DID NOT RAISE SourceStopped
+<worktree>/tests/test_live_gate.py:293: Failed: DID NOT RAISE SourceStopped
+E   Failed: DID NOT RAISE SourceStopped
+<worktree>/tests/test_live_gate.py:293: Failed: DID NOT RAISE SourceStopped
+E   Failed: DID NOT RAISE SourceStopped
+<worktree>/tests/test_live_gate.py:293: Failed: DID NOT RAISE SourceStopped
+E   Failed: DID NOT RAISE SourceStopped
+<worktree>/tests/test_live_gate.py:293: Failed: DID NOT RAISE SourceStopped
+E   Failed: DID NOT RAISE SourceStopped
+<worktree>/tests/test_live_gate.py:293: Failed: DID NOT RAISE SourceStopped
+E   Failed: DID NOT RAISE SourceStopped
+<worktree>/tests/test_live_gate.py:293: Failed: DID NOT RAISE SourceStopped
+E   Failed: DID NOT RAISE SourceStopped
+<worktree>/tests/test_live_gate.py:313: Failed: DID NOT RAISE SourceStopped
+E   AttributeError: <module 'agent_bridge.live.schema' from '<worktree>/src/agent_bridge/live/schema.py'> has no attribute 'SOURCE_MAX'
+<worktree>/tests/test_live_gate.py:321: AttributeError: <module 'agent_bridge.live.schema' from '<worktree>/src/agent_bridge/live/schema.py'> has no attribute 'SOURCE_MAX'
+E   Failed: DID NOT RAISE OSError
+<worktree>/tests/test_live_gate.py:366: Failed: DID NOT RAISE OSError
+E   Failed: DID NOT RAISE OSError
+<worktree>/tests/test_live_gate.py:366: Failed: DID NOT RAISE OSError
+E   Failed: DID NOT RAISE OSError
+<worktree>/tests/test_live_gate.py:366: Failed: DID NOT RAISE OSError
+E   Failed: DID NOT RAISE OSError
+<worktree>/tests/test_live_gate.py:366: Failed: DID NOT RAISE OSError
+E   Failed: DID NOT RAISE OSError
+<worktree>/tests/test_live_gate.py:366: Failed: DID NOT RAISE OSError
+E   Failed: DID NOT RAISE OSError
+<worktree>/tests/test_live_gate.py:366: Failed: DID NOT RAISE OSError
+E   Failed: DID NOT RAISE OSError
+<worktree>/tests/test_live_gate.py:366: Failed: DID NOT RAISE OSError
+E   Failed: DID NOT RAISE OSError
+<worktree>/tests/test_live_gate.py:366: Failed: DID NOT RAISE OSError
+E   Failed: DID NOT RAISE OSError
+<worktree>/tests/test_live_gate.py:401: Failed: DID NOT RAISE OSError
+E   Failed: DID NOT RAISE OSError
+<worktree>/tests/test_live_gate.py:401: Failed: DID NOT RAISE OSError
+E   assert b'{"v":1,"epoch":"89fb71c8","base":0,"runs":{}}\n' != b'{"v":1,"epoch":"89fb71c8","base":0,"runs":{}}\n'
+<worktree>/tests/test_live_gate.py:432: assert b'{"v":1,"epoch":"89fb71c8","base":0,"runs":{}}\n' != b'{"v":1,"epoch":"89fb71c8","base":0,"runs":{}}\n'
+E   assert (0 == 10)
+<worktree>/tests/test_live_gate.py:449: assert (0 == 10)
+E   assert ((0, 0) == (1137, 1)
+
+      At index 0 diff: 0 != 1137
+      Use -v to get more diff)
+<worktree>/tests/test_live_gate.py:460: assert ((0, 0) == (1137, 1)
+E   AssertionError: assert [] == [{'step': 'im..., 'ok': True}]
+
+      Right contains 3 more items, first extra item: {'step': 'implement-1', 'name': 'gate.snapshot', 'phase': 'finished', 'ok': True}
+      Use -v to get more diff
+<worktree>/tests/test_live_gate.py:472: AssertionError: assert [] == [{'step': 'im..., 'ok': True}]
+E   assert ({} == {}
+
+      Use -v to get more diff and [] == []
+
+      Use -v to get more diff and 0 == 4)
+<worktree>/tests/test_live_gate.py:485: assert ({} == {}
+E   AssertionError: assert ([] == [{'step': 'im..., 'ok': True}]
+
+      Right contains one more item: {'step': 'implement-1', 'name': 'gate.snapshot', 'phase': 'finished', 'ok': True}
+      Use -v to get more diff)
+<worktree>/tests/test_live_gate.py:497: AssertionError: assert ([] == [{'step': 'im..., 'ok': True}]
+E   TypeError: 'NoneType' object is not subscriptable
+<worktree>/tests/test_live_gate.py:510: TypeError: 'NoneType' object is not subscriptable
+E   TypeError: 'NoneType' object is not subscriptable
+<worktree>/tests/test_live_gate.py:528: TypeError: 'NoneType' object is not subscriptable
+E   Failed: DID NOT RAISE Corrupt
+<worktree>/tests/test_live_gate.py:551: Failed: DID NOT RAISE Corrupt
+E   Failed: DID NOT RAISE Corrupt
+<worktree>/tests/test_live_gate.py:558: Failed: DID NOT RAISE Corrupt
+E   Failed: DID NOT RAISE ValueError
+<worktree>/tests/test_live_gate.py:570: Failed: DID NOT RAISE ValueError
+E   KeyError: 'ts'
+<worktree>/tests/test_live_gate.py:600: KeyError: 'ts'
+E   KeyError: 'ts'
+<worktree>/tests/test_live_gate.py:600: KeyError: 'ts'
+E   KeyError: 'ts'
+<worktree>/tests/test_live_gate.py:600: KeyError: 'ts'
+E   KeyError: 'ts'
+<worktree>/tests/test_live_gate.py:600: KeyError: 'ts'
+E   KeyError: 'ts'
+<worktree>/tests/test_live_gate.py:600: KeyError: 'ts'
+E   KeyError: 'ts'
+<worktree>/tests/test_live_gate.py:600: KeyError: 'ts'
+=========================== short test summary info ============================
+FAILED tests/test_live_gate.py::test_lines_written_by_the_real_gate_become_typed_events
+FAILED tests/test_live_gate.py::test_the_contract_covers_every_gate_job_and_run_id
+FAILED tests/test_live_gate.py::test_a_line_outside_the_input_contract_is_rejected_and_the_next_one_still_counts
+FAILED tests/test_live_gate.py::test_source_prose_and_private_fields_never_leave
+FAILED tests/test_live_gate.py::test_a_missing_source_is_waited_for - Asserti...
+FAILED tests/test_live_gate.py::test_lines_without_an_event_are_consumed_durably[skipped0-rejected]
+FAILED tests/test_live_gate.py::test_lines_without_an_event_are_consumed_durably[skipped1-ignored]
+FAILED tests/test_live_gate.py::test_a_restart_after_every_line_repeats_and_loses_nothing
+FAILED tests/test_live_gate.py::test_an_unfinished_line_waits_and_an_endless_one_is_dropped_once
+FAILED tests/test_live_gate.py::test_one_poll_is_bounded_and_saved - assert 0...
+FAILED tests/test_live_gate.py::test_another_source_file_stops_the_exporter[replace-source_replaced-running]
+FAILED tests/test_live_gate.py::test_another_source_file_stops_the_exporter[replace-source_replaced-restart]
+FAILED tests/test_live_gate.py::test_another_source_file_stops_the_exporter[rotate-source_replaced-running]
+FAILED tests/test_live_gate.py::test_another_source_file_stops_the_exporter[rotate-source_replaced-restart]
+FAILED tests/test_live_gate.py::test_another_source_file_stops_the_exporter[missing-source_missing-running]
+FAILED tests/test_live_gate.py::test_another_source_file_stops_the_exporter[missing-source_missing-restart]
+FAILED tests/test_live_gate.py::test_another_source_file_stops_the_exporter[symlink-source_unusable-running]
+FAILED tests/test_live_gate.py::test_another_source_file_stops_the_exporter[symlink-source_unusable-restart]
+FAILED tests/test_live_gate.py::test_another_source_file_stops_the_exporter[truncate-source_truncated-running]
+FAILED tests/test_live_gate.py::test_another_source_file_stops_the_exporter[truncate-source_truncated-restart]
+FAILED tests/test_live_gate.py::test_another_source_file_stops_the_exporter[regrow-source_changed-running]
+FAILED tests/test_live_gate.py::test_another_source_file_stops_the_exporter[regrow-source_changed-restart]
+FAILED tests/test_live_gate.py::test_another_source_file_stops_the_exporter[writable-source_unusable-running]
+FAILED tests/test_live_gate.py::test_another_source_file_stops_the_exporter[writable-source_unusable-restart]
+FAILED tests/test_live_gate.py::test_an_edit_early_in_the_consumed_part_is_found_at_restart
+FAILED tests/test_live_gate.py::test_an_oversized_source_stops - AttributeErr...
+FAILED tests/test_live_gate.py::test_a_failed_write_closes_the_log_until_it_is_reopened[short-event]
+FAILED tests/test_live_gate.py::test_a_failed_write_closes_the_log_until_it_is_reopened[short-mark]
+FAILED tests/test_live_gate.py::test_a_failed_write_closes_the_log_until_it_is_reopened[error-event]
+FAILED tests/test_live_gate.py::test_a_failed_write_closes_the_log_until_it_is_reopened[error-mark]
+FAILED tests/test_live_gate.py::test_a_failed_write_closes_the_log_until_it_is_reopened[nothing-event]
+FAILED tests/test_live_gate.py::test_a_failed_write_closes_the_log_until_it_is_reopened[nothing-mark]
+FAILED tests/test_live_gate.py::test_a_failed_write_closes_the_log_until_it_is_reopened[fsync-event]
+FAILED tests/test_live_gate.py::test_a_failed_write_closes_the_log_until_it_is_reopened[fsync-mark]
+FAILED tests/test_live_gate.py::test_a_failed_compaction_loses_and_repeats_nothing[before]
+FAILED tests/test_live_gate.py::test_a_failed_compaction_loses_and_repeats_nothing[after]
+FAILED tests/test_live_gate.py::test_one_writer_a_torn_tail_and_nothing_else
+FAILED tests/test_live_gate.py::test_marks_alone_are_compacted_and_keep_the_position
+FAILED tests/test_live_gate.py::test_compaction_keeps_cursor_counters_and_workspace
+FAILED tests/test_live_gate.py::test_duplicates_are_two_records_and_interleaved_runs_keep_their_own_order
+FAILED tests/test_live_gate.py::test_a_run_needs_a_host_row_in_an_allowed_workspace
+FAILED tests/test_live_gate.py::test_the_first_workspace_of_a_run_wins - Asse...
+FAILED tests/test_live_gate.py::test_a_run_is_running_only_while_the_book_says_so
+FAILED tests/test_live_gate.py::test_a_run_that_ended_while_the_exporter_was_down_is_not_shown_running
+FAILED tests/test_live_gate.py::test_demo_files_keep_their_format_and_are_not_rewritten
+FAILED tests/test_live_gate.py::test_gate_logs_and_gate_mode_belong_together
+FAILED tests/test_live_gate.py::test_free_text_is_refused_on_every_path_outside_demo
+FAILED tests/test_live_gate.py::test_a_gate_log_holding_anything_else_does_not_open[message-data0]
+FAILED tests/test_live_gate.py::test_a_gate_log_holding_anything_else_does_not_open[tool-data1]
+FAILED tests/test_live_gate.py::test_a_gate_log_holding_anything_else_does_not_open[tool-data2]
+FAILED tests/test_live_gate.py::test_a_gate_log_holding_anything_else_does_not_open[error-data3]
+FAILED tests/test_live_gate.py::test_a_gate_log_holding_anything_else_does_not_open[status-data4]
+FAILED tests/test_live_gate.py::test_a_gate_log_holding_anything_else_does_not_open[result-data5]
+53 failed in 0.14s
+red: exit 1 (want 1) ok, 84 cs used, 2300 cs charged
+
+=== output green
+........................................................................ [ 67%]
+...................................                                      [100%]
+107 passed in 0.56s
+green: exit 0 (want 0) ok, 125 cs used, 3300 cs charged
+
+=== output m1
+.....F
+=================================== FAILURES ===================================
+E   assert 1 == 2
+     +  where 1 = len([b'{"v":1,"epoch":"ffed3100","base":0,"runs":{},"kind":"gate","src":null,"ws":{}}'])
+     +    where [b'{"v":1,"epoch":"ffed3100","base":0,"runs":{},"kind":"gate","src":null,"ws":{}}'] = <built-in method splitlines of bytes object at 0x7a5e70ebb2b0>()
+     +      where <built-in method splitlines of bytes object at 0x7a5e70ebb2b0> = b'{"v":1,"epoch":"ffed3100","base":0,"runs":{},"kind":"gate","src":null,"ws":{}}\n'.splitlines
+     +        where b'{"v":1,"epoch":"ffed3100","base":0,"runs":{},"kind":"gate","src":null,"ws":{}}\n' = read_bytes()
+     +          where read_bytes = PosixPath('/tmp/pt/test_lines_without_an_event_ar0/live/e.jsonl').read_bytes
+     +            where PosixPath('/tmp/pt/test_lines_without_an_event_ar0/live/e.jsonl') = <test_live_gate.World object at 0x7a5e70d96690>.file
+<worktree>/tests/test_live_gate.py:190: assert 1 == 2
+=========================== short test summary info ============================
+FAILED tests/test_live_gate.py::test_lines_without_an_event_are_consumed_durably[skipped0-rejected]
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed, 5 passed in 0.10s
+m1: exit 1 (want 1) ok, 81 cs used, 3700 cs charged
+
+=== output m2
+..........F
+=================================== FAILURES ===================================
+E   Failed: DID NOT RAISE SourceStopped
+<worktree>/tests/test_live_gate.py:293: Failed: DID NOT RAISE SourceStopped
+=========================== short test summary info ============================
+FAILED tests/test_live_gate.py::test_another_source_file_stops_the_exporter[replace-source_replaced-running]
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed, 10 passed in 0.11s
+m2: exit 1 (want 1) ok, 76 cs used, 4100 cs charged
+
+=== output m3
+.....................F
+=================================== FAILURES ===================================
+E   Failed: DID NOT RAISE SourceStopped
+<worktree>/tests/test_live_gate.py:293: Failed: DID NOT RAISE SourceStopped
+=========================== short test summary info ============================
+FAILED tests/test_live_gate.py::test_another_source_file_stops_the_exporter[regrow-source_changed-restart]
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed, 21 passed in 0.14s
+m3: exit 1 (want 1) ok, 80 cs used, 4500 cs charged
+
+=== output m4
+..........................F
+=================================== FAILURES ===================================
+E   OSError: short write to the event log
+<worktree>/src/agent_bridge/live/store.py:171: OSError: short write to the event log
+=========================== short test summary info ============================
+FAILED tests/test_live_gate.py::test_a_failed_write_closes_the_log_until_it_is_reopened[short-event]
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed, 26 passed in 0.15s
+m4: exit 1 (want 1) ok, 80 cs used, 4900 cs charged
+
+=== output m5
+...............................................F
+=================================== FAILURES ===================================
+E   Failed: DID NOT RAISE Corrupt
+<worktree>/tests/test_live_gate.py:607: Failed: DID NOT RAISE Corrupt
+=========================== short test summary info ============================
+FAILED tests/test_live_gate.py::test_a_gate_log_holding_anything_else_does_not_open[message-data0]
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed, 47 passed in 0.18s
+m5: exit 1 (want 1) ok, 84 cs used, 5300 cs charged
+
+=== output m6
+........................................F
+=================================== FAILURES ===================================
+E   agent_bridge.live.schema.Invalid: unknown workspace
+<worktree>/src/agent_bridge/live/server.py:55: agent_bridge.live.schema.Invalid: unknown workspace
+=========================== short test summary info ============================
+FAILED tests/test_live_gate.py::test_a_run_needs_a_host_row_in_an_allowed_workspace
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed, 40 passed in 0.18s
+m6: exit 1 (want 1) ok, 85 cs used, 5700 cs charged
+
+=== output final
+........................................................................ [ 67%]
+...................................                                      [100%]
+107 passed in 0.60s
+final: exit 0 (want 0) ok, 127 cs used, 6900 cs charged
