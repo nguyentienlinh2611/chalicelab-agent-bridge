@@ -32,6 +32,7 @@ HOST = identity.HOST
 MAX_AGE = 25            # giây, từ lúc cổng đọc sổ tới lúc đọc xong: còn chừa vài giây trong hạn 30 giây của sổ giao
 TIMEOUT = 8             # giây, mỗi lần đọc
 MAX_BYTES = 262_144     # byte, mỗi thân trả lời
+MAX_OWNER = 39          # ký tự, tên chủ repo trên GitHub; `identity` chỉ giới hạn phần tên repo (100)
 
 _RUN = re.compile(r"(?!.*(?:\.\.|\.lock$|\.$))[A-Za-z0-9][A-Za-z0-9._-]{0,79}")     # tên git nhận làm phần cuối của nhánh
 _SEND = re.compile(r"[0-9a-f]{32}")
@@ -131,7 +132,8 @@ def _is_time(v: object) -> bool:
 
 def _valid(t: object) -> bool:
     return (type(t) is Target and all(map(identity._is_id, (t.repository_id, t.fence, t.ledger_seq)))
-            and identity._is_name(t.canonical) and isinstance(t.run_id, str) and bool(_RUN.fullmatch(t.run_id))
+            and identity._is_name(t.canonical) and t.canonical.index("/") <= MAX_OWNER
+            and isinstance(t.run_id, str) and bool(_RUN.fullmatch(t.run_id))
             and isinstance(t.send, str) and bool(_SEND.fullmatch(t.send)) and _is_time(t.ledger_read_at)
             and all(redact(v) == v for v in (t.canonical, t.ref)))      # sổ giao cũng từ chối tên trông như bí mật
 

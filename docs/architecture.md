@@ -1070,7 +1070,8 @@ ai cầm thông tin đăng nhập thật.
 `observe(target, read=, clock=)` trả `Observed(observation, detail)`. `observation` đúng khuôn phiên bản 2 của sổ giao.
 
 - **`Target`**: ID và tên đã ghim, mã run, `send`, `fence`, `ledger_seq`, và giờ cổng đọc chúng. Cổng đọc hai sổ **trước**, rồi mới gọi. Mọi trường
-  được kiểm trước lần đọc đầu tiên. Không có trường URL, host hay ref: host là hằng, ref luôn là `refs/heads/agent/<run>`.
+  được kiểm, và có giới hạn độ dài, trước lần đọc đầu tiên: tên chủ repo tối đa 39 ký tự, tên repo 100, mã run 80. Không có trường URL, host
+  hay ref: host là hằng, ref luôn là `refs/heads/agent/<run>`.
 - **`read(Get) -> Answer`** do cổng đưa. `Get` chỉ có loại (`repository` hay `ref`), host, tên, ref, trần byte và hạn giây. `Answer` gồm lời hỏi mà nó trả
   lời, mã HTTP, thân và `complete`; không có chỗ cho header, địa chỉ hay thông tin đăng nhập, và `repr` của nó không in thân.
 - **Thứ tự**: repo, nhánh, repo. Cả hai lần đọc repo phải ra đúng ID và tên. Lần nào hỏng thì dừng ngay, không thử lại.

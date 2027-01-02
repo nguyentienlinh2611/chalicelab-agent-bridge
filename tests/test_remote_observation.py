@@ -112,6 +112,25 @@ def test_an_invalid_target_is_refused_before_any_read(over):
     assert hub.asked == []
 
 
+@pytest.mark.parametrize("length", [40, 100, 300_000])
+@pytest.mark.parametrize("odd", [{}, {BEFORE: {"status": 404}}], ids=["answers", "404"])
+def test_an_owner_too_long_for_github_is_refused_before_any_read(length, odd):
+    """Trên đường lỗi, tên của đích đi thẳng vào lời hỏi và bằng chứng mà chưa câu trả lời nào xác nhận nó."""
+    hub = GitHub(**odd)
+    stops("invalid_target", hub, replace(T, canonical="a" * length + "/app"))
+    assert hub.asked == []
+
+
+@pytest.mark.parametrize("step", [BEFORE, REF, AFTER])
+def test_the_longest_target_still_gives_small_evidence_when_nothing_is_found(step):
+    name = "a" * 39 + "/" + "b" * 100
+    big = ro.Target(repository_id=2**63 - 1, canonical=name, run_id="r" * 80, send="a" * 32, fence=2**63 - 1,
+                    ledger_seq=2**63 - 1, ledger_read_at=NOW)
+    good = {BEFORE: {"body": repo(id=2**63 - 1, full_name=name)}, REF: {"body": ref(ref=big.ref)}}
+    got = unknown(GitHub(**good | {step: {"status": 404}}), "not_found", step, target=big)
+    assert got.observation["canonical"] == name and len(json.dumps([got.observation, got.detail])) < 2048
+
+
 def test_only_a_typed_target_is_taken():
     for bad in ({"repository_id": 7}, None, "acme/app", "https://github.com/acme/app"):
         stops("invalid_target", GitHub(), bad)
