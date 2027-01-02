@@ -186,3 +186,61 @@ exit=0 seconds=0.775130
 === diff check | 2027-01-02T06:33:53Z | HEAD 0d4de951005a81dd8001a6d376362bdae37a0a8d
 $ git diff --check 98d6e27714e5b31eda67f6643a73c764358b4c27..HEAD
 exit=0
+=== RED 3: the owner has no length limit yet | 2027-01-02T06:36:20Z | HEAD d2e102a | dirty 1
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=no -rf tests/test_remote_observation.py -k 'owner_too_long or longest_target'
+FFFFFF...                                                                [100%]
+=========================== short test summary info ============================
+FAILED tests/test_remote_observation.py::test_an_owner_too_long_for_github_is_refused_before_any_read[answers-40]
+FAILED tests/test_remote_observation.py::test_an_owner_too_long_for_github_is_refused_before_any_read[answers-100]
+FAILED tests/test_remote_observation.py::test_an_owner_too_long_for_github_is_refused_before_any_read[answers-300000]
+FAILED tests/test_remote_observation.py::test_an_owner_too_long_for_github_is_refused_before_any_read[404-40]
+FAILED tests/test_remote_observation.py::test_an_owner_too_long_for_github_is_refused_before_any_read[404-100]
+FAILED tests/test_remote_observation.py::test_an_owner_too_long_for_github_is_refused_before_any_read[404-300000]
+6 failed, 3 passed, 319 deselected in 0.19s
+exit=1 seconds=0.855132709
+=== GREEN 3: the owner is limited to 39 characters | 2027-01-02T06:36:33Z | HEAD d2e102a | dirty 3
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_remote_observation.py
+........................................................................ [ 21%]
+........................................................................ [ 43%]
+........................................................................ [ 65%]
+........................................................................ [ 87%]
+........................................                                 [100%]
+328 passed in 6.35s
+exit=0 seconds=7.034202181
+=== mutant in a temporary copy (expected to fail): owner limit one too high | 2027-01-02T06:36:40Z | HEAD d2e102a | dirty 3
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=no -rf tests/test_remote_observation.py -k 'owner_too_long or longest_target'
+F..F.....                                                                [100%]
+=========================== short test summary info ============================
+FAILED tests/test_remote_observation.py::test_an_owner_too_long_for_github_is_refused_before_any_read[answers-40]
+FAILED tests/test_remote_observation.py::test_an_owner_too_long_for_github_is_refused_before_any_read[404-40]
+2 failed, 7 passed, 319 deselected in 0.16s
+exit=1 seconds=0.823853928
+=== mutant in a temporary copy (expected to fail): owner limit one too low | 2027-01-02T06:36:40Z | HEAD d2e102a | dirty 3
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=no -rf tests/test_remote_observation.py -k 'owner_too_long or longest_target'
+......FFF                                                                [100%]
+=========================== short test summary info ============================
+FAILED tests/test_remote_observation.py::test_the_longest_target_still_gives_small_evidence_when_nothing_is_found[repository_before]
+FAILED tests/test_remote_observation.py::test_the_longest_target_still_gives_small_evidence_when_nothing_is_found[ref]
+FAILED tests/test_remote_observation.py::test_the_longest_target_still_gives_small_evidence_when_nothing_is_found[repository_after]
+3 failed, 6 passed, 319 deselected in 0.16s
+exit=1 seconds=0.825434849
+=== committed fix: remote observation | 2027-01-02T06:36:52Z | HEAD 0012e11 | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_remote_observation.py
+........................................................................ [ 21%]
+........................................................................ [ 43%]
+........................................................................ [ 65%]
+........................................................................ [ 87%]
+........................................                                 [100%]
+328 passed in 6.48s
+exit=0 seconds=7.155251336
+=== committed fix: delivery ledger (unchanged) | 2027-01-02T06:37:00Z | HEAD 0012e11 | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_delivery_ledger.py
+........................................................................ [ 61%]
+.............................................                            [100%]
+117 passed in 33.91s
+exit=0 seconds=34.581339842
+=== committed fix: source-scanning contracts | 2027-01-02T06:37:34Z | HEAD 0012e11 | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_admission.py::test_only_the_unwired_delivery_ledger_uses_this_module tests/test_checkpoint.py::test_the_module_uses_only_the_standard_library_and_only_the_advice_turn_uses_it tests/test_checkpoint.py::test_the_ledgers_borrow_only_the_audited_checkpoint_helpers tests/test_delivery.py::test_only_the_unwired_ledger_uses_delivery_and_the_deployed_workflow_is_unchanged tests/test_review_store.py::test_only_delivery_uses_the_store tests/test_review_evidence.py::test_nothing_uses_this_module tests/test_question_router.py::test_only_the_standard_library_is_used_and_only_the_advice_turn_uses_the_router tests/test_identity.py::test_the_pin_fits_the_admission_contract tests/test_merge.py::test_only_merge_module_writes tests/test_merge.py::test_only_a_press_merges tests/test_telegram.py::test_no_token_shaped_string_in_the_repo
+.............                                                            [100%]
+13 passed in 2.80s
+exit=0 seconds=3.464712853
