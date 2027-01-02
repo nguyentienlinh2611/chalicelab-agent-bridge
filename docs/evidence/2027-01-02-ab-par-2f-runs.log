@@ -1,0 +1,328 @@
+=== RED on the PR #37 code: a same-second observation during the push | 2027-01-02T05:09:04Z | HEAD 3c23564 | dirty 1
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_delivery_ledger.py -k push_still_runs
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_______ test_an_observation_while_the_push_still_runs_concludes_nothing ________
+tests/test_delivery_ledger.py:415: in test_an_observation_while_the_push_still_runs_concludes_nothing
+    assert dl.state_of(d.deliver(observed)) == "delivered" and d.states() == ["delivered"] and len(d.calls) == 1
+                       ^^^^^^^^^^^^^^^^^^^
+tests/test_delivery_ledger.py:114: in deliver
+    return dl.deliver(*self._args(**kw), transport=transport, now=now)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src/agent_bridge/delivery_ledger.py:348: in deliver
+    got, by = delivery.deliver(entry, repo, step, attempt, approval, transport=transport), "answer"
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src/agent_bridge/delivery.py:125: in deliver
+    return _outcome(transport(argv, dict(ENV), TIMEOUT), want.refspec)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_delivery_ledger.py:113: in transport
+    return via(argv, env, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_delivery_ledger.py:413: in observed
+    refused(d, "not_quiescent", d.reconcile, d.seen(commit="b" * 40))
+tests/test_delivery_ledger.py:161: in refused
+    with pytest.raises(error) as e:
+E   Failed: DID NOT RAISE DeliveryLedgerError
+=========================== short test summary info ============================
+FAILED tests/test_delivery_ledger.py::test_an_observation_while_the_push_still_runs_concludes_nothing
+1 failed, 82 deselected in 0.42s
+exit=1 seconds=1.077711669
+=== delivery ledger, first run with exit proof and format 2 | 2027-01-02T05:10:48Z | HEAD 3c23564 | dirty 2
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_delivery_ledger.py
+............................................F.F......................... [ 61%]
+.............................................                            [100%]
+=================================== FAILURES ===================================
+___________ test_a_proof_for_another_repository_s_attempt_is_refused ___________
+tests/test_delivery_ledger.py:478: in test_a_proof_for_another_repository_s_attempt_is_refused
+    refused(d, "observation_stale", d.reconcile, d.seen(LIB, send=d.sent()["send"], ledger_seq=1), repo=LIB)
+tests/test_delivery_ledger.py:183: in refused
+    assert getattr(e.value, "code", None) == code
+E   AssertionError: assert 'observation_mismatch' == 'observation_stale'
+E
+E     - observation_stale
+E     ?               ^^^
+E     + observation_mismatch
+E     ?             ++ ++ ^^
+__________ test_the_admission_pin_is_enough_when_the_run_row_is_lost ___________
+tests/test_delivery_ledger.py:491: in test_the_admission_pin_is_enough_when_the_run_row_is_lost
+    assert dl.state_of(r) == "delivered" and r["events"][-1]["evidence"] == lost.seen()
+E   AssertionError: assert ('delivered' == 'delivered'
+E
+E       delivered and {'host': 'git...nt/wf-1', ...} == {'host': 'git...nt/wf-1', ...}
+E
+E     Omitting 11 identical items, use -vv to show
+E     Differing items:
+E     {'ledger_seq': 5} != {'ledger_seq': 6}
+E     Use -v to get more diff)
+=========================== short test summary info ============================
+FAILED tests/test_delivery_ledger.py::test_a_proof_for_another_repository_s_attempt_is_refused
+FAILED tests/test_delivery_ledger.py::test_the_admission_pin_is_enough_when_the_run_row_is_lost
+2 failed, 115 passed in 31.88s
+exit=1 seconds=32.526800510
+=== RED: review_evidence does not exist yet | 2027-01-02T05:12:37Z | HEAD 3c23564 | dirty 6
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_review_evidence.py
+
+==================================== ERRORS ====================================
+________________ ERROR collecting tests/test_review_evidence.py ________________
+ImportError while importing test module '~/Documents/chalicelab-runs/wf-20270102-050339-264a/chalicelab-agent-bridge/tests/test_review_evidence.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+../../../../.local/share/uv/python/cpython-3.11.15-linux-x86_64-gnu/lib/python3.11/importlib/__init__.py:126: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_review_evidence.py:17: in <module>
+    from agent_bridge import review_evidence as rv
+E   ImportError: cannot import name 'review_evidence' from 'agent_bridge' (~/Documents/chalicelab-runs/wf-20270102-050339-264a/chalicelab-agent-bridge/src/agent_bridge/__init__.py)
+=========================== short test summary info ============================
+ERROR tests/test_review_evidence.py
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+1 error in 0.18s
+exit=2 seconds=.837256165
+=== delivery ledger: the two corrected tests | 2027-01-02T05:13:25Z | HEAD 3c23564 | dirty 7
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_delivery_ledger.py -k another_repository_s_attempt or admission_pin_is_enough
+..                                                                       [100%]
+2 passed, 115 deselected in 0.50s
+exit=0 seconds=1.269314563
+=== contracts: who may import what | 2027-01-02T05:13:25Z | HEAD 3c23564 | dirty 7
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_checkpoint.py::test_the_module_uses_only_the_standard_library_and_only_the_advice_turn_uses_it tests/test_checkpoint.py::test_the_ledgers_borrow_only_the_audited_checkpoint_helpers tests/test_delivery.py::test_only_the_unwired_ledger_uses_delivery_and_the_deployed_workflow_is_unchanged tests/test_review_store.py::test_only_delivery_uses_the_store tests/test_admission.py::test_only_the_unwired_delivery_ledger_uses_this_module
+......F                                                                  [100%]
+=================================== FAILURES ===================================
+____________ test_only_the_unwired_delivery_ledger_uses_this_module ____________
+tests/test_admission.py:648: in test_only_the_unwired_delivery_ledger_uses_this_module
+    assert users == ["src/agent_bridge/delivery_ledger.py"]
+E   AssertionError: assert ['src/agent_b...ry_ledger.py'] == ['src/agent_b...ry_ledger.py']
+E
+E     At index 0 diff: 'src/agent_bridge/review_evidence.py' != 'src/agent_bridge/delivery_ledger.py'
+E     Left contains one more item: 'src/agent_bridge/delivery_ledger.py'
+E     Use -v to get more diff
+=========================== short test summary info ============================
+FAILED tests/test_admission.py::test_only_the_unwired_delivery_ledger_uses_this_module
+1 failed, 6 passed in 0.53s
+exit=1 seconds=1.301475479
+=== review evidence, first run | shard 1/2 | 2027-01-02T05:13:25Z | HEAD 3c23564 | dirty 7
+$ SHARD=1/2 PYTHONPATH=src:<plugin dir> timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider -p shard --basetemp=<fresh tmp>/b --tb=short tests/test_review_evidence.py
+....................                                                     [100%]
+20 passed, 21 deselected in 1.69s
+exit=0 seconds=2.440350585
+=== review evidence, first run | shard 0/2 | 2027-01-02T05:13:25Z | HEAD 3c23564 | dirty 7
+$ SHARD=0/2 PYTHONPATH=src:<plugin dir> timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider -p shard --basetemp=<fresh tmp>/b --tb=short tests/test_review_evidence.py
+.....................                                                    [100%]
+21 passed, 20 deselected in 2.46s
+exit=0 seconds=3.179084158
+=== mutant (expected to fail): the running owner may declare its push ended | 2027-01-02T05:13:57Z | HEAD 3c23564 | dirty 7
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_delivery_ledger.py -x -k cannot_declare
+F
+=================================== FAILURES ===================================
+___________ test_the_owner_of_a_running_push_cannot_declare_it_ended ___________
+tests/test_delivery_ledger.py:431: in test_the_owner_of_a_running_push_cannot_declare_it_ended
+    assert dl.state_of(d.deliver(tries)) == "delivered"
+                       ^^^^^^^^^^^^^^^^
+tests/test_delivery_ledger.py:114: in deliver
+    return dl.deliver(*self._args(**kw), transport=transport, now=now)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src/agent_bridge/delivery_ledger.py:399: in deliver
+    got, by = delivery.deliver(entry, repo, step, attempt, approval, transport=transport), "answer"
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src/agent_bridge/delivery.py:125: in deliver
+    return _outcome(transport(argv, dict(ENV), TIMEOUT), want.refspec)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_delivery_ledger.py:113: in transport
+    return via(argv, env, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_delivery_ledger.py:429: in tries
+    refused(d, "same_owner", d.confirm, d.gone(kind=kind))
+tests/test_delivery_ledger.py:181: in refused
+    with pytest.raises(error) as e:
+E   Failed: DID NOT RAISE DeliveryLedgerError
+=========================== short test summary info ============================
+FAILED tests/test_delivery_ledger.py::test_the_owner_of_a_running_push_cannot_declare_it_ended
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed, 116 deselected in 0.27s
+exit=1 seconds=1.052632451
+=== mutant (expected to fail): observation order by whole seconds only | 2027-01-02T05:13:57Z | HEAD 3c23564 | dirty 7
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_delivery_ledger.py -x -k crashed_sender_is_recovered
+F
+=================================== FAILURES ===================================
+_______ test_a_crashed_sender_is_recovered_only_after_its_exit_is_proven _______
+tests/test_delivery_ledger.py:465: in test_a_crashed_sender_is_recovered_only_after_its_exit_is_proven
+    refused(d, "observation_stale", d.reconcile, early)         # cùng giây, nhưng đọc trước khi có bằng chứng
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_delivery_ledger.py:181: in refused
+    with pytest.raises(error) as e:
+E   Failed: DID NOT RAISE DeliveryLedgerError
+=========================== short test summary info ============================
+FAILED tests/test_delivery_ledger.py::test_a_crashed_sender_is_recovered_only_after_its_exit_is_proven
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed, 116 deselected in 0.27s
+exit=1 seconds=1.053956477
+=== mutant (expected to fail): reconcile without exit proof | 2027-01-02T05:13:57Z | HEAD 3c23564 | dirty 7
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_delivery_ledger.py -x -k push_still_runs
+F
+=================================== FAILURES ===================================
+_______ test_an_observation_while_the_push_still_runs_concludes_nothing ________
+tests/test_delivery_ledger.py:554: in test_an_observation_while_the_push_still_runs_concludes_nothing
+    assert dl.state_of(d.deliver(observed)) == "delivered" and d.states() == ["delivered"] and len(d.calls) == 1
+E   AssertionError: assert ('ambiguous' == 'delivered'
+E
+E     - delivered
+E     + ambiguous)
+=========================== short test summary info ============================
+FAILED tests/test_delivery_ledger.py::test_an_observation_while_the_push_still_runs_concludes_nothing
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed, 116 deselected in 0.26s
+exit=1 seconds=1.054792993
+=== mutant (expected to fail): observation of another attempt | 2027-01-02T05:13:57Z | HEAD 3c23564 | dirty 7
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_delivery_ledger.py -x -k proves_nothing
+......F
+=================================== FAILURES ===================================
+_ test_an_observation_that_proves_nothing_writes_nothing[{'send': '11111111111111111111111111111111'}-observation_mismatch] _
+tests/test_delivery_ledger.py:508: in test_an_observation_that_proves_nothing_writes_nothing
+    refused(lost, code, lost.reconcile, lost.seen(**over), now=NOW + (20 if code == "observation_stale" else 0))
+tests/test_delivery_ledger.py:181: in refused
+    with pytest.raises(error) as e:
+E   Failed: DID NOT RAISE DeliveryLedgerError
+=========================== short test summary info ============================
+FAILED tests/test_delivery_ledger.py::test_an_observation_that_proves_nothing_writes_nothing[{'send': '11111111111111111111111111111111'}-observation_mismatch]
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed, 6 passed, 97 deselected in 1.50s
+exit=1 seconds=2.211796547
+=== mutant (expected to fail): ticket in the result not compared | 2027-01-02T05:13:59Z | HEAD 3c23564 | dirty 7
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_review_evidence.py -x -k anything_else or other_content
+F
+=================================== FAILURES ===================================
+________ test_a_result_for_anything_else_is_refused[{'run_id': 'wf-2'}] ________
+tests/test_review_evidence.py:146: in test_a_result_for_anything_else_is_refused
+    refused(g, "result_mismatch", g.collect, t, says(**over))
+tests/test_review_evidence.py:62: in refused
+    with pytest.raises(error) as e:
+E   Failed: DID NOT RAISE ReviewEvidenceError
+=========================== short test summary info ============================
+FAILED tests/test_review_evidence.py::test_a_result_for_anything_else_is_refused[{'run_id': 'wf-2'}]
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed, 31 deselected in 0.25s
+exit=1 seconds=1.063324386
+=== mutant (expected to fail): older attempt accepted | 2027-01-02T05:13:59Z | HEAD 3c23564 | dirty 7
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_review_evidence.py -x -k older_attempt or is_late
+F
+=================================== FAILURES ===================================
+____________ test_an_older_attempt_can_neither_be_answered_nor_used ____________
+tests/test_review_evidence.py:179: in test_an_older_attempt_can_neither_be_answered_nor_used
+    refused(g, "superseded", g.collect, a)
+tests/test_review_evidence.py:64: in refused
+    assert getattr(e.value, "code", None) == code
+E   AssertionError: assert 'malformed' == 'superseded'
+E
+E     - superseded
+E     + malformed
+=========================== short test summary info ============================
+FAILED tests/test_review_evidence.py::test_an_older_attempt_can_neither_be_answered_nor_used
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed, 39 deselected in 0.28s
+exit=1 seconds=1.086645823
+=== mutant (expected to fail): version 1 read as version 2 | 2027-01-02T05:13:59Z | HEAD 3c23564 | dirty 7
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_delivery_ledger.py -x -k version_1
+F
+=================================== FAILURES ===================================
+_________ test_a_version_1_ledger_is_refused_whole_and_never_converted _________
+tests/test_delivery_ledger.py:634: in test_a_version_1_ledger_is_refused_whole_and_never_converted
+    refused(lost, "unknown_version", step, **how)
+tests/test_delivery_ledger.py:183: in refused
+    assert getattr(e.value, "code", None) == code
+E   AssertionError: assert 'malformed' == 'unknown_version'
+E
+E     - unknown_version
+E     + malformed
+=========================== short test summary info ============================
+FAILED tests/test_delivery_ledger.py::test_a_version_1_ledger_is_refused_whole_and_never_converted
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed, 116 deselected in 0.29s
+exit=1 seconds=1.104443258
+=== mutant (expected to fail): exit proof of another attempt or owner | 2027-01-02T05:13:59Z | HEAD 3c23564 | dirty 7
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_delivery_ledger.py -x -k not_about_exactly
+F
+=================================== FAILURES ===================================
+_ test_a_proof_that_is_not_about_exactly_this_attempt_writes_nothing[{'send': '11111111111111111111111111111111'}-proof_mismatch] _
+tests/test_delivery_ledger.py:448: in test_a_proof_that_is_not_about_exactly_this_attempt_writes_nothing
+    refused(crashed, code, crashed.confirm, crashed.gone(**over))
+tests/test_delivery_ledger.py:181: in refused
+    with pytest.raises(error) as e:
+E   Failed: DID NOT RAISE DeliveryLedgerError
+=========================== short test summary info ============================
+FAILED tests/test_delivery_ledger.py::test_a_proof_that_is_not_about_exactly_this_attempt_writes_nothing[{'send': '11111111111111111111111111111111'}-proof_mismatch]
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed, 104 deselected in 0.28s
+exit=1 seconds=1.108288827
+=== mutant (expected to fail): second result replaces the first | 2027-01-02T05:14:00Z | HEAD 3c23564 | dirty 7
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_review_evidence.py -x -k first_result_stays
+F
+=================================== FAILURES ===================================
+___ test_the_first_result_stays_and_every_other_is_refused[APPROVE-APPROVE] ____
+tests/test_review_evidence.py:206: in test_the_first_result_stays_and_every_other_is_refused
+    with pytest.raises(rv.ReviewEvidenceError) as e:
+E   Failed: DID NOT RAISE ReviewEvidenceError
+=========================== short test summary info ============================
+FAILED tests/test_review_evidence.py::test_the_first_result_stays_and_every_other_is_refused[APPROVE-APPROVE]
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed, 38 deselected in 0.24s
+exit=1 seconds=.979802268
+=== mutant (expected to fail): manifest digest not compared | 2027-01-02T05:14:00Z | HEAD 3c23564 | dirty 7
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_review_evidence.py -x -k needs_the_artifact
+F
+=================================== FAILURES ===================================
+_____________ test_an_approval_needs_the_artifact_it_was_given_for _____________
+tests/test_review_evidence.py:246: in test_an_approval_needs_the_artifact_it_was_given_for
+    refused(g, "artifact_changed", g.approval, t)
+tests/test_review_evidence.py:62: in refused
+    with pytest.raises(error) as e:
+E   Failed: DID NOT RAISE ReviewEvidenceError
+=========================== short test summary info ============================
+FAILED tests/test_review_evidence.py::test_an_approval_needs_the_artifact_it_was_given_for
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed, 40 deselected in 0.24s
+exit=1 seconds=.983735395
+=== mutant (expected to fail): a step with a result is issued again | 2027-01-02T05:14:00Z | HEAD 3c23564 | dirty 7
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_review_evidence.py -x -k ask_again
+F
+=================================== FAILURES ===================================
+_________________ test_nobody_can_ask_again_until_it_says_yes __________________
+tests/test_review_evidence.py:221: in test_nobody_can_ask_again_until_it_says_yes
+    refused(g, "step_closed", g.issue, step)
+tests/test_review_evidence.py:62: in refused
+    with pytest.raises(error) as e:
+E   Failed: DID NOT RAISE ReviewEvidenceError
+=========================== short test summary info ============================
+FAILED tests/test_review_evidence.py::test_nobody_can_ask_again_until_it_says_yes
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed, 40 deselected in 0.27s
+exit=1 seconds=1.008059121
+=== contracts: who may import what | 2027-01-02T05:14:01Z | HEAD 3c23564 | dirty 7
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_checkpoint.py::test_the_module_uses_only_the_standard_library_and_only_the_advice_turn_uses_it tests/test_checkpoint.py::test_the_ledgers_borrow_only_the_audited_checkpoint_helpers tests/test_delivery.py::test_only_the_unwired_ledger_uses_delivery_and_the_deployed_workflow_is_unchanged tests/test_review_store.py::test_only_delivery_uses_the_store tests/test_admission.py::test_only_the_unwired_delivery_ledger_uses_this_module
+.......                                                                  [100%]
+7 passed in 0.41s
+exit=0 seconds=1.068127652
+=== committed code: admission ledger and contracts | 2027-01-02T05:14:14Z | HEAD 3a40fa7 | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_admission.py tests/test_checkpoint.py::test_the_module_uses_only_the_standard_library_and_only_the_advice_turn_uses_it tests/test_checkpoint.py::test_the_ledgers_borrow_only_the_audited_checkpoint_helpers tests/test_checkpoint.py::test_the_admission_guard_catches_lifecycle_and_ownership_use tests/test_delivery.py::test_only_a_complete_answer_about_this_refspec_counts tests/test_delivery.py::test_only_the_unwired_ledger_uses_delivery_and_the_deployed_workflow_is_unchanged tests/test_review_store.py::test_only_delivery_uses_the_store
+........................................................................ [ 62%]
+...........................................                              [100%]
+115 passed in 2.22s
+exit=0 seconds=3.034776497
+=== committed code: review evidence | 2027-01-02T05:14:14Z | HEAD 3a40fa7 | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_review_evidence.py
+.........................................                                [100%]
+41 passed in 2.94s
+exit=0 seconds=3.735880275
+=== committed code: delivery ledger | shard 0/3 | 2027-01-02T05:14:14Z | HEAD 3a40fa7 | dirty 0
+$ SHARD=0/3 PYTHONPATH=src:<plugin dir> timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider -p shard --basetemp=<fresh tmp>/b --tb=short tests/test_delivery_ledger.py
+.......................................                                  [100%]
+39 passed, 78 deselected in 3.75s
+exit=0 seconds=4.534476011
+=== committed code: delivery ledger | shard 2/3 | 2027-01-02T05:14:14Z | HEAD 3a40fa7 | dirty 0
+$ SHARD=2/3 PYTHONPATH=src:<plugin dir> timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider -p shard --basetemp=<fresh tmp>/b --tb=short tests/test_delivery_ledger.py
+.......................................                                  [100%]
+39 passed, 78 deselected in 3.92s
+exit=0 seconds=4.691225936
+=== committed code: delivery ledger | shard 1/3 | 2027-01-02T05:14:14Z | HEAD 3a40fa7 | dirty 0
+$ SHARD=1/3 PYTHONPATH=src:<plugin dir> timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider -p shard --basetemp=<fresh tmp>/b --tb=short tests/test_delivery_ledger.py
+.......................................                                  [100%]
+39 passed, 78 deselected in 4.02s
+exit=0 seconds=4.783731558

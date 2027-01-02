@@ -373,8 +373,15 @@ remote; các điều kiện ở `docs/architecture.md`, mục AB-PAR-2D.
 ## Sổ trạng thái giao (AB-PAR-2E, 02/01/2027)
 
 `delivery_ledger.py` chưa được gọi ở đâu, nên **chưa giảm rủi ro nào**. Khi được nối, nó ngăn hai lỗi do sập hay nhầm: gửi lại một lần giao chưa rõ
-kết quả, và đọc "mất dòng sổ run" thành "chưa từng ghim". Nó không xác thực ai: quan sát remote giả, hay một tiến trình push cũ chưa chết, làm
-kết luận sai. Tiến trình cùng uid sửa được sổ cùng checksum. Điều phải tin và việc còn lại: `docs/architecture.md`, mục AB-PAR-2E.
+kết quả, và đọc "mất dòng sổ run" thành "chưa từng ghim". Từ AB-PAR-2F nó cũng không kết luận gì khi chưa có bằng chứng rằng tiến trình của đúng lần
+gửi đó đã hết. Nó không xác thực ai: quan sát remote giả, hay bằng chứng giả rằng tiến trình đã hết, làm kết luận sai. Tiến trình cùng uid
+sửa được sổ cùng checksum. Điều phải tin và việc còn lại: `docs/architecture.md`, mục AB-PAR-2E.
+
+## Bằng chứng duyệt do cổng cấp (AB-PAR-2F, 02/01/2027)
+
+`review_evidence.py` chưa được gọi ở đâu, nên **chưa giảm rủi ro nào**. Khi được nối, nó ngăn nhầm lẫn: lấy lời duyệt của lượt soát cũ, của run, bước,
+repo hay nội dung khác, hay lấy tệp và chữ do agent viết làm lời duyệt. Nó không chống giả mạo: câu trả lời của cổng là một hàm phải tin, và
+tiến trình cùng uid dựng được cả sổ lẫn checksum. Chỉ uid và thông tin đăng nhập riêng cho cổng mới đổi được điều đó.
 
 ## Mặt đăng ký workspace qua MCP (29/12/2026)
 

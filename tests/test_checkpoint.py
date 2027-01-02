@@ -308,9 +308,10 @@ def test_the_module_uses_only_the_standard_library_and_only_the_advice_turn_uses
     users = [p for p in [*src.glob("*.py"), *deploy.rglob("*.py")]
              if "agent_bridge.checkpoint" in p.read_text() or "import checkpoint" in p.read_text()]
     # advisory.py là người gọi duy nhất của luồng thật (AB-QA2A); hostexec.py chỉ nhập lớp lỗi; admission.py
-    # (AB-PAR-1) và delivery_ledger.py (AB-PAR-2E) chỉ mượn phép để tệp an toàn, băm và kiểm hình dạng: xem test ngay dưới
+    # (AB-PAR-1), delivery_ledger.py (AB-PAR-2E) và review_evidence.py (AB-PAR-2F) chỉ mượn phép để tệp an toàn, băm và kiểm
+    # hình dạng: xem test ngay dưới
     assert sorted(p.name for p in users) == ["admission.py", "advisory.py", "delivery_ledger.py", "hostexec.py",
-                                             "question_router.py"]
+                                             "question_router.py", "review_evidence.py"]
     assert [x for x in (src / "hostexec.py").read_text().splitlines() if "agent_bridge.checkpoint" in x] == [
         "from agent_bridge.checkpoint import CheckpointError"]
 
@@ -342,7 +343,7 @@ def forbidden_checkpoint_use(source: str) -> list[str]:
     return bad
 
 
-@pytest.mark.parametrize("module", ["admission.py", "delivery_ledger.py"])
+@pytest.mark.parametrize("module", ["admission.py", "delivery_ledger.py", "review_evidence.py"])
 def test_the_ledgers_borrow_only_the_audited_checkpoint_helpers(module):
     assert forbidden_checkpoint_use((Path(cp.__file__).parent / module).read_text()) == []
 

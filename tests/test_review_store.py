@@ -390,9 +390,9 @@ def test_a_private_state_gets_a_private_path_to_the_store(gate, one, run_mode):
 
 
 def test_only_delivery_uses_the_store():
-    """Chưa nối: `delivery.py` cũng chưa ai nhập (test_delivery). Bước nối vào luồng thật (docs/architecture.md) bỏ test này."""
+    """Chưa nối: `delivery.py` và `review_evidence.py` cũng chưa ai nhập (test_delivery, test_review_evidence). Bước nối vào luồng thật (docs/architecture.md) bỏ test này."""
     top = Path(__file__).parents[1]
     users = [str(p.relative_to(top)) for d in ("src", "deploy") for p in (top / d).rglob("*")
              if p.is_file() and "__pycache__" not in p.parts and p.name != "review_store.py"
              and b"review_store" in p.read_bytes()]
-    assert users == ["src/agent_bridge/delivery.py"]
+    assert sorted(users) == ["src/agent_bridge/delivery.py", "src/agent_bridge/review_evidence.py"]
