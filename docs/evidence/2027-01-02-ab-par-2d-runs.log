@@ -1,0 +1,93 @@
+=== delivery, first run | 2027-01-02T03:14:51Z | HEAD d841a2a | dirty 4
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_delivery.py
+...............................................................F........ [ 80%]
+..................                                                       [100%]
+=================================== FAILURES ===================================
+____________ test_nothing_changed_after_the_check_can_move_the_push ____________
+tests/test_delivery.py:264: in test_nothing_changed_after_the_check_can_move_the_push
+    assert refs(d.good) == {BRANCH: d.expected[REPO]["commit"]} and not ran.exists()
+E   AssertionError: assert ({} == {'refs/heads/...3cfc887b76c7'}
+E
+E     Right contains 1 more item:
+E     {'refs/heads/agent/wf-1': '06b32d04a209da98fad4988c89a73cfc887b76c7'}
+E     Use -v to get more diff)
+=========================== short test summary info ============================
+FAILED tests/test_delivery.py::test_nothing_changed_after_the_check_can_move_the_push
+1 failed, 89 passed in 11.76s
+exit=1 seconds=12.438509399
+=== delivery, after fixing the test's own environment | 2027-01-02T03:15:22Z | HEAD d841a2a | dirty 4
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_delivery.py
+........................................................................ [ 80%]
+..................                                                       [100%]
+90 passed in 19.71s
+exit=0 seconds=20.376031527
+=== mutant (expected to fail): attempt binding removed | 2027-01-02T03:16:12Z | HEAD d841a2a | dirty 4
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_delivery.py -k two_hold
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_ test_an_approval_belongs_to_one_attempt_even_when_two_hold_the_same_commits __
+tests/test_delivery.py:120: in test_an_approval_belongs_to_one_attempt_even_when_two_hold_the_same_commits
+    refused(d, "exactly this review attempt", attempt="a2")
+tests/test_delivery.py:81: in refused
+    with pytest.raises(Refused, match=match) as e:
+E   Failed: DID NOT RAISE Refused
+=========================== short test summary info ============================
+FAILED tests/test_delivery.py::test_an_approval_belongs_to_one_attempt_even_when_two_hold_the_same_commits
+1 failed, 89 deselected in 0.55s
+exit=1 seconds=1.200714471
+=== mutant (expected to fail): claim not exclusive | 2027-01-02T03:16:13Z | HEAD d841a2a | dirty 4
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_delivery.py -k crash_or
+F                                                                        [100%]
+=================================== FAILURES ===================================
+______________ test_a_crash_or_a_second_caller_cannot_send_twice _______________
+tests/test_delivery.py:346: in test_a_crash_or_a_second_caller_cannot_send_twice
+    d.deliver(dies)
+tests/test_delivery.py:71: in <lambda>
+    s.deliver = lambda via=transport, **kw: delivery.deliver(*s.args(**kw), transport=via)
+                                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src/agent_bridge/delivery.py:125: in deliver
+    return _outcome(transport(argv, dict(ENV), TIMEOUT), want.refspec)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_delivery.py:343: in dies
+    again(d)                                                # người gọi thứ hai trong lúc lượt đầu còn chạy
+    ^^^^^^^^
+tests/test_delivery.py:309: in again
+    with pytest.raises(Refused, match="already attempted"):
+E   Failed: DID NOT RAISE Refused
+=========================== short test summary info ============================
+FAILED tests/test_delivery.py::test_a_crash_or_a_second_caller_cannot_send_twice
+1 failed, 89 deselected in 0.50s
+exit=1 seconds=1.150697670
+=== mutant (expected to fail): push from the source repository | 2027-01-02T03:16:14Z | HEAD d841a2a | dirty 4
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_delivery.py -k can_move_the_push
+F                                                                        [100%]
+=================================== FAILURES ===================================
+____________ test_nothing_changed_after_the_check_can_move_the_push ____________
+tests/test_delivery.py:267: in test_nothing_changed_after_the_check_can_move_the_push
+    assert refs(d.good) == {BRANCH: d.expected[REPO]["commit"]} and refs(d.evil) == {} and not ran.exists()
+E   AssertionError: assert ({} == {'refs/heads/...8fd4197e61ea'}
+E
+E     Right contains 1 more item:
+E     {'refs/heads/agent/wf-1': '923f3b36feb76e977ce1d3bf395b8fd4197e61ea'}
+E     Use -v to get more diff)
+=========================== short test summary info ============================
+FAILED tests/test_delivery.py::test_nothing_changed_after_the_check_can_move_the_push
+1 failed, 89 deselected in 0.41s
+exit=1 seconds=1.056343499
+=== review_store, whole file | 2027-01-02T03:16:20Z | HEAD d841a2a | dirty 4
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_review_store.py
+........................................................................ [ 90%]
+........                                                                 [100%]
+80 passed in 15.95s
+exit=0 seconds=16.597247362
+=== legacy paths unaffected: deliver level, push env, code-scan contracts, worktree identity | 2027-01-02T03:16:37Z | HEAD d841a2a | dirty 4
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_hostexec.py tests/test_merge.py tests/test_identity.py -k blocks_the_push_for_every_level\ or\ lifts_the_dead_push\ or\ push_from_the_claude_env\ or\ check_env_follows\ or\ only_merge_module\ or\ only_a_press\ or\ relative_worktree\ or\ really_pushes
+........................                                                 [100%]
+24 passed, 885 deselected in 4.30s
+exit=0 seconds=4.985762673
+=== committed code: delivery, and the store's only-user contract | 2027-01-02T03:17:21Z | HEAD c1eaff9 | dirty 0
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=short tests/test_delivery.py tests/test_review_store.py -k test_delivery\ or\ only_delivery_uses
+........................................................................ [ 79%]
+...................                                                      [100%]
+91 passed, 79 deselected in 20.23s
+exit=0 seconds=20.879341699
