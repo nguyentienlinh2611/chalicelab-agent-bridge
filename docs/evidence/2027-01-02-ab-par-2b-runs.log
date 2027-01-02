@@ -50,3 +50,46 @@ exit=0 seconds=12.127355031
 === diff check trước PR | baseline f22e2b7
 $ git diff --cached --check
 exit=0
+=== đỏ: gốc phía trên kho | HEAD e50e32c | dirty 1
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line 'tests/test_review_store.py' '-k' 'above_the_store'
+FFFFFFF.                                                                 [100%]
+=================================== FAILURES ===================================
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-011515-a030/chalicelab-agent-bridge/tests/test_review_store.py:171: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-011515-a030/chalicelab-agent-bridge/tests/test_review_store.py:171: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-011515-a030/chalicelab-agent-bridge/tests/test_review_store.py:171: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-011515-a030/chalicelab-agent-bridge/tests/test_review_store.py:171: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-011515-a030/chalicelab-agent-bridge/tests/test_review_store.py:171: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-011515-a030/chalicelab-agent-bridge/tests/test_review_store.py:171: Failed: DID NOT RAISE Refused
+E   Failed: DID NOT RAISE Refused
+/home/<user>/Documents/chalicelab-runs/wf-20270102-011515-a030/chalicelab-agent-bridge/tests/test_review_store.py:185: Failed: DID NOT RAISE Refused
+=========================== short test summary info ============================
+FAILED tests/test_review_store.py::test_a_widened_root_above_the_store_is_refused[511-STATE]
+FAILED tests/test_review_store.py::test_a_widened_root_above_the_store_is_refused[511-PRIVATE]
+FAILED tests/test_review_store.py::test_a_widened_root_above_the_store_is_refused[504-STATE]
+FAILED tests/test_review_store.py::test_a_widened_root_above_the_store_is_refused[504-PRIVATE]
+FAILED tests/test_review_store.py::test_a_widened_root_above_the_store_is_refused[450-STATE]
+FAILED tests/test_review_store.py::test_a_widened_root_above_the_store_is_refused[450-PRIVATE]
+FAILED tests/test_review_store.py::test_a_symlink_above_the_store_is_refused[run]
+7 failed, 1 passed, 56 deselected in 1.85s
+exit=1 seconds=2.513120582
+=== xanh: test của kho | HEAD e50e32c | dirty 3
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line 'tests/test_review_store.py'
+................................................................         [100%]
+64 passed in 12.77s
+exit=0 seconds=13.418468774
+=== hợp đồng import và quét mã, sau sửa | HEAD e50e32c | dirty 3
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line 'tests/test_admission.py::test_nothing_uses_this_module_yet' 'tests/test_merge.py::test_only_merge_module_writes' 'tests/test_merge.py::test_only_a_press_merges' 'tests/test_checkpoint.py::test_the_module_uses_only_the_standard_library_and_only_the_advice_turn_uses_it' 'tests/test_checkpoint.py::test_admission_borrows_only_the_audited_checkpoint_helpers' 'tests/test_telegram.py' '-k' 'token or secret or nothing_uses or only_merge or only_a_press or standard_library or audited'
+..........                                                               [100%]
+10 passed, 39 deselected in 1.44s
+exit=0 seconds=2.094971089
+=== test của kho, trước khi commit | HEAD e50e32c | dirty 5
+$ PYTHONPATH=src timeout -k 5 55 <venv>/bin/python -B -m pytest -q -p no:cacheprovider --basetemp=<fresh tmp>/b --tb=line 'tests/test_review_store.py'
+................................................................         [100%]
+64 passed in 12.85s
+exit=0 seconds=13.521342655

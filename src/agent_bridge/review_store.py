@@ -13,8 +13,8 @@ Chỗ lưu: `hostexec.PRIVATE/review-v1/<workspace>/<run>/<bước>/<lượt>/` 
 - Không xoá gì: bản dựng dở (lỗi, chết giữa chừng, thua cuộc đua) ở lại. Kho chỉ lớn lên; chưa có chính sách giữ.
 - Manifest chỉ mô tả nội dung. Nó không mang VERDICT, chấp thuận hay quyền nào.
 
-Giới hạn: tiến trình cùng uid ở ngoài hộp sửa được cả nội dung lẫn manifest; phát hiện việc đó cần sổ danh tính bền
-ngoài kho này.
+Giới hạn: các thư mục phía trên STATE được tin, không kiểm. Tiến trình cùng uid ở ngoài hộp sửa được cả nội dung lẫn
+manifest; phát hiện việc đó cần sổ danh tính bền ngoài kho này.
 """
 from __future__ import annotations
 
@@ -84,6 +84,14 @@ def _identity(entry: dict, step: object, attempt: object, expected: object) -> d
             "branch": host["branch"], "repos": repos}
 
 
+def _only_mine(fd: int) -> int:
+    """Trả lại `fd` của một thư mục mà nhóm và người khác không có quyền gì; khác thì đóng và từ chối."""
+    if os.fstat(fd).st_mode & 0o077:
+        os.close(fd)
+        raise PermissionError("not private")
+    return fd
+
+
 def _private_dir(name: str, parent: int, create: bool) -> int:
     """fd của thư mục riêng `name` dưới `parent`: của người dùng này, không phải symlink, không ai khác vào được."""
     if create:
@@ -92,17 +100,16 @@ def _private_dir(name: str, parent: int, create: bool) -> int:
         except FileExistsError:
             pass
         os.fsync(parent)
-    fd = hostexec._open_owned(name, parent)
-    if os.fstat(fd).st_mode & 0o077:
-        os.close(fd)
-        raise PermissionError("not private")
-    return fd
+    return _only_mine(hostexec._open_owned(name, parent))
 
 
 def _step_fd(identity: dict, *, create: bool) -> int:
     if create:
         hostexec.PRIVATE.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = hostexec._open_owned(hostexec.PRIVATE)
+    # Đường dẫn trả ra còn dùng sau khi đóng fd, nên phía trên kho cũng không ai khác được đổi tên gì: STATE riêng tư
+    # (deploy/setup.sh chmod 700) chặn người khác vào mọi thứ dưới nó, kể cả `run/` tạo theo umask.
+    os.close(_only_mine(hostexec._open_owned(hostexec.STATE)))
+    fd = _only_mine(hostexec._walk(hostexec.STATE, hostexec.PRIVATE.relative_to(hostexec.STATE).parts))
     for name in (ROOT, identity["workspace"], identity["run_id"], identity["step"]):
         try:
             nfd = _private_dir(name, fd, create)

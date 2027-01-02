@@ -20,6 +20,7 @@ def expect(repo_dir) -> dict:
 
 @pytest.fixture
 def one(gate):
+    gate.state.chmod(0o700)         # như deploy/setup.sh; kho từ chối STATE mà người khác vào được
     return runs.book_read(gateway.BOOK, RUN)
 
 
@@ -156,6 +157,34 @@ def test_a_widened_mode_is_refused(gate, one, level):
     (store() / level).chmod(0o777)
     with pytest.raises(Refused):
         review_store.load(one, "review-1", "a1", want)
+
+
+@pytest.mark.parametrize("root", ["STATE", "PRIVATE"])
+@pytest.mark.parametrize("mode", [0o777, 0o770, 0o702])
+def test_a_widened_root_above_the_store_is_refused(gate, one, root, mode):
+    """Ai ghi được một thư mục phía trên kho thì đổi tên được kho, và đường dẫn đã trả ra trỏ sang chỗ khác."""
+    want = expect(gate.wt)
+    review_store.publish(one, "review-1", "a1", want)
+    kept = tree_of(store())
+    getattr(hostexec, root).chmod(mode)
+    for fn in (review_store.load, review_store.publish):
+        with pytest.raises(Refused, match="not safe"):
+            fn(one, "review-1", "a1", want)
+    assert tree_of(store()) == kept
+
+
+@pytest.mark.parametrize("level", ["run", "run/hostexec"])
+def test_a_symlink_above_the_store_is_refused(gate, one, level):
+    want = expect(gate.wt)
+    review_store.publish(one, "review-1", "a1", want)
+    victim, moved = gate.state / level, gate.tmp / "moved"
+    victim.rename(moved)
+    victim.symlink_to(moved, target_is_directory=True)
+    kept = tree_of(moved)
+    for fn in (review_store.load, review_store.publish):
+        with pytest.raises(Refused, match="not safe"):
+            fn(one, "review-1", "a1", want)
+    assert tree_of(moved) == kept
 
 
 def test_another_owner_is_refused(gate, one, monkeypatch):
