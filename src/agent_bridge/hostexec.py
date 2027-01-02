@@ -439,6 +439,51 @@ def _drop_others(review_fd: int, keep: set[str], priv: int, trash: list[str]) ->
         raise e
 
 
+def _review_plan(host: dict) -> list[tuple[str, Path, dict]]:
+    """(repo, nguồn, dòng `rundir.heads`) của mọi repo, sau khi kiểm có nhánh run và không quá trần."""
+    table = rundir.heads(Path(host["run_dir"]), host["repos"], host["branch"])
+    plan = []
+    for name, spec in host["repos"].items():
+        row, source = table[name], Path(spec["source"])
+        if row["head"] is None:
+            raise Refused(f"the run branch is missing in {name}")
+        files, size = _tree_size(source, row["head"])
+        if files > SNAPSHOT_MAX_FILES or size > SNAPSHOT_MAX_BYTES:
+            raise Refused(f"snapshot too large in {name}")
+        plan.append((name, source, row))
+    return plan
+
+
+def _export_review(plan: list[tuple[str, Path, dict]], wfd: int) -> dict:
+    """Ghi `<repo>/`, `<repo>.diff`, `<repo>.commits` của `plan` vào thư mục đã mở `wfd`; trả báo cáo từng repo."""
+    repos = {}
+    for name, source, row in plan:
+        base, head = row["base"], row["head"]
+        os.mkdir(name, 0o755, dir_fd=wfd)
+        tfd = _open_owned(name, wfd)
+        try:
+            exported = rundir.export_tree(source, head, tfd)
+        finally:
+            os.close(tfd)
+        diff = _git_out(source, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/",
+                        "--dst-prefix=b/", base, head)
+        if len(diff) > DIFF_MAX:
+            diff = diff[:DIFF_MAX] + b"\n[cut]\n"
+        _write_new(wfd, f"{name}.diff", diff)
+        changed = _git_out(source, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only",
+                           "-z", base, head)
+        commits = [runs.plain_line(c) for c in row["commits"]]
+        if len(commits) >= rundir.LIST_MAX:
+            commits.append("[cut]")
+        _write_new(wfd, f"{name}.commits", "".join(c + "\n" for c in commits).encode())
+        repos[name] = {"base": base, "head": head,
+                       "files_changed": sum(1 for f in changed.split(b"\0") if f),
+                       "uncommitted": [runs.plain_line(f) for f in row["uncommitted"]],
+                       "symlinks": [runs.plain_line(f) for f in exported["symlinks"]][:rundir.LIST_MAX],
+                       "submodules": [runs.plain_line(f) for f in exported["submodules"]][:rundir.LIST_MAX]}
+    return repos
+
+
 def snapshot(entry: dict, ws_dir: Path) -> dict:
     """Ghi `review/<repo>/` (nội dung đúng commit đầu nhánh run), `review/<repo>.diff` (base..head, tối đa `DIFF_MAX`
     byte rồi dòng `[cut]`) và `review/<repo>.commits` (tối đa `rundir.LIST_MAX` commit mới nhất; chạm trần thì thêm dòng
@@ -453,16 +498,7 @@ def snapshot(entry: dict, ws_dir: Path) -> dict:
     host, run_id = entry["host"], entry["run_id"]
     if not isinstance(entry.get("workspace"), str) or not rundir._NAME.fullmatch(entry["workspace"]):
         raise Refused("the workspace directory is not safe")
-    table = rundir.heads(Path(host["run_dir"]), host["repos"], host["branch"])
-    plan = []
-    for name, spec in host["repos"].items():
-        row, source = table[name], Path(spec["source"])
-        if row["head"] is None:
-            raise Refused(f"the run branch is missing in {name}")
-        files, size = _tree_size(source, row["head"])
-        if files > SNAPSHOT_MAX_FILES or size > SNAPSHOT_MAX_BYTES:
-            raise Refused(f"snapshot too large in {name}")
-        plan.append((name, source, row))
+    plan = _review_plan(host)
     priv = _run_private(run_id)
     work = f"export-{secrets.token_hex(8)}"
     trash: list[str] = []
@@ -470,31 +506,7 @@ def snapshot(entry: dict, ws_dir: Path) -> dict:
         os.mkdir(work, 0o700, dir_fd=priv)
         wfd = _open_owned(work, priv)
         try:
-            repos = {}
-            for name, source, row in plan:
-                base, head = row["base"], row["head"]
-                os.mkdir(name, 0o755, dir_fd=wfd)
-                tfd = _open_owned(name, wfd)
-                try:
-                    exported = rundir.export_tree(source, head, tfd)
-                finally:
-                    os.close(tfd)
-                diff = _git_out(source, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/",
-                                "--dst-prefix=b/", base, head)
-                if len(diff) > DIFF_MAX:
-                    diff = diff[:DIFF_MAX] + b"\n[cut]\n"
-                _write_new(wfd, f"{name}.diff", diff)
-                changed = _git_out(source, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only",
-                                   "-z", base, head)
-                commits = [runs.plain_line(c) for c in row["commits"]]
-                if len(commits) >= rundir.LIST_MAX:
-                    commits.append("[cut]")
-                _write_new(wfd, f"{name}.commits", "".join(c + "\n" for c in commits).encode())
-                repos[name] = {"base": base, "head": head,
-                               "files_changed": sum(1 for f in changed.split(b"\0") if f),
-                               "uncommitted": [runs.plain_line(f) for f in row["uncommitted"]],
-                               "symlinks": [runs.plain_line(f) for f in exported["symlinks"]][:rundir.LIST_MAX],
-                               "submodules": [runs.plain_line(f) for f in exported["submodules"]][:rundir.LIST_MAX]}
+            repos = _export_review(plan, wfd)
             rfd = _review_fd(ws_dir)
             try:
                 mine = [item for name, _, _ in plan for item in (name, f"{name}.diff", f"{name}.commits")]
